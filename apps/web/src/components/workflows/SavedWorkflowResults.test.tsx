@@ -467,7 +467,7 @@ it("requires the current saved diff to render before recording a Review visit", 
     expect(fixture.refresh).toHaveBeenCalledOnce();
   }));
 
-it("allows approval after showing the raw saved diff and refreshing the run", () =>
+it("requires the raw patch to enter the visible Changes tab before a fresh run read allows approval", () =>
   withClient(async () => {
     const rawPatch = [
       "diff --git a/hook.sh b/hook.sh",
@@ -480,7 +480,66 @@ it("allows approval after showing the raw saved diff and refreshing the run", ()
       "",
     ].join("\n");
     loadSavedDiff(rawPatch);
-    const testDocument = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    const testDocument = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    const setVisibility = (visibility: DocumentVisibilityState) => {
+      testDocument.visibilityState = visibility;
+      testDocument.dispatchEvent(new Event("visibilitychange"));
+    };
+    const background = Object.assign(new EventTarget(), {
+      parentElement: null,
+      ariaHidden: true,
+      inert: false,
+    });
+    const content = {
+      ownerDocument: testDocument,
+      parentElement: background,
+      closest: (selector: string) =>
+        (background.ariaHidden && selector.includes('[aria-hidden="true"]')) ||
+        (background.inert && selector.includes("[inert]"))
+          ? background
+          : null,
+    };
+    vi.stubGlobal(
+      "MutationObserver",
+      class {
+        private readonly subscription = new AbortController();
+        constructor(private readonly notify: () => void) {}
+        observe(target: unknown, options: MutationObserverInit) {
+          if (target !== background || !options.attributes) return;
+          for (const attribute of options.attributeFilter ?? ["aria-hidden", "inert"]) {
+            background.addEventListener(attribute, this.notify, {
+              signal: this.subscription.signal,
+            });
+          }
+        }
+        disconnect() {
+          this.subscription.abort();
+        }
+      },
+    );
+    const observations: Array<(height: number, isIntersecting?: boolean) => void> = [];
+    vi.stubGlobal(
+      "IntersectionObserver",
+      class {
+        constructor(private readonly notify: IntersectionObserverCallback) {}
+        observe(target: Element) {
+          observations.push((height, isIntersecting = height > 0) =>
+            this.notify(
+              [
+                {
+                  target,
+                  isIntersecting,
+                  intersectionRatio: height / 100,
+                  intersectionRect: { width: 320, height },
+                } as IntersectionObserverEntry,
+              ],
+              this as unknown as IntersectionObserver,
+            ),
+          );
+        }
+        disconnect() {}
+      },
+    );
     vi.stubGlobal("document", testDocument);
     const key = workflowSessionKey(scope, job.jobId);
     const approval = () =>
@@ -490,16 +549,57 @@ it("allows approval after showing the raw saved diff and refreshing the run", ()
       );
 
     await mount(job, true, {
-      createNodeMock: ({ type }) => (type === "pre" ? {} : null),
+      createNodeMock: ({ type }) => (type === "code" ? content : null),
     });
-    expect(renderer.root.findByType("pre").children).toEqual([rawPatch]);
+    expect(renderer.root.findByType("code").children).toEqual([rawPatch]);
+    await act(() => observations.at(-1)?.(40)); // The modal predates the patch.
     expect(fixture.refresh).not.toHaveBeenCalled();
     expect(approval()).toBe("inspect");
 
+    background.ariaHidden = false;
     await act(() => {
-      testDocument.visibilityState = "visible";
-      testDocument.dispatchEvent(new Event("visibilitychange"));
+      background.dispatchEvent(new Event("aria-hidden"));
     });
+    const initial = observations.at(-1)!;
+    await act(() => initial(0));
+    await act(() => initial(0, true)); // Touching the viewport edge exposes no text.
+    expect(approval()).toBe("inspect");
+    await act(() => setVisibility("hidden"));
+    await act(() => initial(40));
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    await act(() => setVisibility("visible"));
+    const foreground = observations.at(-1)!;
+    await act(() => initial(40)); // A queued intersection from before the tab was hidden.
+    await act(() => foreground(0));
+    expect(approval()).toBe("inspect");
+
+    await press("Conversation");
+    await act(() => foreground(40));
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    await press("Changes");
+    const beforeModal = observations.at(-1)!;
+    await act(() => foreground(40));
+    expect(approval()).toBe("inspect");
+
+    background.inert = true;
+    await act(() => beforeModal(40)); // A queued intersection can precede the mutation notification.
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    await act(() => {
+      background.dispatchEvent(new Event("inert"));
+    });
+    await act(() => beforeModal(40));
+    expect(approval()).toBe("inspect");
+
+    background.inert = false;
+    await act(() => {
+      background.dispatchEvent(new Event("inert"));
+    });
+    const current = observations.at(-1)!;
+    await act(() => beforeModal(40));
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    expect(approval()).toBe("inspect");
+    await act(() => current(40));
+    await act(() => current(40));
     expect(fixture.renderChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ checkpointId: "checkpoint" }),
     );

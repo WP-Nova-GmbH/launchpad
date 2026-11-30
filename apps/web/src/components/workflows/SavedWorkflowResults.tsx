@@ -105,6 +105,48 @@ function readLocalTimeZone() {
   return Intl.DateTimeFormat().resolvedOptions().timeZone;
 }
 
+function observeRawPatchVisibility(content: HTMLElement, recordVisit: () => void) {
+  const doc = content.ownerDocument;
+  const canMeasure = () =>
+    doc.visibilityState !== "hidden" && !content.closest('[aria-hidden="true"], [inert]');
+  let observer: IntersectionObserver | undefined;
+  const observe = () => {
+    observer?.disconnect();
+    observer = undefined;
+    if (!canMeasure()) return;
+    observer = new IntersectionObserver(
+      (entries, source) => {
+        const last = entries.at(-1);
+        if (
+          source === observer &&
+          last?.isIntersecting &&
+          last.intersectionRect.height > 0 &&
+          last.intersectionRect.width > 0 &&
+          canMeasure()
+        ) {
+          recordVisit();
+        }
+      },
+      // An edge touch has zero area. Get another notification when text starts entering.
+      { threshold: Number.EPSILON },
+    );
+    observer.observe(content);
+  };
+  // A dialog can hide or reveal the patch without changing its intersection.
+  const modality = new MutationObserver(observe);
+  for (let node: HTMLElement | null = content; node; node = node.parentElement) {
+    modality.observe(node, { attributes: true, attributeFilter: ["aria-hidden", "inert"] });
+  }
+  observe();
+  doc.addEventListener("visibilitychange", observe);
+  return () => {
+    doc.removeEventListener("visibilitychange", observe);
+    modality.disconnect();
+    observer?.disconnect();
+    observer = undefined;
+  };
+}
+
 function subscribeToLocalTimeZone(onChange: () => void) {
   if (typeof window === "undefined") return () => {};
   window.addEventListener("focus", onChange);
@@ -810,7 +852,7 @@ export function SavedWorkflowResults({
   );
   const checkpoint = workflowResultCheckpoint(job.progress?.checkpoint);
   const [renderedRead, setRenderedRead] = useState<number | null>(null);
-  const rawPatchRef = useRef<HTMLPreElement>(null);
+  const rawPatchRef = useRef<HTMLElement>(null);
   const activeRead =
     loaded &&
     loaded.scope === resultsScope &&
@@ -916,7 +958,7 @@ export function SavedWorkflowResults({
     onReviewRenderChange?.(verifiedCheckpoint);
     return () => onReviewRenderChange?.(null);
   }, [onReviewRenderChange, verifiedCheckpoint]);
-  const recordVisible = useCallback(() => {
+  useLayoutEffect(() => {
     if (
       view !== "changes" ||
       readingChanges ||
@@ -925,25 +967,37 @@ export function SavedWorkflowResults({
       !checkpoint ||
       !canVerifyResult ||
       !reviewingCurrent ||
-      activeRead.readId !== generation.current ||
-      (activeRead.patch !== "" &&
-        renderedRead !== activeRead.readId &&
-        !(patch?.kind === "raw" && rawPatchRef.current)) ||
-      document.visibilityState === "hidden"
+      (activeRead.patch !== "" && patch?.kind !== "raw" && renderedRead !== activeRead.readId)
     )
       return;
     const key = `${checkpoint.checkpointId}:${activeRead.readId}`;
     if (recorded.current === key) return;
-    recorded.current = key;
-    const visitId = randomUUID();
-    beginWorkflowReview(appAtomRegistry, scope, job.jobId, visitId, checkpoint);
-    if (
-      recordSavedWorkflowReviewDiff(appAtomRegistry, scope, job.jobId, visitId, activeRead.result)
-    ) {
-      requireFreshWorkflowReviewRead(appAtomRegistry, scope, job.jobId);
-      if (onReviewRenderChange) setRenderedReview({ checkpoint, readId: activeRead.readId });
-      void refresh();
+    const recordVisible = () => {
+      if (
+        document.visibilityState === "hidden" ||
+        activeRead.readId !== generation.current ||
+        recorded.current === key
+      )
+        return;
+      recorded.current = key;
+      const visitId = randomUUID();
+      beginWorkflowReview(appAtomRegistry, scope, job.jobId, visitId, checkpoint);
+      if (
+        recordSavedWorkflowReviewDiff(appAtomRegistry, scope, job.jobId, visitId, activeRead.result)
+      ) {
+        requireFreshWorkflowReviewRead(appAtomRegistry, scope, job.jobId);
+        if (onReviewRenderChange) setRenderedReview({ checkpoint, readId: activeRead.readId });
+        void refresh();
+      }
+    };
+    if (patch?.kind === "raw") {
+      const content = rawPatchRef.current;
+      if (content) return observeRawPatchVisibility(content, recordVisible);
+      return;
     }
+    recordVisible();
+    document.addEventListener("visibilitychange", recordVisible);
+    return () => document.removeEventListener("visibilitychange", recordVisible);
   }, [
     view,
     readingChanges,
@@ -959,11 +1013,6 @@ export function SavedWorkflowResults({
     renderedRead,
     onReviewRenderChange,
   ]);
-  useLayoutEffect(() => {
-    recordVisible();
-    document.addEventListener("visibilitychange", recordVisible);
-    return () => document.removeEventListener("visibilitychange", recordVisible);
-  }, [recordVisible]);
   const diffOptions = useMemo(
     () => ({
       diffStyle: !narrow && diffLayout === "split" ? ("split" as const) : ("unified" as const),
@@ -1660,8 +1709,10 @@ export function SavedWorkflowResults({
                   </div>
                 </div>
               ) : (
-                <pre ref={rawPatchRef} className="overflow-auto p-4 text-xs">
-                  {activeRead.patch}
+                <pre className="overflow-auto p-4 text-xs">
+                  <code ref={rawPatchRef} className="block w-max">
+                    {activeRead.patch}
+                  </code>
                 </pre>
               )}
             </div>
