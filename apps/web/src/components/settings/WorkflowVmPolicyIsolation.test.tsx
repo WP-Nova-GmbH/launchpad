@@ -128,6 +128,11 @@ vi.mock("../ui/input", () => ({ Input: (props: ComponentProps<"input">) => <inpu
 const visibleText = (node: ReactTestInstance): string =>
   node.children.map((child) => (typeof child === "string" ? child : visibleText(child))).join(" ");
 
+function policyInput(view: ReactTestRenderer, name: string) {
+  const label = view.root.findAllByType("label").find((node) => visibleText(node) === name)!;
+  return view.root.findAllByType("input").find((node) => node.props.id === label.props.htmlFor)!;
+}
+
 let renderer: ReactTestRenderer | undefined;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -173,7 +178,7 @@ it.effect("keeps personal policy edits intact when the workflow policy read and 
       const initialAlert = visibleText(workflowAlert());
       expect(initialAlert).toContain("Check your connection and try again.");
       expect(initialAlert).not.toContain("Could not read the workflow VM limit");
-      const personal = () => view.root.findByProps({ "aria-label": "VMs per user" });
+      const personal = () => policyInput(view, "VMs per user");
       expect(personal().props.value).toBe("3");
       await act(() => personal().props.onChange({ target: { value: "7" } }));
       const retry = view.root
@@ -203,7 +208,7 @@ it.effect("keeps personal policy edits intact when the workflow policy read and 
 it.effect("only reloads a changed Thread VM policy after confirming", () =>
   Effect.gen(function* () {
     const view = yield* renderPolicies();
-    const limit = () => view.root.findByProps({ "aria-label": "VMs per user" });
+    const limit = () => policyInput(view, "VMs per user");
     const button = (label: string) =>
       view.root.findAllByType("button").find((item) => visibleText(item).trim() === label)!;
     yield* Effect.promise(async () => {
@@ -212,7 +217,7 @@ it.effect("only reloads a changed Thread VM policy after confirming", () =>
       expect(button("Save policy").props.disabled).toBe(true);
       await act(() => limit().props.onChange({ target: { value: "" } }));
       expect(button("Save policy").props.disabled).toBe(true);
-      expect(visibleText(view.root)).toContain("Enter whole numbers");
+      expect(visibleText(view.root)).toContain("Enter a whole number of 0 or more.");
       requests.confirm.mockResolvedValueOnce(false);
       await act(async () => button("Reload policy").props.onClick());
       expect(requests.threadReads).toBe(1);
@@ -233,6 +238,33 @@ it.effect("only reloads a changed Thread VM policy after confirming", () =>
       });
       expect(requests.threadReads).toBe(3);
       expect(requests.confirm).toHaveBeenCalledTimes(2);
+    });
+  }),
+);
+
+it.effect("keeps Save disabled until each invalid Thread VM field is corrected", () =>
+  Effect.gen(function* () {
+    const view = yield* renderPolicies();
+    const pause = () => policyInput(view, "Pause after idle minutes");
+    const zone = () => policyInput(view, "Calendar time zone");
+    const save = () =>
+      view.root.findAllByType("button").find((item) => visibleText(item) === "Save policy")!;
+    const lastDescription = (input: ReactTestInstance) =>
+      visibleText(view.root.findByProps({ id: input.props["aria-describedby"].split(" ").at(-1) }));
+    yield* Effect.promise(async () => {
+      await act(() => pause().props.onChange({ target: { value: "0" } }));
+      await act(() => zone().props.onChange({ target: { value: "Europe/Berln" } }));
+      expect(lastDescription(pause())).toBe("Enter a whole number of 1 or more.");
+      expect(lastDescription(zone())).toContain("Use a valid time zone");
+      expect(save().props.disabled).toBe(true);
+      await act(() => pause().props.onChange({ target: { value: "25" } }));
+      expect(pause().props["aria-invalid"]).toBeUndefined();
+      expect(lastDescription(pause())).toContain("keep a VM awake");
+      expect(lastDescription(zone())).toContain("Use a valid time zone");
+      expect(save().props.disabled).toBe(true);
+      await act(() => zone().props.onChange({ target: { value: "Europe/Berlin" } }));
+      expect(zone().props["aria-invalid"]).toBeUndefined();
+      expect(save().props.disabled).toBe(false);
     });
   }),
 );

@@ -572,6 +572,34 @@ function WorkflowRepositoryView({
     setCopyBusy(false);
     setCopyError(null);
   };
+  const openDraft = (repositoryId = scope.repositoryId) =>
+    void navigate({
+      to: "/workflows/$repositoryId/new",
+      params: { repositoryId },
+    });
+  const openDestinationDraft = () => {
+    const state = appAtomRegistry.get(workflowDraftAtom);
+    if (
+      !copyRepository ||
+      copyRequest.current ||
+      state.accountId !== scope.accountId ||
+      !copyDraft ||
+      copyDraft.operation?.state !== "uncertain" ||
+      state.newWorkflowIds[workflowSessionKey(copyDestinationScope, "new")] !==
+        copyDraft.workflowId ||
+      state.editors[workflowSessionKey(copyDestinationScope, copyDraft.workflowId)] !== copyDraft
+    )
+      return;
+    closeCopy();
+    if (copyDraft.baseline) {
+      void navigate({
+        to: "/workflows/$repositoryId/$workflowId/edit",
+        params: { repositoryId: copyDestination, workflowId: copyDraft.workflowId },
+      });
+    } else {
+      openDraft(copyDestination);
+    }
+  };
   const copySaved = async () => {
     if (!copySource || copyRequest.current || copyDraft?.operation || copyCheckoutIssue) return;
     if (!copyRepository) {
@@ -622,10 +650,7 @@ function WorkflowRepositoryView({
           "The destination draft changed while copying. Review it before continuing.",
         );
       closeCopy();
-      void navigate({
-        to: "/workflows/$repositoryId/new",
-        params: { repositoryId: copyDestination },
-      });
+      openDraft(copyDestination);
     } catch (cause) {
       if (owns()) setCopyError(workflowError(cause));
     } finally {
@@ -635,11 +660,6 @@ function WorkflowRepositoryView({
       }
     }
   };
-  const openDraft = () =>
-    void navigate({
-      to: "/workflows/$repositoryId/new",
-      params: { repositoryId: scope.repositoryId },
-    });
   const resumeDraft = () => {
     const state = appAtomRegistry.get(workflowDraftAtom);
     const currentId = state.newWorkflowIds[newWorkflowSlot];
@@ -1487,6 +1507,7 @@ function WorkflowRepositoryView({
                 setCopyDestination(id);
                 setCopyError(null);
               }}
+              onOpenDestinationDraft={openDestinationDraft}
               onClose={closeCopy}
               onCopy={() => void copySaved()}
             />

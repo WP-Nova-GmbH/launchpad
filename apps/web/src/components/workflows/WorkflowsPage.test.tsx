@@ -10,6 +10,7 @@ import {
   type ComponentProps,
   type PropsWithChildren,
   type ReactElement,
+  type ReactNode,
 } from "react";
 import { create, type ReactTestRenderer, type ReactTestRendererJSON } from "react-test-renderer";
 import { afterEach, beforeEach, expect, vi } from "vite-plus/test";
@@ -31,6 +32,7 @@ import {
   RelayMachineId,
   RelayRepositoryId,
   type RelayOrganizationProject,
+  type RelayRepositorySummary,
 } from "@t3tools/contracts/relay";
 import type {
   RepositoryWorkflow,
@@ -196,6 +198,85 @@ vi.mock("../ui/button", () => ({
 vi.mock("../ui/input", () => ({
   Input: (props: Record<string, unknown>) => createElement("input", props),
 }));
+vi.mock("../ui/combobox", () => {
+  type Option = RelayRepositorySummary;
+  type Picker = {
+    items: ReadonlyArray<Option>;
+    value: Option | null;
+    inputValue: string;
+    onInputValueChange: (value: string) => void;
+    onValueChange: (value: Option) => void;
+    onOpenChange?: (open: boolean) => void;
+  };
+  const Context = createContext<
+    (Picker & { open: boolean; setOpen: (open: boolean) => void }) | null
+  >(null);
+  return {
+    Combobox: (props: PropsWithChildren<Picker>) => {
+      const [open, setOpen] = useState(false);
+      const context = useMemo(
+        () => ({
+          ...props,
+          open,
+          setOpen(next: boolean) {
+            setOpen(next);
+            props.onOpenChange?.(next);
+          },
+        }),
+        [props, open],
+      );
+      return <Context.Provider value={context}>{props.children}</Context.Provider>;
+    },
+    ComboboxTrigger: ({
+      render,
+      children,
+      ...props
+    }: PropsWithChildren<
+      ComponentProps<"button"> & { render: ReactElement<ComponentProps<"button">> }
+    >) => {
+      const picker = useContext(Context)!;
+      return cloneElement(
+        render,
+        { ...props, "aria-expanded": picker.open, onClick: () => picker.setOpen(!picker.open) },
+        children,
+      );
+    },
+    ComboboxPopup: ({ children }: PropsWithChildren) =>
+      useContext(Context)?.open ? children : null,
+    ComboboxSearchInput: (props: ComponentProps<"input">) => {
+      const picker = useContext(Context)!;
+      return (
+        <input
+          {...props}
+          value={picker.inputValue}
+          onChange={(event) => picker.onInputValueChange(event.currentTarget.value)}
+        />
+      );
+    },
+    ComboboxList: ({ children }: { children: (option: Option) => ReactNode }) =>
+      useContext(Context)!.items.map(children),
+    ComboboxItem: ({ children, value }: PropsWithChildren<{ value: Option }>) => {
+      const picker = useContext(Context)!;
+      return (
+        <button
+          type="button"
+          role="option"
+          aria-selected={picker.value?.repository.repositoryId === value.repository.repositoryId}
+          onClick={() => {
+            picker.onValueChange(value);
+            picker.setOpen(false);
+          }}
+        >
+          {children}
+        </button>
+      );
+    },
+    ComboboxEmpty: ({ children }: PropsWithChildren) => (
+      <div role="status">{useContext(Context)!.items.length === 0 ? children : null}</div>
+    ),
+    ComboboxStatus: ({ children }: PropsWithChildren) => children,
+  };
+});
 vi.mock("../ui/collapsible", () => {
   const Context = createContext({ open: false, setOpen: (_open: boolean) => {} });
   return {
@@ -484,7 +565,7 @@ const editorLink = (label: string) =>
 async function press(label: string, waitForReads = true) {
   const before = deliveries.length;
   await act(async () => {
-    button(label).props.onClick();
+    button(label).props.onClick({ detail: 1 });
   });
   if (waitForReads)
     await act(async () => {
@@ -2117,7 +2198,8 @@ function copyOption(remote: string) {
     .findAllByType("button")
     .find(
       (node) =>
-        typeof node.props["aria-pressed"] === "boolean" &&
+        node.props.role === "option" &&
+        typeof node.props["aria-selected"] === "boolean" &&
         node.findAllByType("span").some((span) => span.children.includes(remote)),
     );
 }
@@ -2134,13 +2216,19 @@ async function openCopyDestinationPicker() {
 
 async function chooseOtherCopyDestination() {
   const search = await openCopyDestinationPicker();
-  expect(copyOption(canonicalKey)?.props["aria-pressed"]).toBe(true);
-  expect(copyOption(otherRemote)?.props["aria-pressed"]).toBe(false);
+  expect(copyOption(canonicalKey)?.props["aria-selected"]).toBe(true);
+  expect(copyOption(otherRemote)?.props["aria-selected"]).toBe(false);
 
   await act(() => search.props.onChange({ currentTarget: { value: "partner/example" } }));
   expect(copyOption(canonicalKey)).toBeUndefined();
   await act(() => copyOption(otherRemote)!.props.onClick());
-  expect(copyOption(otherRemote)?.props["aria-pressed"]).toBe(true);
+  expect(copyOption(otherRemote)).toBeUndefined();
+  const chosen = renderer!.root
+    .findAllByType("button")
+    .find((node) => node.props["aria-expanded"] === false && node.props["aria-labelledby"]);
+  expect(chosen?.findAllByType("span").some((span) => span.children.includes(otherRemote))).toBe(
+    true,
+  );
 }
 
 function retainedCopyDraft(scope: WorkflowScope) {
@@ -2197,32 +2285,42 @@ it.effect.each(["same", "another"] as const)(
     }),
 );
 
-it.effect("keeps search announcements in the same status region as results change", () =>
-  Effect.gen(function* () {
-    yield* serve;
-    yield* Effect.promise(async () => {
-      await openCopyDialog();
-      const search = await openCopyDestinationPicker();
-      const statusFor = (message: string) =>
-        renderer!.root
-          .findAllByProps({ role: "status" })
-          .find(
-            (status) => status.findAll((node) => node.children.join("") === message).length > 0,
-          );
+it.effect(
+  "announces destination search results and keeps the result-count region when matches return",
+  () =>
+    Effect.gen(function* () {
+      yield* serve;
+      yield* Effect.promise(async () => {
+        await openCopyDialog();
+        const search = await openCopyDestinationPicker();
+        const statusFor = (message: string) =>
+          renderer!.root
+            .findAllByProps({ role: "status" })
+            .find(
+              (status) => status.findAll((node) => node.children.join("") === message).length > 0,
+            );
 
-      await act(() => search.props.onChange({ currentTarget: { value: "partner/example" } }));
-      const results = statusFor("1 repository found.");
-      expect(results).toBeDefined();
-      expect(copyOption(otherRemote)).toBeDefined();
+        await act(() => search.props.onChange({ currentTarget: { value: "partner/example" } }));
+        const results = statusFor("1 repository found.");
+        expect(results).toBeDefined();
+        expect(copyOption(otherRemote)).toBeDefined();
 
-      await act(() => search.props.onChange({ currentTarget: { value: "not-a-repository" } }));
-      expect(statusFor("No repositories match your search.")).toBe(results);
-      expect(copyOption(otherRemote)).toBeUndefined();
+        await act(() => search.props.onChange({ currentTarget: { value: "not-a-repository" } }));
+        expect(statusFor("No repositories match your search.")).toBeDefined();
+        expect(statusFor("1 repository found.")).toBeUndefined();
+        expect(copyOption(otherRemote)).toBeUndefined();
 
-      await act(() => search.props.onChange({ currentTarget: { value: "partner/example" } }));
-      expect(statusFor("1 repository found.")).toBe(results);
-    });
-  }),
+        await act(() => search.props.onChange({ currentTarget: { value: "partner/example" } }));
+        expect(statusFor("1 repository found.")).toBe(results);
+        expect(statusFor("No repositories match your search.")).toBeUndefined();
+
+        await act(() => copyOption(otherRemote)!.props.onClick());
+        const reopenedSearch = await openCopyDestinationPicker();
+        expect(reopenedSearch.props.value).toBe("");
+        expect(copyOption(canonicalKey)).toBeDefined();
+        expect(copyOption(otherRemote)?.props["aria-selected"]).toBe(true);
+      });
+    }),
 );
 
 it.effect("lets users review a changed saved execution target before copying", () =>
@@ -2359,8 +2457,22 @@ it.effect.each(["pending", "uncertain"] as const)(
 
         const replacement = button("Replace draft") ?? button("Create draft");
         expect(replacement === undefined || replacement.props.disabled).toBe(true);
-        expect(retainedCopyDraft(destinationScope)?.operation?.state).toBe(state);
+        const original = retainedCopyDraft(destinationScope);
+        expect(original?.operation?.state).toBe(state);
         expect(fixture.navigate).not.toHaveBeenCalled();
+        if (state === "pending") {
+          expect(button("Open destination draft")).toBeUndefined();
+        } else {
+          expect(content()).toContain("Destination draft’s save is unconfirmed");
+          await press("Open destination draft");
+          expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith({
+            to: "/workflows/$repositoryId/new",
+            params: { repositoryId: otherRepositoryId },
+          });
+          expect(retainedCopyDraft(destinationScope)).toBe(original);
+          expect(retainedCopyDraft(sourceScope)).toBeUndefined();
+          expect(fixture.save).not.toHaveBeenCalled();
+        }
       });
     }),
 );

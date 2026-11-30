@@ -392,6 +392,96 @@ describe("retained conversation view", () => {
       expect(portableThreadOverviewAction(entry, null)).toBe("Manage VM");
     },
   );
+  it.effect(
+    "downloads a second file while the first is waiting and drops bytes after sign-out",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const requested = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const h = yield* harness(async (url, init) => {
+            if (new Request(url, init).url.endsWith("/attachments/first")) {
+              requested.resolve();
+              await release.promise;
+            }
+            return new Response(new Uint8Array([1]));
+          });
+          const download = (attachmentId: string) =>
+            Effect.promise(() =>
+              h.library.downloadAttachment.run(h.registry, { threadId, attachmentId }),
+            );
+          const first = yield* Effect.forkChild(download("first"));
+          yield* Effect.promise(() => requested.promise);
+          expect((yield* download("second"))._tag).toBe("Success");
+          h.registry.set(managedRelaySessionAtom, null);
+          release.resolve();
+          expect((yield* Fiber.join(first))._tag).toBe("Failure");
+        }),
+      ),
+  );
+
+  it.effect.each(["missing thread", "deletion event", "temporary failure"] as const)(
+    "settles an older download after a history refresh reports %s and then recovers",
+    (outcome) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const requested = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          const deleted = event("thread.deleted", { threadId, deletedAt: at }, 2);
+          const h = yield* harness(async (url, init) => {
+            const path = new URL(new Request(url, init).url);
+            if (path.pathname.includes("/attachments/")) {
+              if (path.pathname.endsWith("/note")) {
+                requested.resolve();
+                await release.promise;
+              }
+              return new Response(new Uint8Array([1]));
+            }
+            if (path.pathname.endsWith("/history")) {
+              if (path.searchParams.get("after") === "0") return Response.json({ entries });
+              if (outcome === "missing thread")
+                return Response.json(
+                  {
+                    _tag: "RelayTenancyNotFoundError",
+                    code: "tenancy_not_found",
+                    reason: "thread_not_found",
+                    traceId: "fixture",
+                  },
+                  { status: 404 },
+                );
+              if (outcome === "temporary failure") return new Response(null, { status: 503 });
+              return Response.json({
+                entries: [{ cursor: 4, environmentId: "linux", event: deleted }],
+              });
+            }
+            return Response.json({ entries: [summary], next: null });
+          });
+          yield* AtomRegistry.mount(h.registry, h.library.indexAtom);
+          yield* AtomRegistry.mount(h.registry, h.library.detailAtom(threadId));
+          const listed = yield* Effect.promise(() => h.library.loadIndex.run(h.registry, {}));
+          expect(listed._tag).toBe("Success");
+          const history = (refresh = false) =>
+            Effect.promise(() => h.library.loadHistory.run(h.registry, { threadId, refresh }));
+          const download = (attachmentId: string) =>
+            Effect.promise(() =>
+              h.library.downloadAttachment.run(h.registry, { threadId, attachmentId }),
+            );
+          expect((yield* history())._tag).toBe("Success");
+          const pending = yield* Effect.forkChild(download("note"));
+          yield* Effect.promise(() => requested.promise);
+          expect((yield* history(true))._tag).toBe(
+            outcome === "deletion event" ? "Success" : "Failure",
+          );
+          expect((yield* history())._tag).toBe("Success");
+          expect((yield* download("another"))._tag).toBe("Success");
+          release.resolve();
+          expect((yield* Fiber.join(pending))._tag).toBe(
+            outcome === "temporary failure" ? "Success" : "Failure",
+          );
+        }),
+      ),
+  );
+
   it.effect("reads current queue without downloading or completing conversation history", () =>
     Effect.scoped(
       Effect.gen(function* () {

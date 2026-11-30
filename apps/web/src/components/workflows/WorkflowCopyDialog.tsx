@@ -2,10 +2,18 @@ import { matchesWorkflowRepository, workflowRepositoryRemote } from "@t3tools/cl
 import type { WorkflowEditorDraft } from "@t3tools/client-runtime/relay/workflow-session";
 import type { RelayRepositoryId, RelayRepositorySummary } from "@t3tools/contracts/relay";
 import type { RepositoryWorkflow } from "@t3tools/contracts/workflows";
-import { CheckIcon, FolderGit2Icon, GitBranchIcon, MonitorIcon, SearchIcon } from "lucide-react";
+import { CheckIcon, FolderGit2Icon, GitBranchIcon, MonitorIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { Button } from "../ui/button";
-import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxSearchInput,
+  ComboboxTrigger,
+} from "../ui/combobox";
 import {
   Dialog,
   DialogDescription,
@@ -15,8 +23,6 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { DiscoveryList, DiscoveryListRow } from "../ui/discovery-list";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { SelectButton } from "../ui/select";
 import { WorkflowAlert } from "./WorkflowAlert";
 
@@ -31,6 +37,7 @@ export function WorkflowCopyDialog({
   busy,
   error,
   onSelectDestination,
+  onOpenDestinationDraft,
   onClose,
   onCopy,
 }: {
@@ -44,6 +51,7 @@ export function WorkflowCopyDialog({
   busy: boolean;
   error: string | null;
   onSelectDestination: (id: RelayRepositoryId) => void;
+  onOpenDestinationDraft: () => void;
   onClose: () => void;
   onCopy: () => void;
 }) {
@@ -54,6 +62,8 @@ export function WorkflowCopyDialog({
   const sameRepository = selected?.repositoryId === sourceRepositoryId;
   const retainedDraft = existingDraft?.baseline ? undefined : existingDraft;
   const save = existingDraft?.operation;
+  const recovery = save?.state === "uncertain";
+  const draftName = existingDraft?.definition.name.trim() || "the existing draft";
   const vm = source.definition.target.kind === "vm";
   const showTargetNote = selected && !sameRepository && !retainedDraft && !save && !checkoutIssue;
   const matches = repositories.filter(({ repository }) =>
@@ -101,96 +111,72 @@ export function WorkflowCopyDialog({
               Destination repository
             </p>
             {repositories.length > 1 || (!selected && repositories.length > 0) ? (
-              <Collapsible
+              <Combobox
+                items={matches}
+                filter={null}
+                value={destination ?? null}
+                disabled={busy}
+                autoHighlight
+                inputValue={query}
+                onInputValueChange={setQuery}
                 onOpenChange={(open) => {
-                  if (!open) setQuery("");
+                  if (open) setQuery("");
+                }}
+                itemToStringLabel={({ repository }) => repository.name}
+                isItemEqualToValue={(option, value) =>
+                  option.repository.repositoryId === value.repository.repositoryId
+                }
+                onValueChange={(option) => {
+                  if (option) onSelectDestination(option.repository.repositoryId);
                 }}
               >
-                <CollapsibleTrigger
+                <ComboboxTrigger
                   aria-labelledby={`${labelId} ${identityId}`}
-                  disabled={busy}
                   render={<SelectButton />}
                 >
                   {identity}
-                </CollapsibleTrigger>
-                <CollapsiblePanel>
-                  <div className="space-y-2 pt-2">
-                    <InputGroup>
-                      <InputGroupAddon>
-                        <SearchIcon aria-hidden />
-                      </InputGroupAddon>
-                      <InputGroupInput
-                        type="search"
-                        aria-label="Search destination repositories"
-                        placeholder="Search by name or remote path"
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={query}
-                        disabled={busy}
-                        onChange={(event) => setQuery(event.currentTarget.value)}
-                      />
-                    </InputGroup>
-                    <div className="max-h-48 overflow-y-auto">
-                      {matches.length ? (
-                        <DiscoveryList>
-                          {matches.map(({ repository }) => {
-                            const current = repository.repositoryId === sourceRepositoryId;
-                            const chosen = repository.repositoryId === selected?.repositoryId;
-                            return (
-                              <DiscoveryListRow
-                                key={repository.repositoryId}
-                                icon={
-                                  <FolderGit2Icon
-                                    aria-hidden
-                                    className="size-4 shrink-0 text-muted-foreground"
-                                  />
-                                }
-                                title={
-                                  <span className="block wrap-anywhere whitespace-normal">
-                                    {repository.name}
-                                  </span>
-                                }
-                                description={
-                                  <span className="block wrap-anywhere whitespace-normal">
-                                    {workflowRepositoryRemote(repository, query)}
-                                  </span>
-                                }
-                                action={
-                                  <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                                    {current ? (
-                                      <span className="max-w-24 text-right">
-                                        Current repository
-                                      </span>
-                                    ) : null}
-                                    {chosen ? (
-                                      <CheckIcon aria-hidden className="size-4 text-foreground" />
-                                    ) : null}
-                                  </span>
-                                }
-                                aria-pressed={chosen}
-                                disabled={busy}
-                                onClick={() => onSelectDestination(repository.repositoryId)}
-                              />
-                            );
-                          })}
-                        </DiscoveryList>
-                      ) : null}
-                    </div>
-                    <div
-                      role="status"
-                      className={
-                        matches.length ? "sr-only" : "px-1 py-2 text-sm text-muted-foreground"
-                      }
-                    >
-                      {matches.length === 0
-                        ? "No repositories match your search."
-                        : matches.length === 1
-                          ? "1 repository found."
-                          : `${matches.length} repositories found.`}
-                    </div>
-                  </div>
-                </CollapsiblePanel>
-              </Collapsible>
+                </ComboboxTrigger>
+                <ComboboxPopup aria-labelledby={labelId} className="w-(--anchor-width)">
+                  <ComboboxSearchInput
+                    aria-label="Search destination repositories"
+                    placeholder="Search by name or remote path"
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                  <ComboboxList aria-label="Destination repositories">
+                    {(option: RelayRepositorySummary) => {
+                      const { repository } = option;
+                      return (
+                        <ComboboxItem key={repository.repositoryId} value={option}>
+                          <FolderGit2Icon aria-hidden />
+                          <span className="grid min-w-0 flex-1 wrap-anywhere">
+                            <span className="font-medium">{repository.name}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {workflowRepositoryRemote(repository, query)}
+                            </span>
+                          </span>
+                          {repository.repositoryId === sourceRepositoryId ? (
+                            <span className="max-w-24 text-right text-xs text-muted-foreground">
+                              Current repository
+                            </span>
+                          ) : null}
+                          {repository.repositoryId === selected?.repositoryId ? (
+                            <CheckIcon aria-hidden />
+                          ) : null}
+                        </ComboboxItem>
+                      );
+                    }}
+                  </ComboboxList>
+                  <ComboboxEmpty>No repositories match your search.</ComboboxEmpty>
+                  <span role="status" className="sr-only">
+                    {matches.length === 1
+                      ? "1 repository found."
+                      : matches.length > 1
+                        ? `${matches.length} repositories found.`
+                        : null}
+                  </span>
+                </ComboboxPopup>
+              </Combobox>
             ) : selected ? (
               <div className="rounded-lg border px-3 py-1 text-sm">{identity}</div>
             ) : (
@@ -214,18 +200,33 @@ export function WorkflowCopyDialog({
             ) : null}
           </div>
           {retainedDraft || save ? (
-            <WorkflowAlert title="This repository already has a draft" variant="warning">
+            <WorkflowAlert
+              title={
+                recovery
+                  ? existingDraft?.saveRecovery === "retryable"
+                    ? "Destination draft wasn't saved"
+                    : existingDraft?.saveRecovery === "conflict"
+                      ? "Destination workflow changed"
+                      : "Destination draft’s save is unconfirmed"
+                  : "This repository already has a draft"
+              }
+              variant="warning"
+            >
               {save?.state === "pending" ? (
                 "Wait for the existing draft to finish saving before copying here."
-              ) : save ? (
-                "Reconcile the existing draft’s save before copying here."
+              ) : recovery ? (
+                <>
+                  Open <strong className="font-medium">{draftName}</strong>{" "}
+                  {existingDraft?.saveRecovery === "retryable"
+                    ? "to retry its save."
+                    : existingDraft?.saveRecovery === "conflict"
+                      ? "to review the newer saved version."
+                      : "to check whether its last save succeeded."}
+                </>
               ) : (
                 <>
-                  Replacing{" "}
-                  <strong className="font-medium">
-                    {retainedDraft?.definition.name || "the existing draft"}
-                  </strong>{" "}
-                  discards its unsaved changes.
+                  Replacing <strong className="font-medium">{draftName}</strong> discards its
+                  unsaved changes.
                 </>
               )}
             </WorkflowAlert>
@@ -259,15 +260,21 @@ export function WorkflowCopyDialog({
         </DialogPanel>
         <DialogFooter>
           <Button variant="ghost" onClick={onClose}>
-            {retainedDraft ? "Keep existing draft" : "Cancel"}
+            {retainedDraft && !save ? "Keep existing draft" : "Cancel"}
           </Button>
-          <Button
-            variant={retainedDraft ? "destructive" : "default"}
-            disabled={busy || !destination || !!save || !!checkoutIssue}
-            onClick={onCopy}
-          >
-            {busy ? "Reading saved workflow…" : retainedDraft ? "Replace draft" : "Create draft"}
-          </Button>
+          {recovery ? (
+            <Button disabled={busy || !destination} onClick={onOpenDestinationDraft}>
+              Open destination draft
+            </Button>
+          ) : (
+            <Button
+              variant={retainedDraft && !save ? "destructive" : "default"}
+              disabled={busy || !destination || !!save || !!checkoutIssue}
+              onClick={onCopy}
+            >
+              {busy ? "Reading saved workflow…" : retainedDraft ? "Replace draft" : "Create draft"}
+            </Button>
+          )}
         </DialogFooter>
       </DialogPopup>
     </Dialog>

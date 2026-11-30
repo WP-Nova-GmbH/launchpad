@@ -48,10 +48,13 @@ interface WorkflowJobsProps {
 type RunsHistoryEntry = HistoryState & { __TSR_key?: string; key?: string };
 type RunPosition = Pick<RepositoryWorkflowJobSummary, "createdAt" | "jobId">;
 const runsScrollContainer = "[data-workflow-runs-scroll-container]";
-type OlderRunsFailure = { cursor: string; recovery: "retry" | "refresh" };
+type RunsPageFailure = { cursor: string; recovery: "retry" | "refresh" };
 const emptyRunsRead = {
   ...emptyWorkflowJobPageRead,
-  olderRunsFailure: null as OlderRunsFailure | null,
+  pageFailure: null as RunsPageFailure | null,
+  historyBoundary: undefined as RunPosition | undefined,
+  firstHistoryPageEnd: undefined as RunPosition | undefined,
+  manualRefresh: false,
 };
 const isRejectedCursor = Schema.is(Schema.Struct({ cause: WorkflowInvalidError }));
 
@@ -59,6 +62,22 @@ function findRunAction(list: HTMLElement, jobId: string) {
   return [...list.querySelectorAll<HTMLButtonElement>("[data-workflow-run-id]")].find(
     (button) => button.dataset.workflowRunId === jobId,
   );
+}
+
+function visibleHistoryAnchor(list: HTMLElement | null, edge: "first" | "last") {
+  const scroll = list?.closest<HTMLElement>(runsScrollContainer);
+  if (!list || !scroll || scroll.scrollTop <= 0) return null;
+  const viewport = scroll.getBoundingClientRect();
+  let visible = null;
+  for (const [index, row] of list.querySelectorAll("li").entries()) {
+    const { top, bottom } = row.getBoundingClientRect();
+    if (top >= viewport.bottom) break;
+    if (bottom > viewport.top) {
+      visible = { row, index, scroll, top, scrollTop: scroll.scrollTop };
+      if (edge === "first") break;
+    }
+  }
+  return visible;
 }
 
 function compareRunPosition(left: RunPosition, right: RunPosition) {
@@ -230,14 +249,15 @@ function WorkflowJobsList({
     };
   }, []);
   const section = useRef<HTMLElement>(null);
+  const historyScrollAnchor = useRef<ReturnType<typeof visibleHistoryAnchor>>(null);
   const selectedFilter = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
-  const olderRunsButton = useRef<HTMLButtonElement>(null);
-  const olderRunsFocus = useRef<{ key: string; jobId: string; button: HTMLButtonElement } | null>(
+  const loadMoreButton = useRef<HTMLButtonElement>(null);
+  const appendFocus = useRef<{ key: string; jobId: string; button: HTMLButtonElement } | null>(
     null,
   );
-  const restoreOlderRunsFocus = useCallback(() => {
-    const button = olderRunsButton.current;
+  const focusListBeforeButtonRemoval = useCallback(() => {
+    const button = loadMoreButton.current;
     if (button && button.ownerDocument.activeElement === button)
       section.current?.focus({ preventScroll: true });
   }, []);
@@ -248,16 +268,31 @@ function WorkflowJobsList({
   }, [read]);
   const key = workflowSessionKey(scope, `runs:${view}`);
   const load = useCallback(
-    async (
-      cursor: string | null = null,
-      refreshMetadata = false,
-      minimumCount = 0,
-      refreshThrough?: RunPosition,
-    ) => {
+    async (cursor: string | null = null, refreshMetadata = false, keyboardAppend = false) => {
       if (current.current?.key === key) return;
       const request = { key, cursor };
-      const restoreRow =
-        cursor === null ? (pendingReturn.current?.row ?? refreshThrough) : undefined;
+      const previous = latestRead.current.key === key ? latestRead.current : emptyRunsRead;
+      const restoring = cursor === null ? pendingReturn.current : undefined;
+      const legacyHistory =
+        restoring?.view === "history" && restoring.historyBoundary === undefined;
+      const historyBoundary =
+        restoring?.historyBoundary ??
+        previous.historyBoundary ??
+        (refreshMetadata ? previous.firstHistoryPageEnd : undefined);
+      const rejectedCursor =
+        previous.pageFailure?.recovery === "refresh" &&
+        previous.pageFailure.cursor === previous.nextCursor;
+      const restoreRow = restoring?.row ?? (rejectedCursor ? previous.jobs?.at(-1) : undefined);
+      // Only older return entries need a row count to reconstruct their History range.
+      const minimumCount =
+        cursor !== null || (view === "history" && !legacyHistory)
+          ? 0
+          : (restoring?.loadedCount ?? previous.jobs?.length ?? 0);
+      const appendButton = keyboardAppend ? loadMoreButton.current : null;
+      const appendScroll = appendButton
+        ? section.current?.closest<HTMLElement>(runsScrollContainer)
+        : null;
+      const scrollBeforeAppend = appendScroll?.scrollTop;
       current.current = request;
       const retry = retryButton.current;
       if (pendingReturn.current && retry && retry.ownerDocument.activeElement === retry) {
@@ -267,30 +302,39 @@ function WorkflowJobsList({
       }
       setRead((previous) => ({
         ...beginWorkflowJobPage(previous, request),
-        olderRunsFailure:
+        historyBoundary: previous.key === key ? previous.historyBoundary : undefined,
+        firstHistoryPageEnd: previous.key === key ? previous.firstHistoryPageEnd : undefined,
+        manualRefresh: refreshMetadata,
+        pageFailure:
           previous.key === key &&
           cursor === null &&
-          (!refreshMetadata || previous.olderRunsFailure?.recovery === "refresh")
-            ? previous.olderRunsFailure
+          (!refreshMetadata || previous.pageFailure?.recovery === "refresh")
+            ? previous.pageFailure
             : null,
       }));
       try {
+        let firstHistoryPageEnd: RunPosition | undefined;
         const [page] = await Promise.all([
           readWorkflowJobPages(
-            (pageCursor) =>
-              call((client, clerkToken) =>
+            async (pageCursor) => {
+              const batch = await call((client, clerkToken) =>
                 client.pageWorkflowJobs({
                   clerkToken,
                   repositoryId: scope.repositoryId,
                   query: { view, ...(pageCursor ? { cursor: pageCursor } : {}) },
                 }),
-              ),
+              );
+              if (view === "history" && pageCursor === null)
+                firstHistoryPageEnd = batch.jobs.at(-1);
+              return batch;
+            },
             {
               cursor,
               minimumCount,
               isCurrent: () => current.current === request,
               continueWhile: (last) => {
-                if (cursor !== null || view === "active") return false;
+                if (cursor !== null || (view === "active" && !rejectedCursor)) return false;
+                if (historyBoundary && compareRunPosition(last, historyBoundary) > 0) return true;
                 const tracked = attentionReturn.current;
                 const row =
                   restoreRow ??
@@ -299,55 +343,93 @@ function WorkflowJobsList({
                   tracked.action.ownerDocument.activeElement === tracked.action
                     ? tracked.context.row
                     : undefined);
-                if (!row?.createdAt) return false;
-                const anchor = { jobId: row.jobId, createdAt: row.createdAt };
-                const position = compareRunPosition(last, anchor);
-                // Sorted pages can stop as soon as they reach or pass the original run.
-                return view === "history" ? position > 0 : position < 0;
+                if (row?.createdAt) {
+                  const position = compareRunPosition(last, {
+                    jobId: row.jobId,
+                    createdAt: row.createdAt,
+                  });
+                  if (view === "history" ? position > 0 : position < 0) return true;
+                }
+                // A full page can extend past the requested History boundary. Keep those
+                // additional rows when visible without permanently expanding the next poll.
+                const loaded = latestRead.current.jobs;
+                const oldest = loaded?.at(-1);
+                if (
+                  view !== "history" ||
+                  pendingReturn.current ||
+                  !oldest ||
+                  compareRunPosition(last, oldest) <= 0
+                )
+                  return false;
+                const visible = visibleHistoryAnchor(section.current, "last");
+                const lastVisible = visible && loaded?.[visible.index];
+                return !!lastVisible && compareRunPosition(last, lastVisible) > 0;
               },
             },
           ),
           refreshMetadata ? refreshWorkflows() : undefined,
         ]);
         if (current.current === request) {
-          if (!page.nextCursor) {
-            const button = olderRunsButton.current;
-            if (button && button.ownerDocument.activeElement === button) {
+          if (
+            view === "history" &&
+            cursor === null &&
+            !pendingReturn.current &&
+            latestRead.current.jobs?.some((job, i) => page.jobs[i]?.jobId !== job.jobId)
+          ) {
+            const list = section.current;
+            historyScrollAnchor.current = visibleHistoryAnchor(list, "first");
+            const focusedRunId = list?.querySelector<HTMLButtonElement>(
+              "[data-workflow-run-id]:focus",
+            )?.dataset.workflowRunId;
+            if (focusedRunId && !page.jobs.some((job) => job.jobId === focusedRunId))
+              list?.focus({ preventScroll: true });
+          }
+          const button = loadMoreButton.current;
+          if (button && button.ownerDocument.activeElement === button) {
+            if (button === appendButton && scrollBeforeAppend === appendScroll?.scrollTop) {
               const loadedIds = new Set(latestRead.current.jobs?.map(({ jobId }) => jobId));
-              const firstAppended =
-                cursor !== null ? page.jobs.find(({ jobId }) => !loadedIds.has(jobId)) : undefined;
-              if (firstAppended)
-                olderRunsFocus.current = { key, jobId: firstAppended.jobId, button };
-              else restoreOlderRunsFocus();
+              const firstAppended = page.jobs.find(({ jobId }) => !loadedIds.has(jobId));
+              if (firstAppended) appendFocus.current = { key, jobId: firstAppended.jobId, button };
             }
+            if (!page.nextCursor && !appendFocus.current) focusListBeforeButtonRemoval();
           }
           setRead((previous) => {
             if (previous.request !== request) return previous;
             const next = settleWorkflowJobPage(previous, request, page);
             return {
               ...next,
-              olderRunsFailure:
-                previous.olderRunsFailure?.cursor === next.nextCursor
-                  ? previous.olderRunsFailure
-                  : null,
+              manualRefresh: false,
+              firstHistoryPageEnd:
+                cursor === null ? firstHistoryPageEnd : previous.firstHistoryPageEnd,
+              historyBoundary:
+                view === "history" && cursor !== null
+                  ? (next.jobs?.at(-1) ?? previous.historyBoundary)
+                  : legacyHistory
+                    ? page.jobs[Math.min(restoring.loadedCount, page.jobs.length) - 1]
+                    : historyBoundary,
+              pageFailure:
+                previous.pageFailure?.cursor === next.nextCursor ? previous.pageFailure : null,
             };
           });
         }
       } catch (cause) {
         if (current.current === request) {
           const accessLost = workflowJobAccessLost(cause);
-          const olderRunsFailure: OlderRunsFailure | null =
-            !accessLost && view === "history" && cursor !== null
+          const pageFailure: RunsPageFailure | null =
+            !accessLost && cursor !== null
               ? { cursor, recovery: isRejectedCursor(cause) ? "refresh" : "retry" }
               : null;
-          if (accessLost) restoreOlderRunsFocus();
+          if (accessLost) focusListBeforeButtonRemoval();
           setRead((previous) => {
             if (previous.request !== request) return previous;
             const next = settleWorkflowJobPage(previous, request, workflowError(cause), accessLost);
             return {
               ...next,
-              error: olderRunsFailure ? null : next.error,
-              olderRunsFailure: accessLost ? null : (olderRunsFailure ?? previous.olderRunsFailure),
+              manualRefresh: false,
+              historyBoundary: accessLost ? undefined : previous.historyBoundary,
+              firstHistoryPageEnd: accessLost ? undefined : previous.firstHistoryPageEnd,
+              error: pageFailure ? null : next.error,
+              pageFailure: accessLost ? null : (pageFailure ?? previous.pageFailure),
             };
           });
         }
@@ -355,10 +437,10 @@ function WorkflowJobsList({
         if (current.current === request) current.current = null;
       }
     },
-    [call, key, scope.repositoryId, view, refreshWorkflows, restoreOlderRunsFocus],
+    [call, key, scope.repositoryId, view, refreshWorkflows, focusListBeforeButtonRemoval],
   );
   useEffect(() => {
-    void load(null, false, pendingReturn.current?.loadedCount ?? 0);
+    void load();
     return () => {
       current.current = null;
     };
@@ -367,19 +449,7 @@ function WorkflowJobsList({
     if (typeof window === "undefined" || typeof document === "undefined") return;
     const refreshVisible = () => {
       if (document.visibilityState === "hidden" || current.current) return;
-      const previous = latestRead.current;
-      const { jobs, nextCursor, olderRunsFailure } =
-        previous.key === key ? previous : emptyRunsRead;
-      const refreshThrough =
-        olderRunsFailure?.recovery === "refresh" && olderRunsFailure.cursor === nextCursor
-          ? jobs?.at(-1)
-          : undefined;
-      void load(
-        null,
-        false,
-        pendingReturn.current?.loadedCount ?? jobs?.length ?? 0,
-        refreshThrough,
-      );
+      void load();
     };
     const timer = window.setInterval(refreshVisible, 5000);
     window.addEventListener("focus", refreshVisible);
@@ -389,21 +459,29 @@ function WorkflowJobsList({
       window.removeEventListener("focus", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [load, key]);
+  }, [load]);
   const page = read.key === key ? read : emptyRunsRead;
   const busy = !!page.request;
   useLayoutEffect(() => {
-    const pending = olderRunsFocus.current;
-    if (!pending || busy) return;
-    olderRunsFocus.current = null;
+    const anchor = historyScrollAnchor.current;
+    historyScrollAnchor.current = null;
+    if (page.jobs && anchor?.row.isConnected && anchor.scroll.scrollTop === anchor.scrollTop) {
+      // A prepended History row can move the run the user is reading.
+      anchor.scroll.scrollTop += anchor.row.getBoundingClientRect().top - anchor.top;
+    }
+  }, [page.jobs]);
+  useLayoutEffect(() => {
+    const pending = appendFocus.current;
+    if (!pending || busy || !page.jobs) return;
+    appendFocus.current = null;
     const list = section.current;
-    if (!list || pending.key !== key || page.nextCursor) return;
+    if (!list || pending.key !== key) return;
     const { activeElement, body } = list.ownerDocument;
     if (activeElement && activeElement !== body && activeElement !== pending.button) return;
     const target = findRunAction(list, pending.jobId);
     (target ?? list).focus({ preventScroll: true });
     target?.scrollIntoView?.({ block: "nearest" });
-  }, [busy, key, page.nextCursor]);
+  }, [busy, key, page.jobs]);
   useLayoutEffect(() => {
     const document = section.current?.ownerDocument;
     if (!document || !pendingReturn.current) return;
@@ -456,33 +534,32 @@ function WorkflowJobsList({
     target?.scrollIntoView?.({ block: "nearest" });
   }, [busy, entryKey, page.error, page.jobs, view]);
 
-  const olderRunsRecovery =
-    page.olderRunsFailure?.cursor === page.nextCursor ? page.olderRunsFailure.recovery : undefined;
-  const refreshOlderRuns = olderRunsRecovery === "refresh";
-  const refreshLoadedHistory = (refreshMetadata: boolean) =>
-    void load(null, refreshMetadata, page.jobs?.length ?? 0, page.jobs?.at(-1));
-  const refreshRuns = () => {
-    if (refreshOlderRuns) refreshLoadedHistory(true);
-    else void load(null, true, pendingReturn.current?.loadedCount ?? 0);
-  };
-  const loadingOlderRuns = page.request?.cursor != null;
-  const olderRunsPending = loadingOlderRuns || (busy && refreshOlderRuns);
-  const olderRunsLabel = loadingOlderRuns
-    ? "Loading older runs…"
-    : busy && refreshOlderRuns
+  const pageRecovery =
+    page.pageFailure?.cursor === page.nextCursor ? page.pageFailure.recovery : undefined;
+  const requiresFreshCursor = pageRecovery === "refresh";
+  const refreshRuns = () => void load(null, true);
+  const appending = page.request?.cursor != null;
+  const refreshingCursor = busy && requiresFreshCursor && !page.manualRefresh;
+  const paginationPending = appending || refreshingCursor;
+  const showPageFailure = pageRecovery && !paginationPending && !page.manualRefresh;
+  const pageSubject = view === "history" ? "older runs" : "more runs";
+  const paginationLabel = appending
+    ? `Loading ${pageSubject}…`
+    : refreshingCursor
       ? "Refreshing runs…"
-      : refreshOlderRuns
+      : requiresFreshCursor
         ? "Refresh runs"
-        : olderRunsRecovery
+        : pageRecovery
           ? "Retry"
-          : "Load older runs";
-  const olderRunsActionName = olderRunsPending
-    ? olderRunsLabel
-    : refreshOlderRuns
-      ? "Refresh runs to load older runs"
-      : olderRunsRecovery
-        ? "Retry loading older runs"
-        : olderRunsLabel;
+          : `Load ${pageSubject}`;
+  const paginationActionName = paginationPending
+    ? paginationLabel
+    : requiresFreshCursor
+      ? `Refresh runs to load ${pageSubject}`
+      : pageRecovery
+        ? `Retry loading ${pageSubject}`
+        : paginationLabel;
+  const loadedLabel = `${page.jobs?.length ?? 0} ${page.jobs?.length === 1 ? "run" : "runs"} loaded`;
   const openRun = (index: number) => {
     const { jobs } = page;
     const job = jobs?.[index];
@@ -500,6 +577,11 @@ function WorkflowJobsList({
         ...(nextJobId ? { nextJobId } : {}),
         ...(previousJobId ? { previousJobId } : {}),
       },
+      ...(view === "history" && {
+        historyBoundary: page.historyBoundary
+          ? { jobId: page.historyBoundary.jobId, createdAt: page.historyBoundary.createdAt }
+          : null,
+      }),
       loadedCount: jobs.length,
       scrollTop: section.current?.closest<HTMLElement>(runsScrollContainer)?.scrollTop ?? 0,
     };
@@ -542,22 +624,34 @@ function WorkflowJobsList({
             </Button>
           ))}
         </div>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size={desktop ? "icon-sm" : "icon"}
-                aria-label="Refresh runs"
-                disabled={busy}
-                onClick={refreshRuns}
-              />
-            }
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            role="status"
+            className="sr-only text-xs text-muted-foreground @min-[34rem]/workflow-runs:not-sr-only"
           >
-            <RefreshCwIcon aria-hidden />
-          </TooltipTrigger>
-          <TooltipPopup>Refresh runs</TooltipPopup>
-        </Tooltip>
+            {page.manualRefresh ? "Refreshing runs…" : null}
+          </span>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size={desktop ? "icon-sm" : "icon"}
+                  aria-label="Refresh runs"
+                  disabled={busy}
+                  onClick={refreshRuns}
+                />
+              }
+            >
+              {page.manualRefresh ? (
+                <Spinner aria-hidden aria-label={undefined} role={undefined} />
+              ) : (
+                <RefreshCwIcon aria-hidden />
+              )}
+            </TooltipTrigger>
+            <TooltipPopup>Refresh runs</TooltipPopup>
+          </Tooltip>
+        </div>
       </div>
       {page.error ? (
         <WorkflowAlert
@@ -708,53 +802,54 @@ function WorkflowJobsList({
           </ul>
         </div>
       ) : null}
-      {page.nextCursor ? (
-        view === "history" ? (
-          <div className="flex flex-wrap items-center gap-2 [overflow-anchor:none]">
-            <p
-              role="status"
-              className={
-                olderRunsRecovery && !olderRunsPending
-                  ? "flex items-center gap-2 text-xs font-medium text-destructive-foreground"
-                  : "sr-only"
-              }
-            >
-              {olderRunsPending ? (
-                olderRunsLabel
-              ) : olderRunsRecovery ? (
-                <>
-                  <CircleAlertIcon aria-hidden className="size-4 shrink-0" />
-                  Couldn’t load older runs
-                </>
-              ) : null}
-            </p>
+      {page.jobs && (page.jobs.length > 0 || page.nextCursor) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 [overflow-anchor:none]">
+          <p
+            role="status"
+            className={
+              showPageFailure
+                ? "flex items-center gap-2 text-xs font-medium text-destructive-foreground"
+                : "text-xs text-muted-foreground"
+            }
+          >
+            {showPageFailure ? (
+              <>
+                <CircleAlertIcon aria-hidden className="size-4 shrink-0" />
+                {`Couldn’t load ${pageSubject}`}
+              </>
+            ) : paginationPending ? (
+              <>
+                <span className="sr-only">{paginationLabel}</span>
+                <span aria-hidden>{loadedLabel}</span>
+              </>
+            ) : (
+              loadedLabel
+            )}
+          </p>
+          {page.nextCursor ? (
             <Button
-              ref={olderRunsButton}
+              ref={loadMoreButton}
               variant="outline"
               size="compact"
               aria-disabled={busy || undefined}
-              aria-label={olderRunsActionName}
-              onClick={() => {
+              aria-label={paginationActionName}
+              onClick={(event) => {
                 if (busy) return;
-                if (refreshOlderRuns) refreshLoadedHistory(false);
-                else void load(page.nextCursor);
+                if (requiresFreshCursor) void load();
+                else void load(page.nextCursor, false, event.detail === 0);
               }}
             >
-              {olderRunsPending ? (
+              {paginationPending ? (
                 <Spinner aria-hidden aria-label={undefined} role={undefined} />
-              ) : olderRunsRecovery ? (
+              ) : pageRecovery ? (
                 <RefreshCwIcon aria-hidden />
               ) : (
                 <ChevronDownIcon aria-hidden />
               )}
-              {olderRunsLabel}
+              {paginationLabel}
             </Button>
-          </div>
-        ) : (
-          <Button variant="outline" disabled={busy} onClick={() => void load(page.nextCursor)}>
-            {busy ? "Loading…" : "Load more runs"}
-          </Button>
-        )
+          ) : null}
+        </div>
       ) : null}
     </section>
   );

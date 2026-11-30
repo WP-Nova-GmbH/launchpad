@@ -7,15 +7,18 @@ import {
 } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { MessageId, type OrchestrationMessage } from "@t3tools/contracts";
 import { emptyThreadPromptQueue } from "@t3tools/shared/threadPromptQueue";
 import type { RelayPortableThreadSummary } from "@t3tools/contracts/relay";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
+  let reject!: (cause: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
     resolve = done;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 const fixture = vi.hoisted(() => ({
@@ -24,7 +27,7 @@ const fixture = vi.hoisted(() => ({
   index: { entries: [] as RelayPortableThreadSummary[], next: null as string | null },
   placement: null as RelayPortableThreadSummary["placement"] | null,
   detail: {
-    history: { thread: { messages: [] }, deleted: false },
+    history: { thread: { messages: [] as OrchestrationMessage[] }, deleted: false },
     hasMore: false,
   },
   capabilities: { data: { configured: true, restore: true }, isPending: false, error: null },
@@ -293,6 +296,7 @@ for (const [surface, Component] of [
       fixture.relayUrl = "https://relay.example.test";
       fixture.index = { entries: [entry("First"), entry("Second")], next: null };
       fixture.placement = null;
+      fixture.detail.history.thread.messages = [];
       for (const fn of Object.values(fixture.commands))
         fn.mockResolvedValue({ _tag: "Success", value: null });
       fixture.commands.loadQueue.mockImplementation(async ({ threadId }) => ({
@@ -376,6 +380,73 @@ for (const [surface, Component] of [
       expect(content()).toContain("Workspace backup");
       expect(fixture.commands.loadHistory).toHaveBeenCalledTimes(1);
     });
+
+    if (surface === "web") {
+      it("keeps concurrent downloads and retries local to the selected conversation", async () => {
+        fixture.detail.history.thread.messages = [
+          {
+            id: MessageId.make("message"),
+            role: "assistant",
+            text: "Release checks",
+            turnId: null,
+            streaming: false,
+            createdAt: at,
+            updatedAt: at,
+            attachments: ["notes", "results"].map((id) => ({
+              id,
+              type: "file",
+              name: `${id}.txt`,
+              mimeType: "text/plain",
+              sizeBytes: 4096,
+            })),
+          },
+        ];
+        const result = { _tag: "Success", value: new Uint8Array([1]) };
+        const first = deferred<typeof result>();
+        const second = deferred<typeof result>();
+        fixture.commands.downloadAttachment
+          .mockReturnValueOnce(first.promise)
+          .mockReturnValueOnce(second.promise)
+          .mockResolvedValueOnce(result);
+        const link = { click: vi.fn(), remove: vi.fn(), href: "", download: "" };
+        vi.stubGlobal("document", { createElement: () => link, body: { append: vi.fn() } });
+        await render();
+        await click("Details for First");
+        await click("Read conversation");
+        expect(content()).toContain("4 KB");
+        await act(async () => {
+          const start = renderer!.root.findByProps({ "aria-label": "Download notes.txt" }).props
+            .onClick;
+          start();
+          start();
+        });
+        expect(fixture.commands.downloadAttachment).toHaveBeenCalledTimes(1);
+        await click("Download results.txt");
+        expect(content()).not.toContain("Updating…");
+        await click("Refresh thread");
+        await act(async () => first.reject(new Error("Unavailable")));
+        const [notes, results] = renderer!.root.findAllByType("li");
+        expect(text(notes)).toContain("Download failed");
+        expect(text(results)).toContain("Downloading…");
+        expect(renderer!.root.findAllByProps({ role: "alert" })).toHaveLength(0);
+        await click("Retry download notes.txt");
+        expect(link.download).toBe("notes.txt");
+        expect(link.click).toHaveBeenCalledTimes(1);
+        expect(fixture.commands.downloadAttachment.mock.calls.map(([input]) => input)).toEqual([
+          { threadId: "First", attachmentId: "notes" },
+          { threadId: "First", attachmentId: "results" },
+          { threadId: "First", attachmentId: "notes" },
+        ]);
+        fixture.session = { accountId: "other-owner" };
+        await render();
+        await click("Details for Second");
+        await click("Read conversation");
+        await act(async () => second.resolve(result));
+        expect(link.click).toHaveBeenCalledTimes(1);
+        expect(content()).not.toContain("Downloading…");
+        expect(content()).not.toContain("Download failed");
+      });
+    }
 
     it("offers one refresh in the saved view and waits for the current VM read", async () => {
       await render();

@@ -295,17 +295,19 @@ export function WorkflowStepEditor({
                 value={step.title}
                 onChange={(event) => patch({ ...step, title: event.target.value })}
               />
-              <p className="text-xs text-muted-foreground">
-                {step.kind === "agent"
-                  ? "Agent"
-                  : step.kind === "input"
-                    ? "Human input"
-                    : operationLabel
-                      ? step.title === operationLabel
-                        ? "Publishing"
-                        : operationLabel
-                      : "Review"}
-              </p>
+              {step.kind !== "agent" || step.title.trim().toLowerCase() !== "agent" ? (
+                <p className="text-xs text-muted-foreground">
+                  {step.kind === "agent"
+                    ? "Agent"
+                    : step.kind === "input"
+                      ? "Human input"
+                      : operationLabel
+                        ? step.title === operationLabel
+                          ? "Publishing"
+                          : operationLabel
+                        : "Review"}
+                </p>
+              ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-4">
               <Menu

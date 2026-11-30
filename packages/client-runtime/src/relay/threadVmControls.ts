@@ -68,6 +68,8 @@ import {
 } from "./managedRelayState.ts";
 
 import {
+  invalidateMissingThreadDownloads,
+  invalidateThreadDownloads,
   portableThreadClientRouteAtom,
   resolvePortableThreadClientRoute,
   verifyPortableThreadClientRoute,
@@ -1091,7 +1093,9 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
     };
     const placement = yield* Effect.gen(function* () {
       const { clerkToken } = yield* authorize(registry, key, expectedAccount, recoveryRelay);
-      return yield* relay.getPortableThreadPlacement({ clerkToken, threadId });
+      return yield* relay
+        .getPortableThreadPlacement({ clerkToken, threadId })
+        .pipe(invalidateMissingThreadDownloads(registry, session, threadId));
     }).pipe(
       Effect.tapError((error) =>
         Effect.sync(() => {
@@ -1232,9 +1236,13 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
           if (deletion?.accountId === session.accountId) {
             const receipt = yield* relay.getThreadDeletion({ clerkToken, threadId });
             if (registry.get(managedRelaySessionAtom) !== session) return null;
+            if (receipt.threadId === threadId)
+              invalidateThreadDownloads(registry, session, threadId);
             return { status: null, candidates: [], deletion: receipt };
           }
-          const status = yield* relay.getThreadVmStatus({ clerkToken, threadId });
+          const status = yield* relay
+            .getThreadVmStatus({ clerkToken, threadId })
+            .pipe(invalidateMissingThreadDownloads(registry, session, threadId));
           const candidates =
             status.replacement?.phase === "awaiting_choice"
               ? yield* relay.getThreadVmReplacementCandidates({
@@ -2061,7 +2069,12 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
         value.type === "delete"
           ? null
           : readManagedRelaySnapshotState(registry.get(queryAtom(key))).data?.status;
-      const fresh = value.type === "delete" ? null : yield* relay.getThreadVmStatus(auth);
+      const fresh =
+        value.type === "delete"
+          ? null
+          : yield* relay
+              .getThreadVmStatus(auth)
+              .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
       if (
         fresh &&
         previouslyRead &&
@@ -2105,8 +2118,15 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
               clerkToken,
               requestId: value.requestId,
             });
-          case "delete":
-            return yield* relay.permanentlyDeleteThread({ ...auth, payload: value.payload });
+          case "delete": {
+            const receipt = yield* relay.permanentlyDeleteThread({
+              ...auth,
+              payload: value.payload,
+            });
+            if (receipt.threadId === input.threadId)
+              invalidateThreadDownloads(registry, session, input.threadId);
+            return receipt;
+          }
         }
       });
       if (registry.get(managedRelaySessionAtom) === session) {

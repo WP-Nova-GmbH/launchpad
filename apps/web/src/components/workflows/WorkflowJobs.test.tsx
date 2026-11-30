@@ -85,12 +85,12 @@ const row = (jobId: string, createdAt = "2026-01-01") => ({
 });
 let renderer: ReactTestRenderer;
 const content = () => JSON.stringify(renderer.toJSON());
-const press = (label: string) =>
+const press = (label: string, detail = 0) =>
   act(async () => {
     renderer.root
       .findAllByType("button")
       .find((button) => button.props["aria-label"] === label || button.props.children === label)!
-      .props.onClick();
+      .props.onClick({ detail });
   });
 function trackPageRequests() {
   const readPage = vi.fn<(query: PageQuery) => Promise<WorkflowJobPage>>();
@@ -153,6 +153,27 @@ it("ignores a delayed old-view reply after switching to history", async () => {
   expect(content()).toContain("History job");
   expect(content()).not.toContain("Late active job");
 });
+
+it.each(["Active", "Needs attention", "History"])(
+  "shows manual refresh progress in the toolbar when %s is empty",
+  async (view) => {
+    const empty = { jobs: [], nextCursor: null };
+    const refresh = deferred();
+    const readPage = trackPageRequests().mockResolvedValue(empty);
+    await act(() => {
+      renderer = create(screen());
+    });
+    if (view !== "Active") await press(view);
+    const toolbar = renderer.root.findByProps({ "aria-label": "Filter runs" }).parent!;
+    const status = toolbar.findByProps({ role: "status" });
+    expect(status.children).toEqual([]);
+    readPage.mockReturnValueOnce(refresh.promise);
+    await press("Refresh runs");
+    expect(status.children).toEqual(["Refreshing runs…"]);
+    await act(() => refresh.resolve(empty));
+    expect(status.children).toEqual([]);
+  },
+);
 
 it("retains loaded runs on a failed refresh and lets the user retry", async () => {
   fixture.call
@@ -527,7 +548,7 @@ function runsHistory() {
     }),
   };
   Object.assign(browser, { history });
-  const scroll = { scrollTop: 0 };
+  const scroll = { scrollTop: 0, getBoundingClientRect: () => ({ top: 0, bottom: 200 }) };
   const focus = vi.fn();
   const retry = { ownerDocument: document };
   const olderRuns = { ownerDocument: document };
@@ -552,17 +573,38 @@ function runsHistory() {
     ownerDocument: document,
     closest: () => scroll,
     focus: () => focus("Workflow runs"),
-    querySelectorAll: () =>
-      renderer.root.findAllByType("button").flatMap(({ props }) => {
+    querySelector: (selector: string) =>
+      selector === "[data-workflow-run-id]:focus" && "activeElement" in document
+        ? [...actions.values()].find((action) => action === document.activeElement)
+        : null,
+    querySelectorAll: (selector: string) => {
+      const rows = () => renderer.root.findAllByType("li");
+      if (selector === "li") {
+        return rows().map((row) => ({
+          get isConnected() {
+            return rows().includes(row);
+          },
+          getBoundingClientRect() {
+            const top = rows().indexOf(row) * 80 - scroll.scrollTop;
+            return { top, bottom: top + 80 };
+          },
+        }));
+      }
+      return renderer.root.findAllByType("button").flatMap(({ props }) => {
         const id = props["data-workflow-run-id"];
         return id ? [action(id)] : [];
-      }),
+      });
+    },
   };
   const options = {
     createNodeMock: ({ type, props }: ReactElement<Record<string, unknown>>) => {
       if (type === "section") return node;
       if (type === "button" && props.children === "Retry loading runs") return retry;
-      if (type === "button" && props["aria-label"] === "Load older runs") return olderRuns;
+      if (
+        type === "button" &&
+        ["Load older runs", "Load more runs"].includes(String(props["aria-label"]))
+      )
+        return olderRuns;
       if (type === "button" && typeof props["data-workflow-run-id"] === "string")
         return action(props["data-workflow-run-id"]);
       if (type === "button") return { focus: () => focus(props.children) };
@@ -580,6 +622,227 @@ const returnMarker = (overrides: Partial<WorkflowRunsReturn> = {}): WorkflowRuns
   scrollTop: 0,
   ...overrides,
 });
+
+it("keeps the visible History row and refreshes through the oldest loaded run", async () => {
+  const { scroll, options } = runsHistory();
+  const recent = row("Recent run", "2026-01-03");
+  const older = row("Older run", "2026-01-02");
+  const newer = row("New run", "2026-01-04");
+  const refresh = deferred();
+  const readPage = trackPageRequests()
+    .mockResolvedValueOnce({ jobs: [], nextCursor: null })
+    .mockResolvedValueOnce({ jobs: [recent], nextCursor: "older" })
+    .mockResolvedValueOnce({ jobs: [older], nextCursor: "oldest" })
+    .mockReturnValueOnce(refresh.promise)
+    .mockResolvedValueOnce({ jobs: [recent], nextCursor: "next-older" })
+    .mockResolvedValueOnce({ jobs: [older], nextCursor: "next-oldest" })
+    .mockResolvedValueOnce({
+      jobs: [row("Another new run", "2026-01-05"), newer, recent],
+      nextCursor: "older-again",
+    })
+    .mockResolvedValueOnce({ jobs: [older], nextCursor: "oldest-again" });
+  await act(() => {
+    renderer = create(screen(), options);
+  });
+  await press("History");
+  await press("Load older runs");
+  await press("Refresh runs");
+  expect(content().match(/Refreshing runs…/g)).toHaveLength(1);
+  expect(content()).toContain("2 runs loaded");
+  expect(content()).toContain("Load older runs");
+  scroll.scrollTop = 90;
+  await act(() => refresh.resolve({ jobs: [newer], nextCursor: "next" }));
+  expect(readPage).toHaveBeenLastCalledWith({ view: "history", cursor: "next-older" });
+  expect(content()).toContain("3 runs loaded");
+  expect(content()).toContain("Older run");
+  expect(scroll.scrollTop).toBe(170);
+  await act(() => vi.advanceTimersByTime(5000));
+  expect(readPage).toHaveBeenLastCalledWith({ view: "history", cursor: "older-again" });
+  expect(content()).toContain("4 runs loaded");
+  expect(scroll.scrollTop).toBe(250);
+});
+
+it.each([false, true])(
+  "retains rows past the requested History boundary only when visible (%s)",
+  async (readingExtraRow) => {
+    const { scroll, options } = runsHistory();
+    const rows = (...ids: number[]) =>
+      ids.map((id) => row(`Run ${id}`, `2026-01-${String(id).padStart(2, "0")}`));
+    const readPage = trackPageRequests()
+      .mockResolvedValueOnce({ jobs: [], nextCursor: null })
+      .mockResolvedValueOnce({ jobs: rows(8, 7), nextCursor: "older" })
+      .mockResolvedValueOnce({ jobs: rows(6, 5), nextCursor: "oldest" })
+      .mockResolvedValueOnce({ jobs: rows(9, 8, 7), nextCursor: "refresh-2" })
+      .mockResolvedValueOnce({ jobs: rows(6, 5, 4), nextCursor: "refresh-3" })
+      .mockResolvedValueOnce({ jobs: rows(10, 9, 8), nextCursor: "poll-2" })
+      .mockResolvedValueOnce({ jobs: rows(7, 6, 5), nextCursor: "poll-3" })
+      .mockResolvedValueOnce({ jobs: rows(4, 3, 2), nextCursor: "poll-4" });
+    await act(() => {
+      renderer = create(screen(), options);
+    });
+    await press("History");
+    await press("Load older runs");
+    await press("Refresh runs");
+    expect(content()).toContain("Run 4");
+    scroll.scrollTop = readingExtraRow ? 400 : 0;
+    await act(() => vi.advanceTimersByTime(5000));
+    expect(readPage).toHaveBeenLastCalledWith({
+      view: "history",
+      cursor: readingExtraRow ? "poll-3" : "poll-2",
+    });
+    expect(scroll.scrollTop).toBe(readingExtraRow ? 480 : 0);
+  },
+);
+
+function trackHistoryPages(newest: () => number) {
+  return trackPageRequests().mockImplementation(async ({ view, cursor }) => {
+    if (view !== "history") return { jobs: [], nextCursor: null };
+    const first = cursor ? Number(cursor) : newest();
+    const jobs = Array.from({ length: Math.min(50, first) }, (_, index) => {
+      const id = first - index;
+      return row(`Run ${id}`, new Date(id * 1000).toISOString());
+    });
+    return { jobs, nextCursor: first > 50 ? String(first - 50) : null };
+  });
+}
+
+it("keeps the same History boundary across repeated manual refreshes", async () => {
+  let newest = 300;
+  const readPage = trackHistoryPages(() => newest);
+  await act(() => {
+    renderer = create(screen());
+  });
+  await press("History");
+  expect(renderer.root.findAllByType("li")).toHaveLength(50);
+  for (let refresh = 0; refresh < 3; refresh++) {
+    newest++;
+    readPage.mockClear();
+    await press("Refresh runs");
+    expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual([
+      undefined,
+      String(newest - 50),
+    ]);
+    expect(renderer.root.findAllByType("li")).toHaveLength(100);
+    expect(content()).toContain(`"data-workflow-run-id":"Run 251"`);
+  }
+});
+
+it("drops an incidental History page after its rows scroll out of view", async () => {
+  const { options, scroll } = runsHistory();
+  let newest = 300;
+  const readPage = trackHistoryPages(() => newest);
+  await act(() => {
+    renderer = create(screen(), options);
+  });
+  await press("History");
+  await press("Load older runs"); // The user requested through run 201.
+  newest = 301;
+  await press("Refresh runs");
+  expect(renderer.root.findAllByType("li")).toHaveLength(150);
+  scroll.scrollTop = 147 * 80; // Run 152 is visible on the extra page.
+  newest = 352;
+  await act(() => vi.advanceTimersByTime(5000));
+  expect(renderer.root.findAllByType("li")).toHaveLength(250);
+  expect(scroll.scrollTop).toBe((147 + 51) * 80);
+  scroll.scrollTop = 0;
+  for (let poll = 0; poll < 2; poll++) {
+    readPage.mockClear();
+    await act(() => vi.advanceTimersByTime(5000));
+    expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual([
+      undefined,
+      "302",
+      "252",
+      "202",
+    ]);
+    expect(renderer.root.findAllByType("li")).toHaveLength(200);
+  }
+});
+
+it.each(["Active", "Needs attention"])(
+  "shows Load more progress only for an explicit %s append",
+  async (view) => {
+    liveBrowser();
+    const refresh = deferred();
+    const append = deferred();
+    const firstPage = { jobs: [row("First run")], nextCursor: "cursor" };
+    const readPage = trackPageRequests().mockResolvedValueOnce(firstPage);
+    if (view === "Needs attention") readPage.mockResolvedValueOnce(firstPage);
+    readPage.mockReturnValueOnce(refresh.promise).mockReturnValueOnce(append.promise);
+    await act(() => {
+      renderer = create(screen());
+    });
+    if (view === "Needs attention") await press(view);
+    await act(() => vi.advanceTimersByTime(5000));
+    expect(content()).toContain("Load more runs");
+    expect(content()).not.toContain("Loading more runs…");
+    expect(content()).not.toContain("Refreshing runs…");
+    await press("Load more runs");
+    await act(() => refresh.resolve(firstPage));
+    await press("Load more runs");
+    expect(content()).toContain("Loading more runs…");
+    expect(content()).not.toContain("Refreshing runs…");
+    await act(() => append.resolve({ jobs: [row("Second run")], nextCursor: null }));
+    expect(content()).toContain("2 runs loaded");
+  },
+);
+
+it.each(["Active", "Needs attention"])(
+  "recovers %s pagination from both a timeout and a rejected cursor",
+  async (view) => {
+    const initial = { jobs: [row("Original")], nextCursor: "older" };
+    const readPage = trackPageRequests().mockResolvedValueOnce(initial);
+    if (view === "Needs attention") readPage.mockResolvedValueOnce(initial);
+    readPage
+      .mockRejectedValueOnce(new Error("The relay timed out."))
+      .mockRejectedValueOnce(
+        ManagedRelay.relayRequestError("pageWorkflowJobs")(
+          new WorkflowInvalidError({ message: "Invalid run-list cursor." }),
+        ),
+      )
+      .mockResolvedValueOnce({ jobs: [row("Original")], nextCursor: "replacement" })
+      .mockResolvedValueOnce({ jobs: [row("Next")], nextCursor: null });
+    await act(() => {
+      renderer = create(screen());
+    });
+    if (view === "Needs attention") await press(view);
+    await press("Load more runs");
+    expect(content()).toContain("Couldn’t load more runs");
+    expect(content()).not.toContain("Could not refresh runs");
+    await press("Retry loading more runs");
+    await press("Refresh runs to load more runs");
+    await press("Load more runs");
+    expect(readPage.mock.calls.slice(-4).map(([query]) => query.cursor)).toEqual([
+      "older",
+      "older",
+      undefined,
+      "replacement",
+    ]);
+    expect(content()).toContain("2 runs loaded");
+  },
+);
+
+it.each(["keyboard", "pointer", "moved focus", "scrolled"])(
+  "preserves %s intent when another page remains",
+  async (intent) => {
+    const { document, scroll, focus, options, olderRuns } = runsHistory();
+    const page = deferred();
+    trackPageRequests()
+      .mockResolvedValueOnce({ jobs: [row("Original")], nextCursor: "next" })
+      .mockReturnValueOnce(page.promise);
+    await act(() => {
+      renderer = create(screen(), options);
+    });
+    Object.defineProperty(document, "activeElement", { value: olderRuns, configurable: true });
+    await press("Load more runs", intent === "pointer" ? 1 : 0);
+    if (intent === "moved focus")
+      Object.defineProperty(document, "activeElement", { value: {}, configurable: true });
+    if (intent === "scrolled") scroll.scrollTop = 40;
+    await act(() => page.resolve({ jobs: [row("First appended")], nextCursor: "more" }));
+    expect(content()).toContain("Load more runs");
+    if (intent === "keyboard") expect(focus).toHaveBeenCalledExactlyOnceWith("First appended");
+    else expect(focus).not.toHaveBeenCalled();
+  },
+);
 
 it("retries the same older History page without replacing the loaded rows or scroll", async () => {
   const { document, scroll, focus, options, olderRuns, actions } = runsHistory();
@@ -653,7 +916,7 @@ it("retries the same older History page without replacing the loaded rows or scr
   expect(scroll.scrollTop).toBe(430);
 });
 
-it.each(["footer", "focus"])("recovers a rejected History cursor via %s", async (source) => {
+it.each(["footer", "focus", "toolbar"])("repairs the History cursor via %s", async (source) => {
   const { browser, scroll, options } = runsHistory();
   const refreshFirst = deferred();
   const newer = row("New run", "2026-01-04");
@@ -689,7 +952,10 @@ it.each(["footer", "focus"])("recovers a rejected History cursor via %s", async 
   expect(renderer.root.findAllByType("li")).toEqual(loadedRows);
 
   if (source === "footer") await press("Refresh runs to load older runs");
-  else await act(() => browser.dispatchEvent(new Event("focus")));
+  else if (source === "toolbar") {
+    await press("Refresh runs");
+    expect(content().match(/Refreshing runs…/g)).toHaveLength(1);
+  } else await act(() => browser.dispatchEvent(new Event("focus")));
   expect(readPage).toHaveBeenLastCalledWith({ view: "history" });
   expect(renderer.root.findAllByType("li")).toEqual(loadedRows);
   expect(scroll.scrollTop).toBe(430);
@@ -832,6 +1098,7 @@ it("reopens History and finds the original row past the previous page boundary",
   const marker = returnMarker({
     view: "history",
     loadedCount: 2,
+    historyBoundary: { jobId: "Older run", createdAt: "2026-01-01" },
     row: {
       jobId: "Older run",
       createdAt: "2026-01-01",
@@ -864,6 +1131,40 @@ it("reopens History and finds the original row past the previous page boundary",
   expect(focus).toHaveBeenCalledExactlyOnceWith("Older run");
   expect(scroll.scrollTop).toBe(430);
 });
+
+it.each(["current", "legacy"])(
+  "restores a %s History entry through the opened row",
+  async (entry) => {
+    const oldestRequested = { jobId: "Run 251", createdAt: new Date(251000).toISOString() };
+    fixture.historyState = {
+      __TSR_key: "history",
+      workflowRunsReturn: returnMarker({
+        view: "history",
+        loadedCount: 100,
+        row: { jobId: "Run 201", createdAt: new Date(201000).toISOString(), index: 99 },
+        ...(entry === "current" ? { historyBoundary: oldestRequested } : {}),
+      }),
+    };
+    const { actions, document, focus, options, scroll } = runsHistory();
+    const readPage = trackHistoryPages(() => 300);
+    await act(() => {
+      renderer = create(screen(), options);
+    });
+    expect(focus).toHaveBeenCalledWith("Run 201");
+    expect(renderer.root.findAllByType("li")).toHaveLength(100);
+    Object.defineProperty(document, "activeElement", { value: actions.get("Run 201") });
+    focus.mockClear();
+    scroll.scrollTop = 0;
+    readPage.mockClear();
+    await act(() => vi.advanceTimersByTime(5000));
+    expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual(
+      entry === "current" ? [undefined] : [undefined, "250"],
+    );
+    if (entry === "current") expect(focus).toHaveBeenCalledExactlyOnceWith("Workflow runs");
+    else expect(focus).not.toHaveBeenCalled();
+    expect(scroll.scrollTop).toBe(0);
+  },
+);
 
 it.each([true, false])(
   "returns to the nearest surviving Needs attention row when a successor is present %s",

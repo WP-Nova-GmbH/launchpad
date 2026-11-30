@@ -49,21 +49,41 @@ export function threadVmPolicyDraft(policy: ThreadVmPolicy): ThreadVmPolicyDraft
   };
 }
 
-const decodeWholeNumber = Schema.decodeUnknownSync(Schema.String.check(Schema.isPattern(/^\d+$/)));
-const decodePolicy = Schema.decodeUnknownSync(ThreadVmPolicy);
+// Reject partial and empty input before converting it to a numeric policy value.
+function wholeNumber(value: string) {
+  const text = value.trim();
+  return /^\d+$/.test(text) ? Number(text) : NaN;
+}
 
-/** Reject partial and empty numbers instead of quietly changing a lifecycle threshold. */
-export function parseThreadVmPolicyDraft(draft: ThreadVmPolicyDraft): ThreadVmPolicy {
-  const number = (key: (typeof THREAD_VM_POLICY_FIELDS)[number]["key"]) =>
-    Number(decodeWholeNumber(draft[key].trim()));
-  return decodePolicy({
-    maxVmsPerUser: number("maxVmsPerUser"),
-    pauseAfterIdleMinutes: number("pauseAfterIdleMinutes"),
-    deleteAfterIdleWeekdays: number("deleteAfterIdleWeekdays"),
-    backupIntervalMinutes: number("backupIntervalMinutes"),
-    savedDiskRetentionDays: number("savedDiskRetentionDays"),
+const validCalendarTimeZone = Schema.is(ThreadVmPolicy.fields.calendarTimeZone);
+
+export function validateThreadVmPolicyDraft(draft: ThreadVmPolicyDraft) {
+  const policy = {
+    maxVmsPerUser: wholeNumber(draft.maxVmsPerUser),
+    pauseAfterIdleMinutes: wholeNumber(draft.pauseAfterIdleMinutes),
+    deleteAfterIdleWeekdays: wholeNumber(draft.deleteAfterIdleWeekdays),
+    backupIntervalMinutes: wholeNumber(draft.backupIntervalMinutes),
+    savedDiskRetentionDays: wholeNumber(draft.savedDiskRetentionDays),
     calendarTimeZone: draft.calendarTimeZone.trim(),
-  });
+  } satisfies ThreadVmPolicy;
+  const errors: Partial<Record<keyof ThreadVmPolicy, string>> = {};
+  for (const { key, min } of THREAD_VM_POLICY_FIELDS) {
+    if (policy[key] > 2_147_483_647) {
+      errors[key] = "Enter a whole number up to 2,147,483,647.";
+    } else if (!Number.isInteger(policy[key]) || policy[key] < min) {
+      errors[key] = `Enter a whole number of ${min} or more.`;
+    }
+  }
+  if (!validCalendarTimeZone(policy.calendarTimeZone)) {
+    errors.calendarTimeZone = "Use a valid time zone, such as Europe/Berlin.";
+  }
+  return { policy: Object.keys(errors).length ? null : policy, errors };
+}
+
+export function parseThreadVmPolicyDraft(draft: ThreadVmPolicyDraft): ThreadVmPolicy {
+  const { policy } = validateThreadVmPolicyDraft(draft);
+  if (!policy) throw new Error(THREAD_VM_POLICY_INPUT_ERROR);
+  return policy;
 }
 
 export const THREAD_VM_POLICY_INPUT_ERROR =
@@ -78,7 +98,7 @@ export const WORKFLOW_VM_LIMIT_INPUT_ERROR = "Enter a whole number from 0 to 2,1
 const decodeWorkflowVmLimit = Schema.decodeUnknownSync(WorkflowVmPolicyRecord.fields.maxRunningVms);
 
 export function parseWorkflowVmLimit(value: string): number {
-  return decodeWorkflowVmLimit(Number(decodeWholeNumber(value.trim())));
+  return decodeWorkflowVmLimit(wholeNumber(value));
 }
 
 export function workflowVmLimitDraftStatus(draft: string, savedLimit: number) {

@@ -1,5 +1,5 @@
 import { threadMoveQueueRows } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
-import { SavedConversationMessage } from "./SavedConversationMessage";
+import { SavedConversationMessage, type AttachmentDownloadState } from "./SavedConversationMessage";
 import type { RelayPortableThreadSummary } from "@t3tools/contracts/relay";
 import {
   portableThreadOverviewPresentation,
@@ -26,7 +26,7 @@ import {
   PlayIcon,
   ServerIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
   portableThreadLibrary,
@@ -505,6 +505,8 @@ function LibraryBody() {
     </div>
   );
 }
+const emptyDownloads: ReadonlyMap<string, AttachmentDownloadState> = new Map();
+
 function SavedConversation({
   threadId,
   environmentId,
@@ -546,6 +548,8 @@ function SavedConversation({
   const queueReceipt = useAtomCommand(portableThreadLibrary.queueReceipt, { reportFailure: false });
   const [queueDraft, setQueueDraft] = useState<ThreadQueueControlSubmission | null>(null);
   const [queueReady, setQueueReady] = useState(false);
+  const [attachmentDownloads, setAttachmentDownloads] = useState(emptyDownloads);
+  const pendingDownloads = useRef(new Set<string>());
   const [error, setError] = useState<string | null>(null),
     [busy, setBusy] = useState(false),
     [earlier, setEarlier] = useState(0);
@@ -557,7 +561,7 @@ function SavedConversation({
     if (session && relayUrl) void refreshPlacement({ threadId });
   }, [session, relayUrl, threadId, refreshPlacement]);
   const accountAbort = useRef<AbortController | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!session || !relayUrl) return;
     const controller = new AbortController();
     accountAbort.current = controller;
@@ -725,31 +729,39 @@ function SavedConversation({
   const downloadFile = useCallback(
     async (file: ChatAttachment) => {
       const abort = accountAbort.current;
-      if (!abort || abort.signal.aborted) return;
-      setBusy(true);
-      setError(null);
+      if (!abort || abort.signal.aborted || pendingDownloads.current.has(file.id)) return;
+      pendingDownloads.current.add(file.id);
+      setAttachmentDownloads((previous) => new Map(previous).set(file.id, "downloading"));
+      let failed = false;
       try {
         const result = await download({ threadId, attachmentId: file.id });
-        if (result._tag !== "Success") {
-          setError(failureMessage(result, "Could not download the attachment."));
-          return;
-        }
         if (abort.signal.aborted) return;
+        if (result._tag !== "Success") throw squashAtomCommandFailure(result);
         const url = URL.createObjectURL(
           new Blob([new Uint8Array(result.value).buffer], { type: "application/octet-stream" }),
         );
         const link = document.createElement("a");
-        link.href = url;
-        link.download = file.name.split(/[\\/]/u).at(-1) ?? "attachment";
-        document.body.append(link);
-        link.click();
-        link.remove();
-        URL.revokeObjectURL(url);
-      } catch (cause) {
-        if (!abort.signal.aborted)
-          setError(cause instanceof Error ? cause.message : "Could not download the attachment.");
+        try {
+          link.href = url;
+          link.download = file.name.split(/[\\/]/u).at(-1) ?? "attachment";
+          document.body.append(link);
+          link.click();
+        } finally {
+          link.remove();
+          URL.revokeObjectURL(url);
+        }
+      } catch {
+        failed = true;
       } finally {
-        if (!abort.signal.aborted) setBusy(false);
+        pendingDownloads.current.delete(file.id);
+        if (!abort.signal.aborted) {
+          setAttachmentDownloads((previous) => {
+            const next = new Map(previous);
+            if (failed) next.set(file.id, "failed");
+            else next.delete(file.id);
+            return next;
+          });
+        }
       }
     },
     [download, threadId],
@@ -967,7 +979,9 @@ function SavedConversation({
             <SavedConversationMessage
               key={message.id}
               message={message}
-              busy={busy}
+              attachmentDownloads={
+                message.attachments?.length ? attachmentDownloads : emptyDownloads
+              }
               onDownload={downloadFile}
             />
           ))}

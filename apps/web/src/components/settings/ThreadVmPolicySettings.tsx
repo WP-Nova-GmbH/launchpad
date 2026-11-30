@@ -3,8 +3,7 @@ import { useAuth } from "@clerk/react";
 import {
   ManagedRelayTenancy,
   THREAD_VM_POLICY_FIELDS,
-  THREAD_VM_POLICY_INPUT_ERROR,
-  parseThreadVmPolicyDraft,
+  validateThreadVmPolicyDraft,
   threadVmPolicyDraft,
   type ThreadVmPolicyDraft,
 } from "@t3tools/client-runtime/relay";
@@ -12,7 +11,7 @@ import type { ThreadVmCapabilities, ThreadVmPolicyRecord } from "@t3tools/contra
 import * as Effect from "effect/Effect";
 import { threadVmCapabilityLabel } from "@t3tools/client-runtime/relay/threadVmControls";
 import { ChevronRightIcon, MonitorIcon } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { decodedRelayClientError } from "../../cloud/linkEnvironment";
 import { resolveRelayClerkTokenOptions } from "../../cloud/publicConfig";
 import { requestConfirmDialog } from "../../confirmDialog";
@@ -22,6 +21,16 @@ import { Input } from "../ui/input";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import { WorkflowVmPolicySettings } from "./WorkflowVmPolicySettings";
+
+const policyFields = [
+  ...THREAD_VM_POLICY_FIELDS,
+  {
+    key: "calendarTimeZone",
+    label: "Calendar time zone",
+    description:
+      "Idle deletion counts Monday–Friday. Saved workspace retention counts calendar days in this time zone.",
+  },
+] as const;
 
 export function ThreadVmPolicySettings({
   isAdmin,
@@ -101,14 +110,9 @@ function ThreadVmPolicyEditor({
     };
   }, [load]);
 
-  const editedPolicy = useMemo(() => {
-    if (!draft) return null;
-    try {
-      return parseThreadVmPolicyDraft(draft);
-    } catch {
-      return null;
-    }
-  }, [draft]);
+  const fieldId = useId();
+  const validation = useMemo(() => (draft ? validateThreadVmPolicyDraft(draft) : null), [draft]);
+  const editedPolicy = validation?.policy;
   const dirty = !!(
     draft &&
     record &&
@@ -204,21 +208,27 @@ function ThreadVmPolicyEditor({
         </div>
       </details>
       {draft ? (
-        <>
-          {THREAD_VM_POLICY_FIELDS.map((field) => (
+        policyFields.map((field) => {
+          const issue = validation?.errors[field.key];
+          const inputId = `${fieldId}-${field.key}`;
+          const hintId = `${inputId}-hint`;
+          const errorId = `${inputId}-error`;
+          return (
             <SettingsRow
               key={field.key}
-              title={field.label}
-              description={field.description}
+              title={isAdmin ? <label htmlFor={inputId}>{field.label}</label> : field.label}
+              description={<span id={hintId}>{field.description}</span>}
               control={
                 isAdmin ? (
-                  <div className="w-28">
+                  <div className="w-48 max-w-full">
                     <Input
+                      id={inputId}
                       size="sm"
-                      type="number"
-                      min={field.min}
-                      step={1}
-                      aria-label={field.label}
+                      {...("min" in field
+                        ? { type: "number", min: field.min, max: 2_147_483_647, step: 1 }
+                        : { spellCheck: false, autoComplete: "off" })}
+                      aria-invalid={issue ? true : undefined}
+                      aria-describedby={issue ? `${hintId} ${errorId}` : hintId}
                       disabled={busy}
                       value={draft[field.key]}
                       onChange={(event) => {
@@ -227,45 +237,24 @@ function ThreadVmPolicyEditor({
                         setError(null);
                       }}
                     />
+                    <p
+                      id={errorId}
+                      aria-live="polite"
+                      className="text-xs text-destructive not-empty:mt-1"
+                    >
+                      {issue}
+                    </p>
                   </div>
                 ) : (
-                  <span className="text-sm tabular-nums">{draft[field.key]}</span>
+                  <span className="break-all text-sm tabular-nums">{draft[field.key]}</span>
                 )
               }
             />
-          ))}
-          <SettingsRow
-            title="Calendar time zone"
-            description="Idle deletion counts Monday–Friday. Saved workspace retention counts calendar days in this time zone."
-            control={
-              isAdmin ? (
-                <div className="w-48 max-w-full">
-                  <Input
-                    size="sm"
-                    aria-label="Calendar time zone"
-                    disabled={busy}
-                    value={draft.calendarTimeZone}
-                    onChange={(event) => {
-                      setDraft({ ...draft, calendarTimeZone: event.target.value });
-                      setSaved(false);
-                      setError(null);
-                    }}
-                  />
-                </div>
-              ) : (
-                <span className="break-all text-sm">{draft.calendarTimeZone}</span>
-              )
-            }
-          />
-        </>
+          );
+        })
       ) : busy ? (
         <p role="status" className="px-3 py-3 text-sm sm:px-4">
           Loading VM policy…
-        </p>
-      ) : null}
-      {draft && !editedPolicy ? (
-        <p role="alert" className="px-3 py-3 text-sm text-destructive sm:px-4">
-          {THREAD_VM_POLICY_INPUT_ERROR}
         </p>
       ) : null}
       {error ? (

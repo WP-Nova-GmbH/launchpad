@@ -2,7 +2,10 @@ import {
   workflowSessionKey,
   type WorkflowScope,
 } from "@t3tools/client-runtime/relay/workflow-session";
-import type { WorkflowJobListView } from "@t3tools/contracts/workflows";
+import type {
+  RepositoryWorkflowJobSummary,
+  WorkflowJobListView,
+} from "@t3tools/contracts/workflows";
 
 export interface WorkflowRunsReturn {
   scopeKey: string;
@@ -14,6 +17,7 @@ export interface WorkflowRunsReturn {
     nextJobId?: string;
     previousJobId?: string;
   } | null;
+  historyBoundary?: Pick<RepositoryWorkflowJobSummary, "jobId" | "createdAt"> | null;
   loadedCount: number;
   scrollTop: number;
 }

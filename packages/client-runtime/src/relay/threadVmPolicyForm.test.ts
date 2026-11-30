@@ -4,6 +4,7 @@ import {
   parseThreadVmPolicyDraft,
   threadVmPolicyDraft,
   parseWorkflowVmLimit,
+  validateThreadVmPolicyDraft,
 } from "./threadVmPolicyForm.ts";
 
 describe("VM policy form input", () => {
@@ -33,6 +34,28 @@ describe("VM policy form input", () => {
       ).toThrow();
     },
   );
+
+  it("reports each invalid field and accepts the largest storable duration", () => {
+    const draft = threadVmPolicyDraft(DEFAULT_THREAD_VM_POLICY);
+    const issues = validateThreadVmPolicyDraft({
+      ...draft,
+      maxVmsPerUser: "-1",
+      pauseAfterIdleMinutes: "0",
+      backupIntervalMinutes: "2147483648",
+      calendarTimeZone: "Mars/Olympus",
+    });
+    expect(issues.policy).toBeNull();
+    expect(issues.errors).toEqual({
+      maxVmsPerUser: "Enter a whole number of 0 or more.",
+      pauseAfterIdleMinutes: "Enter a whole number of 1 or more.",
+      backupIntervalMinutes: "Enter a whole number up to 2,147,483,647.",
+      calendarTimeZone: "Use a valid time zone, such as Europe/Berlin.",
+    });
+    expect(
+      parseThreadVmPolicyDraft({ ...draft, backupIntervalMinutes: "2147483647" })
+        .backupIntervalMinutes,
+    ).toBe(2_147_483_647);
+  });
 
   it("refuses zero durations and unknown time zones", () => {
     const draft = threadVmPolicyDraft(DEFAULT_THREAD_VM_POLICY);

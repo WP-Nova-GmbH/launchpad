@@ -38,7 +38,7 @@ function linearPromptPreview(text: string, issue: WorkflowIssueSnapshot, instruc
 
 export const SavedConversationMessage = memo(function SavedConversationMessage({
   message,
-  busy,
+  busy = false,
   attachmentDownloads,
   viewerAccountId,
   linearIssue,
@@ -48,8 +48,8 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
   onDownload,
 }: {
   message: OrchestrationMessage;
-  busy: boolean;
-  attachmentDownloads?: ReadonlyMap<string, AttachmentDownloadState>;
+  busy?: boolean;
+  attachmentDownloads: ReadonlyMap<string, AttachmentDownloadState>;
   viewerAccountId?: string;
   linearIssue?: WorkflowIssueSnapshot | undefined;
   issueInstruction?: string | undefined;
@@ -108,7 +108,7 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
           </>
         ) : null}
       </div>
-      {message.attachments?.length && attachmentDownloads ? (
+      {message.attachments?.length ? (
         <ul
           aria-label="Attachments"
           className="mt-2 divide-y divide-border/60 border-y border-border/60"
@@ -169,20 +169,6 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
             );
           })}
         </ul>
-      ) : message.attachments?.length ? (
-        <div className="mt-2 flex flex-wrap gap-2">
-          {message.attachments.map((file) => (
-            <Button
-              key={file.id}
-              size="xs"
-              variant="secondary"
-              disabled={busy || (file.type !== "image" && file.type !== "file")}
-              onClick={() => void onDownload(file)}
-            >
-              {file.name}
-            </Button>
-          ))}
-        </div>
       ) : null}
     </>
   );

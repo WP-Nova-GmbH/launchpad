@@ -46,6 +46,32 @@ const encodeRouteKey = Schema.encodeSync(
 const isRelayConflict = Schema.is(RelayTenancyConflictError);
 const isRelayRequestFailure = Schema.is(ManagedRelayRequestFailedError);
 
+// A download pins its version across refreshes from both the conversation and its VM controls.
+const downloadAccessVersion = Atom.family((_threadId: ThreadId) => Atom.make(0));
+export function invalidateThreadDownloads(
+  registry: AtomRegistry.AtomRegistry,
+  session: ManagedRelaySession,
+  threadId: ThreadId,
+) {
+  if (registry.get(managedRelaySessionAtom) === session)
+    registry.update(downloadAccessVersion(threadId), (version) => version + 1);
+}
+// Only thread-level reads use this. An attachment or replacement can be missing independently.
+export const invalidateMissingThreadDownloads =
+  (registry: AtomRegistry.AtomRegistry, session: ManagedRelaySession, threadId: ThreadId) =>
+  <A, E, R>(read: Effect.Effect<A, E, R>) =>
+    Effect.tapError(read, (error) =>
+      Effect.sync(() => {
+        const reason = isRelayRequestFailure(error) ? error.relayError : undefined;
+        if (
+          (reason?._tag === "RelayTenancyNotFoundError" && reason.reason === "thread_not_found") ||
+          (reason?._tag === "RelayTenancyForbiddenError" &&
+            reason.reason === "no_repository_access")
+        )
+          invalidateThreadDownloads(registry, session, threadId);
+      }),
+    );
+
 type VerifiedThreadRelay = {
   readonly session: ManagedRelaySession;
   readonly relayUrl: string;
@@ -134,10 +160,12 @@ export const verifyPortableThreadClientRoute = Effect.fnUntraced(function* (
     });
   if (registry.get(managedRelaySessionAtom) !== input.session) return yield* changed();
   const { relay, clerkToken, session, request } = yield* authorize(registry);
-  const placement = yield* relay.getPortableThreadPlacement({
-    clerkToken,
-    threadId: input.threadId,
-  });
+  const placement = yield* relay
+    .getPortableThreadPlacement({
+      clerkToken,
+      threadId: input.threadId,
+    })
+    .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
   const matchesLocation =
     (placement.environmentId === input.environmentId &&
       placement.generation === input.generation) ||
@@ -412,10 +440,12 @@ export function createPortableThreadLibraryAtoms<R, E>(
     concurrency: { mode: "singleFlight", key: (input: { threadId: ThreadId }) => input.threadId },
     execute: Effect.fnUntraced(function* (input, registry) {
       const { relay, clerkToken, session, request } = yield* authorize(registry);
-      const placement = yield* relay.getPortableThreadPlacement({
-        clerkToken,
-        threadId: input.threadId,
-      });
+      const placement = yield* relay
+        .getPortableThreadPlacement({
+          clerkToken,
+          threadId: input.threadId,
+        })
+        .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
       if (
         placement.threadId !== input.threadId ||
         !rememberPortableThreadPlacement(
@@ -469,7 +499,10 @@ export function createPortableThreadLibraryAtoms<R, E>(
       const read = beginPortableThreadPlacementRead(registry, session, relay.relayUrl);
       const placement = yield* relay
         .getPortableThreadPlacement({ clerkToken, threadId: input.threadId })
-        .pipe(Effect.orElseSucceed(() => null));
+        .pipe(
+          invalidateMissingThreadDownloads(registry, session, input.threadId),
+          Effect.orElseSucceed(() => null),
+        );
       if (placement?.threadId === input.threadId)
         rememberPortableThreadPlacement(
           registry,
@@ -581,6 +614,7 @@ export function createPortableThreadLibraryAtoms<R, E>(
           limit: 200,
         })
         .pipe(
+          invalidateMissingThreadDownloads(registry, session, input.threadId),
           Effect.onError(() =>
             Effect.sync(() => {
               if (registry.get(managedRelaySessionAtom) === session)
@@ -597,6 +631,7 @@ export function createPortableThreadLibraryAtoms<R, E>(
             cause,
           }),
       });
+      if (next.deleted) invalidateThreadDownloads(registry, session, input.threadId);
       const state = { session, history: next, hasMore: page.entries.length === 200 };
       registry.set(detailStateAtom(input.threadId), state);
       return state;
@@ -610,11 +645,13 @@ export function createPortableThreadLibraryAtoms<R, E>(
     },
     execute: Effect.fnUntraced(function* (input, registry) {
       const { relay, clerkToken, session } = yield* authorize(registry);
-      const current = yield* relay.getPortableThreadCurrentQueue({
-        clerkToken,
-        threadId: input.threadId,
-        ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
-      });
+      const current = yield* relay
+        .getPortableThreadCurrentQueue({
+          clerkToken,
+          threadId: input.threadId,
+          ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+        })
+        .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
       if (registry.get(managedRelaySessionAtom) !== session) return null;
       registry.set(queueStateAtom(input.threadId), { session, current });
       return current;
@@ -673,19 +710,30 @@ export function createPortableThreadLibraryAtoms<R, E>(
   });
   const downloadAttachment = createRuntimeCommand(runtime, {
     label: "download saved attachment",
-    concurrency: {
-      mode: "serial",
-      key: (input: { threadId: ThreadId; attachmentId: string }) => input.threadId,
-    },
-    execute: Effect.fnUntraced(function* (input, registry) {
+    execute: Effect.fnUntraced(function* (
+      input: { threadId: ThreadId; attachmentId: string },
+      registry,
+    ) {
+      const version = downloadAccessVersion(input.threadId);
+      yield* AtomRegistry.mount(registry, version);
+      const startedAtVersion = registry.get(version);
       const { relay, clerkToken, session } = yield* authorize(registry);
       const bytes = yield* relay.downloadPortableThreadAttachment({ clerkToken, ...input });
       if (registry.get(managedRelaySessionAtom) !== session)
         return yield* new OrchestrationDispatchCommandError({
           message: "Your account changed. The download was discarded.",
         });
+      const history = registry.get(detailAtom(input.threadId))?.history;
+      if (
+        registry.get(version) !== startedAtVersion ||
+        history?.deleted ||
+        history?.thread === null
+      )
+        return yield* new OrchestrationDispatchCommandError({
+          message: "This saved conversation is no longer available.",
+        });
       return bytes;
-    }),
+    }, Effect.scoped),
   });
   return {
     queueControl,
@@ -748,7 +796,9 @@ export const openPortableThreadChat = Effect.fnUntraced(function* (
   const readPlacement = (): Effect.Effect<RelayAssignedThreadPlacement, ManagedRelayClientError> =>
     vm
       ? relay.getWorkflowJobResult({ clerkToken, repositoryId: vm.repositoryId, jobId: vm.jobId })
-      : relay.getPortableThreadPlacement(auth);
+      : relay
+          .getPortableThreadPlacement(auth)
+          .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
   const placement = yield* readPlacement().pipe(
     Effect.catchIf(
       (error) =>
@@ -789,7 +839,9 @@ export const openPortableThreadChat = Effect.fnUntraced(function* (
   )
     return yield* changed();
   if (!vm) {
-    const status = yield* relay.getThreadVmStatus(auth);
+    const status = yield* relay
+      .getThreadVmStatus(auth)
+      .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
     if (
       !currentAccount() ||
       status.threadId !== input.threadId ||

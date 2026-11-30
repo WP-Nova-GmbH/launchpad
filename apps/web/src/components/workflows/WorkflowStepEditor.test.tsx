@@ -346,6 +346,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("Workflow step editing", () => {
+  it("shows the Agent type when a step is renamed and removes the duplicate when renamed back", async () => {
+    await mount();
+    const title = () => renderer!.root.findByProps({ "aria-label": "Step name" });
+    const header = () => textParts(renderer!.root.findByType("header"));
+    expect(header()).toContain("Agent");
+    await act(() => title().props.onChange({ target: { value: "Agent" } }));
+    expect(header()).not.toContain("Agent");
+    expect(title().props.value).toBe("Agent");
+    await act(() => title().props.onChange({ target: { value: "Implement changes" } }));
+    expect(header()).toContain("Agent");
+    expect(definition.steps[1]?.title).toBe("Implement changes");
+  });
+
   it("clears a missing Input question error while keeping the selected responder", async () => {
     await mount({
       initial: {

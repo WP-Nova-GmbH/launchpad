@@ -278,6 +278,68 @@ const harness = Effect.fnUntraced(function* (
 });
 
 describe("VM host availability", () => {
+  it.effect.each(["VM status", "replacement candidates"] as const)(
+    "only discards an in-flight saved download for a thread-level denial from %s",
+    (failure) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const requested = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          let deniedPath: string | undefined;
+          const fetchFn: typeof fetch = async (url, init) => {
+            const path = new URL(new Request(url, init).url).pathname;
+            if (path.endsWith("/attachments/note")) {
+              requested.resolve();
+              await release.promise;
+              return new Response(new Uint8Array([1]));
+            }
+            if (path.endsWith("/vm-status") && failure === "replacement candidates")
+              return Response.json({
+                ...status,
+                replacement: {
+                  requestId: "00000000-0000-4000-8000-000000000001",
+                  threadId,
+                  phase: "awaiting_choice",
+                  victimAllocationId: null,
+                  errorCode: null,
+                },
+              });
+            deniedPath = path;
+            return Response.json(
+              {
+                _tag: "RelayTenancyNotFoundError",
+                code: "tenancy_not_found",
+                reason: "thread_not_found",
+                traceId: "fixture",
+              },
+              { status: 404 },
+            );
+          };
+          const h = yield* harness(fetchFn);
+          const library = createPortableThreadLibraryAtoms(
+            Atom.runtime(
+              tenancyLayer({ relayUrl }).pipe(Layer.provide(remoteHttpClientLayer(fetchFn))),
+            ),
+          );
+          const download = yield* Effect.forkChild(
+            Effect.promise(() =>
+              library.downloadAttachment.run(h.registry, { threadId, attachmentId: "note" }),
+            ),
+          );
+          yield* Effect.promise(() => requested.promise);
+          const refresh = yield* Effect.promise(() =>
+            h.controls.refreshStatus.run(h.registry, { environmentId, threadId }),
+          );
+          expect(refresh._tag).toBe("Failure");
+          expect(deniedPath).toMatch(failure === "VM status" ? /\/vm-status$/ : /\/candidates$/);
+          release.resolve();
+          expect((yield* Fiber.join(download))._tag).toBe(
+            failure === "VM status" ? "Failure" : "Success",
+          );
+        }),
+      ),
+  );
+
   it.effect("awaits a saved-view status refresh using reads only", () =>
     Effect.scoped(
       Effect.gen(function* () {
