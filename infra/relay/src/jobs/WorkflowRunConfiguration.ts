@@ -80,12 +80,16 @@ const requireRepository = Effect.fnUntraced(function* (sql: PgClient, identity: 
   if (!repository) return yield* unavailable();
 });
 
+// Snapshots survive repository deletion. Hold the repository through any live disclosure.
 const readSnapshot = (sql: PgClient, identity: RunIdentity) =>
   sql<RunConfigurationMetadata & { threadId: string; sealedPayload: string | null }>`
-    SELECT thread_id AS "threadId",source_revision AS "sourceRevision",
-      has_secrets AS "hasSecrets",sealed_payload AS "sealedPayload"
-    FROM relay_workflow_run_configurations WHERE job_id=${identity.jobId}
-      AND organization_id=${identity.organizationId} AND repository_id=${identity.repositoryId} FOR SHARE`;
+    SELECT c.thread_id AS "threadId", c.source_revision AS "sourceRevision",
+      c.has_secrets AS "hasSecrets", c.sealed_payload AS "sealedPayload"
+    FROM relay_workflow_run_configurations c
+    JOIN relay_repositories r ON r.repository_id=c.repository_id AND r.organization_id=c.organization_id
+    WHERE c.job_id=${identity.jobId} AND c.organization_id=${identity.organizationId}
+      AND c.repository_id=${identity.repositoryId}
+    FOR SHARE OF c FOR KEY SHARE OF r`;
 
 const openSnapshot = Effect.fnUntraced(function* (
   sql: PgClient,
@@ -229,88 +233,6 @@ export const purgeOneReleasedWorkflowConfiguration = Effect.fnUntraced(function*
   FROM candidate WHERE c.job_id=candidate.job_id RETURNING c.job_id`;
   return rows.length > 0;
 });
-
-/** The worker supplies its current claim and the exact target of the pending setup. */
-export type WorkflowRunSetupClaim = RunIdentity & {
-  readonly claimId: string;
-  readonly operationId: string;
-  readonly allocationId: string;
-  readonly environmentId: string;
-  readonly credentialId: string;
-  readonly computeRef: string;
-  readonly generation: number;
-};
-
-/** Resolve initial setup only, before network I/O. Recheck the claim at handoff and receipt. */
-export const resolveWorkflowRunSetupConfiguration = Effect.fnUntraced(function* (
-  sql: PgClient,
-  box: RelaySecretBox["Service"],
-  claim: WorkflowRunSetupClaim,
-) {
-  return yield* sql.withTransaction(
-    Effect.gen(function* () {
-      const {
-        jobId,
-        threadId,
-        organizationId,
-        repositoryId,
-        operationId,
-        allocationId,
-        generation,
-        environmentId,
-        credentialId,
-        computeRef,
-        claimId,
-      } = claim;
-      // Initial assignment is generation one. Restore has a separate authority path.
-      if (generation !== 1) return yield* unavailable();
-      yield* requireRepository(sql, claim);
-      yield* requirePreparingJob(sql, claim);
-      // Placement then allocation then provision follows VM assignment and provisioning.
-      const [placement] = yield* sql`SELECT thread_id FROM relay_thread_placements
-        WHERE thread_id=${threadId} AND audience='repository' AND workflow_job_id=${jobId}
-          AND organization_id=${organizationId} AND repository_id=${repositoryId}
-          AND generation=${generation} AND operation_id=${operationId}
-          AND environment_id=${environmentId} AND project_id=${`vm:${threadId}`}
-          AND NOT EXISTS (SELECT 1 FROM relay_thread_deletions WHERE thread_id=${threadId}) FOR SHARE`;
-      if (!placement) return yield* unavailable();
-      const [allocation] = yield* sql`SELECT allocation_id FROM relay_thread_vm_allocations
-        WHERE allocation_id=${allocationId} AND thread_id=${threadId} AND organization_id=${organizationId}
-          AND runtime_protocol='native-v1' AND resource_kind='organization_workflow'
-          AND compute_ref=${computeRef} AND state='running' AND deleted_at IS NULL FOR SHARE`;
-      if (!allocation) return yield* unavailable();
-      const [provision] = yield* sql`SELECT allocation_id FROM relay_thread_vm_provisions
-        WHERE allocation_id=${allocationId} AND generation=${generation} AND operation_id=${operationId}
-          AND phase='created' AND ingress_recovery_claim_id IS NULL
-          AND claim_id=${claimId} AND claim_until>clock_timestamp() FOR SHARE`;
-      if (!provision) return yield* unavailable();
-      const [setup] = yield* sql`SELECT allocation_id FROM relay_thread_vm_setups
-        WHERE allocation_id=${allocationId} AND phase IN ('pending','running')
-          AND (environment_id IS NULL OR environment_id=${environmentId}) FOR SHARE`;
-      if (!setup) return yield* unavailable();
-      const [binding] = yield* sql`SELECT b.environment_id FROM relay_thread_vm_bindings b
-        JOIN relay_thread_vm_enrollments e USING (allocation_id)
-        JOIN relay_environment_credentials c ON c.credential_id=b.credential_id
-        WHERE b.allocation_id=${allocationId} AND b.thread_id=${threadId} AND b.repository_id=${repositoryId}
-          AND b.generation=${generation} AND b.environment_id=${environmentId} AND b.credential_id=${credentialId}
-          AND b.revoked_at IS NULL AND e.operation_id=${operationId} AND e.installed_at IS NOT NULL
-          AND e.environment_id=b.environment_id AND e.environment_public_key=b.environment_public_key
-          AND e.credential_id=b.credential_id AND c.environment_id=b.environment_id
-          AND c.environment_public_key=b.environment_public_key AND c.revoked_at IS NULL FOR SHARE OF b,e,c`;
-      if (!binding) return yield* unavailable();
-      const opened = yield* openSnapshot(sql, box, claim);
-      // A claim can age out even though its row is still locked.
-      const [current] = yield* sql`SELECT allocation_id FROM relay_thread_vm_provisions
-        WHERE allocation_id=${allocationId} AND claim_until>clock_timestamp()`;
-      if (!current) return yield* unavailable();
-      return {
-        sourceRevision: opened.sourceRevision,
-        hasSecrets: opened.hasSecrets,
-        values: Redacted.make(opened.values),
-      };
-    }),
-  );
-}, Effect.mapError(safeError));
 
 /** Caller owns the live guest and job locks. Attempts never persist plaintext. */
 export const resolveWorkflowRunAttemptConfiguration = Effect.fnUntraced(function* (

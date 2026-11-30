@@ -350,6 +350,7 @@
     },
     "./relay/threadMoveRecovery": "./src/relay/threadMoveRecovery.ts",
     "./relay/threadMoveQueuePresentation": "./src/relay/threadMoveQueuePresentation.ts",
+    "./relay/threadMoveQueueActions": "./src/relay/threadMoveQueueActions.ts",
     "./relay/portableThreadHistory": {
       "types": "./src/relay/portableThreadHistory.ts",
       "default": "./src/relay/portableThreadHistory.ts"
@@ -358,7 +359,8 @@
       "types": "./src/relay/portableThreadLibrary.ts",
       "default": "./src/relay/portableThreadLibrary.ts"
     },
-    "./relay/threadVmCreation": "./src/relay/threadVmCreation.ts",
+    "./relay/threadVmPanelActions": "./src/relay/threadVmPanelActions.ts",
+    "./relay/savedConversationActions": "./src/relay/savedConversationActions.ts",
     "./relay/threadQueueControlSubmission": "./src/relay/threadQueueControlSubmission.ts",
     "./relay/threadVmActionSubmission": "./src/relay/threadVmActionSubmission.ts",
     "./relay/threadVmActionController": "./src/relay/threadVmActionController.ts",

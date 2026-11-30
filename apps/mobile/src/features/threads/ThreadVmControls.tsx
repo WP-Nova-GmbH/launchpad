@@ -1,3 +1,8 @@
+import {
+  currentThreadVmBackup,
+  runThreadVmPanelAction,
+  type ThreadVmPanelAction,
+} from "@t3tools/client-runtime/relay/threadVmPanelActions";
 import { portableThreadPlacementsAtom } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import { threadMoveQueueOwnership } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import { useThreadVmActionJournal } from "../../state/use-thread-vm-actions";
@@ -777,28 +782,6 @@ function ThreadVmControlPanel({
     submit,
   );
   const pending = lifecycle.entries.find((entry) => entry.threadId === threadId);
-  const openPreview = async () => {
-    if (busy) return;
-    const openedAt = dialogRevision.current;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await preview({ environmentId, threadId, port: Number(previewPort) });
-      if (dialogRevision.current !== openedAt) return;
-      if (result._tag === "Failure") {
-        const failure = squashAtomCommandFailure(result);
-        setError(
-          failure instanceof Error ? failure.message : "The VM preview could not be opened.",
-        );
-        return;
-      }
-      await Linking.openURL(result.value.url);
-    } catch {
-      if (dialogRevision.current === openedAt) setError("The VM preview could not be opened.");
-    } finally {
-      setBusy(false);
-    }
-  };
   const run = async (action: ThreadVmControlAction) => {
     if (busy) return;
     setError(null);
@@ -816,124 +799,30 @@ function ThreadVmControlPanel({
     capabilities: capabilities.error || capabilities.isPending ? null : capabilities.data,
   });
   const { held } = presentation;
-  const restore = () => {
-    if (!status) return;
-    if (!status.savedDisk?.operationId) return;
-    void run({
-      type: "restore",
-      payload: {
-        operationId: Crypto.randomUUID(),
-        allocationId: Crypto.randomUUID(),
-        savedDiskOperationId: status.savedDisk.operationId,
-        expectedGeneration: status.generation,
-      },
+  const selectedBackup = currentThreadVmBackup(status, backup);
+  const panelAction = (action: ThreadVmPanelAction) =>
+    runThreadVmPanelAction(action, {
+      status,
+      selectedBackup,
+      busy,
+      currentDialogRevision: () => dialogRevision.current,
+      openConfirmation,
+      setError,
+      setBusy,
+      setBackup,
+      readPreview: () => preview({ environmentId, threadId, port: Number(previewPort) }),
+      openLink: (url) => Linking.openURL(url),
+      readBackup: (expectedGeneration, sourceAllocationId) =>
+        checkBackup({ environmentId, threadId, accountId, expectedGeneration, sourceAllocationId }),
+      randomUUID: Crypto.randomUUID,
+      run,
+      refresh: () => threadVmControls.refresh(registry, environmentId, threadId),
     });
-  };
-  const checkBackupRecovery = async () => {
-    if (busy || !status || !status.allocation) return;
-    openConfirmation("backup");
-    const openedAt = dialogRevision.current;
-    setBusy(true);
-    setError(null);
-    setBackup(null);
-    try {
-      const result = await checkBackup({
-        environmentId,
-        threadId,
-        accountId,
-        expectedGeneration: status.generation,
-        sourceAllocationId: status.allocation.allocationId,
-      });
-      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      if (dialogRevision.current !== openedAt) return;
-      setBackup(result.value);
-    } catch (cause) {
-      if (dialogRevision.current === openedAt)
-        setError(cause instanceof Error ? cause.message : "Could not check the saved backup.");
-    } finally {
-      setBusy(false);
-    }
-  };
-  const selectedBackup =
-    status &&
-    backup?.available &&
-    backup.generation === status.generation &&
-    backup.sourceAllocationId === status.allocation?.allocationId &&
-    backup.backupOperationId &&
-    backup.capturedAt &&
-    backup.nativeCheckpointOperationId
-      ? {
-          sourceAllocationId: backup.sourceAllocationId,
-          backupOperationId: backup.backupOperationId,
-          capturedAt: backup.capturedAt,
-          nativeCheckpointOperationId: backup.nativeCheckpointOperationId,
-        }
-      : null;
-  const reset = () => {
-    if (!status) return;
-    if (!status.repository) {
-      setError("This thread has no retained repository upload to reset from.");
-      return;
-    }
-    void run({
-      type: "reset",
-      payload: {
-        operationId: Crypto.randomUUID(),
-        allocationId: Crypto.randomUUID(),
-        expectedGeneration: status.generation,
-        canonicalKey: status.repository.canonicalKey,
-        branch: status.repository.branch,
-        revision: status.repository.revision,
-      },
-    });
-  };
-  const remove = () => {
-    if (!status) return;
-    void run({
-      type: "delete",
-      payload: {
-        operationId: Crypto.randomUUID(),
-        expectedGeneration: status.generation,
-        confirmWorkspaceLoss: true,
-      },
-    });
-  };
-
-  const disabled = busy || lifecycle.busy || !lifecycle.ready;
   const primary = () => {
-    if (!status) {
-      threadVmControls.refresh(registry, environmentId, threadId);
-      return;
-    }
-    switch (presentation.primary?.type) {
-      case "resume":
-        void run({ type: "resume" });
-        break;
-      case "restore":
-        restore();
-        break;
-      case "reset":
-        openConfirmation("reset");
-        break;
-      case "cancel_restore":
-        if (status.restore)
-          void run({ type: "cancel_restore", operationId: status.restore.operationId });
-        break;
-      case "cancel_reset":
-        if (status.reset) void run({ type: "cancel_reset", operationId: status.reset.operationId });
-        break;
-      case "cancel_setup":
-        void run({ type: "cancel_setup" });
-        break;
-      case "check":
-        threadVmControls.refresh(registry, environmentId, threadId);
-        break;
-      case "sign_in":
-      case "replace":
-        openConfirmation(presentation.primary.type === "sign_in" ? "sign_in" : "replacement");
-        break;
-    }
+    const action = status ? presentation.primary?.type : "check";
+    if (action) void panelAction(action);
   };
+  const disabled = busy || lifecycle.busy || !lifecycle.ready;
   const requestFeedback = (
     <>
       {error || lifecycle.error ? (
@@ -1035,7 +924,7 @@ function ThreadVmControlPanel({
         <ActionButton
           label="Recover from backup…"
           disabled={disabled}
-          onPress={() => open(() => void checkBackupRecovery())}
+          onPress={() => open(() => void panelAction("check_backup"))}
         />
       ) : null}
       {presentation.canCancelRestore &&
@@ -1258,7 +1147,7 @@ function ThreadVmControlPanel({
                     <ActionButton
                       label="Open private preview"
                       disabled={disabled || !presentation.canPreview}
-                      onPress={() => void openPreview()}
+                      onPress={() => void panelAction("open_preview")}
                     />
                   </>
                 ) : isAccountDialog ? (
@@ -1339,17 +1228,7 @@ function ThreadVmControlPanel({
                       <ActionButton
                         label="Restore this backup"
                         disabled={disabled || capabilities.data?.restore !== true}
-                        onPress={() =>
-                          void run({
-                            type: "restore_backup",
-                            payload: {
-                              operationId: Crypto.randomUUID(),
-                              allocationId: Crypto.randomUUID(),
-                              expectedGeneration: status?.generation,
-                              backup: selectedBackup,
-                            },
-                          })
-                        }
+                        onPress={() => void panelAction("restore_backup")}
                       />
                     </>
                   ) : (
@@ -1358,7 +1237,7 @@ function ThreadVmControlPanel({
                       <ActionButton
                         label="Retry backup check"
                         disabled={disabled}
-                        onPress={() => void checkBackupRecovery()}
+                        onPress={() => void panelAction("check_backup")}
                       />
                     </>
                   )
@@ -1372,7 +1251,7 @@ function ThreadVmControlPanel({
                     <ActionButton
                       label="Reset VM"
                       disabled={disabled || capabilities.data?.reset !== true}
-                      onPress={reset}
+                      onPress={() => void panelAction("confirm_reset")}
                     />
                   </>
                 ) : confirm === "delete" && !held && status ? (
@@ -1380,7 +1259,7 @@ function ThreadVmControlPanel({
                     label="Permanently delete thread"
                     danger
                     disabled={disabled || capabilities.data?.permanentDelete !== true}
-                    onPress={remove}
+                    onPress={() => void panelAction("delete")}
                   />
                 ) : confirm &&
                   status?.replacement?.phase === "awaiting_choice" &&

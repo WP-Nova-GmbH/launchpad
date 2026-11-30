@@ -215,6 +215,13 @@ const run = <A, E>(
 const runAllocation = <A, E>(
   f: (store: ReturnType<typeof makeThreadVmAllocationStore>) => Effect.Effect<A, E>,
 ) => Effect.flatMap(PgClient.PgClient, (sql) => f(makeThreadVmAllocationStore(sql)));
+const seedPausedAllocation = (sql: PgClient.PgClient, allocationId: string) =>
+  sql`WITH paused AS (
+    UPDATE relay_thread_vm_allocations SET state='paused' WHERE allocation_id=${allocationId}
+    RETURNING allocation_id
+  )
+  UPDATE relay_thread_vm_capacity SET state='released'
+  WHERE allocation_id IN (SELECT allocation_id FROM paused) AND state='started'`;
 const runJournal = <A, E, R>(
   f: (store: ReturnType<typeof makeThreadJournalStore>) => Effect.Effect<A, E, R>,
 ) => Effect.flatMap(PgClient.PgClient, (sql) => f(makeThreadJournalStore(sql)));
@@ -1143,12 +1150,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         expect(first.creates()).toBe(1);
         expect(yield* second.worker().runOne()).toBe(false);
         expect(second.creates()).toBe(0);
-        yield* first.allocations.recordPowerState({
-          capacityOperationId: first.operationId,
-          allocationId: first.allocationId,
-          computeRef: `vm-${first.allocationId}`,
-          state: "paused",
-        });
+        yield* seedPausedAllocation(first.sql, first.allocationId);
         expect((yield* first.allocations.get(first.allocationId))?.deletedAt).toBeNull();
         yield* second.worker().runOne();
         expect(second.creates()).toBe(1);
@@ -1168,12 +1170,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         const templateId = "template:build-current";
         expect(yield* queued.worker(queued.compute, templateId).runOne()).toBe(false);
         expect(queued.creates()).toBe(0);
-        yield* first.allocations.recordPowerState({
-          capacityOperationId: first.operationId,
-          allocationId: first.allocationId,
-          computeRef: `vm-${first.allocationId}`,
-          state: "paused",
-        });
+        yield* seedPausedAllocation(first.sql, first.allocationId);
         // A request deferred by the previous relay also recovers without being requeued.
         yield* queued.sql`UPDATE relay_thread_vm_provisions SET error_code='template_changed'
           WHERE allocation_id=${queued.allocationId}`;
@@ -1640,15 +1637,11 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         const capacity = makeThreadVmCapacityStore(f.sql);
         yield* capacity.configure(f.hostId, 1);
         yield* f.worker().runOne();
-        const power = { allocationId: f.allocationId, computeRef: `vm-${f.allocationId}` };
-        yield* f.allocations.recordPowerState({
-          ...power,
-          state: "paused",
-          capacityOperationId: f.operationId,
+        const computeRef = `vm-${f.allocationId}`;
+        yield* seedPausedAllocation(f.sql, f.allocationId);
+        expect(yield* Effect.flip(capacity.beginExecution(f.operationId))).toMatchObject({
+          _tag: "ThreadVmCapacityConflict",
         });
-        expect(
-          yield* Effect.flip(f.allocations.recordPowerState({ ...power, state: "running" })),
-        ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
         const operationId = NodeCrypto.randomUUID();
         const otherHost = NodeCrypto.randomUUID();
         yield* capacity.configure(otherHost, 1);
@@ -1668,23 +1661,17 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           hostId: f.hostId,
           kind: "resume",
         });
+        expect(yield* Effect.flip(capacity.beginExecution(operationId))).toMatchObject({
+          _tag: "ThreadVmCapacityConflict",
+        });
         expect((yield* capacity.admitNext(f.hostId))?.operationId).toBe(operationId);
         yield* capacity.beginExecution(operationId);
-        yield* capacity.recordCreated(operationId, power.computeRef);
-        yield* f.allocations.recordPowerState({
-          ...power,
-          state: "running",
-          capacityOperationId: operationId,
-        });
-        expect(
-          yield* Effect.flip(
-            f.allocations.recordPowerState({
-              ...power,
-              state: "paused",
-              capacityOperationId: f.operationId,
-            }),
-          ),
-        ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
+        yield* capacity.recordCreated(operationId, computeRef);
+        expect(yield* Effect.flip(capacity.recordCreated(f.operationId, computeRef))).toMatchObject(
+          {
+            _tag: "ThreadVmCapacityConflict",
+          },
+        );
         expect((yield* capacity.get(operationId))?.state).toBe("started");
         expect(yield* capacity.admitNext(f.hostId)).toBeNull();
         expect(yield* Effect.flip(capacity.beginExecution(operationId))).toMatchObject({
@@ -3830,8 +3817,6 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
             environmentId: f.environmentId,
             receiptSha256: "a".repeat(64),
           });
-          const provision = (yield* makeThreadVmProvisionStore(f.sql).get(f.input.allocationId))!;
-          const allocation = (yield* makeThreadVmAllocationStore(f.sql).get(f.input.allocationId))!;
           const cancel = {
             type: "thread.move.cancel",
             commandId: NodeCrypto.randomUUID(),
@@ -3852,12 +3837,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
             yield* placements.requestAbort({ ...move, legacyCancelCommandId: cancel.commandId });
             yield* placements.destinationRemoved(move);
           }
-          yield* makeThreadVmAllocationStore(f.sql).recordPowerState({
-            allocationId: f.input.allocationId,
-            computeRef: allocation.computeRef!,
-            state: "paused",
-            capacityOperationId: provision.operationId,
-          });
+          yield* seedPausedAllocation(f.sql, f.input.allocationId);
           yield* f.sql`INSERT INTO relay_thread_vm_pauses(allocation_id,operation_id,generation,phase) VALUES(${f.input.allocationId},${NodeCrypto.randomUUID()},1,'completed')`;
           const journal = makeThreadJournalStore(f.sql),
             resumes = makeThreadVmResumeStore(f.sql);
@@ -3975,12 +3955,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           const provision = (yield* makeThreadVmProvisionStore(f.sql).get(f.input.allocationId))!;
           const allocation = (yield* makeThreadVmAllocationStore(f.sql).get(f.input.allocationId))!;
           const pauseOperationId = NodeCrypto.randomUUID();
-          yield* makeThreadVmAllocationStore(f.sql).recordPowerState({
-            allocationId: f.input.allocationId,
-            computeRef: allocation.computeRef!,
-            state: "paused",
-            capacityOperationId: provision.operationId,
-          });
+          yield* seedPausedAllocation(f.sql, f.input.allocationId);
           yield* f.sql`INSERT INTO relay_thread_vm_pauses (allocation_id, operation_id, generation, phase)
           VALUES (${f.input.allocationId}, ${pauseOperationId}, 1, 'completed')`;
           const resumes = makeThreadVmResumeStore(f.sql);
@@ -4032,6 +4007,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           let state: "running" | "paused" = "paused";
           let wakeCalls = 0;
           let gateCalls = 0;
+          const now = yield* DateTime.now;
           const allocationInfo: SandboxInfo = {
             sandboxId: allocation.computeRef!,
             templateId: f.input.templateId.split(":")[0]!,
@@ -4044,8 +4020,8 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
               "launchpad.thread_id": f.input.threadId,
               "launchpad.generation": "1",
             },
-            startedAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
-            endAt: DateTime.toDateUtc(DateTime.makeUnsafe(0)),
+            startedAt: DateTime.toDateUtc(now),
+            endAt: DateTime.toDateUtc(DateTime.add(now, { minutes: 10 })),
             state,
             cpuCount: 2,
             memoryMB: 4096,
@@ -6014,47 +5990,37 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
       }),
     );
 
-    it.effect("retains paused capacity and rejects stale power changes after deletion", () =>
-      Effect.gen(function* () {
-        const intent = yield* allocationFixture();
-        const computeRef = NodeCrypto.randomUUID();
-        yield* runAllocation((store) =>
-          Effect.gen(function* () {
-            yield* store.reserve(intent);
-            expect(
-              yield* Effect.flip(
-                store.confirmDeleted({ allocationId: intent.allocationId, computeRef: null }),
-              ),
-            ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
-            yield* store.recordCreated({ allocationId: intent.allocationId, computeRef });
-            yield* store.recordPowerState({
-              allocationId: intent.allocationId,
-              computeRef,
-              state: "paused",
-            });
-            expect(yield* store.reserve(intent)).toMatchObject({
-              state: "paused",
-              deletedAt: null,
-            });
-            yield* store.requestDeletion(intent.allocationId);
-            expect(
-              yield* Effect.flip(
-                store.recordPowerState({
-                  allocationId: intent.allocationId,
-                  computeRef,
-                  state: "running",
-                }),
-              ),
-            ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
-            yield* store.confirmDeleted({ allocationId: intent.allocationId, computeRef });
-            expect(
-              yield* Effect.flip(
-                store.recordCreated({ allocationId: intent.allocationId, computeRef }),
-              ),
-            ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
-          }),
-        );
-      }),
+    it.effect(
+      "retains paused allocations and keeps late create receipts from reviving deleted VMs",
+      () =>
+        Effect.gen(function* () {
+          const intent = yield* allocationFixture();
+          const computeRef = NodeCrypto.randomUUID();
+          const sql = yield* PgClient.PgClient;
+          const store = makeThreadVmAllocationStore(sql);
+          yield* store.reserve(intent);
+          expect(
+            yield* Effect.flip(
+              store.confirmDeleted({ allocationId: intent.allocationId, computeRef: null }),
+            ),
+          ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
+          yield* store.recordCreated({ allocationId: intent.allocationId, computeRef });
+          yield* seedPausedAllocation(sql, intent.allocationId);
+          expect(yield* store.reserve(intent)).toMatchObject({
+            state: "paused",
+            deletedAt: null,
+          });
+          yield* store.requestDeletion(intent.allocationId);
+          expect(
+            yield* store.recordCreated({ allocationId: intent.allocationId, computeRef }),
+          ).toMatchObject({ state: "deleting" });
+          yield* store.confirmDeleted({ allocationId: intent.allocationId, computeRef });
+          expect(
+            yield* Effect.flip(
+              store.recordCreated({ allocationId: intent.allocationId, computeRef }),
+            ),
+          ).toMatchObject({ _tag: "ThreadVmAllocationConflict" });
+        }),
     );
 
     it.effect("does not revoke existing reservations when an administrator lowers the quota", () =>

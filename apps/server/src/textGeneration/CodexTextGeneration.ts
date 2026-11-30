@@ -704,15 +704,7 @@ export const makeCodexTextGeneration = Effect.fn("makeCodexTextGeneration")(func
 
   const generateApprovalVerdict: TextGeneration.TextGeneration["Service"]["generateApprovalVerdict"] =
     Effect.fn("CodexTextGeneration.generateApprovalVerdict")(function* (input) {
-      const { prompt, outputSchema } = buildApprovalVerdictPrompt({
-        toolKind: input.toolKind,
-        requestType: input.requestType,
-        requestDetail: input.requestDetail,
-        stepInstruction: input.stepInstruction,
-        jobContext: input.jobContext,
-        reviewConstraint: input.reviewConstraint,
-        policy: input.policy,
-      });
+      const { prompt, outputSchema } = buildApprovalVerdictPrompt(input);
 
       const generated = yield* workflowGuest
         ? runWorkflowApprovalVerdict(prompt, outputSchema, input.modelSelection)

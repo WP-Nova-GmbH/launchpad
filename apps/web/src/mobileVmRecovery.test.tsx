@@ -119,10 +119,13 @@ vi.mock("../../mobile/src/state/server", async () => {
 });
 vi.mock("../../mobile/src/state/threads", async () => {
   const { Atom } = await import("effect/unstable/reactivity");
+  const { deriveThreadVmProviderAuthDialog, threadVmPresentation } =
+    await import("@t3tools/client-runtime/relay/threadVmControls");
   const locationAtom = Atom.make(null);
   const authSourceAtom = Atom.make({
+    selection: { phase: "idle" as const, error: null, requested: null },
     data: {
-      source: { mode: "personal" },
+      source: { mode: "personal" as const },
       connection: null,
       unsupported: false,
       accountSelectionRequired: false,
@@ -130,6 +133,38 @@ vi.mock("../../mobile/src/state/threads", async () => {
     },
     isPending: false,
     error: null,
+  });
+  const authDialogAtom = Atom.make((get) => {
+    const state = get(vmViewAtom);
+    const source = get(authSourceAtom).data.source;
+    const status = state.data.status;
+    const canManage = threadVmPresentation({
+      status,
+      workerAuth: state.workerAuth,
+    }).canManageProviderAuth;
+    const ready = canManage || state.workerAuth === "verification";
+    const auth = ready ? state.providerAuth : null;
+    return deriveThreadVmProviderAuthDialog({
+      binding: status.pendingProviderAuth ?? null,
+      source,
+      sourceKnown: true,
+      connection: null,
+      connectionKnown: true,
+      auth: auth
+        ? {
+            requirement: auth.requirement,
+            source: auth.authSource ?? null,
+            message: auth.auth.message,
+          }
+        : null,
+      selectionPhase: "idle",
+      selectionRevision: 0,
+      accountSelectionRequired: false,
+      attempt: null,
+      canManage,
+      error: ready ? state.providerAuthError : null,
+      completed: false,
+    }).view;
   });
   return {
     environmentThreadShells: { threadShellsAtom: Atom.make([]).pipe(Atom.keepAlive) },
@@ -141,6 +176,7 @@ vi.mock("../../mobile/src/state/threads", async () => {
       openPreview: "preview",
       providerAuthAction: "auth",
       providerAuthSourceViewAtom: () => authSourceAtom,
+      providerAuthDialogViewAtom: () => authDialogAtom,
       refresh: fixture.refreshVm,
       capabilitiesAtom: Atom.make({
         data: {
@@ -863,11 +899,28 @@ describe("mobile VM recovery", () => {
       });
     });
     expect(renderer!.root.findAllByType("dialog")).toHaveLength(1);
-    expect(modalText().includes("VM preparation continues automatically.")).toBe(true);
+    expect(modalText()).toContain("Checking the selected account");
+    expect(modalText()).not.toContain("VM preparation continues automatically.");
     expect(modalText().includes("OLD-MOBILE-CODE")).toBe(false);
     expect(modalText().includes("Earlier sign-in read failed.")).toBe(false);
     expect(modalButton("Check sign-in status") !== undefined).toBe(false);
     expect(fixture.auth).not.toHaveBeenCalled();
+    await act(async () => {
+      appAtomRegistry.set(vmViewAtom, {
+        ...waiting,
+        workerAuth: "verification",
+        authTransitionKey: "verification",
+        providerAuthError: null,
+        providerAuth: {
+          ...waiting.providerAuth,
+          requirement: "authenticated",
+          authSource: { mode: "personal" },
+        },
+      });
+    });
+    expect(modalText()).toContain("Account connected");
+    expect(modalText()).toContain("VM preparation continues automatically.");
+    expect(modalText()).not.toContain("OLD-MOBILE-CODE");
   });
   it.each([false, true])(
     "keeps current verification failures retryable in the open mobile dialog (chat: %s)",
@@ -915,7 +968,7 @@ describe("mobile VM recovery", () => {
       await act(async () =>
         appAtomRegistry.set(vmViewAtom, { ...verifying, providerAuthError: null }),
       );
-      expect(modalText()).toContain("Checking whether Codex is ready");
+      expect(modalText()).toContain("Checking the selected account");
       expect(modalButton("Check status")).toBeUndefined();
     },
   );

@@ -715,12 +715,8 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
         Effect.scoped(
           Effect.gen(function* () {
             const f = yield* finalSaveCatalogFixture();
-            yield* f.allocations.recordPowerState({
-              allocationId: f.input.allocationId,
-              computeRef: f.computeRef,
-              state: "paused",
-              capacityOperationId: f.input.allocationId,
-            });
+            yield* f.sql`UPDATE relay_thread_vm_allocations SET state='paused' WHERE allocation_id=${f.input.allocationId}`;
+            yield* f.sql`UPDATE relay_thread_vm_capacity SET state='released' WHERE operation_id=${f.input.allocationId}`;
             yield* f.sql`INSERT INTO relay_thread_vm_pauses(allocation_id,operation_id,generation,phase,boot_id)
               VALUES(${f.input.allocationId},${NodeCrypto.randomUUID()},1,'completed',${NodeCrypto.randomUUID()})`;
             expect((yield* Effect.result(f.store.begin(f.input)))._tag).toBe("Failure");

@@ -1,8 +1,11 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { RelayThreadVmPause, RelayThreadVmWorkflowCheckpoint } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import type { makeExecutorRelayApiClient } from "./executorRelayClient.ts";
+import {
+  threadOwnerParams,
+  withRelayConfirmation,
+  type ThreadLifecycleClientFor,
+} from "./ThreadLifecycleRequest.ts";
 import type { ThreadHistoryOwner } from "./ThreadHistorySync.ts";
 
 export class ThreadPauseError extends Schema.TaggedError<ThreadPauseError>()("ThreadPauseError", {
@@ -34,86 +37,50 @@ export interface ThreadPauseTransport {
     input: PauseFreezeReceipt,
   ) => Effect.Effect<RelayThreadVmPause, ThreadPauseError>;
 }
-export function makeThreadPauseTransport<E, R>(
-  clientFor: (
-    owner: ThreadHistoryOwner,
-  ) => Effect.Effect<Effect.Success<ReturnType<typeof makeExecutorRelayApiClient>>, E, R>,
-) {
-  const fail = (owner: ThreadHistoryOwner) =>
-    new ThreadPauseError({
-      threadId: owner.threadId,
-      detail: "VM pause is waiting for retained recovery and relay confirmation.",
+export function makeThreadPauseTransport<E, R>(clientFor: ThreadLifecycleClientFor<E, R>) {
+  const confirm = withRelayConfirmation(
+    (owner) =>
+      new ThreadPauseError({
+        threadId: owner.threadId,
+        detail: "VM pause is waiting for retained recovery and relay confirmation.",
+      }),
+  );
+  const get = Effect.fn("ThreadPauseTransport.get")(function* (owner: ThreadHistoryOwner) {
+    const client = yield* clientFor(owner);
+    return yield* client.threadEnvironment.getPause({
+      params: threadOwnerParams(owner),
+      payload: { generation: owner.generation },
     });
-  const get = Effect.fn("ThreadPauseTransport.get")(
-    function* (owner: ThreadHistoryOwner) {
-      const client = yield* clientFor(owner);
-      return yield* client.threadEnvironment.getPause({
-        params: {
-          environmentId: EnvironmentId.make(owner.environmentId),
-          threadId: ThreadId.make(owner.threadId),
-        },
-        payload: { generation: owner.generation },
-      });
-    },
-    (effect, owner) =>
-      effect.pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(() => fail(owner)),
-      ),
-  );
-  const freeze = Effect.fn("ThreadPauseTransport.freeze")(
-    function* (owner: ThreadHistoryOwner, input: PauseFreezeReceipt) {
-      const client = yield* clientFor(owner);
-      return yield* client.threadEnvironment.freezePause({
-        params: {
-          environmentId: EnvironmentId.make(owner.environmentId),
-          threadId: ThreadId.make(owner.threadId),
-        },
-        payload: { generation: owner.generation, ...input },
-      });
-    },
-    (effect, owner) =>
-      effect.pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(() => fail(owner)),
-      ),
-  );
-  const activate = Effect.fn("ThreadPauseTransport.activate")(
-    function* (owner: ThreadHistoryOwner, input: { operationId: string }) {
-      const client = yield* clientFor(owner);
-      return yield* client.threadEnvironment.confirmPauseActivation({
-        params: {
-          environmentId: EnvironmentId.make(owner.environmentId),
-          threadId: ThreadId.make(owner.threadId),
-        },
-        payload: { generation: owner.generation, ...input },
-      });
-    },
-    (effect, owner) =>
-      effect.pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(() => fail(owner)),
-      ),
-  );
-  const cancel = Effect.fn("ThreadPauseTransport.cancel")(
-    function* (
-      owner: ThreadHistoryOwner,
-      input: { operationId: string; nativePauseFallback?: true },
-    ) {
-      const client = yield* clientFor(owner);
-      return yield* client.threadEnvironment.cancelPause({
-        params: {
-          environmentId: EnvironmentId.make(owner.environmentId),
-          threadId: ThreadId.make(owner.threadId),
-        },
-        payload: { generation: owner.generation, ...input },
-      });
-    },
-    (effect, owner) =>
-      effect.pipe(
-        Effect.timeout("15 seconds"),
-        Effect.mapError(() => fail(owner)),
-      ),
-  );
+  }, confirm);
+  const freeze = Effect.fn("ThreadPauseTransport.freeze")(function* (
+    owner: ThreadHistoryOwner,
+    input: PauseFreezeReceipt,
+  ) {
+    const client = yield* clientFor(owner);
+    return yield* client.threadEnvironment.freezePause({
+      params: threadOwnerParams(owner),
+      payload: { generation: owner.generation, ...input },
+    });
+  }, confirm);
+  const activate = Effect.fn("ThreadPauseTransport.activate")(function* (
+    owner: ThreadHistoryOwner,
+    input: { operationId: string },
+  ) {
+    const client = yield* clientFor(owner);
+    return yield* client.threadEnvironment.confirmPauseActivation({
+      params: threadOwnerParams(owner),
+      payload: { generation: owner.generation, ...input },
+    });
+  }, confirm);
+  const cancel = Effect.fn("ThreadPauseTransport.cancel")(function* (
+    owner: ThreadHistoryOwner,
+    input: { operationId: string; nativePauseFallback?: true },
+  ) {
+    const client = yield* clientFor(owner);
+    return yield* client.threadEnvironment.cancelPause({
+      params: threadOwnerParams(owner),
+      payload: { generation: owner.generation, ...input },
+    });
+  }, confirm);
   return { get, freeze, activate, cancel };
 }

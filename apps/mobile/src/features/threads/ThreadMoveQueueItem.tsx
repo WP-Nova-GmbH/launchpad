@@ -1,6 +1,8 @@
 import * as Crypto from "expo-crypto";
-import { createThreadMoveCancellation } from "@t3tools/client-runtime/relay/threadMoveSubmission";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  createActiveMoveActions,
+  createSavedMoveActions,
+} from "@t3tools/client-runtime/relay/threadMoveQueueActions";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useAtomValue } from "@effect/atom-react";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
@@ -9,26 +11,17 @@ import {
   threadMoveQueuePresentation,
   threadMoveQueueRows,
 } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
-import {
-  CommandId,
-  type EnvironmentId,
-  type ThreadId,
-  type ThreadMoveQueueEntry,
-  type ThreadPromptQueue,
+import type {
+  EnvironmentId,
+  ThreadId,
+  ThreadMoveQueueEntry,
+  ThreadPromptQueue,
 } from "@t3tools/contracts";
 import type {
   RelayPortableThreadPlacement,
   ThreadMoveFailureDiagnostic,
 } from "@t3tools/contracts/relay";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
@@ -93,188 +86,25 @@ type ActiveMove = NonNullable<RelayPortableThreadPlacement["activeMove"]>;
 function useActiveMoveActions(threadId: ThreadId, move: ActiveMove) {
   const session = useAtomValue(managedRelaySessionAtom);
   const relayUrl = threadMoveRelayUrl();
-  const scope = useMemo(
-    () => ({
-      session,
-      relayUrl,
-      threadId,
-      operationId: move.operationId,
-      generation: move.sourceGeneration,
-    }),
-    [session, relayUrl, threadId, move.operationId, move.sourceGeneration],
+  const [, redraw] = useReducer((revision: number) => revision + 1, 0);
+  const { operationId, sourceGeneration } = move;
+  const controller = useMemo(
+    () =>
+      createActiveMoveActions(
+        session && relayUrl
+          ? { accountId: session.accountId, relayUrl, threadId, operationId, sourceGeneration }
+          : null,
+        redraw,
+      ),
+    [session, relayUrl, threadId, operationId, sourceGeneration],
   );
-  const current = useRef<typeof scope | null>(null);
-  useLayoutEffect(() => {
-    current.current = scope;
-    return () => {
-      current.current = null;
-    };
-  }, [scope]);
-  const sending = useRef<typeof scope | null>(null);
-  const [feedback, setFeedback] = useState<{
-    scope: typeof scope;
-    phase: "sending" | "requested" | "confirmed" | "unknown";
-    checking?: boolean;
-    error?: string;
-  } | null>(null);
-  const cancelMove = useAtomCommand(portableThreadLibrary.cancelActiveMove, {
+  useLayoutEffect(controller.mount, [controller]);
+  const cancel = useAtomCommand(portableThreadLibrary.cancelActiveMove, { reportFailure: false });
+  const check = useAtomCommand(portableThreadLibrary.checkMoveCancellation, {
     reportFailure: false,
   });
-  const checkMove = useAtomCommand(portableThreadLibrary.checkMoveCancellation, {
-    reportFailure: false,
-  });
-  const retryMove = useAtomCommand(portableThreadLibrary.retryActiveMove, {
-    reportFailure: false,
-  });
-  const retrySending = useRef<{ scope: typeof scope; attempt: number } | null>(null);
-  const [retryFeedback, setRetryFeedback] = useState<{
-    scope: typeof scope;
-    attempt: number;
-    phase: "sending" | "accepted" | "failed";
-    error?: string;
-  } | null>(null);
-  const failedAttempt = move.retryRequiredAttempt;
-  const displayedRetry =
-    retryFeedback?.scope === scope && retryFeedback.attempt === failedAttempt
-      ? retryFeedback
-      : null;
-  const displayed = feedback?.scope === scope ? feedback : null;
-  const displayedPhase = displayed?.phase;
-  const confirmedCancelled = displayedPhase === "confirmed";
-  const retryLegacy = !confirmedCancelled && move.cancellationBlocker === "legacy_cancel_rejected";
-  const cancelling = move.phase === "aborting" || move.phase === "reopening";
-  const canCancel =
-    move.phase === "preparing" || move.phase === "frozen" || move.phase === "ready" || retryLegacy;
-  const acknowledgedPhase = confirmedCancelled ? "confirmed" : "requested";
-  const shouldCheck =
-    !retryLegacy && (cancelling || confirmedCancelled || displayed?.phase === "requested");
-  const submit = async () => {
-    if (!session || !relayUrl || current.current !== scope || sending.current === scope) return;
-    const input = {
-      accountId: session.accountId,
-      relayUrl,
-      threadId,
-      operationId: move.operationId,
-      sourceGeneration: move.sourceGeneration,
-    };
-    sending.current = scope;
-    setFeedback(
-      shouldCheck
-        ? { scope, phase: acknowledgedPhase, checking: true }
-        : { scope, phase: "sending" },
-    );
-    const reportFailure = (error: unknown) => {
-      setFeedback({
-        scope,
-        phase: shouldCheck ? acknowledgedPhase : "unknown",
-        error: error instanceof Error ? error.message : "Could not confirm cancellation.",
-      });
-    };
-    const acknowledge = (reply: ActiveMove) =>
-      setFeedback({ scope, phase: reply.phase === "aborted" ? "confirmed" : acknowledgedPhase });
-    try {
-      const result = await (shouldCheck ? checkMove : cancelMove)(input);
-      if (current.current !== scope) return;
-      if (result._tag === "Success") {
-        acknowledge(result.value);
-        return;
-      }
-      const failure = squashAtomCommandFailure(result);
-      if (shouldCheck) {
-        reportFailure(failure);
-        return;
-      }
-      const checked = await checkMove(input);
-      if (current.current !== scope) return;
-      if (
-        checked._tag === "Success" &&
-        ["aborting", "reopening", "aborted"].includes(checked.value.phase)
-      )
-        acknowledge(checked.value);
-      else reportFailure(failure);
-    } catch (error) {
-      if (current.current === scope) reportFailure(error);
-    } finally {
-      if (sending.current === scope) sending.current = null;
-    }
-  };
-  const retryAvailable =
-    session &&
-    relayUrl &&
-    failedAttempt !== undefined &&
-    canCancel &&
-    !retryLegacy &&
-    !displayedPhase;
-  const retry = async () => {
-    if (
-      !retryAvailable ||
-      current.current !== scope ||
-      displayedRetry?.phase === "accepted" ||
-      (retrySending.current?.scope === scope && retrySending.current.attempt === failedAttempt)
-    )
-      return;
-    const ticket = { scope, attempt: failedAttempt };
-    retrySending.current = ticket;
-    setRetryFeedback({ ...ticket, phase: "sending" });
-    const isCurrent = () => current.current === scope && retrySending.current === ticket;
-    try {
-      const result = await retryMove({
-        accountId: session.accountId,
-        relayUrl,
-        threadId,
-        operationId: move.operationId,
-        sourceGeneration: move.sourceGeneration,
-        failedAttempt,
-      });
-      if (!isCurrent()) return;
-      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-      setRetryFeedback({ ...ticket, phase: "accepted" });
-    } catch (error) {
-      if (isCurrent())
-        setRetryFeedback({
-          ...ticket,
-          phase: "failed",
-          error: error instanceof Error ? error.message : "Could not confirm the retry.",
-        });
-    } finally {
-      if (retrySending.current === ticket) retrySending.current = null;
-    }
-  };
-  const pending = displayed?.checking || displayed?.phase === "sending";
-  return {
-    retryAction: retryAvailable
-      ? {
-          label:
-            displayedRetry?.phase === "accepted"
-              ? "Retry requested"
-              : displayedRetry?.phase === "sending"
-                ? "Requesting retry…"
-                : "Retry move",
-          pending: displayedRetry?.phase === "sending" || displayedRetry?.phase === "accepted",
-          onPress: () => void retry(),
-        }
-      : undefined,
-    retryError: retryAvailable ? displayedRetry?.error : undefined,
-    action:
-      session && relayUrl && (canCancel || cancelling)
-        ? {
-            label: shouldCheck
-              ? pending
-                ? "Checking…"
-                : "Check status"
-              : pending
-                ? "Cancelling…"
-                : retryLegacy || displayed?.phase === "unknown"
-                  ? "Retry cancellation"
-                  : "Cancel move",
-            pending,
-            onPress: () => void submit(),
-          }
-        : undefined,
-    confirmedCancelled,
-    phase: (canCancel || cancelling) && !confirmedCancelled ? displayedPhase : undefined,
-    error: canCancel || cancelling ? displayed?.error : undefined,
-  };
+  const retry = useAtomCommand(portableThreadLibrary.retryActiveMove, { reportFailure: false });
+  return controller.actions(move, cancel, check, retry);
 }
 
 type ThreadMoveQueueItemProps = {
@@ -494,117 +324,28 @@ function ThreadMoveQueueItemContent({
 
 /** Pending cancellation identity follows the logical thread across environment changes. */
 export function useSavedThreadMoveCancellation(threadId: ThreadId) {
-  const session = useAtomValue(managedRelaySessionAtom);
+  const accountId = useAtomValue(managedRelaySessionAtom)?.accountId;
   const relayUrl = threadMoveRelayUrl();
-  const scope = JSON.stringify([session?.accountId, relayUrl, threadId]);
-  const [cancellation] = useState(createThreadMoveCancellation);
-  const [, rerender] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const currentScope = useRef(scope);
-  useLayoutEffect(() => {
-    currentScope.current = scope;
-  }, [scope]);
-  const mounted = useRef(true);
+  const [, redraw] = useReducer((revision: number) => revision + 1, 0);
+  const [actionsForThread] = useState(() => createSavedMoveActions(Crypto.randomUUID, redraw));
+  const controller = useMemo(
+    () => actionsForThread(threadId, accountId, relayUrl),
+    [actionsForThread, threadId, accountId, relayUrl],
+  );
+  useLayoutEffect(controller.mount, [controller]);
   const dispatch = useAtomCommand(portableThreadLibrary.queueControl, { reportFailure: false });
   const receipt = useAtomCommand(portableThreadLibrary.queueReceipt, { reportFailure: false });
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-  const observe = useCallback(
-    (queue: ThreadPromptQueue) => {
-      if (!mounted.current || currentScope.current !== scope) return;
-      const outcome = cancellation.observe(scope, queue.entries, []);
-      if (outcome.changed) rerender((value) => value + 1);
-      if (outcome.rejection) setError(outcome.rejection);
-    },
-    [cancellation, scope],
-  );
   const refresh = useCallback(
-    async (signal: AbortSignal) => {
-      const isCurrent = () => !signal.aborted && mounted.current && currentScope.current === scope;
-      const pending = cancellation.pending(scope);
-      if (pending.length > 0 && isCurrent()) setError(null);
-      await Promise.all(
-        pending.map(async (command) => {
-          try {
-            const result = await receipt({ threadId, commandId: command.commandId });
-            if (!isCurrent()) return;
-            if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-            if (!result.value) return;
-            if (result.value.commandId !== command.commandId)
-              throw new Error("The relay acknowledged another cancellation request.");
-            // Admission without a receipt says nothing about acceptance, including during an active send.
-            if (!result.value.receipt) return;
-            const outcome = cancellation.acknowledge(scope, command, result.value.receipt);
-            if (outcome?.status === "rejected")
-              setError(outcome.detail ?? "Cancellation was rejected.");
-          } catch (cause) {
-            if (isCurrent())
-              setError(
-                cause instanceof Error
-                  ? cause.message
-                  : "Could not check cancellation. The original request is retained.",
-              );
-          }
-        }),
-      );
-      if (pending.length > 0 && isCurrent()) rerender((value) => value + 1);
-    },
-    [cancellation, scope, receipt, threadId],
+    (signal: AbortSignal) => controller.refresh(signal, receipt),
+    [controller, receipt],
   );
-  const cancel = async (entry: ThreadMoveQueueEntry, onChange: () => Promise<void>) => {
-    if (!session || !relayUrl || !mounted.current || currentScope.current !== scope) return;
-    const command = cancellation.prepare(scope, entry, () => ({
-      threadId,
-      messageId: entry.messageId,
-      expectedRevision: entry.revision,
-      commandId: CommandId.make(Crypto.randomUUID()),
-      createdAt: new Date().toISOString(),
-    }));
-    if (!command) return;
-    const isCurrent = () => mounted.current && currentScope.current === scope;
-    rerender((value) => value + 1);
-    setError(null);
-    try {
-      const result = await dispatch({
-        accountId: session.accountId,
-        command: { ...command, type: "thread.move.cancel" },
-      });
-      if (!isCurrent()) return;
-      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-      const outcome = cancellation.acknowledge(
-        scope,
-        command,
-        result.value.receipt ?? { status: "unknown" },
-      );
-      if (outcome?.status === "rejected") setError(outcome.detail ?? "Cancellation was rejected.");
-      try {
-        await onChange();
-      } catch {
-        if (isCurrent()) setError("The cancellation request is saved. Refresh to check the queue.");
-      }
-    } catch {
-      if (!isCurrent()) return;
-      cancellation.failed(scope, command);
-      try {
-        await onChange();
-      } catch {
-        if (isCurrent())
-          setError("Could not confirm cancellation. Refresh or retry sends the same request.");
-      }
-    } finally {
-      if (isCurrent()) rerender((value) => value + 1);
-    }
-  };
   return {
-    cancel,
-    observe,
+    cancel: (entry: ThreadMoveQueueEntry, onChange: () => Promise<void>) =>
+      controller.cancel(entry, onChange, dispatch),
+    observe: controller.observe,
     refresh,
-    error,
-    phase: (messageId: string) => cancellation.phase(scope, messageId),
+    error: controller.error,
+    phase: controller.phase,
   };
 }
 

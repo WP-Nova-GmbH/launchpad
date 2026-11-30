@@ -235,61 +235,6 @@ export function makeThreadVmAllocationStore(sql: PgClient) {
       }),
     );
   });
-  const recordPowerState = Effect.fn("relay.thread_vm.record_power_state")(function* (input: {
-    allocationId: string;
-    computeRef: string;
-    state: "running" | "paused";
-    capacityOperationId?: string;
-  }) {
-    return yield* sql.withTransaction(
-      Effect.gen(function* () {
-        const allocation = yield* lock(input.allocationId);
-        if (
-          allocation.computeRef !== input.computeRef ||
-          !["running", "paused"].includes(allocation.state)
-        )
-          return yield* conflict("VM no longer accepts power-state changes");
-        const pausing = yield* sql`SELECT 1 FROM relay_thread_vm_pauses
-          WHERE allocation_id = ${input.allocationId} AND phase IN ('pending','sealed')`;
-        if (pausing.length) return yield* conflict("VM pause is in progress");
-        const resuming = yield* sql`SELECT 1 FROM relay_thread_vm_resumes
-          WHERE allocation_id = ${input.allocationId} AND phase IN ('waiting','resuming')`;
-        if (resuming.length) return yield* conflict("VM resume is in progress");
-        const backingUp = yield* sql`SELECT 1 FROM relay_thread_vm_backups
-          WHERE allocation_id = ${input.allocationId}
-            AND phase IN ('pending','creating','captured','verifying','cleanup')`;
-        if (backingUp.length) return yield* conflict("VM backup is in progress");
-        const capacity = yield* sql<{
-          state: string;
-          computeRef: string | null;
-          operationId: string;
-        }>`SELECT state, compute_ref AS "computeRef", operation_id AS "operationId"
-          FROM relay_thread_vm_capacity WHERE allocation_id = ${input.allocationId} AND state != 'released' FOR UPDATE`;
-        if (
-          capacity.length &&
-          !capacity.some(
-            (row) =>
-              row.state === "started" &&
-              row.computeRef === input.computeRef &&
-              row.operationId === input.capacityOperationId,
-          )
-        )
-          return yield* conflict("Power receipt does not match the current capacity operation");
-        if (input.state === "running" && allocation.state === "paused" && !capacity.length) {
-          const enrolled =
-            yield* sql`SELECT operation_id FROM relay_thread_vm_capacity WHERE allocation_id = ${input.allocationId}`;
-          if (enrolled.length)
-            return yield* conflict("Resume requires its own confirmed capacity admission");
-        }
-        yield* sql`UPDATE relay_thread_vm_allocations SET state = ${input.state} WHERE allocation_id = ${input.allocationId}`;
-        if (input.state === "paused") {
-          yield* sql`UPDATE relay_thread_vm_capacity SET state = 'released' WHERE allocation_id = ${input.allocationId}
-            AND state = 'started' AND compute_ref = ${input.computeRef}`;
-        }
-        return yield* lock(input.allocationId);
-      }),
-    );
-  });
   const requestDeletion = Effect.fn("relay.thread_vm.request_deletion")(function* (
     allocationId: string,
     kind: ThreadVmResourceKind = "personal",
@@ -349,5 +294,5 @@ export function makeThreadVmAllocationStore(sql: PgClient) {
       }),
     );
   });
-  return { get, getAny, reserve, recordCreated, recordPowerState, requestDeletion, confirmDeleted };
+  return { get, getAny, reserve, recordCreated, requestDeletion, confirmDeleted };
 }

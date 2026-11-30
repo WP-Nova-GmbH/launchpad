@@ -27,7 +27,7 @@ import { readThreadVmReviewSecrets } from "../http/ThreadEnvironmentApi.ts";
 import { layer as machines } from "../machines/Machines.ts";
 import { layer as catalog } from "../projects/OrganizationProjectCatalog.ts";
 import { layer as organizations } from "../tenancy/Organizations.ts";
-import { layer as repositories } from "../tenancy/Repositories.ts";
+import { Repositories, layer as repositories } from "../tenancy/Repositories.ts";
 import { RelaySecretBox, layer as secretBox } from "../auth/SecretBox.ts";
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
@@ -37,12 +37,14 @@ import { configLayer } from "../workflowSources/test-fixture.ts";
 import { updateRepositoryWorkflowConfiguration } from "./RepositoryWorkflowConfiguration.ts";
 import {
   purgeOneReleasedWorkflowConfiguration,
-  resolveWorkflowRunSetupConfiguration,
   resolveWorkflowRunAttemptConfiguration,
   withFrozenWorkflowRunConfiguration,
-  type WorkflowRunSetupClaim,
 } from "./WorkflowRunConfiguration.ts";
-import { readWorkflowVmBinding, requireWorkflowVmViewer } from "./WorkflowVmBinding.ts";
+import {
+  readWorkflowVmBinding,
+  requireWorkflowVmViewer,
+  withWorkflowVmGuest,
+} from "./WorkflowVmBinding.ts";
 import { refreshWorkflowJob } from "./WorkflowDispatcher.ts";
 import { advanceWorkflowVmPreparation } from "./WorkflowVmPreparation.ts";
 import { layer as workflows, Workflows } from "./Workflows.ts";
@@ -173,28 +175,33 @@ const fixture = Effect.fnUntraced(function* (role: "admin" | "member" = "admin")
     })} WHERE job_id=${jobId}`.pipe(Effect.asVoid);
     const freeze = withFrozenWorkflowRunConfiguration(sql, box, identity, accept);
     const placements = makeThreadPlacementStore(sql);
-    const install = Effect.fnUntraced(function* (assigned = true) {
+    const install = Effect.fnUntraced(function* (active = true) {
       const allocationId = NodeCrypto.randomUUID();
       const environmentId = NodeCrypto.randomUUID();
       const credentialId = NodeCrypto.randomUUID();
       const computeRef = NodeCrypto.randomUUID();
-      const claimId = NodeCrypto.randomUUID();
-      const claim: WorkflowRunSetupClaim = {
+      const binding = {
         ...identity,
         allocationId,
         operationId,
         generation: 1,
-        environmentId,
-        credentialId,
-        computeRef,
-        claimId,
+        threadId: ThreadId.make(threadId),
+        environmentId: EnvironmentId.make(environmentId),
+        projectId: ProjectId.make(`vm:${threadId}`),
+      };
+      const snapshot = {
+        canonicalKey: "github.com/test/repo",
+        installationId: "42",
+        branch: "main",
+        commitSha: "a".repeat(40),
+        templateBuildId: "build",
       };
       yield* placements.prepareWorkflow({ ...identity, workflowJobId, operationId });
       yield* sql`INSERT INTO relay_thread_vm_allocations
         (allocation_id,thread_id,organization_id,resource_kind,template_id,state,compute_ref,runtime_protocol)
         VALUES (${allocationId},${threadId},${organizationId},'organization_workflow','template','running',${computeRef},'native-v1')`;
-      yield* sql`INSERT INTO relay_thread_vm_provisions(allocation_id,operation_id,generation,phase,claim_id,claim_until)
-        VALUES (${allocationId},${operationId},1,'created',${claimId},clock_timestamp()+interval '2 minutes')`;
+      yield* sql`INSERT INTO relay_thread_vm_provisions(allocation_id,operation_id,generation,phase,workflow_snapshot)
+        VALUES (${allocationId},${operationId},1,'created',${sql.json(snapshot)})`;
       yield* sql`INSERT INTO relay_thread_vm_setups(allocation_id,canonical_key,branch,revision)
         VALUES (${allocationId},'github.com/test/repo','main',${"a".repeat(40)})`;
       yield* sql`INSERT INTO relay_environment_credentials(credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
@@ -203,9 +210,46 @@ const fixture = Effect.fnUntraced(function* (role: "admin" | "member" = "admin")
         VALUES (${environmentId},${allocationId},${threadId},${repositoryId},1,'key',${credentialId})`;
       yield* sql`INSERT INTO relay_thread_vm_enrollments(allocation_id,operation_id,seed_hash,environment_id,environment_public_key,credential_id,sealed_response,expires_at,installed_at)
         VALUES (${allocationId},${operationId},${credentialId},${environmentId},'key',${credentialId},'test-response',clock_timestamp()+interval '1 hour',clock_timestamp())`;
-      const assign = placements.assignWorkflow({ ...claim, workflowJobId });
-      if (assigned) yield* assign;
-      return { claim, assign };
+      yield* placements.assignWorkflow({ ...binding, workflowJobId });
+      const activate = Effect.gen(function* () {
+        yield* sql`UPDATE relay_thread_vm_setups SET phase='ready', environment_id=${environmentId},
+          receipt_sha256=${"a".repeat(64)} WHERE allocation_id=${allocationId}`;
+        yield* sql`INSERT INTO relay_thread_vm_codex_auth
+          (allocation_id,environment_id,generation,thread_id,organization_id,mode,connection_id,acknowledged_connection_id)
+          VALUES (${allocationId},${environmentId},1,${threadId},${organizationId},'organization','codex','codex')`;
+        yield* sql`UPDATE relay_workflow_jobs SET record=record || jsonb_build_object('startAttempted',true,
+          'vmAdmission',jsonb_build_object('codexConnectionId','codex','hasSecrets',coalesce(
+            (SELECT has_secrets FROM relay_workflow_run_configurations WHERE job_id=${jobId}),false)))
+          WHERE job_id=${jobId}`;
+        yield* sql`UPDATE relay_thread_placements SET operation_id=NULL WHERE thread_id=${threadId}`;
+      });
+      if (active) yield* activate;
+      const principal = {
+        credentialId,
+        environmentId,
+        environmentPublicKey: "key",
+        threadVm: {
+          threadId: binding.threadId,
+          allocationId,
+          repositoryId: RelayRepositoryId.make(repositoryId),
+          generation: binding.generation,
+        },
+      };
+      const attempt = {
+        purpose: "setup" as const,
+        attemptId: `workflow:${jobId}:start`,
+        commandId: `workflow:${jobId}:start`,
+        stepId: "implement",
+        stepGeneration: 0,
+      };
+      const resolveSetup = (secretBox = box, guest = principal, request = binding) =>
+        withWorkflowVmGuest(request, "active", ({ binding: authorized }) =>
+          resolveWorkflowRunAttemptConfiguration(sql, secretBox, authorized, attempt),
+        ).pipe(
+          Effect.provideService(RelayEnvironmentPrincipal, guest),
+          Effect.provide(Layer.effect(RelayDb, PgDrizzle.makeWithDefaults())),
+        );
+      return { binding, principal, computeRef, snapshot, attempt, activate, resolveSetup };
     });
     return { identity, accept, freeze, install };
   });
@@ -387,7 +431,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         yield* f.write(1, secret("original-canary"));
         const first = yield* f.queue();
         expect(yield* first.freeze).toEqual({ sourceRevision: 2, hasSecrets: true });
-        const { claim } = yield* first.install();
+        const { resolveSetup } = yield* first.install();
         yield* f.write(2, secret("replacement-canary"));
         const second = yield* f.queue(true);
         expect(yield* second.freeze).toEqual({ sourceRevision: 3, hasSecrets: true });
@@ -401,21 +445,15 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
             Effect.die("replay cannot accept again"),
           ),
         ).toEqual({ sourceRevision: 2, hasSecrets: true });
-        const resolved = yield* resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim);
-        expect(resolved).toMatchObject({ sourceRevision: 2, hasSecrets: true });
-        expect(String(resolved.values)).not.toContain("original-canary");
-        expect(Redacted.value(resolved.values)).toEqual([
-          { kind: "variable", name: "APP_MODE", value: "  test\n" },
-          { kind: "secret", name: "NPM_TOKEN", value: "original-canary" },
-        ]);
-        expect(
-          Redacted.value(
-            (yield* resolveWorkflowRunSetupConfiguration(f.sql, f.box, next.claim)).values,
-          ),
-        ).toEqual([
-          { kind: "variable", name: "APP_MODE", value: "  test\n" },
-          { kind: "secret", name: "NPM_TOKEN", value: "replacement-canary" },
-        ]);
+        expect(yield* resolveSetup()).toEqual({
+          environment: { APP_MODE: "  test\n", NPM_TOKEN: "original-canary" },
+          hasSecrets: true,
+          secretNames: ["NPM_TOKEN"],
+        });
+        expect((yield* next.resolveSetup()).environment).toEqual({
+          APP_MODE: "  test\n",
+          NPM_TOKEN: "replacement-canary",
+        });
         const [stored] = yield* f.sql<{ sealed_payload: string }>`SELECT sealed_payload
           FROM relay_workflow_run_configurations WHERE job_id=${first.identity.jobId}`;
         expect(stored?.sealed_payload).toMatch(/^v1\./u);
@@ -431,13 +469,13 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           const f = yield* fixture("member");
           const empty = yield* f.queue();
           expect(yield* empty.freeze).toEqual({ sourceRevision: 0, hasSecrets: false });
-          const { claim } = yield* empty.install();
+          const { resolveSetup } = yield* empty.install();
           yield* f.write(0, secret("secret-canary"));
-          expect(
-            Redacted.value(
-              (yield* resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim)).values,
-            ),
-          ).toEqual([]);
+          expect(yield* resolveSetup()).toEqual({
+            environment: {},
+            hasSecrets: false,
+            secretNames: [],
+          });
           const queued = yield* f.queue();
           expect(yield* Effect.flip(queued.freeze)).toMatchObject({ reason: "not_allowed" });
           expect(
@@ -471,11 +509,9 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
             yield* f.sql`SELECT 1 FROM relay_workflow_run_configurations WHERE job_id=${run.identity.jobId}`,
           ).toHaveLength(0);
           yield* run.accept;
-          const { claim } = yield* run.install();
+          const { resolveSetup } = yield* run.install();
           expect(yield* Effect.flip(run.freeze)).toMatchObject({ reason: "unavailable" });
-          expect(
-            yield* Effect.flip(resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim)),
-          ).toMatchObject({ reason: "unavailable" });
+          expect(yield* Effect.flip(resolveSetup())).toMatchObject({ reason: "unavailable" });
         }),
     );
 
@@ -487,82 +523,87 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           yield* f.write(0, secret("p08-fixture-secret"));
           const run = yield* f.queue();
           yield* run.freeze;
-          const { claim } = yield* run.install();
+          const { binding, computeRef } = yield* run.install();
           const hostId = NodeCrypto.randomUUID();
           yield* makeThreadVmCapacityStore(f.sql).configure(hostId, 1);
           yield* f.sql`INSERT INTO relay_thread_vm_capacity
           (operation_id,allocation_id,host_id,kind,state,compute_ref)
-          VALUES (${claim.operationId},${claim.allocationId},${hostId},'create','started',${claim.computeRef})`;
-          yield* f.sql`UPDATE relay_thread_placements SET operation_id=NULL WHERE thread_id=${claim.threadId}`;
+          VALUES (${binding.operationId},${binding.allocationId},${hostId},'create','started',${computeRef})`;
           yield* f.sql`UPDATE relay_workflow_jobs SET status='done',
           record=jsonb_set(record || '{"status":"done"}','{progress}','{"status":"done","executionReleased":true}')
-          WHERE job_id=${claim.jobId}`;
+          WHERE job_id=${binding.jobId}`;
 
           expect(yield* purgeOneReleasedWorkflowConfiguration(f.sql, hostId)).toBe(false);
-          yield* f.sql`UPDATE relay_thread_vm_capacity SET state='released' WHERE allocation_id=${claim.allocationId}`;
+          yield* f.sql`UPDATE relay_thread_vm_capacity SET state='released' WHERE allocation_id=${binding.allocationId}`;
           yield* f.sql`UPDATE relay_thread_vm_allocations SET state='deleted',deleted_at=clock_timestamp()
-          WHERE allocation_id=${claim.allocationId}`;
+          WHERE allocation_id=${binding.allocationId}`;
           expect(yield* purgeOneReleasedWorkflowConfiguration(f.sql, hostId)).toBe(true);
           expect(
             yield* f.sql`SELECT sealed_payload,has_secrets FROM relay_workflow_run_configurations
-          WHERE job_id=${claim.jobId}`,
+          WHERE job_id=${binding.jobId}`,
           ).toEqual([{ sealed_payload: null, has_secrets: true }]);
           expect(yield* purgeOneReleasedWorkflowConfiguration(f.sql, hostId)).toBe(false);
         }),
     );
 
-    it.effect("denies stale claims and mismatched VM authority before opening the payload", () =>
-      Effect.gen(function* () {
-        const f = yield* fixture();
-        const run = yield* f.queue();
-        yield* run.freeze;
-        const { claim, assign } = yield* run.install(false);
-        const withoutOpening = { ...f.box, open: () => Effect.die("opened before authorization") };
-        const reject = (overrides: Partial<WorkflowRunSetupClaim> = {}) =>
-          Effect.gen(function* () {
-            expect(
-              yield* Effect.flip(
-                resolveWorkflowRunSetupConfiguration(f.sql, withoutOpening, {
-                  ...claim,
-                  ...overrides,
-                }),
-              ),
-            ).toMatchObject({ reason: "unavailable" });
+    it.effect(
+      "denies inactive guests, stale credentials and cancelled jobs before opening secrets",
+      () =>
+        Effect.gen(function* () {
+          const f = yield* fixture();
+          const run = yield* f.queue();
+          yield* run.freeze;
+          const { binding, principal, activate, resolveSetup } = yield* run.install(false);
+          const withoutOpening = {
+            ...f.box,
+            open: () => Effect.die("opened before authorization"),
+          };
+          const rejectGuest = (guest = principal, request = binding) =>
+            Effect.map(Effect.flip(resolveSetup(withoutOpening, guest, request)), (error) =>
+              expect(error._tag).toBe("RelayTenancyNotFoundError"),
+            );
+          yield* rejectGuest();
+          yield* activate;
+          yield* rejectGuest(principal, { ...binding, jobId: NodeCrypto.randomUUID() });
+          yield* rejectGuest(principal, {
+            ...binding,
+            threadId: ThreadId.make("different-thread"),
           });
-        yield* reject();
-        yield* assign;
-        for (const overrides of [
-          { jobId: "different-job" },
-          { organizationId: "different-org" },
-          { threadId: "different-thread" },
-          { repositoryId: "different-repo" },
-          { generation: 2 },
-          { environmentId: "wrong-environment" },
-          { credentialId: "wrong-credential" },
-          { claimId: "competing-claim" },
-          { computeRef: "wrong-compute" },
-        ])
-          yield* reject(overrides);
-        yield* f.sql`UPDATE relay_thread_vm_provisions SET claim_until=clock_timestamp()-interval '1 second' WHERE allocation_id=${claim.allocationId}`;
-        yield* reject();
-        yield* f.sql`UPDATE relay_thread_vm_provisions SET claim_until=clock_timestamp()+interval '2 minutes' WHERE allocation_id=${claim.allocationId}`;
-        yield* f.sql`UPDATE relay_workflow_jobs SET pending_control=${f.sql.json({ response: { operation: "cancel" } })} WHERE job_id=${claim.jobId}`;
-        yield* reject();
-        yield* f.sql`UPDATE relay_workflow_jobs SET pending_control=NULL,status='cancelling' WHERE job_id=${claim.jobId}`;
-        yield* reject();
-        yield* f.sql`UPDATE relay_workflow_jobs SET status='preparing' WHERE job_id=${claim.jobId}`;
-        yield* f.sql`UPDATE relay_thread_vm_setups SET phase='ready',environment_id=${claim.environmentId},receipt_sha256=${"a".repeat(64)} WHERE allocation_id=${claim.allocationId}`;
-        yield* reject();
-        yield* f.sql`UPDATE relay_thread_vm_setups SET phase='pending' WHERE allocation_id=${claim.allocationId}`;
-        const replacement = NodeCrypto.randomUUID();
-        yield* f.sql`INSERT INTO relay_environment_credentials(credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
-          VALUES (${replacement},${claim.environmentId},'key',${replacement},'2026','2026')`;
-        yield* f.sql`UPDATE relay_thread_vm_enrollments SET credential_id=${replacement} WHERE allocation_id=${claim.allocationId}`;
-        yield* reject();
-        yield* f.sql`UPDATE relay_thread_vm_enrollments SET credential_id=${claim.credentialId} WHERE allocation_id=${claim.allocationId}`;
-        yield* f.sql`UPDATE relay_environment_credentials SET revoked_at='2026' WHERE credential_id=${claim.credentialId}`;
-        yield* reject();
-      }),
+          yield* rejectGuest(principal, { ...binding, generation: 2 });
+          yield* rejectGuest(principal, {
+            ...binding,
+            environmentId: EnvironmentId.make("wrong-env"),
+          });
+          yield* rejectGuest({ ...principal, credentialId: NodeCrypto.randomUUID() });
+          yield* rejectGuest({
+            ...principal,
+            threadVm: { ...principal.threadVm, allocationId: NodeCrypto.randomUUID() },
+          });
+          yield* rejectGuest({
+            ...principal,
+            threadVm: {
+              ...principal.threadVm,
+              repositoryId: RelayRepositoryId.make("wrong-repository"),
+            },
+          });
+          yield* f.sql`UPDATE relay_workflow_jobs SET pending_control='{"response":{"operation":"cancel"}}' WHERE job_id=${binding.jobId}`;
+          expect(yield* resolveSetup(withoutOpening).pipe(Effect.flip)).toMatchObject({
+            reason: "not_allowed",
+          });
+          yield* f.sql`UPDATE relay_workflow_jobs SET pending_control=NULL,status='cancelling' WHERE job_id=${binding.jobId}`;
+          expect(yield* resolveSetup(withoutOpening).pipe(Effect.flip)).toMatchObject({
+            reason: "not_allowed",
+          });
+          yield* f.sql`UPDATE relay_workflow_jobs SET status='preparing' WHERE job_id=${binding.jobId}`;
+          const replacement = NodeCrypto.randomUUID();
+          yield* f.sql`INSERT INTO relay_environment_credentials(credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
+          VALUES (${replacement},${binding.environmentId},'key',${replacement},'2026','2026')`;
+          yield* f.sql`UPDATE relay_thread_vm_enrollments SET credential_id=${replacement} WHERE allocation_id=${binding.allocationId}`;
+          yield* rejectGuest();
+          yield* f.sql`UPDATE relay_thread_vm_enrollments SET credential_id=${principal.credentialId} WHERE allocation_id=${binding.allocationId}`;
+          yield* f.sql`UPDATE relay_environment_credentials SET revoked_at='2026' WHERE credential_id=${principal.credentialId}`;
+          yield* rejectGuest();
+        }),
     );
 
     it.effect("rejects ciphertext transplanted from a different workflow job", () =>
@@ -572,12 +613,10 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         const second = yield* f.queue();
         yield* first.freeze;
         yield* second.freeze;
-        const { claim } = yield* first.install();
+        const { resolveSetup } = yield* first.install();
         yield* f.sql`UPDATE relay_workflow_run_configurations SET sealed_payload=(SELECT sealed_payload
           FROM relay_workflow_run_configurations WHERE job_id=${second.identity.jobId}) WHERE job_id=${first.identity.jobId}`;
-        expect(
-          yield* Effect.flip(resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim)),
-        ).toMatchObject({ reason: "unavailable" });
+        expect(yield* Effect.flip(resolveSetup())).toMatchObject({ reason: "unavailable" });
       }),
     );
 
@@ -593,53 +632,19 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         yield* f.write(1, secret("initial-canary"));
         const run = yield* f.queue();
         yield* run.freeze;
-        const { claim } = yield* run.install();
+        const {
+          binding: expected,
+          snapshot,
+          principal,
+          attempt: setupAttempt,
+          activate,
+        } = yield* run.install(false);
+        const { jobId, repositoryId, organizationId, environmentId } = expected;
         yield* f.write(2, { kind: "setVariable", name: "APP_MODE", value: "changed" });
         yield* f.write(3, secret("rotated-canary"));
-        const {
-          jobId,
-          organizationId,
-          repositoryId,
-          threadId,
-          allocationId,
-          operationId,
-          environmentId,
-          generation,
-        } = claim;
-        const expected = {
-          jobId,
-          organizationId,
-          repositoryId,
-          allocationId,
-          operationId,
-          generation,
-          threadId: ThreadId.make(threadId),
-          environmentId: EnvironmentId.make(environmentId),
-          projectId: ProjectId.make(`vm:${threadId}`),
-        };
-        const snapshot = {
-          canonicalKey: "github.com/test/repo",
-          installationId: "42",
-          branch: "main",
-          commitSha: "a".repeat(40),
-          templateBuildId: "build",
-        };
-        yield* f.sql`UPDATE relay_thread_vm_provisions SET workflow_snapshot=${f.sql.json(snapshot)}
-          WHERE allocation_id=${allocationId}`;
-        yield* f.sql`UPDATE relay_thread_vm_setups SET phase='ready',
-          environment_id=${environmentId},receipt_sha256=${"a".repeat(64)}
-          WHERE allocation_id=${allocationId}`;
-        yield* f.sql`UPDATE relay_workflow_jobs SET record=record || ${f.sql.json({
-          vmAdmission: { codexConnectionId: "codex", hasSecrets: true },
-          startAttempted: true,
-        })}
-          WHERE job_id=${jobId}`;
         const resolveBinding = readWorkflowVmBinding(f.sql, expected);
         expect((yield* resolveBinding.pipe(Effect.flip))._tag).toBe("RelayTenancyNotFoundError");
-        yield* f.sql`INSERT INTO relay_thread_vm_codex_auth
-          (allocation_id,environment_id,generation,thread_id,organization_id,mode,connection_id,acknowledged_connection_id)
-          VALUES (${allocationId},${environmentId},1,${threadId},${organizationId},'organization','codex','codex')`;
-        yield* f.sql`UPDATE relay_thread_placements SET operation_id=NULL WHERE thread_id=${threadId}`;
+        yield* activate;
         expect(yield* resolveBinding).toMatchObject({ binding: expected, snapshot });
         expect(
           (yield* readWorkflowVmBinding(f.sql, {
@@ -648,17 +653,6 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           }).pipe(Effect.flip))._tag,
         ).toBe("RelayTenancyNotFoundError");
         yield* requireWorkflowVmViewer(f.sql, expected, viewer);
-        const principal = {
-          environmentId,
-          credentialId: claim.credentialId,
-          environmentPublicKey: "key",
-          threadVm: {
-            threadId: expected.threadId,
-            allocationId,
-            repositoryId: RelayRepositoryId.make(repositoryId),
-            generation,
-          },
-        };
         const reviewSecrets = (guest = principal, requested = expected) =>
           readThreadVmReviewSecrets(requested).pipe(
             Effect.provideService(RelayEnvironmentPrincipal, guest),
@@ -666,21 +660,17 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           );
         expect(Redacted.value(yield* reviewSecrets())).toEqual(["initial-canary"]);
         expect(
-          yield* reviewSecrets({ ...principal, credentialId: "other-guest" }).pipe(Effect.flip),
+          yield* reviewSecrets({ ...principal, credentialId: NodeCrypto.randomUUID() }).pipe(
+            Effect.flip,
+          ),
         ).toMatchObject({ _tag: "RelayTenancyNotFoundError" });
         expect(
-          yield* reviewSecrets(principal, { ...expected, jobId: "other-run" }).pipe(Effect.flip),
+          yield* reviewSecrets(principal, { ...expected, jobId: NodeCrypto.randomUUID() }).pipe(
+            Effect.flip,
+          ),
         ).toMatchObject({ _tag: "RelayTenancyNotFoundError" });
 
-        const setupId = `workflow:${jobId}:start`;
         const agentId = `server:prompt-claim:${NodeCrypto.randomUUID()}`;
-        const setupAttempt = {
-          purpose: "setup" as const,
-          attemptId: setupId,
-          commandId: setupId,
-          stepId: "implement",
-          stepGeneration: 0,
-        };
         const agentAttempt = {
           ...setupAttempt,
           purpose: "agent" as const,
@@ -825,7 +815,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         );
         expect(Redacted.value(yield* reviewSecrets())).toEqual(["initial-canary"]);
         yield* f.sql`UPDATE relay_environment_credentials SET revoked_at='2026'
-          WHERE credential_id=${claim.credentialId}`;
+          WHERE credential_id=${principal.credentialId}`;
         expect(yield* reviewSecrets().pipe(Effect.flip)).toMatchObject({
           _tag: "RelayTenancyNotFoundError",
         });
@@ -842,7 +832,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         yield* f.write(0, secret("secret-canary"));
         const run = yield* f.queue();
         yield* run.freeze;
-        const { claim } = yield* run.install();
+        const { resolveSetup } = yield* run.install();
         const entry = { name: "NPM_TOKEN", value: "secret-canary" };
         for (const { values, reason } of [
           { values: [entry], reason: "storage" },
@@ -858,53 +848,96 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           const sealed = yield* f.box.seal(payload);
           yield* f.sql`UPDATE relay_workflow_run_configurations SET sealed_payload=${sealed}
             WHERE job_id=${run.identity.jobId}`;
-          expect(
-            yield* Effect.flip(resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim)),
-          ).toMatchObject({ reason });
+          expect(yield* Effect.flip(resolveSetup())).toMatchObject({ reason });
         }
       }),
     );
 
+    it.effect("holds the repository through the initial configuration freeze", () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        yield* f.write(0, secret("removal-canary"));
+        const run = yield* f.queue();
+        const entered = yield* Deferred.make<void>();
+        const resume = yield* Deferred.make<void>();
+        const freezing = yield* Effect.forkChild(
+          withFrozenWorkflowRunConfiguration(
+            f.sql,
+            f.box,
+            run.identity,
+            run.accept.pipe(
+              Effect.andThen(Deferred.succeed(entered, undefined)),
+              Effect.andThen(Deferred.await(resume)),
+            ),
+          ),
+        );
+        yield* Deferred.await(entered);
+        const probe = yield* f.sql`SELECT repository_id FROM relay_repositories
+            WHERE repository_id=${f.scope.repositoryId} FOR UPDATE NOWAIT`.pipe(
+          Effect.result,
+          Effect.ensuring(Deferred.succeed(resume, undefined)),
+        );
+        yield* Fiber.join(freezing);
+        expect(probe).toMatchObject({
+          _tag: "Failure",
+          failure: { _tag: "SqlError", reason: { _tag: "LockTimeoutError" } },
+        });
+      }),
+    );
+
     it.effect(
-      "orders resolution against repository removal without deleting the frozen snapshot",
+      "orders a live VM secret read against repository removal and keeps the frozen snapshot",
       () =>
         Effect.gen(function* () {
           const f = yield* fixture();
           yield* f.write(0, secret("removal-canary"));
           const run = yield* f.queue();
           yield* run.freeze;
-          const { claim } = yield* run.install();
-          const entered = yield* Deferred.make<void>();
+          const { binding, resolveSetup } = yield* run.install();
+          const decrypting = yield* Deferred.make<void>();
           const resume = yield* Deferred.make<void>();
-          const pausedBox = {
-            ...f.box,
-            open: (sealed: string) =>
-              Deferred.succeed(entered, undefined).pipe(
-                Effect.andThen(Deferred.await(resume)),
-                Effect.andThen(f.box.open(sealed)),
-              ),
-          };
-          const opening = yield* Effect.forkChild(
-            resolveWorkflowRunSetupConfiguration(f.sql, pausedBox, claim),
+          const reading = yield* Effect.forkChild(
+            resolveSetup({
+              ...f.box,
+              open: (sealed) =>
+                Deferred.succeed(decrypting, undefined).pipe(
+                  Effect.andThen(Deferred.await(resume)),
+                  Effect.andThen(f.box.open(sealed)),
+                ),
+            }),
           );
-          yield* Deferred.await(entered);
-          const locked = yield* Effect.exit(f.sql`SELECT repository_id FROM relay_repositories
-          WHERE repository_id=${f.scope.repositoryId} FOR UPDATE NOWAIT`);
-          yield* Deferred.succeed(resume, undefined);
-          expect(locked._tag).toBe("Failure");
-          expect(Redacted.value((yield* Fiber.join(opening)).values)).toEqual([
-            { kind: "secret", name: "NPM_TOKEN", value: "removal-canary" },
-          ]);
-          yield* f.sql`DELETE FROM relay_repositories WHERE repository_id=${f.scope.repositoryId}`;
+          yield* Effect.raceFirst(Deferred.await(decrypting), Fiber.join(reading));
+          // Probe the same exclusive row lock that deleteRepository takes before deleting.
+          const probe = yield* f.sql`SELECT repository_id FROM relay_repositories
+            WHERE repository_id=${f.scope.repositoryId} FOR UPDATE NOWAIT`.pipe(
+            Effect.result,
+            Effect.ensuring(Deferred.succeed(resume, undefined)),
+          );
+          expect((yield* Fiber.join(reading)).environment).toEqual({ NPM_TOKEN: "removal-canary" });
+          expect(probe).toMatchObject({
+            _tag: "Failure",
+            failure: { _tag: "SqlError", reason: { _tag: "LockTimeoutError" } },
+          });
+          const removed = yield* Effect.flatMap(Repositories, (repos) =>
+            f.sql.withTransaction(
+              repos.deleteRepository({
+                repositoryId: RelayRepositoryId.make(f.scope.repositoryId),
+              }),
+            ),
+          ).pipe(
+            Effect.provide(repositories),
+            Effect.provide(Layer.effect(RelayDb, PgDrizzle.makeWithDefaults())),
+          );
+          expect(removed).toBe(true);
           expect(
             yield* f.sql`SELECT 1 FROM relay_repository_workflow_configurations WHERE repository_id=${f.scope.repositoryId}`,
           ).toHaveLength(0);
           expect(
-            yield* f.sql`SELECT has_secrets FROM relay_workflow_run_configurations WHERE job_id=${claim.jobId}`,
+            yield* f.sql`SELECT has_secrets FROM relay_workflow_run_configurations WHERE job_id=${binding.jobId}`,
           ).toEqual([{ has_secrets: true }]);
-          expect(
-            yield* Effect.flip(resolveWorkflowRunSetupConfiguration(f.sql, f.box, claim)),
-          ).toMatchObject({ reason: "unavailable" });
+          expect(yield* Effect.flip(resolveSetup())).toMatchObject({
+            _tag: "RelayTenancyNotFoundError",
+          });
         }),
     );
   });

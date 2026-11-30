@@ -1,10 +1,14 @@
+import {
+  createSavedConversationQueue,
+  readSavedConversationPage,
+  savedConversationPlacementKey,
+} from "@t3tools/client-runtime/relay/savedConversationActions";
 import { threadMoveQueueRows } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import { SavedConversationMessage, type AttachmentDownloadState } from "./SavedConversationMessage";
 import type { RelayPortableThreadSummary } from "@t3tools/contracts/relay";
 import {
   portableThreadOverviewPresentation,
   portableThreadOverviewAction,
-  refreshSavedConversation,
 } from "@t3tools/client-runtime/relay/portableThreadLibrary";
 import { useNavigate } from "@tanstack/react-router";
 import { useThreadVmActionJournal } from "../../state/use-thread-vm-actions";
@@ -12,7 +16,7 @@ import type { ThreadQueueControlSubmission } from "@t3tools/client-runtime/relay
 import { threadMoveRelayUrl } from "../../state/thread-move-submissions";
 import { randomUUID } from "../../lib/utils";
 import { useAtomValue } from "@effect/atom-react";
-import { CommandId, EnvironmentId, ThreadId, type ChatAttachment } from "@t3tools/contracts";
+import { EnvironmentId, ThreadId, type ChatAttachment } from "@t3tools/contracts";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -26,7 +30,7 @@ import {
   PlayIcon,
   ServerIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import {
   portableThreadLibrary,
@@ -527,11 +531,7 @@ function SavedConversation({
   });
   const refreshStatus = useAtomCommand(threadVmControls.refreshStatus, { reportFailure: false });
   const refreshInFlight = useRef(false);
-  const placementKey = JSON.stringify([
-    placement?.environmentId,
-    placement?.generation,
-    placement?.operationId,
-  ]);
+  const placementKey = savedConversationPlacementKey(placement);
   const [refreshFeedback, setRefreshFeedback] = useState<{
     scope: string;
     failures: Array<{ section: string; detail: string }>;
@@ -586,79 +586,39 @@ function SavedConversation({
       if (!abort.signal.aborted) setBusy(false);
     }
   };
-  const refreshQueue = useCallback(
-    async (signal: AbortSignal) => {
-      if (!session || !relayUrl || signal.aborted) return;
-      const check = () => {
-        if (signal.aborted) throw new Error("The queue check was cancelled.");
-      };
-      const scope = { accountId: session.accountId, relayUrl, threadId };
-      await refreshCancellation(signal);
-      check();
-      const next = await threadQueueControlJournal
-        .refresh(
-          scope,
-          async (commandId) => {
-            check();
-            const result = await loadQueue({ threadId, ...(commandId ? { commandId } : {}) });
-            check();
-            if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-            if (!result.value) throw new Error("Could not read the current queue.");
-            if (result.value.threadId !== threadId)
-              throw new Error("The queue belongs to another thread.");
-            observeCancellation(result.value.queue);
-            return result.value;
-          },
-          async (commandId) => {
-            check();
-            const result = await queueReceipt({ threadId, commandId });
-            check();
-            if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-            return result.value;
-          },
-        )
-        .catch(async (cause) => {
-          // A receipt may be durable even when the subsequent queue read fails.
-          const saved = await threadQueueControlJournal.read(scope);
-          if (!signal.aborted) setQueueDraft(saved);
-          throw cause;
-        });
-      if (!signal.aborted) {
-        setQueueDraft(next);
-        setQueueReady(true);
-        if (next?.rejection) setError(next.rejection);
-      }
-    },
+  const savedQueue = useMemo(
+    () =>
+      session && relayUrl
+        ? createSavedConversationQueue({
+            scope: { accountId: session.accountId, relayUrl, threadId },
+            journal: threadQueueControlJournal,
+            loadQueue,
+            queueReceipt,
+            queueControl,
+            refreshCancellation,
+            observeCancellation,
+            setQueueDraft,
+            setQueueReady,
+            setError,
+            setBusy,
+            randomUUID,
+          })
+        : null,
     [
       session,
       relayUrl,
       threadId,
       loadQueue,
       queueReceipt,
+      queueControl,
       refreshCancellation,
       observeCancellation,
     ],
   );
   useEffect(() => {
     const abort = accountAbort.current;
-    if (!session || !relayUrl || !abort || abort.signal.aborted) return;
-    void threadQueueControlJournal
-      .read({ accountId: session.accountId, relayUrl, threadId })
-      .then(async (draft) => {
-        if (abort.signal.aborted) return;
-        setQueueDraft(draft);
-        setQueueReady(true);
-        setError(draft?.rejection ?? null);
-        await refreshQueue(abort.signal);
-      })
-      .catch((cause) => {
-        if (!abort.signal.aborted) {
-          setError(
-            cause instanceof Error ? cause.message : "Could not verify the saved queue request.",
-          );
-        }
-      });
-  }, [session, relayUrl, threadId, refreshQueue]);
+    if (abort) void savedQueue?.load(abort.signal);
+  }, [savedQueue]);
 
   const download = useAtomCommand(portableThreadLibrary.downloadAttachment, {
     reportFailure: false,
@@ -683,41 +643,18 @@ function SavedConversation({
     setBusy(true);
     setError(null);
     setRefreshFeedback(null);
-    let refreshScope = placementKey;
-    const readHistory = async () => {
-      const result = await loadHistory({
-        threadId,
-        ...(refresh ? { refresh: true } : { more: true }),
-      });
-      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-    };
     try {
-      if (refresh) {
-        const failures = await refreshSavedConversation({
-          signal: abort.signal,
-          placement: async () => {
-            const result = await refreshPlacement({ threadId });
-            if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-            if (result.value)
-              refreshScope = JSON.stringify([
-                result.value.environmentId,
-                result.value.generation,
-                result.value.operationId,
-              ]);
-            return result.value;
-          },
-          status: async (current) => {
-            const result = await refreshStatus({
-              environmentId: EnvironmentId.make(current.environmentId),
-              threadId,
-            });
-            if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-          },
-          queue: () => refreshQueue(abort.signal),
-          history: readHistory,
-        });
-        if (!abort.signal.aborted) setRefreshFeedback({ scope: refreshScope, failures });
-      } else await readHistory();
+      const feedback = await readSavedConversationPage({
+        signal: abort.signal,
+        threadId,
+        placementKey,
+        refresh,
+        loadHistory,
+        refreshPlacement,
+        refreshStatus,
+        refreshQueue: (signal) => savedQueue?.refresh(signal),
+      });
+      if (feedback && !abort.signal.aborted) setRefreshFeedback(feedback);
     } catch (cause) {
       if (!abort.signal.aborted)
         setError(cause instanceof Error ? cause.message : "Could not read more history.");
@@ -766,76 +703,14 @@ function SavedConversation({
     },
     [download, threadId],
   );
-  const changeQueue = async (enabled: boolean) => {
+  const changeQueue = (enabled: boolean) => {
     const abort = accountAbort.current;
-    if (!abort || abort.signal.aborted) return;
-    if (!session || !relayUrl || !queueReady || busy) return;
-    const scope = { accountId: session.accountId, relayUrl, threadId };
-    setBusy(true);
-    setError(null);
-    try {
-      const draft = await threadQueueControlJournal.prepare(scope, currentQueue, () => {
-        const queue = currentQueue?.queue;
-        if (!queue) throw new Error("Read the current queue before changing it.");
-        const metadata = {
-          commandId: CommandId.make(randomUUID()),
-          threadId,
-          createdAt: new Date().toISOString(),
-        };
-        return enabled
-          ? { ...metadata, type: "thread.queue.resume", expectedRevision: queue.revision }
-          : { ...metadata, type: "thread.queue.pause" };
-      });
-      if (abort.signal.aborted) return;
-      setQueueDraft(draft);
-      if (draft.rejection) {
-        setError(draft.rejection);
-        return;
-      }
-      if (draft.accepted) {
-        await refreshQueue(abort.signal);
-        return;
-      }
-      const result = await queueControl({ accountId: session.accountId, command: draft.command });
-      if (abort.signal.aborted) return;
-      if (result._tag !== "Success") throw squashAtomCommandFailure(result);
-      const next = await threadQueueControlJournal.acknowledge(scope, draft.command, result.value);
-      if (abort.signal.aborted) return;
-      setQueueDraft(next);
-      if (next?.rejection) setError(next.rejection);
-      else await refreshQueue(abort.signal);
-    } catch (cause) {
-      if (!abort.signal.aborted)
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Could not confirm the queue request. Retry uses the same request.",
-        );
-    } finally {
-      if (!abort.signal.aborted) setBusy(false);
-    }
+    if (abort && queueReady && !busy)
+      return savedQueue?.change(abort.signal, currentQueue, enabled);
   };
-  const discardQueue = async () => {
+  const discardQueue = () => {
     const abort = accountAbort.current;
-    if (!abort || abort.signal.aborted) return;
-    if (!session || !relayUrl || busy) return;
-    setBusy(true);
-    try {
-      await threadQueueControlJournal.discardRejected({
-        accountId: session.accountId,
-        relayUrl,
-        threadId,
-      });
-      if (!abort.signal.aborted) {
-        setQueueDraft(null);
-        setError(null);
-      }
-    } catch (cause) {
-      if (!abort.signal.aborted)
-        setError(cause instanceof Error ? cause.message : "Could not clear the rejected request.");
-    } finally {
-      if (!abort.signal.aborted) setBusy(false);
-    }
+    if (abort && !busy) return savedQueue?.discard(abort.signal);
   };
   const { entries: visibleQueueEntries, fallback: fallbackMove } = threadMoveQueueRows({
     entries: currentQueue?.queue.entries,
@@ -946,7 +821,7 @@ function SavedConversation({
               placement={placement}
               onChange={async () => {
                 const abort = accountAbort.current;
-                if (abort && !abort.signal.aborted) await refreshQueue(abort.signal);
+                if (abort) await savedQueue?.refresh(abort.signal);
               }}
             />
           </section>

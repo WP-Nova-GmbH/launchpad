@@ -426,6 +426,23 @@ for (const [surface, Component, useCancellation, MoveItem] of [
       });
       expect(fixture.uuid).toHaveBeenCalledTimes(1);
     });
+    it("retains an in-flight cancellation across a temporary account switch", async () => {
+      const reply = deferred<unknown>();
+      fixture.dispatch.mockImplementationOnce(() => reply.promise);
+      await render();
+      await click("Cancel move");
+      fixture.session = { accountId: "another-account" };
+      await render();
+      expect(button("Cancel move")).toBeDefined();
+      fixture.session = { accountId: "owner" };
+      await render();
+      await act(async () => {
+        reply.resolve({ _tag: "Success", value: { commandId: "cancel-1", receipt: null } });
+      });
+      await click("Retry cancellation");
+      expect(fixture.dispatch.mock.calls[1]).toEqual(fixture.dispatch.mock.calls[0]);
+      expect(fixture.uuid).toHaveBeenCalledTimes(1);
+    });
     it("keeps confirmed cancellation while queue refresh is offline", async () => {
       fixture.dispatch.mockImplementation(async ({ command }) => ({
         _tag: "Success",
