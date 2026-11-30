@@ -603,3 +603,36 @@ export function createManagedRelayOrganizationCatalogQueryManager(
     },
   };
 }
+
+/** The picker subscribes only while open. Changing account or organization starts a new read. */
+export function createOrganizationSkillSuggestions(
+  runtime: Atom.AtomRuntime<ManagedRelayTenancy.ManagedRelayTenancyClient>,
+) {
+  const keySchema = Schema.fromJsonString(
+    Schema.Tuple([Schema.String, Schema.NullOr(Schema.String)]),
+  );
+  const encode = Schema.encodeSync(keySchema);
+  const decode = Schema.decodeSync(keySchema);
+  const inactive = Atom.make(AsyncResult.initial<{ name: string; description: string }[]>());
+  const suggestions = Atom.family((key: string) =>
+    runtime.atom((get) =>
+      Effect.gen(function* () {
+        const [accountId, organizationId] = decode(key);
+        const clerkToken = yield* requireClerkToken(get, accountId);
+        const relay = yield* ManagedRelayTenancy.ManagedRelayTenancyClient;
+        if (organizationId) {
+          const membership = yield* relay.getOrganization({ clerkToken });
+          if (membership.organization.organizationId !== organizationId) {
+            return yield* new ManagedRelaySessionError({
+              message: "The active organization changed. Reopen the workflow to choose skills.",
+            });
+          }
+        }
+        const skills = yield* relay.listSkills({ clerkToken });
+        return skills.map(({ name, description }) => ({ name, description }));
+      }),
+    ),
+  );
+  return (accountId: string | null, organizationId?: string) =>
+    accountId ? suggestions(encode([accountId, organizationId ?? null])) : inactive;
+}

@@ -844,6 +844,26 @@ it.effect("retains offline jobs and negotiates capability before creating an off
   }),
 );
 
+it.effect(
+  "keeps a skill-bearing workflow queued on an executor that only understands plain text",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* harness;
+      yield* Ref.update(h.definition, (current) => ({
+        ...current,
+        definition: {
+          ...current.definition,
+          steps: current.definition.steps.map((step) =>
+            step.kind === "agent" ? { ...step, organizationSkills: ["review"] } : step,
+          ),
+        },
+      }));
+      const result = yield* h.refresh;
+      assert.equal(result?.queueReason?.code, "environment_update");
+      assert.lengthOf(yield* Ref.get(h.offers), 0);
+    }),
+);
+
 const workflowRequest = HttpClientRequest.post("https://env.example/api/t3-connect/workflow-job");
 const wrapDispatchFailure = (cause: unknown) =>
   new EnvironmentMintRequestFailed({
@@ -1226,6 +1246,50 @@ it.effect("rechecks saved checkpoint roles before delivering after reconnect", (
     assert.lengthOf(
       (yield* Ref.get(h.controls)).filter((control) => control.operation === "input"),
       1,
+    );
+  }),
+);
+
+it.effect("leaves Review open when the reviewer selects a skill on an older environment", () =>
+  Effect.gen(function* () {
+    const h = yield* harness;
+    yield* h.refresh;
+    const progress = {
+      ...accepted.progress!,
+      status: "awaiting_review" as const,
+      checkpoint: {
+        checkpointId: "review-1",
+        turnId: "turn-1",
+        checkpointRef: "ref",
+        checkpointTurnCount: 1,
+      },
+    };
+    yield* Ref.set(h.reply, { ...accepted, progress });
+    yield* Ref.update(
+      h.row,
+      (row) =>
+        ({
+          ...row,
+          status: "awaiting_review",
+          record: { ...row.record, status: "awaiting_review", progress },
+          pendingControl: {
+            userId: "user-1",
+            response: {
+              operation: "request_changes",
+              checkpointId: "review-1",
+              expectedRevision: progress.revision,
+              text: "Check the result",
+              organizationSkills: ["review"],
+            },
+          },
+        }) satisfies WorkflowJobRecord,
+    );
+    const result = yield* h.refresh;
+    assert.equal(result?.status, "awaiting_review");
+    assert.include(result?.detail ?? "", "Update this environment");
+    assert.isNull((yield* Ref.get(h.row)).pendingControl);
+    assert.isFalse(
+      (yield* Ref.get(h.controls)).some((item) => item.operation === "request_changes"),
     );
   }),
 );

@@ -1,5 +1,6 @@
 import * as NodeCrypto from "node:crypto";
 import { ThreadPromptQueue } from "@t3tools/contracts";
+import { emptyThreadPromptQueue } from "@t3tools/shared/threadPromptQueue";
 import * as Schema from "effect/Schema";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
@@ -45,6 +46,40 @@ const fixture = Effect.gen(function* () {
   const source = makeThreadTransferSource(f.sql, f.events, provider);
   return { ...f, input, provider, source, captures: () => captures };
 });
+it.effect(
+  "a source move cannot strand pinned prompt files; an in-place VM save preserves them",
+  () =>
+    runAttachmentCheckpointTest(
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const state = {
+          ...emptyThreadPromptQueue(),
+          enabled: false,
+          entries: [
+            {
+              kind: "prompt",
+              messageId: "pinned",
+              text: "Use the review skill",
+              attachments: [],
+              organizationSkillPaths: [{ name: "review", path: "/staged/review/SKILL.md" }],
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              revision: 1,
+              acceptedSequence: 1,
+              createdAt: "2026-10-07T01:00:00Z",
+              state: "pending",
+            },
+          ],
+        };
+        yield* f.sql`INSERT INTO projection_thread_prompt_queues(thread_id,state_json) VALUES(${f.owner.threadId},${encodeQueue(state)})`;
+        expect(
+          yield* f.source.freeze({ ...f.input, forPlacementMove: true }).pipe(Effect.flip),
+        ).toMatchObject({ detail: expect.stringContaining("organization skills") });
+        expect(f.captures()).toBe(0);
+        expect((yield* f.source.freeze(f.input)).nativeCheckpointTurnId).toBe(f.nativeInput.turnId);
+      }),
+    ),
+);
 it.effect("freezes and retains matching native/chat checkpoints before a source archive", () =>
   runAttachmentCheckpointTest(
     Effect.gen(function* () {

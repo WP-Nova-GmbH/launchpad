@@ -14,6 +14,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import { ProviderService } from "../../provider/Services/ProviderService.ts";
+import { OrganizationSkillDelivery } from "../../relay/OrganizationSkillDelivery.ts";
 import * as TerminalManager from "../../terminal/Manager.ts";
 import { OrchestrationEngineService } from "../Services/OrchestrationEngine.ts";
 import {
@@ -67,6 +68,7 @@ export const CleanupProcessProbe = Context.Reference<{
 const make = Effect.gen(function* () {
   const orchestrationEngine = yield* OrchestrationEngineService;
   const providerService = yield* ProviderService;
+  const skillDelivery = yield* OrganizationSkillDelivery;
   const setups = yield* WorktreeSetupTracker;
   const terminalManager = yield* TerminalManager.TerminalManager;
   const sql = yield* SqlClient.SqlClient;
@@ -96,7 +98,13 @@ const make = Effect.gen(function* () {
   ) => sql<Fence>`SELECT thread_id AS "threadId", deletion_sequence AS "sequence", process_ids_json AS "processIds"
     FROM thread_cleanup_fences WHERE ${threadId === undefined ? sql`1 = 1` : sql`thread_id = ${threadId}`} ORDER BY deletion_sequence`;
   const clear = (fence: Fence) =>
-    sql`DELETE FROM thread_cleanup_fences WHERE thread_id = ${fence.threadId} AND deletion_sequence = ${fence.sequence}`;
+    skillDelivery
+      .releaseThread(fence.threadId)
+      .pipe(
+        Effect.andThen(
+          sql`DELETE FROM thread_cleanup_fences WHERE thread_id = ${fence.threadId} AND deletion_sequence = ${fence.sequence}`,
+        ),
+      );
   const recoverStored = (fence: Fence, commandId?: string) =>
     Effect.gen(function* () {
       if (fence.processIds === null)

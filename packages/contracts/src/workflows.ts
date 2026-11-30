@@ -1,6 +1,7 @@
 import * as Schema from "effect/Schema";
 import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { WorkflowOrigin, WorkflowOriginSummary } from "./workflowOrigin.ts";
+import { OrganizationSkillSelection } from "./organizationSkill.ts";
 import { ModelSelection } from "./orchestration.ts";
 import { ServerProviderModel } from "./server.ts";
 
@@ -77,6 +78,7 @@ export const WorkflowAgentStep = Schema.Struct({
   kind: Schema.Literal("agent"),
   title: Label,
   instruction: Instruction,
+  organizationSkills: Schema.optional(OrganizationSkillSelection),
   runtimeMode: Schema.optional(Schema.Literal("approval-required")),
   modelSelection: Schema.NullOr(ModelSelection),
 });
@@ -432,6 +434,12 @@ export const WorkflowDefinition = Schema.Struct({
 );
 export type WorkflowDefinition = typeof WorkflowDefinition.Type;
 
+export function workflowUsesOrganizationSkills(definition: WorkflowDefinition) {
+  return definition.steps.some(
+    (step) => step.kind === "agent" && !!step.organizationSkills?.length,
+  );
+}
+
 export function workflowCommitSubjectStartIssue(definition: WorkflowDefinition, issueKey?: string) {
   if (definition.target.kind !== "vm") return undefined;
   for (const step of definition.steps) {
@@ -576,6 +584,7 @@ export const WorkflowResponseSummary = Schema.Struct({
   stepId: Label,
   generation: Revision,
   operation: Schema.Literals(["approve", "input", "request_changes"]),
+  organizationSkills: Schema.optional(OrganizationSkillSelection),
   userId: TrimmedNonEmptyString,
   text: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
@@ -620,6 +629,7 @@ export const WorkflowActionProgress = Schema.Struct({
   retryable: Schema.Boolean,
 });
 export const WorkflowJobProgress = Schema.Struct({
+  skillPreparationFailed: Schema.optional(Schema.Literal(true)),
   agentRetryAttempt: Schema.optional(Revision),
   resultSaving: Schema.optional(WorkflowResultSaving),
   executionReleased: Schema.optional(Schema.Boolean),
@@ -939,6 +949,7 @@ export const WorkflowControl = Schema.Union([
   Schema.Struct({
     ...ControlBinding,
     operation: Schema.Literal("request_changes"),
+    organizationSkills: Schema.optional(OrganizationSkillSelection),
     checkpointId: TrimmedNonEmptyString,
     expectedRevision: Revision,
     text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
@@ -946,6 +957,7 @@ export const WorkflowControl = Schema.Union([
 ]);
 export type WorkflowControl = typeof WorkflowControl.Type;
 export const WorkflowControlResult = Schema.Struct({
+  organizationSkillPrompts: Schema.optional(Schema.Literal(true)),
   actions: Schema.optional(Schema.Array(Schema.Literals(["push", "open_pull_request"]))),
   protocol: Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8, 9]),
   vmPublishingProtocol: Schema.optional(WorkflowVmPublishingProtocol),
@@ -1007,6 +1019,7 @@ export const RespondToWorkflowJob = Schema.Union([
   }),
   Schema.Struct({
     operation: Schema.Literal("request_changes"),
+    organizationSkills: Schema.optional(OrganizationSkillSelection),
     checkpointId: TrimmedNonEmptyString,
     expectedRevision: Revision,
     text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),

@@ -88,6 +88,46 @@ describe("shared prompt transport journal", () => {
     forgetSharedPromptSubmission(first.command.commandId);
     expect(useSharedPromptSubmissions.getState().entries).toHaveLength(0);
   });
+  it("recovers the original selected skills when the guest rejects a previously staged prompt", () => {
+    const original = retainSharedPromptSubmission(
+      environmentId,
+      {
+        ...input,
+        message: { ...input.message, text: "Read $org:review", organizationSkills: ["review"] },
+      },
+      true,
+    );
+    const commandId = original.command.commandId;
+    const pending = { commandId, position: 1, receipt: null };
+    expect(reconcileSharedPromptSubmission(commandId, { relay: pending }, null)).toEqual({
+      status: "unknown",
+    });
+    expect(hasSharedPromptSubmission(environmentId, input.threadId, input.message.messageId)).toBe(
+      true,
+    );
+    reconcileSharedPromptSubmission(
+      commandId,
+      {
+        relay: {
+          ...pending,
+          receipt: { status: "rejected", detail: "Organization skill review is missing" },
+        },
+      },
+      null,
+    );
+    expect(useSharedPromptSubmissions.getState().entries[0]).toMatchObject({
+      rejection: "Organization skill review is missing",
+      command: { message: { text: "Read $org:review", organizationSkills: ["review"] } },
+    });
+    reviseRejectedSharedPrompt(commandId, "Read $org:review after I restore it");
+    expect(useSharedPromptSubmissions.getState().entries[0]).toMatchObject({
+      awaitingSend: true,
+      command: {
+        message: { text: "Read $org:review after I restore it", organizationSkills: ["review"] },
+      },
+    });
+  });
+
   it("hands a lost-send journal to the relay while execution is still pending", () => {
     const original = retainSharedPromptSubmission(environmentId, input, true);
     const outcome = reconcileSharedPromptSubmission(

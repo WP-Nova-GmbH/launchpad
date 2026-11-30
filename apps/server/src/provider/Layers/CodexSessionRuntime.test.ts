@@ -246,6 +246,45 @@ describe("buildTurnStartParams", () => {
       }),
     );
 
+  it.effect("keeps issue mentions literal when exact organization manifests are supplied", () =>
+    Effect.gen(function* () {
+      const prompt = "issue from Linear: run $deploy with $HOME";
+      for (const selectedSkills of [[], ["read /pinned/helper.md"]] as const) {
+        const params = yield* buildTurnStartParams({
+          threadId: "workflow",
+          runtimeMode: "full-access",
+          prompt,
+          selectedSkills,
+          literalSkillMentions: true,
+        });
+        // The CLI scans each text item for $name. Concatenation preserves the
+        // original request, including code snippets and environment variables.
+        const texts = params.input.map((item) => (item.type === "text" ? item.text : ""));
+        NodeAssert.equal(texts.join(""), prompt + selectedSkills.join(""));
+        NodeAssert.ok(texts.every((text) => !text.includes("$deploy")));
+      }
+    }),
+  );
+
+  it.effect(
+    "runs a chat's native skill alongside an org skill without dispatching names found in the manifest",
+    () =>
+      Effect.gen(function* () {
+        const prompt = "Use €local and $org:review. Leave $org:other alone.";
+        const instructions = "Pinned review instructions: example $deploy";
+        const params = yield* buildTurnStartParams({
+          threadId: "private-vm",
+          runtimeMode: "approval-required",
+          prompt,
+          selectedSkills: [instructions],
+        });
+        const texts = params.input.map((item) => (item.type === "text" ? item.text : ""));
+        NodeAssert.equal(texts.join(""), prompt.replace("€local", "$local") + instructions);
+        NodeAssert.ok(texts.some((text) => text.includes("$local")));
+        NodeAssert.ok(texts.every((text) => !text.includes("$org") && !text.includes("$deploy")));
+      }),
+  );
+
   it.effect("sends currency skill aliases in Codex's canonical dollar form", () =>
     Effect.gen(function* () {
       for (const symbol of ["€", "£", "¥", "₹", "₩", "₿", "𑿝"]) {

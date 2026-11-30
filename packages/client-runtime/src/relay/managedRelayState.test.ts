@@ -21,6 +21,7 @@ import * as ManagedRelayTenancy from "./managedRelayTenancy.ts";
 import {
   createManagedRelayOrganizationCatalogQueryManager,
   createManagedRelayQueryManager,
+  createOrganizationSkillSuggestions,
   createManagedRelaySession,
   createThreadVmRepositoryEligibility,
   deregisterManagedRelayEnvironment,
@@ -69,6 +70,7 @@ function resetRegistry() {
   registry.dispose();
   registry = AtomRegistry.make();
 }
+afterEach(resetRegistry);
 
 function createClient(overrides?: Partial<ManagedRelay.ManagedRelayClient["Service"]>) {
   return ManagedRelay.ManagedRelayClient.of({
@@ -172,6 +174,57 @@ it.effect("uses the exact authorized placement for an enrolled thread’s VM eli
   }),
 );
 
+it.effect("reads only skill metadata for the workflow's account and organization", () =>
+  Effect.gen(function* () {
+    setSession();
+    let skillReads = 0;
+    const runtime = Atom.runtime(
+      ManagedRelayTenancy.layer({ relayUrl: "https://relay.example.test" }).pipe(
+        Layer.provide(
+          remoteHttpClientLayer(async (input, init) => {
+            switch (new URL(new Request(input, init).url).pathname) {
+              case "/v1/organization":
+                return Response.json({
+                  organization: { organizationId: "alpha", name: "Alpha", createdAt: "2026-06-01" },
+                  userId: "account-1",
+                  role: "admin",
+                  joinedAt: "2026-06-01",
+                });
+              case "/v1/organization/skills":
+                skillReads += 1;
+                return Response.json({
+                  skills: [
+                    {
+                      name: "review",
+                      description: "Inspect changes",
+                      filePaths: ["SKILL.md"],
+                      version: "version",
+                      updatedByUserId: "admin",
+                      createdAt: "2026-06-01",
+                      updatedAt: "2026-06-01",
+                    },
+                  ],
+                });
+              default:
+                throw new Error("Unexpected relay request");
+            }
+          }),
+        ),
+      ),
+    );
+    const list = createOrganizationSkillSuggestions(runtime);
+    expect(yield* AtomRegistry.getResult(registry, list("account-1", "alpha"))).toEqual([
+      { name: "review", description: "Inspect changes" },
+    ]);
+    expect(
+      (yield* Effect.result(AtomRegistry.getResult(registry, list("account-1", "beta"))))._tag,
+    ).toBe("Failure");
+    expect(
+      (yield* Effect.result(AtomRegistry.getResult(registry, list("account-2", "alpha"))))._tag,
+    ).toBe("Failure");
+    expect(skillReads).toBe(1);
+  }),
+);
 it.effect("keeps workflow repositories usable when only the machine catalog fails", () =>
   Effect.gen(function* () {
     setSession();
@@ -235,8 +288,6 @@ function clerkToken(expiresAtSeconds: number): string {
 }
 
 describe("createManagedRelayQueryManager", () => {
-  afterEach(resetRegistry);
-
   it.effect("deregisters an environment through the current Clerk session", () =>
     Effect.gen(function* () {
       const unlinkEnvironment = vi.fn(() => Effect.succeed({ ok: true }));

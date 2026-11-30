@@ -1,4 +1,8 @@
 import {
+  awaitingOrganizationSkillReceipt,
+  remainingOrganizationSkills,
+} from "@t3tools/client-runtime/organizationSkillMentions";
+import {
   ClientOrchestrationCommand,
   CommandId,
   EnvironmentId,
@@ -191,6 +195,15 @@ export function reviseRejectedSharedPrompt(
       message: {
         ...original.command.message,
         messageId: MessageId.make(randomUUID()),
+        ...(original.command.message.organizationSkills
+          ? {
+              organizationSkills: remainingOrganizationSkills(
+                text,
+                original.command.message.organizationSkills,
+                original.command.message.text,
+              ),
+            }
+          : {}),
         text,
       },
       createdAt: new Date().toISOString(),
@@ -216,6 +229,14 @@ export function reconcileSharedPromptSubmission(
 ) {
   if (accountId !== expectedAccountId) return;
   if ("relay" in receipt && receipt.relay.commandId !== commandId) return;
+  const captured = useSharedPromptSubmissions
+    .getState()
+    .entries.find((entry) => entry.command.commandId === commandId)?.command;
+  if (
+    captured?.type === "thread.turn.start" &&
+    awaitingOrganizationSkillReceipt(receipt, captured.message.organizationSkills)
+  )
+    return { status: "unknown" } as const;
   const outcome = threadCommandAcceptance(receipt);
   if (outcome.status === "accepted") forgetSharedPromptSubmission(commandId);
   else if (outcome.status === "rejected")

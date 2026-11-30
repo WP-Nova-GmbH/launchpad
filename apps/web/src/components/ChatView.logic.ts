@@ -1370,6 +1370,7 @@ export function shouldRefocusComposerOnWindowFocus(
 
 export interface PlanFollowUpComposerSnapshot {
   readonly prompt: string;
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly terminalContexts: ReadonlyArray<TerminalContextDraft>;
   readonly reviewComments: ReadonlyArray<ReviewCommentContext>;
   readonly previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
@@ -1382,7 +1383,7 @@ export interface PlanFollowUpComposerSnapshot {
  */
 export function restorePlanFollowUpComposer(input: {
   readonly snapshot: PlanFollowUpComposerSnapshot;
-  readonly writePrompt: (prompt: string) => void;
+  readonly writePrompt: (prompt: string, organizationSkills?: readonly string[]) => void;
   readonly writeTerminalContexts: (contexts: ReadonlyArray<TerminalContextDraft>) => void;
   readonly writeReviewComments: (comments: ReadonlyArray<ReviewCommentContext>) => void;
   readonly writePreviewAnnotations: (annotations: ReadonlyArray<PreviewAnnotationPayload>) => void;
@@ -1392,7 +1393,7 @@ export function restorePlanFollowUpComposer(input: {
     detectTrigger: boolean;
   }) => void;
 }): void {
-  input.writePrompt(input.snapshot.prompt);
+  input.writePrompt(input.snapshot.prompt, input.snapshot.organizationSkills);
   input.writeTerminalContexts(input.snapshot.terminalContexts);
   input.writeReviewComments(input.snapshot.reviewComments);
   input.writePreviewAnnotations(input.snapshot.previewAnnotations);

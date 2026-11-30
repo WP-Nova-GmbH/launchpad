@@ -527,6 +527,64 @@ describe("workflow window close details", () => {
     expect(registry.get(workflowDraftAtom).responseContexts?.[jobKey]).toBeUndefined();
   });
 
+  it("protects a review draft when only the skill selection changed after submission", () => {
+    const registry = setup();
+    const current = job();
+    const jobKey = workflowSessionKey(scope, current.jobId);
+    const context = {
+      workflowName: "Implementation",
+      stepTitle: "Review",
+      kind: "review",
+    } as const;
+    const text = "Use $org:review and $org:design";
+    const check = () =>
+      summarizeWorkflowClose(registry.get(workflowDraftAtom), registry.get(workflowJobReadAtom))
+        .responses;
+    setWorkflowResponseDraft(registry, scope, current.jobId, "review", text, context);
+    const request = beginWorkflowJobRequest(registry, scope, current.jobId, "request_changes")!;
+    recordWorkflowResponse(registry, scope, current.jobId, {
+      checkpointId: "review",
+      operation: "request_changes",
+      userId: scope.accountId,
+      text,
+      organizationSkills: ["review", "design"],
+      requestEpoch: request.epoch,
+    });
+    settleWorkflowJobRequest(registry, request, {
+      ...current,
+      status: "awaiting_review",
+      runtime: { kind: "vm", threadId: ThreadId.make("thread") },
+      responsePending: true,
+      pendingResponseOperation: "request_changes",
+      pendingResponseId: "queued",
+      progress: {
+        ...current.progress!,
+        status: "awaiting_review",
+        checkpoint: {
+          checkpointId: "review",
+          turnId: "turn",
+          checkpointRef: "ref",
+          checkpointTurnCount: 1,
+        },
+      },
+    });
+    setWorkflowResponseDraft(registry, scope, current.jobId, "review", text, {
+      ...context,
+      organizationSkills: ["design", "review"],
+    });
+    expect(check()).toEqual([]);
+    setWorkflowResponseDraft(registry, scope, current.jobId, "review", text, {
+      ...context,
+      organizationSkills: ["review"],
+    });
+    expect(
+      hasUnsavedWorkflowWork(registry.get(workflowDraftAtom), registry.get(workflowJobReadAtom)),
+    ).toBe(true);
+    expect(check()).toEqual([
+      { ...context, jobKey, checkpointId: "review", deliveryUnconfirmed: false },
+    ]);
+  });
+
   it.each([
     ["machine", "same operation"],
     ["machine", "cancelling"],

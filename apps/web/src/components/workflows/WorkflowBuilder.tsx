@@ -2479,6 +2479,7 @@ function WorkflowBuilderWorkspace({
         {stepNotice}
       </p>
       <WorkflowStepEditor
+        organizationId={scope.organizationId}
         key={selected.id}
         definition={draft.definition}
         selectedId={selected.id}

@@ -89,7 +89,15 @@ export function SharedPromptSubmissions({
       cancelled = true;
     };
     // Only receipts remove ownership; an absent thread/queue entry proves nothing.
-  }, [available, pending, receipt, projectId, portable?.error]);
+  }, [
+    available,
+    pending,
+    receipt,
+    projectId,
+    portable?.error,
+    portable?.waitingForEnvironment,
+    portable?.rejections.length,
+  ]);
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- Authoritative receipts can remove an entry while its recovery controls are open.
     setEditing((current) =>
@@ -132,6 +140,14 @@ export function SharedPromptSubmissions({
         account,
       );
       if (!acceptance || acceptance.status !== "unknown") return;
+      if (
+        "relay" in outcome.value &&
+        outcome.value.relay.receipt === null &&
+        entry.command.message.organizationSkills?.length
+      ) {
+        setError("The VM is still loading the prompt. Its original draft is saved.");
+        return;
+      }
       if (retry && !canRetry) {
         setError("Reconnect to verify saved files before retrying this draft.");
         return;

@@ -343,7 +343,10 @@ export function makeThreadTransferArchive(
     input: Omit<Parameters<typeof exportFrozen>[0], "native" | "nativeCheckpointTurnId">,
     provider: Pick<ProviderServiceShape, "listSessions" | "checkpointConversation">,
   ) {
-    const source = yield* makeThreadTransferSource(sql, events, provider).freeze(input);
+    const source = yield* makeThreadTransferSource(sql, events, provider).freeze({
+      ...input,
+      forPlacementMove: true,
+    });
     return yield* withSealedVmWorkloads(
       input.operationId,
       exportFrozen({

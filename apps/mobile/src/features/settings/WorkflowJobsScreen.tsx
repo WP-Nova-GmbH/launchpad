@@ -1,3 +1,4 @@
+import { WorkflowSkillFeedback } from "./WorkflowSkillFeedback";
 import { SavedWorkflowResults } from "./SavedWorkflowResults";
 import { ErrorBanner } from "../../components/ErrorBanner";
 import { MaterialButton } from "../../components/MaterialButton";
@@ -15,6 +16,7 @@ import {
   activateWorkflowJobView,
   beginWorkflowJobRequest,
   recordWorkflowResponse,
+  setWorkflowResponseDraft,
   settleWorkflowJobRequest,
   invalidateWorkflowJobRead,
   emptyWorkflowJobRead,
@@ -640,7 +642,11 @@ function WorkflowJobsContent(props: Props) {
       const checkpoint = selectedJob.progress?.checkpoint;
       const currentRead =
         appAtomRegistry.get(workflowJobReadAtom).jobs[jobKey] ?? emptyWorkflowJobRead;
-      const currentReview = appAtomRegistry.get(workflowDraftAtom).reviews[jobKey];
+      const currentDrafts = appAtomRegistry.get(workflowDraftAtom);
+      const currentReview = currentDrafts.reviews[jobKey];
+      const currentAnswer = checkpoint
+        ? (currentDrafts.responses[jobKey]?.[checkpoint.checkpointId] ?? "")
+        : "";
       if (
         (operation === "approve" &&
           (!viewerControls.canApprove ||
@@ -667,6 +673,10 @@ function WorkflowJobsContent(props: Props) {
           manual: { ...state.manual, [jobKey]: intent! },
         }));
       }
+      const skills =
+        operation === "request_changes" && checkpoint
+          ? currentDrafts.responseContexts?.[jobKey]?.[checkpoint.checkpointId]?.organizationSkills
+          : undefined;
       const payload =
         operation === "retry_saving"
           ? {
@@ -681,7 +691,8 @@ function WorkflowJobsContent(props: Props) {
                   operation,
                   checkpointId: checkpoint!.checkpointId,
                   expectedRevision: selectedJob.progress!.revision,
-                  text: responseDrafts[checkpoint!.checkpointId] ?? "",
+                  text: currentAnswer,
+                  ...(skills?.length ? { organizationSkills: skills } : {}),
                 }
               : operation === "approve"
                 ? ({
@@ -703,6 +714,7 @@ function WorkflowJobsContent(props: Props) {
         operation,
         userId,
         text: "text" in payload ? (payload.text ?? null) : null,
+        ...(skills?.length ? { organizationSkills: skills } : {}),
       };
       recordWorkflowResponse(appAtomRegistry, scope, selectedJob.jobId, submitted);
       try {
@@ -1080,7 +1092,7 @@ function WorkflowJobsContent(props: Props) {
             {!terminal &&
             (manualState.status === "awaiting_input" || manualState.status === "awaiting_review") &&
             viewerControls.canRespond &&
-            selectedJob.progress?.checkpoint &&
+            checkpoint &&
             !approvalPending &&
             (manualState.status === "awaiting_input" || feedbackOpen) ? (
               <View className="gap-2 px-4 pb-4">
@@ -1094,25 +1106,56 @@ function WorkflowJobsContent(props: Props) {
                     {selectedJob.progress.checkpoint.question}
                   </Text>
                 ) : null}
-                <TextInput
-                  ref={composingFeedback ? feedbackInputRef : undefined}
-                  onLayout={composingFeedback ? focusFeedbackInput : undefined}
-                  accessibilityLabel={
-                    manualState.status === "awaiting_input"
-                      ? "Checkpoint answer"
-                      : "Rework feedback"
-                  }
-                  multiline
-                  maxLength={8000}
-                  className="min-h-24 rounded-lg border border-outline p-3 text-foreground"
-                  value={responseDrafts[selectedJob.progress!.checkpoint!.checkpointId] ?? ""}
-                  onChangeText={(text) =>
-                    setResponseDrafts((previous) => ({
-                      ...previous,
-                      [selectedJob.progress!.checkpoint!.checkpointId]: text,
-                    }))
-                  }
-                />
+                {needsInput ? (
+                  <TextInput
+                    accessibilityLabel="Checkpoint answer"
+                    multiline
+                    maxLength={8000}
+                    className="min-h-24 rounded-lg border border-outline p-3 text-foreground"
+                    value={responseDrafts[checkpoint.checkpointId] ?? ""}
+                    onChangeText={(text) =>
+                      setResponseDrafts((previous) => ({
+                        ...previous,
+                        [checkpoint.checkpointId]: text,
+                      }))
+                    }
+                  />
+                ) : (
+                  <WorkflowSkillFeedback
+                    key={feedbackKey}
+                    organizationId={scope?.organizationId}
+                    ref={composingFeedback ? feedbackInputRef : undefined}
+                    onLayout={composingFeedback ? focusFeedbackInput : undefined}
+                    accessibilityLabel="Rework feedback"
+                    multiline
+                    maxLength={8000}
+                    className="min-h-24 rounded-lg border border-outline p-3 text-foreground"
+                    value={responseDrafts[checkpoint.checkpointId] ?? ""}
+                    skills={
+                      drafts.responseContexts?.[jobKey]?.[checkpoint.checkpointId]
+                        ?.organizationSkills
+                    }
+                    onEdit={(text, skills) => {
+                      if (!scope || !selectedJob) return;
+                      setWorkflowResponseDraft(
+                        appAtomRegistry,
+                        scope,
+                        selectedJob.jobId,
+                        checkpoint.checkpointId,
+                        text,
+                        {
+                          workflowName: selectedJob.workflow?.definition.name ?? null,
+                          stepTitle:
+                            selectedJob.workflow?.definition.steps.find(
+                              (step) => step.id === checkpoint.stepId,
+                            )?.title ?? null,
+                          kind: "review",
+                          ...(skills.length ? { organizationSkills: skills } : {}),
+                        },
+                      );
+                    }}
+                  />
+                )}
                 <Text className="text-xs text-foreground-muted">
                   Draft kept until acknowledged.
                 </Text>
@@ -1166,7 +1209,11 @@ function WorkflowJobsContent(props: Props) {
             selectedJob.progress?.retryablePreparation ? (
               <SettingsActionRow
                 icon="arrow.clockwise"
-                label="Retry preparation"
+                label={
+                  selectedJob.progress?.skillPreparationFailed
+                    ? "Retry loading skills"
+                    : "Retry preparation"
+                }
                 disabled={busy || manualState.checkpointBlocked}
                 onPress={() => respond("retry_preparation")}
               />

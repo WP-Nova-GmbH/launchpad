@@ -1,3 +1,7 @@
+import {
+  skillDraftOverflowMessage,
+  supportsOrganizationSkillProvider,
+} from "@t3tools/client-runtime/organizationSkillMentions";
 import { ThreadVmControlsProvider, ThreadVmNotice } from "./chat/ThreadVmControls";
 import { useLoadBalancedEnvironment } from "../hooks/useLoadBalancedEnvironment";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -326,6 +330,7 @@ import {
   terminalContextReference,
 } from "../lib/composerContextRecords";
 import {
+  restoreQueuedSkillSelections,
   isQueuedMessageDue,
   latestCompletedToolActivityId,
   type QueuedComposerMessage,
@@ -7522,13 +7527,28 @@ export default function ChatView(props: ChatViewProps) {
   // Puts queued messages back into the composer, e.g. after Stop or a failed
   // send. Prompts join with blank lines; attachments and contexts are added.
   const restoreQueuedMessagesToComposer = (messages: ReadonlyArray<QueuedComposerMessage>) => {
-    if (messages.length === 0) return;
+    if (!messages.length || !activeThreadKey) return;
+    const restoredSkills = restoreQueuedSkillSelections(
+      activeThreadKey,
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.organizationSkills,
+      messages,
+    );
+    if (!restoredSkills) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: "Kept the prompts in the queue",
+          description: skillDraftOverflowMessage,
+        }),
+      );
+      return;
+    }
     const prompts = [promptRef.current, ...messages.map((message) => message.prompt)]
       .map((prompt) => prompt.trim())
       .filter((prompt) => prompt.length > 0);
     const nextPrompt = prompts.join("\n\n");
     promptRef.current = nextPrompt;
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt, restoredSkills);
     // The draft store silently drops attachments over the per-turn cap. Split
     // the overflow back into the queue so nothing is lost; the user can send
     // the first batch and the rest follows as a queued message.
@@ -7796,6 +7816,35 @@ export default function ChatView(props: ChatViewProps) {
             previewAnnotationContextReference(directAnnotation.annotation),
           ])
         : promptRef.current;
+    const organizationSkills = queuedMessage
+      ? queuedMessage.organizationSkills
+      : useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.organizationSkills;
+    if (organizationSkills?.length) {
+      if (
+        !supportsOrganizationSkillProvider(ctxSelectedProvider) ||
+        multipleModelSelections !== null
+      ) {
+        setThreadError(
+          threadId,
+          "Choose one Codex or Claude model to use organization skills in this VM.",
+        );
+        return;
+      }
+      const environment = appAtomRegistry
+        .get(environmentServerConfigsAtom)
+        .get(environmentId)?.environment;
+      if (
+        environment?.threadVm?.threadId !== threadId ||
+        !environment.capabilities.organizationSkillPrompts ||
+        workflowFollowUp
+      ) {
+        setThreadError(
+          threadId,
+          "Update the private VM runner before sending organization skills.",
+        );
+        return;
+      }
+    }
     const {
       trimmedPrompt: trimmed,
       sendableTerminalContexts: sendableComposerTerminalContexts,
@@ -7876,6 +7925,7 @@ export default function ChatView(props: ChatViewProps) {
     ) {
       const followUp = resolvePlanFollowUpSubmission({
         draftText: promptForSend,
+        organizationSkills,
         planMarkdown: activeProposedPlan.planMarkdown,
       });
       const outgoingFollowUpText = formatOutgoingPrompt({
@@ -7901,6 +7951,7 @@ export default function ChatView(props: ChatViewProps) {
       const followUpSent = await onSubmitPlanFollowUp({
         expectedAccountId,
         text: followUp.text,
+        organizationSkills: followUp.organizationSkills,
         context: buildMessageContext({
           terminalContexts: sendableComposerTerminalContexts,
           reviewComments: composerReviewComments,
@@ -7909,16 +7960,47 @@ export default function ChatView(props: ChatViewProps) {
         interactionMode: followUp.interactionMode,
       });
       if (!followUpSent) {
+        if (
+          !followUpPromptSnapshot.trim() &&
+          !followUpTerminalContexts.length &&
+          !followUpReviewComments.length &&
+          !followUpPreviewAnnotations.length
+        )
+          return;
+        if (
+          activeThreadKey &&
+          composerDraftHasUserContent(
+            useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+          )
+        ) {
+          useQueuedMessageStore.getState().enqueue(activeThreadKey, {
+            ownerAccountId: expectedAccountId,
+            prompt: followUpPromptSnapshot,
+            organizationSkills,
+            images: [],
+            files: [],
+            terminalContexts: followUpTerminalContexts,
+            reviewComments: followUpReviewComments,
+            previewAnnotations: followUpPreviewAnnotations,
+            submissionIntent: "foreground",
+            holdUntilUserAction: true,
+            queuedAfterToolActivityId: null,
+            createdAt: new Date().toISOString(),
+          });
+          return;
+        }
         promptRef.current = followUpPromptSnapshot;
         composerTerminalContextsRef.current = [...followUpTerminalContexts];
         restorePlanFollowUpComposer({
           snapshot: {
             prompt: followUpPromptSnapshot,
+            organizationSkills,
             terminalContexts: followUpTerminalContexts,
             reviewComments: followUpReviewComments,
             previewAnnotations: followUpPreviewAnnotations,
           },
-          writePrompt: (prompt) => setComposerDraftPrompt(composerDraftTarget, prompt),
+          writePrompt: (prompt, skills) =>
+            setComposerDraftPrompt(composerDraftTarget, prompt, skills),
           writeTerminalContexts: (contexts) =>
             setComposerDraftTerminalContexts(composerDraftTarget, [...contexts]),
           writeReviewComments: (comments) =>
@@ -7992,6 +8074,7 @@ export default function ChatView(props: ChatViewProps) {
       }
       useQueuedMessageStore.getState().enqueue(activeThreadKey, {
         prompt: promptForSend,
+        ...(organizationSkills?.length ? { organizationSkills } : {}),
         ownerAccountId: expectedAccountId,
         images: [...composerImages],
         files: [...composerFiles],
@@ -8490,7 +8573,7 @@ export default function ChatView(props: ChatViewProps) {
         const restoreFailedDraft = () => {
           setMultipleModelSelections(failedSelections);
           if (clearedDraft) {
-            setComposerDraftPrompt(composerDraftTarget, messageTextForSend);
+            setComposerDraftPrompt(composerDraftTarget, messageTextForSend, organizationSkills);
             addComposerDraftImages(
               composerDraftTarget,
               composerImagesSnapshot.map(cloneComposerImageForRetry),
@@ -8754,6 +8837,7 @@ export default function ChatView(props: ChatViewProps) {
           expectedAccountId,
           message: {
             messageId: messageIdForSend,
+            ...(organizationSkills?.length ? { organizationSkills } : {}),
             role: "user",
             text: outgoingMessageText,
             attachments: turnAttachmentsResult.value,
@@ -8936,7 +9020,7 @@ export default function ChatView(props: ChatViewProps) {
         composerImagesRef.current = retryComposerImages;
         composerFilesRef.current = composerFilesSnapshot;
         composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-        setComposerDraftPrompt(composerDraftTarget, messageTextForSend);
+        setComposerDraftPrompt(composerDraftTarget, messageTextForSend, organizationSkills);
         addComposerDraftImages(composerDraftTarget, retryComposerImages);
         addComposerDraftFiles(composerDraftTarget, composerFilesSnapshot);
         setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContextsSnapshot);
@@ -9332,11 +9416,13 @@ export default function ChatView(props: ChatViewProps) {
     async ({
       text,
       context,
+      organizationSkills,
       interactionMode: nextInteractionMode,
       expectedAccountId,
     }: {
       text: string;
       context?: ReturnType<typeof buildMessageContext>;
+      organizationSkills?: readonly string[] | undefined;
       interactionMode: "default" | "plan";
       expectedAccountId: string | null;
       // A false return leaves ownership with the composer. A retained shared
@@ -9430,6 +9516,7 @@ export default function ChatView(props: ChatViewProps) {
             message: {
               messageId: messageIdForSend,
               role: "user",
+              ...(organizationSkills?.length ? { organizationSkills } : {}),
               ...(appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
                 .capabilities.inlineMessageContext === true
                 ? { text: outgoingMessageText, ...(context ? { context } : {}) }
@@ -10565,6 +10652,12 @@ export default function ChatView(props: ChatViewProps) {
                         <ComposerSurface.Host>
                           <div ref={attachDraftHeroComposerAnchorRef} className="relative z-10">
                             <ChatComposer
+                              privateVmSkillPicker={
+                                environmentById.get(environmentId)?.serverConfig?.environment
+                                  .threadVm?.threadId === threadId &&
+                                !workflowFollowUp &&
+                                !workflowVmResultReader
+                              }
                               multipleModelSelections={multipleModelSelections}
                               supportsMultipleModels={
                                 serverConfig?.environment.capabilities.requiredWorktreeBootstrap ===

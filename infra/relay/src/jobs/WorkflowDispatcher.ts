@@ -2,6 +2,7 @@ import { WorkflowOrigin } from "@t3tools/contracts";
 import { RelayJobId } from "@t3tools/contracts/relay";
 import {
   WORKFLOW_PROTOCOL,
+  workflowUsesOrganizationSkills,
   WORKFLOW_VM_PUBLISHING_PROTOCOL,
   WorkflowInvalidError,
   WorkflowManualControl,
@@ -417,6 +418,8 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         if (
           !probe.workflowResult ||
           probe.workflowResult.protocol < protocol ||
+          (workflowUsesOrganizationSkills(workflow.definition) &&
+            !probe.workflowResult.organizationSkillPrompts) ||
           publishing.some((step) => !probe.workflowResult?.actions?.includes(step.action))
         )
           return (yield* update(row!, {
@@ -611,6 +614,27 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     ) {
       const capability = yield* dispatch({ ...binding, operation: "status" });
       if (
+        control.operation === "request_changes" &&
+        control.organizationSkills?.length &&
+        !capability.workflowResult?.organizationSkillPrompts
+      ) {
+        if (!capability.workflowResult || row!.pendingControl?.checkpointDispatch)
+          return yield* new WorkflowInvalidError({
+            message:
+              "Could not confirm this environment supports the selected organization skills.",
+          });
+        return (yield* update(
+          row!,
+          {
+            ...job,
+            detail: "Update this environment before requesting changes with an organization skill.",
+            updatedAt: now,
+          },
+          null,
+          false,
+        )).record;
+      }
+      if (
         !capability.workflowResult ||
         capability.workflowResult.protocol < (job.requiredProtocol ?? 4)
       )
@@ -717,9 +741,30 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     const firstVmStart = vm !== null && automaticVm && job.startAttempted === false;
     const vmPublishing =
       vm !== null && workflow.definition.steps.some((step) => step.kind === "action");
+    const usesOrganizationSkills = workflowUsesOrganizationSkills(workflow.definition);
     let knownStart: WorkflowControlResult | undefined;
-    if ((origin.kind === "automation" || vmPublishing) && control.operation === "start") {
+    if (
+      (origin.kind === "automation" || vmPublishing || usesOrganizationSkills) &&
+      control.operation === "start"
+    ) {
       const { workflowResult: capability } = yield* dispatch({ ...binding, operation: "status" });
+      if (usesOrganizationSkills && !capability?.organizationSkillPrompts) {
+        const detail = "Update this environment before running workflows with organization skills.";
+        if (
+          capability?.outcome === "missing" &&
+          !capability.progress &&
+          job.startAttempted === false
+        ) {
+          if (vm) return yield* rejectVmStart(detail);
+          return (yield* update(row!, {
+            ...job,
+            detail,
+            queueReason: { code: "environment_update", retryAt: null },
+            updatedAt: now,
+          })).record;
+        }
+        return yield* new WorkflowInvalidError({ message: detail });
+      }
       const publishingError =
         vmPublishing && capability && !supportsVmPublishing(capability)
           ? publishingRunnerUpdate

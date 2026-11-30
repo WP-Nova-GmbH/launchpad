@@ -5,6 +5,7 @@ import * as Path from "effect/Path";
 import { applyThreadPromptQueueChange } from "@t3tools/shared/threadPromptQueue";
 import { ProviderInstanceRegistry } from "../../provider/Services/ProviderInstanceRegistry.ts";
 import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
+import { OrganizationSkillDelivery } from "../../relay/OrganizationSkillDelivery.ts";
 import { changesQueueProviders, validateThreadQueueProviders } from "../ThreadQueueProviders.ts";
 import { SetupProcessJournal } from "../../terminal/SetupProcessJournal.ts";
 import type {
@@ -132,6 +133,13 @@ const makeOrchestrationEngine = Effect.gen(function* () {
   // tools may edit ordinary queues, but cannot approve a VM provider selection.
   const providers = yield* Effect.serviceOption(ProviderInstanceRegistry);
   const setupJournal = yield* SetupProcessJournal;
+  const skillDelivery = yield* OrganizationSkillDelivery;
+  const releaseChatSkillPass = (threadId: ThreadId, passId: string) =>
+    skillDelivery
+      .release({ threadId, passId })
+      .pipe(
+        Effect.catch(() => Effect.logWarning("Could not remove unused organization skill files.")),
+      );
   const eventStore = yield* OrchestrationEventStore;
   const commandReceiptRepository = yield* OrchestrationCommandReceiptRepository;
   const projectionPipeline = yield* OrchestrationProjectionPipeline;
@@ -699,6 +707,20 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             ),
           );
 
+        const command = envelope.command;
+        // Only a committed edit or removal abandons a pending revision. Provider
+        // admission also removes its queue entry, but later turns still use those files.
+        if (command.type === "thread.prompt.edit" || command.type === "thread.prompt.remove") {
+          const previous = commandReadModel.threads
+            .find((thread) => thread.id === command.threadId)
+            ?.promptQueue?.entries.find((entry) => entry.messageId === command.messageId);
+          if (
+            previous?.kind !== "move" &&
+            previous?.organizationSkillCommandId &&
+            previous.organizationSkillCommandId !== command.commandId
+          )
+            yield* releaseChatSkillPass(command.threadId, previous.organizationSkillCommandId);
+        }
         commandReadModel = committedCommand.nextCommandReadModel;
         for (const cleanup of committedCommand.attachmentCleanups) {
           yield* cleanup;
@@ -797,6 +819,17 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             }
           }
 
+          const command = envelope.command;
+          if (
+            (isOrchestrationCommandRejection(error) ||
+              isOrchestrationCommandPreviouslyRejectedError(error)) &&
+            (command.type === "thread.prompt.enqueue" ||
+              command.type === "thread.prompt.edit" ||
+              command.type === "thread.turn.start") &&
+            command.message.organizationSkillPaths?.length
+          ) {
+            yield* releaseChatSkillPass(command.threadId, command.commandId);
+          }
           yield* Deferred.fail(envelope.result, error);
         }),
       ),

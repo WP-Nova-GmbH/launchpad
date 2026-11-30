@@ -9,6 +9,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  TurnId,
   type ClientOrchestrationCommand,
 } from "@t3tools/contracts";
 import type { RelayThreadInboxEntry, RelayThreadPersistedReceipt } from "@t3tools/contracts/relay";
@@ -22,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
+import { OrganizationSkillDelivery } from "./OrganizationSkillDelivery.ts";
 import { OrchestrationLayerLive } from "../orchestration/runtimeLayer.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
@@ -190,6 +192,147 @@ describe("portable relay inbox delivery", () => {
           AND event_type = 'thread.approval-response-requested'`;
       assert.equal(event?.actorUserId, actor.userId);
     }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("reclaims rejected and replaced skill selections, keeping the admitted revision", () =>
+    Effect.gen(function* () {
+      const pinned = new Set<string>();
+      const skills = {
+        ...(yield* OrganizationSkillDelivery),
+        stage: ({ names, passId }: { names: readonly string[]; passId: string }) =>
+          Effect.sync(() => {
+            pinned.add(passId);
+            return names.map((name) => ({ name, path: `/staged/${passId}/${name}/SKILL.md` }));
+          }),
+        release: ({ passId }: { passId: string }) =>
+          Effect.sync(() => {
+            pinned.delete(passId);
+          }),
+      };
+      yield* Effect.gen(function* () {
+        const f = yield* fixture;
+        const context =
+          yield* Effect.context<Effect.Services<ReturnType<typeof normalizeDispatchCommand>>>();
+        const createSync = (engine: Pick<typeof f.engine, "dispatch">) =>
+          makeThreadCommandSync(
+            f.sql,
+            engine,
+            f.receipts,
+            f.execution,
+            f.transport,
+            (command, actor) =>
+              normalizeDispatchCommand(command, actor).pipe(Effect.provideContext(context)),
+          );
+        const sync = createSync(f.engine);
+        const messageId = MessageId.make("skill-prompt");
+        const fields = { threadId, createdAt, messageId };
+        const message = {
+          text: "Use the selected skill",
+          attachments: [],
+          organizationSkills: ["review"],
+        };
+        const enqueue = (id: string): RelayThreadInboxEntry["command"] => ({
+          ...fields,
+          type: "thread.prompt.enqueue",
+          commandId: CommandId.make(id),
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          message: { ...message, messageId },
+        });
+        const edit = (id: string, expectedRevision: number): RelayThreadInboxEntry["command"] => ({
+          ...fields,
+          type: "thread.prompt.edit",
+          commandId: CommandId.make(id),
+          expectedRevision,
+          message,
+        });
+        const submit = (command: RelayThreadInboxEntry["command"]) => {
+          f.inbox.push({ ...entry(command.commandId, f.inbox.length + 1), command });
+          return sync.synchronize(threadId);
+        };
+        f.inbox.push({ ...entry("original"), command: enqueue("original") });
+        const unconfirmed = createSync({ dispatch: () => Effect.succeed({ sequence: 0 }) });
+        yield* Effect.flip(unconfirmed.synchronize(threadId));
+        assert.deepEqual([...pinned], ["original"]);
+        yield* sync.synchronize(threadId);
+        for (const id of ["stale-1", "stale-2", "stale-3"]) {
+          yield* submit(edit(id, 5));
+          assert.equal(f.acknowledged.get(id)?.status, "rejected");
+          assert.deepEqual([...pinned], ["original"]);
+        }
+        yield* submit(edit("replacement", 1));
+        assert.deepEqual([...pinned], ["replacement"]);
+        const replay = (id: string) =>
+          Effect.gen(function* () {
+            yield* f.sql`UPDATE thread_relay_command_deliveries SET settled=0 WHERE command_id=${id}`;
+            yield* sync.synchronize(threadId);
+          });
+        yield* replay("replacement");
+        assert.deepEqual([...pinned], ["replacement"]);
+        yield* submit({
+          ...fields,
+          type: "thread.prompt.remove",
+          commandId: CommandId.make("remove"),
+          expectedRevision: 2,
+        });
+        yield* replay("original");
+        yield* replay("replacement");
+        assert.deepEqual([...pinned], []);
+        yield* submit(enqueue("used"));
+        const claim = CommandId.make("claim");
+        yield* f.engine.dispatch({
+          ...fields,
+          type: "thread.prompt.claim",
+          commandId: claim,
+          expectedRevision: 1,
+          expectedControlRevision: 0,
+        });
+        yield* f.engine.dispatch({
+          threadId,
+          createdAt,
+          type: "thread.prompt.admit",
+          commandId: CommandId.make("admit"),
+          attemptId: claim,
+          turnId: TurnId.make("turn"),
+          evidence: "provider-ack",
+        });
+        const thread = Option.getOrThrow(yield* f.snapshot.getThreadDetailById(threadId));
+        assert.lengthOf(thread.promptQueue!.entries, 0);
+        assert.deepEqual([...pinned], ["used"]);
+        yield* f.engine.dispatch({
+          threadId,
+          createdAt,
+          type: "thread.prompt.unknown",
+          commandId: CommandId.make("late-unknown"),
+          attemptId: claim,
+          detail: "Provider acknowledgement is uncertain.",
+        });
+        const uncertain = Option.getOrThrow(
+          yield* f.snapshot.getThreadDetailById(threadId),
+        ).promptQueue!;
+        yield* submit({
+          threadId,
+          createdAt,
+          type: "thread.queue.resolve",
+          commandId: CommandId.make("retry-unknown"),
+          resolution: "retry",
+          expectedRevision: uncertain.revision,
+        });
+        yield* submit(edit("after-delivery", 1));
+        assert.deepEqual([...pinned], ["used", "after-delivery"]);
+        yield* submit({
+          ...fields,
+          type: "thread.prompt.remove",
+          commandId: CommandId.make("remove-retry"),
+          expectedRevision: 2,
+        });
+        assert.deepEqual([...pinned], ["used"]);
+      }).pipe(
+        Effect.provide(
+          testLayer.pipe(Layer.provideMerge(Layer.succeed(OrganizationSkillDelivery, skills))),
+        ),
+      );
+    }),
   );
 
   it.effect("uploads the complete persisted receipt unchanged after a lost acknowledgement", () =>

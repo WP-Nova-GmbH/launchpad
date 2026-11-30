@@ -64,6 +64,19 @@ describe("stripDisplayedPlanMarkdown", () => {
 });
 
 describe("resolvePlanFollowUpSubmission", () => {
+  it("sends the selected organization skills on a plan revision", () => {
+    expect(
+      resolvePlanFollowUpSubmission({
+        draftText: "Revise using $org:design.",
+        planMarkdown: "# Release",
+        organizationSkills: ["design"],
+      }),
+    ).toEqual({
+      text: "Revise using $org:design.",
+      interactionMode: "plan",
+      organizationSkills: ["design"],
+    });
+  });
   it.each(["", "Consider this "])(
     "keeps context-bearing feedback in plan mode with prose %j",
     (prose) => {

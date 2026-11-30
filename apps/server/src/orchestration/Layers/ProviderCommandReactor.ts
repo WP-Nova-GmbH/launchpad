@@ -16,6 +16,7 @@ import { checkoutCaptureReleases } from "../../workspace/CheckoutCaptureSignals.
 import { resolveCheckoutPath } from "../../workspace/CheckoutAccess.ts";
 import {
   type ChatAttachment,
+  type OrganizationSkillPaths,
   type AuthSessionUser,
   CheckpointRef,
   CommandId,
@@ -474,7 +475,7 @@ const make = Effect.gen(function* () {
         "provider",
       );
       resumedTurnStarts.set(commandId, { event, queued, sent });
-      const { messageId, ...request } = event.payload;
+      const { messageId, organizationSkillPaths, ...request } = event.payload;
       yield* orchestrationEngine
         .dispatch(
           {
@@ -485,6 +486,7 @@ const make = Effect.gen(function* () {
               messageId,
               role: "user",
               text: turnStart.value.message.text,
+              ...(organizationSkillPaths !== undefined ? { organizationSkillPaths } : {}),
               attachments: turnStart.value.message.attachments ?? [],
             },
           },
@@ -1137,6 +1139,7 @@ const make = Effect.gen(function* () {
   const buildSendTurnRequestForThread = Effect.fnUntraced(function* (input: {
     readonly workflowContinuation?: WorkflowProviderContinuation;
     readonly issueTrackerAuthorizationId?: string | undefined;
+    readonly organizationSkillPaths?: OrganizationSkillPaths | undefined;
     readonly requirePersonalAuthorization?: boolean;
     readonly allowPersonalSteer?: boolean;
     readonly threadId: ThreadId;
@@ -1193,6 +1196,9 @@ const make = Effect.gen(function* () {
         return {
           threadId: input.threadId,
           input: toNonEmptyProviderInput(input.messageText),
+          ...(input.organizationSkillPaths !== undefined
+            ? { organizationSkillPaths: input.organizationSkillPaths }
+            : {}),
           attachments: input.attachments ?? [],
           ...(input.modelSelection ? { modelSelection: input.modelSelection } : {}),
           ...(input.interactionMode ? { interactionMode: input.interactionMode } : {}),
@@ -1251,6 +1257,9 @@ const make = Effect.gen(function* () {
     return {
       threadId: input.threadId,
       ...(normalizedInput ? { input: normalizedInput } : {}),
+      ...(input.organizationSkillPaths !== undefined
+        ? { organizationSkillPaths: input.organizationSkillPaths }
+        : {}),
       ...(normalizedAttachments.length > 0 ? { attachments: normalizedAttachments } : {}),
       ...(modelForTurn !== undefined ? { modelSelection: modelForTurn } : {}),
       ...(input.interactionMode !== undefined ? { interactionMode: input.interactionMode } : {}),
@@ -1738,7 +1747,8 @@ const make = Effect.gen(function* () {
 
     yield* ensureThreadWorktree(thread);
 
-    const isCompactCommand = isCompactCommandMessage(message);
+    const isCompactCommand =
+      !event.payload.organizationSkillPaths?.length && isCompactCommandMessage(message);
     if (!hasOtherUserMessages && !isCompactCommand) {
       const project = yield* resolveProject(thread.projectId);
       const generationCwd =
@@ -1921,6 +1931,7 @@ const make = Effect.gen(function* () {
     const sendTurnRequest = yield* buildSendTurnRequestForThread({
       allowPersonalSteer: true,
       issueTrackerAuthorizationId: event.payload.issueTrackerAuthorizationId,
+      organizationSkillPaths: event.payload.organizationSkillPaths,
       requirePersonalAuthorization: Boolean(event.payload.issueTrackerAuthorizationId),
       threadId: event.payload.threadId,
       messageText: attributedPrompt(
@@ -1947,7 +1958,10 @@ const make = Effect.gen(function* () {
 
     crossedProviderBoundary = true;
     const send = providerService
-      .sendTurn(sendTurnRequest.value)
+      .sendTurn({
+        ...sendTurnRequest.value,
+        ...(message.workflowOrigin ? { literalSkillMentions: true } : {}),
+      })
       .pipe(Effect.asVoid, Effect.catchCause(recoverTurnStartFailure));
     // The forked send settles `sent` from here on, so drop the entry the post-processing hook uses.
     if (resumed && event.commandId !== null) resumedTurnStarts.delete(event.commandId);
@@ -2106,7 +2120,9 @@ const make = Effect.gen(function* () {
         });
       }
       const isCompact =
-        prompt.attachments.length === 0 && prompt.text.trim().toLowerCase() === "/compact";
+        !prompt.organizationSkillPaths?.length &&
+        prompt.attachments.length === 0 &&
+        prompt.text.trim().toLowerCase() === "/compact";
       if (
         handoff.mode === "steer" &&
         (isCompact ||
@@ -2356,6 +2372,7 @@ const make = Effect.gen(function* () {
           ? {
               threadId,
               input: inputText,
+              organizationSkillPaths: prompt.organizationSkillPaths,
               attachments: prompt.attachments,
               modelSelection: prompt.modelSelection,
               interactionMode: prompt.interactionMode,
@@ -2363,6 +2380,7 @@ const make = Effect.gen(function* () {
           : yield* buildSendTurnRequestForThread({
               ...(continuation ? { workflowContinuation: continuation } : {}),
               issueTrackerAuthorizationId: prompt.issueTrackerAuthorizationId,
+              organizationSkillPaths: prompt.organizationSkillPaths,
               requirePersonalAuthorization: Boolean(prompt.issueTrackerAuthorizationId),
               threadId,
               messageText: inputText,
@@ -2503,6 +2521,7 @@ const make = Effect.gen(function* () {
           .sendTurn(
             {
               ...request,
+              ...(continuation || prompt.workflowOrigin ? { literalSkillMentions: true } : {}),
               delivery: {
                 attemptId,
                 mode: handoff.mode,

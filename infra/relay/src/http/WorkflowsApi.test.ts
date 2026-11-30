@@ -583,6 +583,59 @@ it.effect("acknowledges only the exact VM response accepted by the mutation", ()
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
+it.effect("matches pending VM review retries by the selected skills", () =>
+  Effect.gen(function* () {
+    const h = yield* manualApiHarness;
+    yield* Ref.update(
+      h.row,
+      (row) =>
+        ({
+          ...row,
+          status: "awaiting_review",
+          record: {
+            ...row.record,
+            status: "awaiting_review",
+            runtime: { kind: "vm", threadId: ThreadId.make("thread") },
+            vmAdmission: { codexConnectionId: "connection", hasSecrets: false },
+            progress: {
+              ...row.record.progress!,
+              status: "awaiting_review",
+              checkpoint: {
+                kind: "review",
+                checkpointId: "review",
+                turnId: "turn",
+                checkpointRef: "ref",
+                checkpointTurnCount: 1,
+              },
+            },
+          },
+        }) satisfies WorkflowJobRecord,
+    );
+    const feedback = {
+      operation: "request_changes",
+      checkpointId: "review",
+      expectedRevision: 5,
+      text: "Review this change.",
+    } as const;
+    const first = yield* h.respond({ ...feedback, organizationSkills: ["review", "design"] });
+    const replay = yield* h.respond({ ...feedback, organizationSkills: ["design", "review"] });
+    assert.isString(first.pendingResponseId);
+    assert.strictEqual(replay.pendingResponseId, first.pendingResponseId);
+    assert.strictEqual(
+      (yield* Effect.flip(h.respond({ ...feedback, organizationSkills: ["design"] })))._tag,
+      "WorkflowConflictError",
+    );
+    assert.strictEqual(yield* Ref.get(h.writes), 1);
+    yield* Ref.update(h.row, (row) => ({ ...row, pendingControl: null }));
+    const noSkills = yield* h.respond(feedback);
+    assert.strictEqual(
+      (yield* h.respond({ ...feedback, organizationSkills: [] })).pendingResponseId,
+      noSkills.pendingResponseId,
+    );
+    assert.strictEqual(yield* Ref.get(h.writes), 2);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
 it.effect(
   "manual API requests bind the original revision, retry HTTP idempotently and let Cancel supersede them",
   () =>

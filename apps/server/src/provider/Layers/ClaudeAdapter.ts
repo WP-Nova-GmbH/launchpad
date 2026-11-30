@@ -8,6 +8,7 @@
  * @module ClaudeAdapterLive
  */
 
+import { OrganizationSkillDelivery } from "../../relay/OrganizationSkillDelivery.ts";
 import { validateTurnDelivery } from "../turnDelivery.ts";
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
@@ -96,7 +97,11 @@ import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { resolveClaudeSdkExecutablePath } from "../Drivers/ClaudeExecutable.ts";
 import { claudeSignedOutMessage, makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
 import { planClaudeSkillDispatch } from "../Drivers/ClaudeSkillDispatch.ts";
-import { discoverClaudeSkills } from "../Drivers/ClaudeSkills.ts";
+import {
+  organizationSkillInstructions,
+  readSelectedManifests,
+} from "../Drivers/ExplicitOrganizationSkills.ts";
+import { unavailableSelectedClaudeSkill, discoverClaudeSkills } from "../Drivers/ClaudeSkills.ts";
 import { buildRuntimeInstructions } from "../RuntimeInstructions.ts";
 import {
   BUNDLED_CLAUDE_MODEL_CATALOG,
@@ -412,6 +417,7 @@ function rememberPendingTaskModel(
 }
 
 interface ClaudeSessionContext {
+  selectedOrganizationSkills?: ProviderSendTurnInput["organizationSkillPaths"];
   session: ProviderSession;
   startInput: Parameters<ClaudeAdapterShape["startSession"]>[0];
   startOptions: Parameters<ClaudeAdapterShape["startSession"]>[1];
@@ -1613,6 +1619,7 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
     readonly modelCatalog: ClaudeModelCatalog;
     /** Names of the skills Claude Code can run for this session's cwd. */
     readonly skillNames: ReadonlySet<string>;
+    readonly selectedSkills?: readonly string[];
   },
 ) {
   const text = buildPromptText(input, dependencies.boundInstanceId, dependencies.modelCatalog);
@@ -1622,7 +1629,9 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
   // `/name` is its first character. A `$skill` chip anywhere in the prompt is
   // therefore split into [leading text, "/name trailing text"] so the CLI
   // runs it natively and the prose around it survives. See ClaudeSkillDispatch.
-  const dispatch = planClaudeSkillDispatch(text, dependencies.skillNames);
+  const dispatch = input.literalSkillMentions
+    ? undefined
+    : planClaudeSkillDispatch(text, dependencies.skillNames);
   if (dispatch?.leadingText !== undefined) {
     sdkContent.push({ type: "text", text: dispatch.leadingText });
   }
@@ -1679,10 +1688,18 @@ const buildUserMessageEffect = Effect.fn("buildUserMessageEffect")(function* (
   // block is text; image blocks ahead of it ride along as preceding input.
   // Leading with the text made every image-carrying turn fall back to a plain
   // prompt, so a hand-typed `/skill args` reached the agent unexpanded.
-  if (dispatch) {
-    sdkContent.push({ type: "text", text: dispatch.commandText });
-  } else if (text.length > 0) {
-    sdkContent.push({ type: "text", text });
+  // Put the org manifests before the request so a native skill selected in
+  // chat still reaches Claude as the last block. Workflow text stays literal.
+  for (const skill of dependencies.selectedSkills ?? []) {
+    sdkContent.push({ type: "text", text: skill });
+  }
+  const lastText = dispatch?.commandText ?? text;
+  if (lastText) {
+    sdkContent.push({
+      type: "text",
+      text:
+        input.literalSkillMentions && lastText.startsWith("/") ? `Request:\n${lastText}` : lastText,
+    });
   }
 
   return buildUserMessage({ sdkContent });
@@ -2083,6 +2100,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const modelCatalogEffect = (
     options?.modelCatalog ?? Effect.succeed(BUNDLED_CLAUDE_MODEL_CATALOG)
   ).pipe(Effect.map((catalog) => scopeClaudeModelCatalog(catalog, claudeSettings.customModels)));
+  const organizationSkillDelivery = yield* OrganizationSkillDelivery;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const serverConfig = yield* ServerConfig;
@@ -4823,6 +4841,31 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           } satisfies PermissionResult;
         }
 
+        // Honor explicit ask rules even if the SDK also suggests a Read rule.
+        // Only grant the current read of a selected file outside the checkout.
+        if (
+          toolName === "Read" &&
+          typeof toolInput.file_path === "string" &&
+          callbackOptions.decisionReason === "Path is outside allowed working directories" &&
+          callbackOptions.matchedAskRule === undefined &&
+          !callbackOptions.signal.aborted &&
+          !callbackOptions.defaultToNo &&
+          !callbackOptions.suppressAlwaysAllowRule &&
+          callbackOptions.suggestions?.some(
+            (suggestion) =>
+              suggestion.type === "addRules" &&
+              suggestion.behavior === "allow" &&
+              suggestion.destination === "session" &&
+              suggestion.rules.some((rule) => rule.toolName === "Read"),
+          ) &&
+          (yield* organizationSkillDelivery.canReadStagedFile(
+            context.session.threadId,
+            toolInput.file_path,
+            context.selectedOrganizationSkills,
+          ))
+        )
+          return { behavior: "allow", updatedInput: toolInput } satisfies PermissionResult;
+
         const requestId = ApprovalRequestId.make(yield* randomUUIDv4);
         const requestType = classifyRequestType(toolName);
         const detail = summarizeToolRequest(toolName, toolInput);
@@ -5292,6 +5335,55 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       context.turnState?.synthetic === true ? undefined : context.turnState?.turnId,
     );
     const modelCatalog = yield* modelCatalogEffect;
+    const skillEnvironment = <A, E>(
+      effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>,
+    ) =>
+      effect.pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      );
+    const selected =
+      input.organizationSkillPaths === undefined
+        ? undefined
+        : yield* readSelectedManifests("claudeAgent", input.organizationSkillPaths, fileSystem);
+    const unavailable =
+      selected &&
+      (yield* skillEnvironment(
+        unavailableSelectedClaudeSkill(
+          claudeSettings,
+          context.session.cwd,
+          claudeEnvironment,
+          selected,
+        ),
+      ));
+    if (unavailable)
+      return yield* new ProviderAdapterValidationError({
+        provider: PROVIDER,
+        operation: "sendTurn",
+        issue: `The selected organization skill "${unavailable}" cannot be invoked in this Claude session.`,
+      });
+    // Recheck overrides on each send, before reporting that a turn started.
+    const skills = input.literalSkillMentions
+      ? []
+      : yield* skillEnvironment(
+          discoverClaudeSkills(claudeSettings, context.session.cwd, claudeEnvironment),
+        );
+    const message = yield* buildUserMessageEffect(input, {
+      fileSystem,
+      attachmentsDir: serverConfig.attachmentsDir,
+      boundInstanceId,
+      modelCatalog,
+      skillNames: new Set(
+        skills
+          .filter((skill) => skill.enabled && skill.userInvocable !== false)
+          .map((skill) => skill.name),
+      ),
+      ...(selected !== undefined
+        ? {
+            selectedSkills: organizationSkillInstructions(selected, input.input?.length ?? 0, path),
+          }
+        : {}),
+    });
     const selectedModel =
       input.modelSelection !== undefined && input.modelSelection.instanceId === boundInstanceId
         ? input.modelSelection
@@ -5400,31 +5492,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       });
     }
 
-    // Re-scan on every send: skills are added and switched off mid-session,
-    // and the scan is a few directory reads. A skill switched off via
-    // skillOverrides, or reserved for the agent with `user-invocable: false`,
-    // is left as prose: the CLI would answer `/name` with a notice instead of
-    // running it.
-    const skills = yield* discoverClaudeSkills(
-      claudeSettings,
-      context.session.cwd,
-      claudeEnvironment,
-    ).pipe(
-      Effect.provideService(FileSystem.FileSystem, fileSystem),
-      Effect.provideService(Path.Path, path),
-    );
-    const message = yield* buildUserMessageEffect(input, {
-      fileSystem,
-      attachmentsDir: serverConfig.attachmentsDir,
-      boundInstanceId,
-      modelCatalog,
-      skillNames: new Set(
-        skills
-          .filter((skill) => skill.enabled && skill.userInvocable !== false)
-          .map((skill) => skill.name),
-      ),
-    });
-
+    context.selectedOrganizationSkills = input.organizationSkillPaths;
     if (steeringTurnState === null) context.turnStartMessageIds.push(turnId);
     yield* updateResumeCursor(context);
     const admission = hooks

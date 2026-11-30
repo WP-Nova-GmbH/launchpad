@@ -138,6 +138,7 @@ vi.mock(import("../../cloud/publicConfig"), async (importOriginal) => ({
   hasCloudPublicConfig: () => true,
 }));
 vi.mock("../../cloud/managedRelayState", () => ({
+  useOrganizationSkillSuggestions: () => ({ data: [], isPending: false, error: null }),
   useManagedRelayOrganizationCatalog: () => {
     const [, refreshSnapshot] = useState(0);
     const refresh = useCallback(async () => {

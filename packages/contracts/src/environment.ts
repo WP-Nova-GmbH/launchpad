@@ -197,6 +197,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       desktop servers whose app predates the remote trigger, where clients
       must keep telling the user to update the app on that machine. */
   desktopAppUpdate: Schema.optionalKey(Schema.Boolean),
+  organizationSkillPrompts: Schema.optionalKey(Schema.Literal(true)),
   /** This workflow VM serves read-only run results to clients. */
   workflowVmResultReader: Schema.optionalKey(Schema.Boolean),
   /** The authenticated socket can operate this released VM thread. */

@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import {
   WORKFLOW_PROTOCOL,
+  workflowUsesOrganizationSkills,
   RepositoryWorkflow,
   WorkflowVmDispatchBinding,
 } from "@t3tools/contracts/workflows";
@@ -71,6 +72,7 @@ export const prepareAutomaticOffer = Effect.fn("workflowEvents.prepareAutomaticO
   if (
     !capability ||
     capability.protocol < WORKFLOW_PROTOCOL ||
+    (workflowUsesOrganizationSkills(workflow.definition) && !capability.organizationSkillPrompts) ||
     workflow.definition.steps.some(
       (s) => s.kind === "action" && !capability.actions?.includes(s.action),
     )

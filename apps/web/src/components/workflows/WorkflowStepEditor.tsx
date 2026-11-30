@@ -1,4 +1,5 @@
 import { useId, useRef } from "react";
+import { OrganizationSkillTextarea } from "./OrganizationSkillTextarea";
 import { WorkflowAlert } from "./WorkflowAlert";
 import { WorkflowReviewReworkPicker } from "./WorkflowReviewReworkPicker";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -212,6 +213,7 @@ function PublishingStepSettings({
 }
 
 export function WorkflowStepEditor({
+  organizationId,
   definition,
   selectedId,
   onRequestRemove,
@@ -227,6 +229,7 @@ export function WorkflowStepEditor({
   insertPushBranch,
   registerField,
 }: {
+  organizationId?: string;
   definition: WorkflowDefinition;
   selectedId: string | null;
   onRequestRemove: (step: WorkflowStep) => boolean;
@@ -412,26 +415,44 @@ export function WorkflowStepEditor({
                 <label className="block" htmlFor={`${id}-prompt`}>
                   {step.kind === "agent" ? "Agent instructions" : "Question"}
                 </label>
-                <Textarea
-                  id={`${id}-prompt`}
-                  aria-invalid={promptError ? true : undefined}
-                  aria-describedby={promptError ? `${id}-prompt-issue` : undefined}
-                  ref={(node) =>
-                    registerField(step.kind === "agent" ? "instruction" : "question", node)
-                  }
-                  required
-                  rows={step.kind === "input" ? 3 : 6}
-                  maxLength={32000}
-                  data-workflow-field={step.kind === "agent" ? "instruction" : "question"}
-                  value={step.kind === "agent" ? step.instruction : step.question}
-                  onChange={(event) =>
-                    patch(
-                      step.kind === "agent"
-                        ? { ...step, instruction: event.target.value }
-                        : { ...step, question: event.target.value },
-                    )
-                  }
-                />
+                {step.kind === "agent" ? (
+                  <OrganizationSkillTextarea
+                    organizationId={organizationId}
+                    key={step.id}
+                    id={`${id}-prompt`}
+                    aria-invalid={promptError ? true : undefined}
+                    aria-describedby={promptError ? `${id}-prompt-issue` : undefined}
+                    ref={(node) => registerField("instruction", node)}
+                    required
+                    rows={6}
+                    maxLength={32000}
+                    disabled={disabled}
+                    data-workflow-field="instruction"
+                    value={step.instruction}
+                    organizationSkills={step.organizationSkills}
+                    onEdit={(instruction, skills) => {
+                      const { organizationSkills: _previous, ...base } = step;
+                      patch({
+                        ...base,
+                        instruction,
+                        ...(skills.length ? { organizationSkills: skills } : {}),
+                      });
+                    }}
+                  />
+                ) : (
+                  <Textarea
+                    id={`${id}-prompt`}
+                    aria-invalid={promptError ? true : undefined}
+                    aria-describedby={promptError ? `${id}-prompt-issue` : undefined}
+                    ref={(node) => registerField("question", node)}
+                    required
+                    rows={3}
+                    maxLength={32000}
+                    data-workflow-field="question"
+                    value={step.question}
+                    onChange={(event) => patch({ ...step, question: event.target.value })}
+                  />
+                )}
                 {step.kind === "input" || promptError ? (
                   <p
                     id={`${id}-prompt-issue`}

@@ -20,6 +20,7 @@ import type { OrchestrationCommandReceiptRepositoryShape } from "../persistence/
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import type { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
 import type { ThreadHistoryOwner } from "./ThreadHistorySync.ts";
+import { OrganizationSkillDelivery } from "./OrganizationSkillDelivery.ts";
 
 export class ThreadCommandSyncError extends Schema.TaggedError<ThreadCommandSyncError>()(
   "ThreadCommandSyncError",
@@ -282,6 +283,25 @@ export function makeThreadCommandSync(
         : persisted.value.error === (receipt.detail ?? null))
         ? persisted.value
         : undefined;
+    const command = entry.command;
+    if (
+      receipt.status === "rejected" &&
+      Option.isNone(persisted) &&
+      (command.type === "thread.turn.start" ||
+        command.type === "thread.prompt.enqueue" ||
+        command.type === "thread.prompt.edit") &&
+      command.message.organizationSkills?.length
+    ) {
+      // The relay inbox can reject a normalized command before it reaches the
+      // engine. An existing receipt can belong to a colliding command; keep its files.
+      yield* (yield* OrganizationSkillDelivery)
+        .release({ threadId, passId: delivery.commandId })
+        .pipe(
+          Effect.catch(() =>
+            Effect.logWarning("Could not remove rejected organization skill files."),
+          ),
+        );
+    }
     // A pre-dispatch rejection has no engine receipt. Its immutable relay
     // admission timestamp supplies a stable deduplication receipt on every retry.
     const commandReceipt =

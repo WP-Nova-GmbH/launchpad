@@ -2323,7 +2323,8 @@ describe("rewind draft recovery", () => {
 describe("restorePlanFollowUpComposer", () => {
   it("writes back every field a cleared plan follow-up composer held", () => {
     const snapshot = {
-      prompt: "Follow up on the plan",
+      prompt: "Follow up with $org:review",
+      organizationSkills: ["review"],
       terminalContexts: [
         {
           id: "terminal-1",
@@ -2367,7 +2368,7 @@ describe("restorePlanFollowUpComposer", () => {
     });
 
     expect(writePrompt).toHaveBeenCalledTimes(1);
-    expect(writePrompt).toHaveBeenCalledWith("Follow up on the plan");
+    expect(writePrompt).toHaveBeenCalledWith(snapshot.prompt, ["review"]);
     expect(writeTerminalContexts).toHaveBeenCalledTimes(1);
     expect(writeTerminalContexts).toHaveBeenCalledWith(snapshot.terminalContexts);
     expect(writeReviewComments).toHaveBeenCalledTimes(1);
@@ -2377,7 +2378,7 @@ describe("restorePlanFollowUpComposer", () => {
     expect(resetCursor).toHaveBeenCalledTimes(1);
     expect(resetCursor).toHaveBeenCalledWith({
       cursor: expect.any(Number),
-      prompt: "Follow up on the plan",
+      prompt: snapshot.prompt,
       detectTrigger: true,
     });
   });

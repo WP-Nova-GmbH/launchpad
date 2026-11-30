@@ -1,3 +1,4 @@
+import { remainingOrganizationSkills } from "@t3tools/client-runtime/organizationSkillMentions";
 import {
   activeThreadMove,
   threadMoveQueueRows,
@@ -684,6 +685,15 @@ function SharedPromptQueueContent({
                         expectedRuntimeMode: current.runtimeMode,
                         message: {
                           text: edit.text,
+                          ...(current.organizationSkillPaths?.length
+                            ? {
+                                organizationSkills: remainingOrganizationSkills(
+                                  edit.text,
+                                  current.organizationSkillPaths.map(({ name }) => name),
+                                  current.text,
+                                ),
+                              }
+                            : {}),
                           attachments: current.attachments,
                           ...(current.context ? { context: current.context } : {}),
                         },

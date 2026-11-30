@@ -15,6 +15,7 @@ export async function copyUncertainThreadDraft(message: QueuedThreadMessage): Pr
   const targetKey = restoredNewTaskDraftKey(message.messageId);
   await mergeComposerDraftContent(targetKey, {
     text: message.text,
+    organizationSkills: message.organizationSkills,
     context: message.context,
     attachments: [],
     sourceShareId: `uncertain-submission:${message.commandId}`,
@@ -42,6 +43,7 @@ export async function recoverFailedThreadDraft(message: QueuedThreadMessage): Pr
 
   await mergeComposerDraftContent(targetKey, {
     text: source.text,
+    organizationSkills: source.organizationSkills,
     context: source.context,
     attachments: [],
   });

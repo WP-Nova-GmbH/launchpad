@@ -1,3 +1,4 @@
+import { OrganizationSkillDelivery } from "../../relay/OrganizationSkillDelivery.ts";
 import { ownershipReleased } from "../../jobs/workflowOwnership.ts";
 import { ProviderEventBarrier, type ProviderIngestionEvent } from "../ProviderEventBarrier.ts";
 import { exportUnstartedPortableCodexConversation } from "../Drivers/PortableCodexHome.ts";
@@ -574,6 +575,7 @@ const correlateRuntimeEventWithInstance = (
 const makeProviderService = Effect.fn("makeProviderService")(function* (
   options?: ProviderServiceLiveOptions,
 ) {
+  const skillDelivery = yield* OrganizationSkillDelivery;
   const vmWorkloads = yield* VmWorkloadTracking;
   const workflowGuest = yield* WorkflowVmGuest;
   const processSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -2709,6 +2711,22 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
         operation: "ProviderService.sendTurn",
         allowRecovery: false,
       });
+      if (input.organizationSkillPaths?.length) {
+        if (routed.adapter.provider !== "codex" && routed.adapter.provider !== "claudeAgent")
+          return yield* toValidationError(
+            "ProviderService.sendTurn",
+            "This provider cannot run selected organization skills.",
+          );
+        // A queued prompt can arrive in an imported thread. Recheck the
+        // staged paths on the environment that will actually read them.
+        yield* skillDelivery
+          .authorizePaths(input.threadId, input.organizationSkillPaths)
+          .pipe(
+            Effect.mapError((error) =>
+              toValidationError("ProviderService.sendTurn", error.message),
+            ),
+          );
+      }
       if (input.delivery?.mode === "steer" && !routed.isActive) {
         return yield* toValidationError(
           "ProviderService.sendTurn",

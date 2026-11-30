@@ -1,3 +1,4 @@
+import { sameOrganizationSkills } from "../organizationSkillMentions.ts";
 import {
   WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
   isTerminalWorkflowJob,
@@ -13,6 +14,7 @@ export interface WorkflowDraftSubmission {
   readonly operation: WorkflowControl["operation"];
   readonly userId: string | null | undefined;
   readonly text: string | null;
+  readonly organizationSkills?: readonly string[] | undefined;
 }
 
 export function workflowViewerControls(job: RepositoryWorkflowJob | null, canConfigure: boolean) {
@@ -89,6 +91,7 @@ export function clearAcknowledgedWorkflowDraft(
   drafts: Record<string, string>,
   submitted: WorkflowDraftSubmission,
   progress: WorkflowJobProgress | null | undefined,
+  draftSkills?: readonly string[],
 ): Record<string, string> {
   const { checkpointId, operation, userId, text } = submitted;
   if (
@@ -96,18 +99,22 @@ export function clearAcknowledgedWorkflowDraft(
     !userId ||
     text === null ||
     !["input", "request_changes"].includes(operation) ||
-    text.length >= WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT ||
-    drafts[checkpointId] !== text
+    drafts[checkpointId] !== text ||
+    !sameOrganizationSkills(draftSkills, submitted.organizationSkills)
   )
     return drafts;
+  // The relay trims feedback on the wire. Keep comparing the editable draft
+  // verbatim above so whitespace the user changed after sending is preserved.
+  const wireText = text.trim();
   // Ceiling-length summaries carry no truncation marker and cannot establish an exact match.
+  if (wireText.length >= WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT) return drafts;
   const acknowledged = progress?.responses?.some(
     (response) =>
       response.checkpointId === checkpointId &&
       response.operation === operation &&
       response.userId === userId &&
-      response.text === text &&
-      response.text.length < WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
+      response.text === wireText &&
+      sameOrganizationSkills(response.organizationSkills, submitted.organizationSkills),
   );
   if (!acknowledged) return drafts;
   const next = { ...drafts };

@@ -78,6 +78,10 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as EffectCodexSchema from "effect-codex-app-server/schema";
 
+import {
+  readSelectedManifests,
+  organizationSkillInstructions,
+} from "../Drivers/ExplicitOrganizationSkills.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
@@ -2897,6 +2901,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
       { concurrency: 1 },
     );
 
+    const selectedSkills =
+      input.organizationSkillPaths === undefined
+        ? undefined
+        : organizationSkillInstructions(
+            yield* readSelectedManifests("codex", input.organizationSkillPaths, fs),
+            input.input?.length ?? 0,
+            path,
+          );
     const session = yield* requireSession(input.threadId);
     yield* validateTurnDelivery(PROVIDER, input, (yield* session.runtime.getSession).activeTurnId);
     const reasoningEffort =
@@ -2945,6 +2957,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
           : {}),
         ...(input.input !== undefined ? { input: input.input } : {}),
+        ...(selectedSkills !== undefined ? { selectedSkills } : {}),
+        ...(input.literalSkillMentions ? { literalSkillMentions: true } : {}),
         ...(input.modelSelection?.instanceId === boundInstanceId
           ? { model: input.modelSelection.model }
           : {}),

@@ -1,3 +1,4 @@
+import { awaitingOrganizationSkillReceipt } from "@t3tools/client-runtime/organizationSkillMentions";
 import {
   createPortableThreadPresentationAtom,
   createPortableThreadNavigationRefreshAtom,
@@ -109,6 +110,13 @@ export const threadEnvironment = {
         });
         if (sharedPromptSubmissionAccount() !== account) return result;
         if (result._tag === "Success") {
+          if (
+            awaitingOrganizationSkillReceipt(
+              result.value,
+              pending.command.message.organizationSkills,
+            )
+          )
+            return result;
           try {
             forgetSharedPromptSubmission(pending.command.commandId);
           } catch {
@@ -127,6 +135,13 @@ export const threadEnvironment = {
           });
           if (sharedPromptSubmissionAccount() !== account) return result;
           if (receipt._tag === "Success" && "relay" in receipt.value) {
+            if (
+              awaitingOrganizationSkillReceipt(
+                receipt.value,
+                pending.command.message.organizationSkills,
+              )
+            )
+              return AsyncResult.success(receipt.value);
             if (receipt.value.relay.receipt?.status !== "rejected") {
               try {
                 forgetSharedPromptSubmission(pending.command.commandId);

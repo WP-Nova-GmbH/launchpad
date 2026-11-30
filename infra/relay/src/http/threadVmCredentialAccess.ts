@@ -71,7 +71,8 @@ export function threadVmCredentialAllows(
   if (method === "PUT")
     return parts.length === 8 && parts[6] === "artifacts" && isArtifactId(parts[7]);
   if (method !== "POST") return false;
-  if (parts.length === 7) return ["history", "final-save", "pause", "restore"].includes(parts[6]!);
+  if (parts.length === 7)
+    return ["history", "final-save", "pause", "restore", "skills"].includes(parts[6]!);
   if (parts.length === 9)
     return (
       parts[6] === "workflow" &&

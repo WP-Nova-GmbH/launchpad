@@ -134,6 +134,44 @@ it.layer(NodeServices.layer)("shared prompt queue", (it) => {
       }),
   );
 
+  it.effect("an edit can keep the same text and remove its selected organization skill", () =>
+    Effect.gen(function* () {
+      const original = enqueue("first");
+      const message = { ...original.message, text: "/review" };
+      const organizationSkillPaths = [{ name: "review", path: "/staged/review/SKILL.md" }];
+      let state = yield* apply(yield* readModelWithThread, {
+        ...original,
+        message: { ...message, organizationSkillPaths },
+      });
+      expect(
+        queue(state).entries.find((entry) => entry.kind !== "move")?.organizationSkillPaths,
+      ).toEqual(organizationSkillPaths);
+      const sent = yield* apply(yield* apply(state, claim), {
+        type: "thread.prompt.admit",
+        commandId: CommandId.make("admit-selected"),
+        threadId,
+        attemptId: claim.commandId,
+        turnId: TurnId.make("selected-turn"),
+        evidence: "provider-ack",
+        createdAt,
+      });
+      expect(sent.threads[0]?.messages[0]?.context?.organizationSkills).toEqual(["review"]);
+      expect(sent.threads[0]?.messages[0]).not.toHaveProperty("organizationSkillPaths");
+      state = yield* apply(state, {
+        type: "thread.prompt.edit",
+        commandId: CommandId.make("clear-selection"),
+        threadId,
+        messageId: message.messageId,
+        expectedRevision: 1,
+        message: { text: message.text, attachments: [] },
+        createdAt,
+      });
+      expect(
+        queue(state).entries.find((entry) => entry.kind !== "move")?.organizationSkillPaths,
+      ).toBeUndefined();
+    }),
+  );
+
   it.effect("rejects an edit authorized for a different queued runtime mode", () =>
     Effect.gen(function* () {
       const original = enqueue("personal");
@@ -946,6 +984,68 @@ const enqueueMove = (id = "move") => ({
 });
 
 it.layer(NodeServices.layer)("moves in the shared queue", (it) => {
+  it.effect("keeps queued organization skills on their VM until delivered or deselected", () =>
+    Effect.gen(function* () {
+      const first = enqueue("first");
+      const selected = {
+        ...first.message,
+        organizationSkillPaths: [{ name: "review", path: "/staged/review/SKILL.md" }],
+      };
+      let state = yield* apply(yield* readModelWithThread, { ...first, message: selected });
+      expect(
+        yield* apply(state, { ...enqueueMove(), position: "next" }).pipe(Effect.flip),
+      ).toMatchObject({ detail: expect.stringContaining("organization skills") });
+      state = yield* apply(state, enqueueMove());
+      const reorder = {
+        type: "thread.queue.reorder" as const,
+        commandId: CommandId.make("reorder"),
+        threadId,
+        createdAt,
+        expectedRevision: 0,
+        order: [MessageId.make("move"), first.message.messageId],
+      };
+      expect(yield* apply(state, reorder).pipe(Effect.flip)).toMatchObject({
+        detail: expect.stringContaining("organization skills"),
+      });
+      const edit = {
+        type: "thread.prompt.edit" as const,
+        commandId: CommandId.make("edit"),
+        threadId,
+        createdAt,
+        messageId: first.message.messageId,
+        expectedRevision: 1,
+        message: first.message,
+      };
+      state = yield* apply(state, edit);
+      state = yield* apply(state, reorder);
+      expect(
+        yield* apply(state, { ...edit, expectedRevision: 2, message: selected }).pipe(Effect.flip),
+      ).toMatchObject({ detail: expect.stringContaining("organization skills") });
+      const claimMove = {
+        type: "thread.move.claim" as const,
+        threadId,
+        createdAt,
+        commandId: CommandId.make("claim-move"),
+        messageId: MessageId.make("move"),
+        expectedRevision: 1,
+        expectedControlRevision: 1,
+      };
+      state = yield* apply(state, claimMove);
+      const later = enqueue("later");
+      expect(
+        yield* apply(state, {
+          ...later,
+          message: { ...later.message, organizationSkillPaths: selected.organizationSkillPaths },
+        }).pipe(Effect.flip),
+      ).toMatchObject({ detail: expect.stringContaining("organization skills") });
+      state = yield* apply(state, later);
+      expect(queue(state).entries.map((item) => item.messageId)).toEqual([
+        "move",
+        "first",
+        "later",
+      ]);
+    }),
+  );
   it.effect("starts an idle thread's first move without resuming the queue", () =>
     Effect.gen(function* () {
       const original = yield* readModelWithThread;

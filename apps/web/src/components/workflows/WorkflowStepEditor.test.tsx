@@ -24,6 +24,13 @@ import {
 import type { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { workflowVmCodexInstanceId } from "../settings/workflowModels";
 
+vi.mock("../../cloud/managedRelayState", () => ({
+  useOrganizationSkillSuggestions: () => ({
+    data: [{ name: "review", description: "Inspect diffs" }],
+    error: null,
+    isPending: false,
+  }),
+}));
 vi.mock("../ui/button", () => ({
   Button: (props: Record<string, unknown>) => createElement("button", props),
 }));
@@ -346,6 +353,28 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("Workflow step editing", () => {
+  it("reopens the saved Agent step and removes only its selected organization skill", async () => {
+    vi.stubGlobal("window", {});
+    await mount();
+    const field = () => renderer!.root.findByType("textarea");
+    const edit = async (value: string, selectionStart = value.length) => {
+      await act(() => field().props.onChange({ currentTarget: { value, selectionStart } }));
+    };
+    const prefix = "Quote $review. Apply /rev";
+    await edit(prefix + " after planning.", prefix.length);
+    await act(() => renderer!.root.findByProps({ role: "option" }).props.onClick());
+    const saved = definition;
+    expect(saved.steps[1]).toMatchObject({
+      instruction: "Quote $review. Apply $org:review after planning.",
+      organizationSkills: ["review"],
+    });
+    await act(() => renderer!.unmount());
+    await mount({ initial: saved });
+    expect(field().props.value).toBe("Quote $review. Apply $org:review after planning.");
+    await edit("Quote $review after planning.");
+    expect(definition.steps[1]).not.toHaveProperty("organizationSkills");
+  });
+
   it("shows the Agent type when a step is renamed and removes the duplicate when renamed back", async () => {
     await mount();
     const title = () => renderer!.root.findByProps({ "aria-label": "Step name" });

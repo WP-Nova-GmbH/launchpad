@@ -114,6 +114,8 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { OrganizationSkillTextarea } from "./OrganizationSkillTextarea";
+import { sameOrganizationSkills } from "@t3tools/client-runtime/organizationSkillMentions";
 import { Textarea } from "../ui/textarea";
 import { searchableSetting } from "../settings/settingsSearch";
 import { WorkflowProgress } from "./WorkflowProgress";
@@ -812,6 +814,10 @@ export function WorkflowJob({
         manual: { ...state.manual, [key]: intent! },
       }));
     }
+    const skills =
+      checkpoint && operation === "request_changes"
+        ? current.responseContexts?.[key]?.[checkpoint.checkpointId]?.organizationSkills
+        : undefined;
     const payload =
       operation === "retry_saving"
         ? {
@@ -827,6 +833,7 @@ export function WorkflowJob({
                 checkpointId: checkpoint!.checkpointId,
                 expectedRevision: selectedJob.progress!.revision,
                 text: current.responses[key]?.[checkpoint!.checkpointId] ?? "",
+                ...(skills?.length ? { organizationSkills: skills } : {}),
               }
             : operation === "approve"
               ? {
@@ -849,6 +856,7 @@ export function WorkflowJob({
       userId: scope.accountId,
       text: "text" in payload ? payload.text : null,
       requestEpoch: request.epoch,
+      ...(skills?.length ? { organizationSkills: skills } : {}),
     });
     try {
       const next = await call((client, token) =>
@@ -989,13 +997,14 @@ export function WorkflowJob({
   const keepPausedFeedbackOpenOnResume = () => {
     if (manualHold && !input && !feedbackOpen) setFeedbackView({ key: feedbackKey, open: true });
   };
-  const setResponse = (text: string) => {
+  const setResponse = (text: string, organizationSkills?: readonly string[]) => {
     if (!checkpoint) return;
     keepPausedFeedbackOpenOnResume();
     setWorkflowResponseDraft(appAtomRegistry, scope, jobId, checkpoint.checkpointId, text, {
       workflowName: selectedJob?.workflow?.definition.name ?? null,
       stepTitle: checkpointStep?.title ?? null,
       kind: checkpoint.kind === "input" ? "input" : "review",
+      ...(organizationSkills?.length ? { organizationSkills } : {}),
     });
   };
   const backToRuns = () => navigate(workflowRunsBackLocation(scope, jobId, runsReturn));
@@ -1165,13 +1174,25 @@ export function WorkflowJob({
     .filter(([id, text]) => {
       if (!text.trim()) return false;
       if (id !== checkpoint?.checkpointId) return true;
-      if (checkpointResponsePending) return text !== submittedResponse;
+      if (checkpointResponsePending)
+        return (
+          text !== submittedResponse ||
+          !sameOrganizationSkills(
+            drafts.responseContexts?.[key]?.[id]?.organizationSkills,
+            submission?.organizationSkills,
+          )
+        );
       return !waiting || !viewerControls.canRespond || approvalPending;
     })
     .map(([id, text]) => ({
       id,
       text,
-      deliveryUnconfirmed: drafts.submitted[key]?.[id]?.text === text,
+      deliveryUnconfirmed:
+        drafts.submitted[key]?.[id]?.text === text &&
+        sameOrganizationSkills(
+          drafts.responseContexts?.[key]?.[id]?.organizationSkills,
+          drafts.submitted[key]?.[id]?.organizationSkills,
+        ),
       context: drafts.responseContexts?.[key]?.[id],
     }));
   const changeRetainedDraft = (draft: RetainedCheckpointDraft, restore: boolean) => {
@@ -1187,7 +1208,14 @@ export function WorkflowJob({
     const submission = state.submitted[key]?.[draft.id];
     if (restore && submission) {
       const next = { ...current, [draft.id]: draft.text };
-      if (clearAcknowledgedWorkflowDraft(next, submission, currentJob.progress) !== next)
+      if (
+        clearAcknowledgedWorkflowDraft(
+          next,
+          submission,
+          currentJob.progress,
+          draft.context?.organizationSkills,
+        ) !== next
+      )
         return false;
     }
     return setWorkflowResponseDraft(
@@ -1623,15 +1651,30 @@ export function WorkflowJob({
           <span className="text-sm font-medium">
             {checkpoint.kind === "input" ? checkpoint.question : "Feedback for the agent"}
           </span>
-          <Textarea
-            ref={feedbackInput}
-            placeholder={input ? undefined : "Describe the changes…"}
-            rows={input ? 3 : 4}
-            maxLength={8000}
-            value={response}
-            onFocus={keepPausedFeedbackOpenOnResume}
-            onChange={(event) => setResponse(event.target.value)}
-          />
+          {input ? (
+            <Textarea
+              ref={feedbackInput}
+              rows={3}
+              maxLength={8000}
+              value={response}
+              onFocus={keepPausedFeedbackOpenOnResume}
+              onChange={(event) => setResponse(event.target.value)}
+            />
+          ) : (
+            <OrganizationSkillTextarea
+              organizationId={organizationId}
+              ref={feedbackInput}
+              placeholder="Describe the changes…"
+              rows={4}
+              maxLength={8000}
+              value={response}
+              organizationSkills={
+                drafts.responseContexts?.[key]?.[checkpoint.checkpointId]?.organizationSkills
+              }
+              onFocus={keepPausedFeedbackOpenOnResume}
+              onEdit={setResponse}
+            />
+          )}
         </label>
         {!manualHold ? (
           <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1995,7 +2038,9 @@ export function WorkflowJob({
                     onClick={() => void respond("retry_preparation")}
                   >
                     <RotateCwIcon aria-hidden />
-                    Retry preparation
+                    {selectedJob.progress?.skillPreparationFailed
+                      ? "Retry loading skills"
+                      : "Retry preparation"}
                   </Button>
                 ) : undefined
               }

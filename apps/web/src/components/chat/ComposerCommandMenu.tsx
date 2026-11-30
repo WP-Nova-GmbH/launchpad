@@ -29,6 +29,7 @@ import { ComposerBanner } from "./ComposerBanner";
 import { resolvePullRequestState } from "../pullRequest/pullRequestPresentation";
 
 export type ComposerCommandItem =
+  | { id: string; type: "organization-skill"; name: string; label: string; description: string }
   | {
       id: string;
       type: "path";

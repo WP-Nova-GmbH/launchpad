@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
   createManagedRelayQueryManager,
+  createOrganizationSkillSuggestions,
   createManagedRelayOrganizationCatalogQueryManager,
   createThreadVmRepositoryEligibility,
   deregisterManagedRelayEnvironment,
@@ -183,4 +184,16 @@ export function useManagedRelayOrganizationCatalog(options?: {
     accountId,
     refresh,
   };
+}
+
+const organizationSkillSuggestions = createOrganizationSkillSuggestions(
+  managedRelayTenancyAtomRuntime,
+);
+export function useOrganizationSkillSuggestions(open: boolean, organizationId?: string) {
+  const session = useAtomValue(managedRelaySessionAtom);
+  const result = useAtomValue(
+    organizationSkillSuggestions(open ? (session?.accountId ?? null) : null, organizationId),
+  );
+  const snapshot = readManagedRelaySnapshotState(result);
+  return snapshot.error ? { ...snapshot, data: null } : snapshot;
 }

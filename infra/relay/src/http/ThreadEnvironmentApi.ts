@@ -65,12 +65,45 @@ import { readWorkflowVmFollowUpPublishedHead } from "../jobs/WorkflowVmFollowUpP
 import { handleWorkflowVmPublishing } from "../jobs/WorkflowVmPublishing.ts";
 import { handleWorkflowVmFollowUpPush } from "../jobs/WorkflowVmFollowUpPush.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
+import { readOrganizationSkillFiles } from "./OrganizationSkillsApi.ts";
 
 type Owner = {
   readonly threadId: string;
   readonly environmentId: string;
   readonly generation: number;
 };
+
+export const fetchThreadOrganizationSkills = Effect.fn("relay.api.thread_environment.skills")(
+  function* (input: Owner & { names: readonly string[]; jobId?: string }) {
+    const principal = yield* RelayEnvironmentPrincipal;
+    const vm = principal.threadVm;
+    if (!vm) return yield* tenancyNotFound("thread_not_found");
+    const sql = (yield* RelayDb).$client;
+    if (input.jobId !== undefined) {
+      return yield* withWorkflowVmGuest(input, "active", ({ binding }) =>
+        Effect.gen(function* () {
+          const [running] = yield* sql`SELECT 1 FROM relay_workflow_jobs
+            WHERE job_id=${binding.jobId} AND status NOT IN ('done','cancelled','failed','cancelling')`;
+          if (!running) return yield* tenancyNotFound("thread_not_found");
+          return { skills: yield* readOrganizationSkillFiles(binding.organizationId, input.names) };
+        }),
+      );
+    }
+    return yield* withEnvironmentThread(
+      input,
+      true,
+      Effect.gen(function* () {
+        const placement = yield* makeThreadPlacementStore(sql).get(input.threadId);
+        const [running] = yield* sql`SELECT 1 FROM relay_thread_vm_allocations
+          WHERE allocation_id=${vm.allocationId} AND state='running' AND deleted_at IS NULL`;
+        if (!running || !placement || placement.operationId !== null)
+          return yield* tenancyNotFound("thread_not_found");
+        return { skills: yield* readOrganizationSkillFiles(placement.organizationId, input.names) };
+      }),
+    );
+  },
+  Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
+);
 
 /** Check one trusted environment identity under the caller's placement transaction.
  * Move destinations can hold the next generation before they become the owner. */
@@ -1146,6 +1179,18 @@ export const threadEnvironmentApi = HttpApiBuilder.group(
       .handle("readWorkflowVmReviewSecrets", ({ params, payload }) =>
         appendRelayCredentialResponseHeaders.pipe(
           Effect.andThen(readThreadVmReviewSecrets({ ...params, ...payload })),
+        ),
+      )
+      .handle("fetchThreadOrganizationSkills", ({ params, payload }) =>
+        appendRelayCredentialResponseHeaders.pipe(
+          Effect.andThen(
+            fetchThreadOrganizationSkills({
+              ...params,
+              names: payload.names,
+              generation: payload.generation,
+              ...(payload.jobId !== undefined && { jobId: payload.jobId }),
+            }),
+          ),
         ),
       )
       .handle("workflowVmPublishing", ({ params, payload }) =>

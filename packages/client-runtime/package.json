@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./organizationSkillMentions": "./src/organizationSkillMentions.ts",
     "./relay/workflow-saved-results": {
       "types": "./src/relay/workflowSavedResults.ts",
       "default": "./src/relay/workflowSavedResults.ts"

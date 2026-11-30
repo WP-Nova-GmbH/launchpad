@@ -233,6 +233,8 @@ export interface CodexSessionRuntimeOptions {
 }
 
 export interface CodexSessionRuntimeSendTurnInput {
+  readonly literalSkillMentions?: boolean;
+  readonly selectedSkills?: readonly string[];
   readonly beforeDispatch?: Effect.Effect<void, ProviderAdapterValidationError>;
   readonly requireIdle?: boolean;
   readonly input?: string;
@@ -714,6 +716,8 @@ export function buildTurnStartParams(input: {
   readonly threadId: string;
   readonly runtimeMode: RuntimeMode;
   readonly workflowVm?: boolean;
+  readonly literalSkillMentions?: boolean;
+  readonly selectedSkills?: readonly string[];
   readonly prompt?: string;
   readonly attachments?: ReadonlyArray<{
     readonly type: "localImage";
@@ -732,12 +736,19 @@ export function buildTurnStartParams(input: {
   CodexErrors.CodexAppServerProtocolParseError
 > {
   const turnInput: Array<EffectCodexSchema.V2TurnStartParams__UserInput> = [];
+  // Codex scans each input item for $name. Split literal mentions at that
+  // boundary so issue text, manifest examples, and $org:name stay literal.
+  const literalBoundary = /(?<=\$)(?=[a-zA-Z0-9_-])/u;
   if (input.prompt) {
-    turnInput.push({
-      type: "text",
-      text: input.prompt.replace(SKILL_MENTION_PATTERN, "$1$$$2"),
-    });
+    const text = input.literalSkillMentions
+      ? input.prompt
+      : input.prompt.replace(SKILL_MENTION_PATTERN, "$1$$$2");
+    const boundary = input.literalSkillMentions ? literalBoundary : /(?<=\$)(?=org:)/u;
+    for (const part of text.split(boundary)) turnInput.push({ type: "text", text: part });
   }
+  for (const instructions of input.selectedSkills ?? [])
+    for (const part of instructions.split(literalBoundary))
+      turnInput.push({ type: "text", text: part });
   for (const attachment of input.attachments ?? []) {
     turnInput.push(attachment);
   }
@@ -3206,6 +3217,8 @@ export const makeCodexSessionRuntime = (
             runtimeMode: options.runtimeMode,
             workflowVm: options.workflowProxy !== undefined,
             ...(input.input ? { prompt: input.input } : {}),
+            ...(input.selectedSkills !== undefined ? { selectedSkills: input.selectedSkills } : {}),
+            ...(input.literalSkillMentions ? { literalSkillMentions: true } : {}),
             ...(input.attachments ? { attachments: input.attachments } : {}),
             ...(normalizedModel ? { model: normalizedModel } : {}),
             ...(modelName ? { modelName } : {}),

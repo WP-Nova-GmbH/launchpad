@@ -48,6 +48,10 @@ import { make as makeCheckpointDiffQuery } from "../checkpointing/CheckpointDiff
 import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
+import {
+  OrganizationSkillDelivery,
+  OrganizationSkillDeliveryError,
+} from "../relay/OrganizationSkillDelivery.ts";
 import { decodeWorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 const decodeRecovery = Schema.decodeUnknownEffect(Schema.fromJsonString(Store.WorkflowRunRecovery));
 const encodePromptQueue = Schema.encodeEffect(Schema.fromJsonString(ThreadPromptQueue));
@@ -2867,6 +2871,92 @@ function checkpointResponse(
     },
   };
 }
+it.effect(
+  "retries a missing step skill and applies review-only skills to just the chosen Agent",
+  () =>
+    test(
+      Effect.gen(function* () {
+        const h = yield* harness;
+        const calls = yield* Ref.make<readonly string[][]>([]);
+        const skillAvailable = yield* Ref.make(false);
+        const runner = yield* h.newRunner.pipe(
+          Effect.provideService(OrganizationSkillDelivery, {
+            stage: ({ names }) =>
+              Effect.gen(function* () {
+                if (!(yield* Ref.get(skillAvailable)))
+                  return yield* new OrganizationSkillDeliveryError({
+                    reason: "missing",
+                    message: "Restore the missing organization skill design.",
+                  });
+                yield* Ref.update(calls, (previous) => [...previous, [...names]]);
+                return names.map((name) => ({ name, path: `/pinned/${name}/SKILL.md` }));
+              }),
+            authorizePaths: () => Effect.void,
+            canReadStagedFile: () => Effect.succeed(false),
+            release: () => Effect.void,
+            releaseThread: () => Effect.void,
+          }),
+        );
+        const start = request();
+        const agent = workflow.definition.steps[0]!;
+        assert(agent.kind === "agent");
+        const review = workflow.definition.steps[1]!;
+        assert(review.kind === "review");
+        const definition = {
+          ...workflow.definition,
+          steps: [
+            { ...agent, organizationSkills: ["design"] },
+            { ...agent, id: "second" },
+            { ...review, reworkStepId: agent.id },
+          ],
+        };
+        const missing = (yield* runner.handle({
+          ...start,
+          control: { ...start.control, workflow: { ...workflow, definition } },
+        })).progress!;
+        assert.isTrue(missing.skillPreparationFailed);
+        assert.include(missing.detail!, "design");
+        assert.isTrue((yield* runner.handle(control("status"))).progress?.retryablePreparation);
+        assert.lengthOf(yield* h.starts, 0);
+        yield* Ref.set(skillAvailable, true);
+        yield* runner.handle(retryRequest(missing.revision));
+        yield* h.completeCurrent;
+        yield* runner.handle(control("status"));
+        yield* h.completeCurrent;
+        const waiting = (yield* runner.handle(control("status"))).progress!;
+        assert.equal(waiting.status, "awaiting_review");
+        const plain = checkpointResponse(waiting, "request_changes", "Use /review");
+        assert(plain.control.operation === "request_changes");
+        const picked = {
+          ...plain,
+          control: { ...plain.control, organizationSkills: ["design", "review"] },
+        };
+        yield* Ref.set(skillAvailable, false);
+        const blocked = (yield* runner.handle(picked)).progress!;
+        assert.isTrue(blocked.skillPreparationFailed);
+        assert.lengthOf(yield* h.starts, 2);
+        assert.deepEqual(blocked.responses?.at(-1)?.organizationSkills, ["design", "review"]);
+        assert.equal((yield* runner.handle(plain)).outcome, "conflict");
+        assert.equal((yield* runner.handle(picked)).outcome, "accepted");
+        assert.equal(
+          (yield* runner.handle({
+            ...picked,
+            control: { ...picked.control, organizationSkills: ["review", "design"] },
+          })).outcome,
+          "accepted",
+        );
+        yield* Ref.set(skillAvailable, true);
+        yield* runner.handle(retryRequest(blocked.revision));
+        yield* h.completeCurrent;
+        yield* runner.handle(control("status"));
+        assert.deepEqual(yield* Ref.get(calls), [["design"], ["design", "review"]]);
+        assert.deepEqual(
+          (yield* h.starts).map((cmd) => cmd.message.organizationSkillPaths?.map((s) => s.name)),
+          [["design"], [], ["design", "review"], []],
+        );
+      }),
+    ),
+);
 it.effect(
   "runs multiple human checkpoints, reuses setup, and reworks only the selected suffix",
   () =>

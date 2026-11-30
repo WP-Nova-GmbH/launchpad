@@ -371,6 +371,10 @@ export const ThreadComposer = memo(function ThreadComposer(props: ThreadComposer
   }, [currentModelSelection.instanceId, onShowUsageLimits, props.serverConfig]);
 
   const composerMenu = useComposerCommandMenu({
+    privateVmSkills:
+      props.serverConfig?.environment.threadVm?.threadId === props.selectedThread.id &&
+      !props.serverConfig?.environment.capabilities.workflowVmResultReader &&
+      !props.serverConfig?.environment.capabilities.workflowVmFollowUp,
     draftMessage: props.draftMessage,
     ownerKey: composerOwnerKey,
     environmentId: props.environmentId,

@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { OrganizationSkillPaths } from "./organizationSkill.ts";
 import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   ApprovalRequestId,
@@ -67,6 +68,9 @@ export const ProviderSessionStartInput = Schema.Struct({
 export type ProviderSessionStartInput = typeof ProviderSessionStartInput.Type;
 
 export const ProviderSendTurnInput = Schema.Struct({
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
+  /** Workflow prompts contain external issue and review text that must stay literal. */
+  literalSkillMentions: Schema.optional(Schema.Literal(true)),
   threadId: ThreadId,
   /** Environment-owned queue delivery. Omitted for legacy and control responses. */
   delivery: Schema.optional(

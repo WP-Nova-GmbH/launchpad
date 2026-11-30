@@ -1814,6 +1814,10 @@ export type RelayExecutorOrganizationSkill = typeof RelayExecutorOrganizationSki
 export const RelayExecutorOrganizationSkillsResponse = Schema.Struct({
   skills: Schema.Array(RelayExecutorOrganizationSkill),
 });
+// A review may add a second set of selections to the original Agent instructions.
+const RelayOrganizationSkillNames = Schema.Array(OrganizationSkillName).check(
+  Schema.isMaxLength(32),
+);
 export type RelayExecutorOrganizationSkillsResponse =
   typeof RelayExecutorOrganizationSkillsResponse.Type;
 
@@ -3441,6 +3445,20 @@ const RelayThreadVmCodexAuthGroup = HttpApiGroup.make("threadVmCodexAuth")
   .middleware(RelayEnvironmentAuth);
 const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
   .add(
+    HttpApiEndpoint.post(
+      "fetchThreadOrganizationSkills",
+      "/v1/environments/:environmentId/threads/:threadId/skills",
+      {
+        params: RelayThreadOwnerParams,
+        payload: Schema.Struct({
+          ...RelayThreadGeneration,
+          names: RelayOrganizationSkillNames,
+          jobId: Schema.optional(TrimmedNonEmptyString),
+        }),
+        success: RelayExecutorOrganizationSkillsResponse,
+        error: RelayTenancyErrors,
+      },
+    ),
     HttpApiEndpoint.post(
       "getRestoreRecovery",
       "/v1/environments/:environmentId/threads/:threadId/restore",
@@ -5251,6 +5269,12 @@ const RelayProviderAccountsServerGroup = HttpApiGroup.make("providerAccountsServ
 
 const RelayOrganizationSkillsServerGroup = HttpApiGroup.make("organizationSkillsServer")
   .add(
+    HttpApiEndpoint.post("resolveOrganizationSkills", "/v1/environments/:environmentId/skills", {
+      params: Schema.Struct({ environmentId: EnvironmentId }),
+      payload: Schema.Struct({ names: RelayOrganizationSkillNames }),
+      success: RelayExecutorOrganizationSkillsResponse,
+      error: RelayOrganizationSkillsServerErrors,
+    }),
     HttpApiEndpoint.get("fetchOrganizationSkills", "/v1/environments/:environmentId/skills", {
       params: Schema.Struct({ environmentId: EnvironmentId }),
       success: RelayExecutorOrganizationSkillsResponse,

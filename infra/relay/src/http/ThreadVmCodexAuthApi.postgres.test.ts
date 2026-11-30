@@ -43,7 +43,11 @@ import {
   readyPortableThreadMove,
   reportPortableThreadMoveFailure,
 } from "./ThreadMovesApi.ts";
-import { confirmInitialVmActivation } from "./ThreadEnvironmentApi.ts";
+import {
+  confirmInitialVmActivation,
+  fetchThreadOrganizationSkills,
+} from "./ThreadEnvironmentApi.ts";
+import * as OrganizationSkills from "../tenancy/OrganizationSkills.ts";
 import { confirmThreadVmRestoreActivation } from "./ThreadVmRestoreRecoveryApi.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
 import * as ProviderAccounts from "../tenancy/ProviderAccounts.ts";
@@ -315,6 +319,44 @@ const fixture = Effect.fnUntraced(function* (connectionId: string) {
 });
 
 describe.skipIf(!databaseUrl)("generation-bound VM Codex authentication (PostgreSQL)", () => {
+  it.effect("loads private chat skills only for the active authorized owner", () =>
+    withDatabase((request) =>
+      Effect.gen(function* () {
+        const connected = yield* connect(request);
+        yield* request(() =>
+          Effect.gen(function* () {
+            const vm = yield* fixture(connected.connectionId);
+            yield* vm.ready;
+            const run = vm.provide(
+              Effect.gen(function* () {
+                const store = yield* OrganizationSkills.OrganizationSkills;
+                yield* store.save({
+                  organizationId,
+                  name: "review",
+                  description: "Review",
+                  filesJson: '[{"path":"SKILL.md","content":"private"}]',
+                  userId,
+                });
+                const request = { ...owner, names: ["review"] };
+                const opened = yield* fetchThreadOrganizationSkills(request);
+                expect(opened.skills[0]?.files[0]?.content).toBe("private");
+                expect(
+                  (yield* Effect.flip(
+                    fetchThreadOrganizationSkills({ ...request, threadId: "other" }),
+                  ))._tag,
+                ).toBe("RelayTenancyNotFoundError");
+                yield* vm.sql`DELETE FROM relay_organization_members WHERE organization_id=${organizationId} AND user_id=${userId}`;
+                expect((yield* Effect.flip(fetchThreadOrganizationSkills(request)))._tag).toBe(
+                  "RelayTenancyNotFoundError",
+                );
+              }).pipe(Effect.provide(OrganizationSkills.layer)),
+            );
+            yield* run;
+          }),
+        );
+      }),
+    ),
+  );
   it.effect(
     "saves and clears local defaults with monotonic revisions and stale-write protection",
     () =>

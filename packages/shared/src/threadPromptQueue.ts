@@ -1,5 +1,11 @@
 import type { ThreadPromptQueue, ThreadPromptQueueChangedPayload } from "@t3tools/contracts";
 
+export const promptNeedsLocalSkillFiles = (entry: ThreadPromptQueue["entries"][number]) =>
+  entry.kind !== "move" && !!entry.organizationSkillPaths?.length;
+
+export const queuedSkillMoveError =
+  "Run prompts that use organization skills before moving this thread, or remove their skill selections.";
+
 export const emptyThreadPromptQueue = (): ThreadPromptQueue => ({
   enabled: true,
   revision: 0,

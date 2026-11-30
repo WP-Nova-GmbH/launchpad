@@ -112,12 +112,14 @@ import * as AutomaticOffers from "../workflowEvents/AutomaticOffer.ts";
 import { config as relayConfig } from "../workflowSources/test-fixture.ts";
 import {
   admitPortableThreadWork,
+  fetchThreadOrganizationSkills,
   cancelThreadVmPause,
   completePortableThreadWork,
   confirmThreadVmPauseActivation,
   freezeThreadVmPause,
   getThreadVmPause,
 } from "../http/ThreadEnvironmentApi.ts";
+import * as OrganizationSkills from "../tenancy/OrganizationSkills.ts";
 
 const databaseUrl = process.env.LAUNCHPAD_VM_TEST_DATABASE_URL;
 const decodeJournalEvent = Schema.decodeUnknownSync(OrchestrationEvent);
@@ -535,6 +537,45 @@ const finishedFollowUp = (
 
 describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Postgres)", () => {
   it.layer(services)((it) => {
+    it.effect(
+      "delivers selected organization skills only to the active workflow VM credential",
+      () =>
+        Effect.gen(function* () {
+          const f = yield* activeWorkflow();
+          const store = yield* OrganizationSkills.OrganizationSkills;
+          const files = (content: string) => JSON.stringify([{ path: "SKILL.md", content }]);
+          for (const [org, name, body] of [
+            [f.organizationId, "review", "this org"],
+            [f.organizationId, "deploy", "unselected"],
+            [NodeCrypto.randomUUID(), "review", "another org"],
+          ] as const)
+            yield* store.save({
+              organizationId: org,
+              name,
+              description: name,
+              filesJson: files(body),
+              userId: f.ownerUserId,
+            });
+          const request = { ...f.owner, jobId: f.workflowJobId, names: ["review"] };
+          const asGuest = Effect.provideService(RelayEnvironmentPrincipal, f.principal);
+          const { skills } = yield* fetchThreadOrganizationSkills(request).pipe(asGuest);
+          expect(skills.map(({ name, files }) => [name, files[0]?.content])).toEqual([
+            ["review", "this org"],
+          ]);
+          for (const invalid of [
+            { ...request, threadId: "another-thread" },
+            { ...request, generation: 2 },
+            { ...request, jobId: "another-job" },
+          ])
+            expect(
+              (yield* Effect.flip(fetchThreadOrganizationSkills(invalid).pipe(asGuest)))._tag,
+            ).toBe("RelayTenancyNotFoundError");
+          yield* f.sql`UPDATE relay_environment_credentials SET revoked_at='2026' WHERE credential_id=${f.principal.credentialId}`;
+          expect(
+            (yield* Effect.flip(fetchThreadOrganizationSkills(request).pipe(asGuest)))._tag,
+          ).toBe("RelayTenancyNotFoundError");
+        }).pipe(Effect.provide(OrganizationSkills.layer)),
+    );
     it.effect("reads only the current workflow Agent attempt from the mirrored journal", () =>
       Effect.gen(function* () {
         const f = yield* activeWorkflow();

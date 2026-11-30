@@ -5182,7 +5182,15 @@ describe("ProviderCommandReactor", () => {
           commandId: CommandId.make(id),
           threadId,
           issueTrackerAuthorizationId: grant,
-          message: { messageId: asMessageId(id), role: "user", text: id, attachments: [] },
+          message: {
+            messageId: asMessageId(id),
+            role: "user",
+            text: id,
+            attachments: [],
+            ...(grant && {
+              organizationSkillPaths: [{ name: "review", path: "/pinned/review/SKILL.md" }],
+            }),
+          },
           runtimeMode: "approval-required",
           interactionMode: "default",
           createdAt: "2026-01-01T00:00:00.000Z",
@@ -5256,6 +5264,7 @@ describe("ProviderCommandReactor", () => {
         if (scenario === "same")
           expect(harness.sendTurn.mock.calls[1]?.[0]).toMatchObject({
             delivery: { mode: "steer", expectedTurnId: "running" },
+            organizationSkillPaths: [{ name: "review", path: "/pinned/review/SKILL.md" }],
           });
       } finally {
         clearAllMcpProviderSessions();
@@ -8470,6 +8479,8 @@ describe("ProviderCommandReactor", () => {
       if (overlap) expect(overlap.writtenCommit).toBe(baseline.commitId);
       expect(harness.startSession).toHaveBeenCalledTimes(rejected ? 0 : 1);
       expect(harness.sendTurn).toHaveBeenCalledTimes(rejected ? 0 : 1);
+      if (!rejected)
+        expect(harness.sendTurn.mock.calls[0]?.[0]).toMatchObject({ literalSkillMentions: true });
       expect(yield* store.getCheckpointPinForRun(runtime, "", checkpointRef)).toEqual(
         capturesBaseline || savedPin ? baseline : null,
       );

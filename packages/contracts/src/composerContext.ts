@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import { OrganizationSkillName, type OrganizationSkillPaths } from "./organizationSkill.ts";
 
 import {
   ForwardCompatibleArray,
@@ -259,6 +260,9 @@ const COMPOSER_CONTEXT_MAX_SERIALIZED_CHARS = 16_000_000;
 
 /** Structured context riding on a user message. Undecodable records are dropped, not fatal. */
 export const OrchestrationMessageContext = Schema.Struct({
+  organizationSkills: Schema.optional(
+    Schema.Array(OrganizationSkillName).check(Schema.isMaxLength(32)),
+  ),
   version: Schema.Literal(1),
   records: Schema.Array(Schema.Unknown)
     .check(
@@ -279,3 +283,20 @@ export const OrchestrationMessageContext = Schema.Struct({
     ),
 });
 export type OrchestrationMessageContext = typeof OrchestrationMessageContext.Type;
+
+/** Completed messages retain the selected names for history. Only server-staged paths authorize a turn. */
+export function admittedMessageContext(
+  context: OrchestrationMessageContext | undefined,
+  paths: OrganizationSkillPaths | undefined,
+): OrchestrationMessageContext | undefined {
+  if (paths?.length)
+    return {
+      ...context,
+      version: 1,
+      records: context?.records ?? [],
+      organizationSkills: paths.map((skill) => skill.name),
+    };
+  if (context?.organizationSkills === undefined) return context;
+  const { organizationSkills: _, ...rest } = context;
+  return rest;
+}

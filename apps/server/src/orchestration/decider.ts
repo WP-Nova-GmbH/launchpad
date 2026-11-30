@@ -1,4 +1,5 @@
 import {
+  admittedMessageContext,
   EventId,
   MAX_SCRIPT_ID_LENGTH,
   SCRIPT_RUN_COMMAND_PATTERN,
@@ -1633,6 +1634,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           message.role === "user" &&
           message.turnId === null,
       );
+      const context = admittedMessageContext(
+        command.message.context,
+        command.message.organizationSkillPaths,
+      );
       const userMessageEvent: Omit<OrchestrationEvent, "sequence"> | null = persistedUserMessage
         ? null
         : {
@@ -1649,9 +1654,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               role: "user",
               text: command.message.text,
               attachments: command.message.attachments,
-              ...(command.message.context !== undefined
-                ? { context: command.message.context }
-                : {}),
+              ...(context ? { context } : {}),
               turnId: null,
               streaming: false,
               ...(command.author !== undefined ? { author: command.author } : {}),
@@ -1673,6 +1676,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         type: "thread.turn-start-requested",
         payload: {
           issueTrackerAuthorizationId: command.issueTrackerAuthorizationId,
+          ...(command.message.organizationSkillPaths !== undefined
+            ? { organizationSkillPaths: command.message.organizationSkillPaths }
+            : {}),
           threadId: command.threadId,
           messageId: command.message.messageId,
           ...(command.modelSelection !== undefined

@@ -16,6 +16,7 @@ import {
   CommandId,
   EventId,
   MessageId,
+  sameOrganizationSkills,
   ThreadId,
   type TurnId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -60,6 +61,7 @@ import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { canContinueWorkflowVmInference } from "../relay/WorkflowVmAttempts.ts";
+import { OrganizationSkillDelivery } from "../relay/OrganizationSkillDelivery.ts";
 import { WorkflowVmPublisher, workflowVmPublishingIO } from "../relay/WorkflowVmPublishing.ts";
 import { TextGeneration } from "../textGeneration/TextGeneration.ts";
 import { OrchestrationCommandReceiptRepository } from "../persistence/Services/OrchestrationCommandReceipts.ts";
@@ -74,6 +76,7 @@ import {
   workflowProgressStatus,
   workflowPromptId,
   workflowAllowsPrompt,
+  workflowSkillPass,
   workflowTurnPauseDetails,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
@@ -298,6 +301,7 @@ export function reconcileWorkflowRun(
         };
   }
   if (run.progress.status === "paused") {
+    if (run.progress.skillPreparationFailed) return { ...run, worktreePath };
     const retryablePreparation = !unknown && preparation?.state === "failed" && preparation.settled;
     return retryablePreparation === (run.progress.retryablePreparation ?? false)
       ? { ...run, worktreePath }
@@ -367,6 +371,7 @@ export const make = Effect.gen(function* () {
   const access = yield* RepositoryAccess;
   const registry = yield* ProviderRegistry;
   const providersService = yield* ProviderService;
+  const skills = yield* OrganizationSkillDelivery;
   const textGeneration = yield* TextGeneration;
   const crypto = yield* Crypto.Crypto;
   const lock = yield* Semaphore.make(1);
@@ -395,6 +400,25 @@ export const make = Effect.gen(function* () {
     ) {
       const previous = yield* persistence.get(run.jobId);
       yield* persistence.save(run, captured);
+      if (
+        previous &&
+        !ownershipReleased(previous) &&
+        (previous.sequence?.cursor !== run.sequence?.cursor ||
+          previous.sequence?.generation !== run.sequence?.generation ||
+          ownershipReleased(run))
+      ) {
+        const pass = workflowSkillPass(previous);
+        if (pass)
+          yield* skills
+            .release(pass)
+            .pipe(
+              Effect.catch(() =>
+                Effect.logWarning(
+                  "Could not release organization skill files for a finished Agent pass.",
+                ),
+              ),
+            );
+      }
       if (
         previous &&
         (previous.progress.status !== run.progress.status ||
@@ -720,6 +744,22 @@ export const make = Effect.gen(function* () {
             },
           });
         }
+        const pass = workflowSkillPass(run);
+        const selection = pass ? yield* skills.stage(pass).pipe(Effect.result) : null;
+        if (selection?._tag === "Failure") {
+          return yield* store.save({
+            ...run,
+            executionReserved: false,
+            progress: {
+              ...run.progress,
+              revision: run.progress.revision + 1,
+              status: "paused",
+              retryablePreparation: true,
+              skillPreparationFailed: true,
+              detail: selection.failure.message,
+            },
+          });
+        }
         yield* supervise(run);
         const acknowledgement = yield* engine
           .dispatch({
@@ -728,6 +768,7 @@ export const make = Effect.gen(function* () {
             threadId: run.progress.threadId,
             message: {
               messageId: MessageId.make(workflowPromptId(run)),
+              organizationSkillPaths: selection?.success ?? [],
               text: [
                 ...(run.capacityRetry
                   ? [
@@ -2024,6 +2065,7 @@ export const make = Effect.gen(function* () {
         detail: string | null = null,
       ): WorkflowControlResult => ({
         protocol: WORKFLOW_PROTOCOL,
+        organizationSkillPrompts: true,
         ...(vm ? { vmPublishingProtocol: WORKFLOW_VM_PUBLISHING_PROTOCOL } : {}),
         actions: (vm ? vmPublishingSupported : publishingSupported)
           ? actions.canOpenPullRequest
@@ -2699,6 +2741,24 @@ export const make = Effect.gen(function* () {
           return result(run, "conflict", "This preparation changed. Refresh before retrying.");
         if (yield* store.isExecuting(run.jobId))
           return result(run, "busy", "Another workflow is executing on this environment.");
+        if (
+          run.progress.status === "paused" &&
+          run.progress.skillPreparationFailed &&
+          !run.promptDispatched
+        ) {
+          run = yield* store.save({
+            ...run,
+            progress: {
+              ...run.progress,
+              status: "waiting_capacity",
+              skillPreparationFailed: undefined,
+              retryablePreparation: false,
+              detail: null,
+              revision: run.progress.revision + 1,
+            },
+          });
+          return result(yield* reconcile(run));
+        }
         const thread = yield* readThread(run);
         const preparation = thread?.promptQueue?.preparation;
         if (
@@ -2774,7 +2834,9 @@ export const make = Effect.gen(function* () {
             run,
             previous.operation === control.operation &&
               previous.userId === requestedBy &&
-              previous.text === (control.operation === "approve" ? null : control.text)
+              previous.text === (control.operation === "approve" ? null : control.text) &&
+              (control.operation !== "request_changes" ||
+                sameOrganizationSkills(previous.organizationSkills, control.organizationSkills))
               ? "accepted"
               : "conflict",
           );
@@ -2830,6 +2892,9 @@ export const make = Effect.gen(function* () {
             stepId: step!.id,
             generation: sequence.generation,
             operation: control.operation,
+            ...(control.operation === "request_changes" && control.organizationSkills?.length
+              ? { organizationSkills: control.organizationSkills }
+              : {}),
             userId: requestedBy!,
             text: control.text,
             createdAt: yield* timestamp,

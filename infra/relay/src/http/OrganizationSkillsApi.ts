@@ -1,6 +1,5 @@
 import {
   RelayApi,
-  RelayInternalError,
   RelayOrganizationSkillFiles,
   type RelayExecutorOrganizationSkill,
   type RelayOrganizationSkill,
@@ -15,7 +14,11 @@ import * as Schema from "effect/Schema";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 
 import * as OrganizationSkills from "../tenancy/OrganizationSkills.ts";
-import { mapErrorTags, mapRelayCommonApiErrors } from "./Api.ts";
+import {
+  appendRelayCredentialResponseHeaders,
+  mapRelayCommonApiErrors,
+  relayInternalErrorResponse,
+} from "./Api.ts";
 import { requireEnrolledExecutor } from "./enrolledExecutor.ts";
 import { tenancyInvalid } from "./tenancyErrors.ts";
 
@@ -90,23 +93,36 @@ export const toApiOrganizationSkill = Effect.fn("relay.organization_skills.to_ap
   };
 });
 
+export const readOrganizationSkillFiles = Effect.fn("relay.organization_skills.read_files")(
+  function* (organizationId: string, names?: ReadonlyArray<string>) {
+    const skills = yield* OrganizationSkills.OrganizationSkills;
+    const records = yield* skills.listForOrganization({ organizationId, ...(names && { names }) });
+    const opened: Array<RelayExecutorOrganizationSkill> = [];
+    for (const record of records) {
+      opened.push({
+        name: record.name,
+        description: record.description,
+        version: record.version,
+        files: yield* decodeOrganizationSkillFiles(record),
+      });
+    }
+    return opened;
+  },
+  Effect.catchTags({
+    OrganizationSkillFilesUnreadable: () => relayInternalErrorResponse("persistence_failed"),
+    OrganizationSkillPersistenceError: () => relayInternalErrorResponse("persistence_failed"),
+  }),
+);
+
 /** Every skill the organization holds, with files, for the executor that asked. */
 export const openOrganizationSkillsForExecutor = Effect.fn(
   "relay.organization_skills.open_for_executor",
-)(function* (input: { readonly environmentId: string }) {
+)(function* (input: { readonly environmentId: string; readonly names?: readonly string[] }) {
   const machine = yield* requireEnrolledExecutor({ environmentId: input.environmentId });
-  const skills = yield* OrganizationSkills.OrganizationSkills;
-  const records = yield* skills.listForOrganization({ organizationId: machine.organizationId });
-  const opened: Array<RelayExecutorOrganizationSkill> = [];
-  for (const record of records) {
-    opened.push({
-      name: record.name,
-      description: record.description,
-      version: record.version,
-      files: yield* decodeOrganizationSkillFiles(record),
-    });
-  }
-  return { machine, skills: opened };
+  return {
+    machine,
+    skills: yield* readOrganizationSkillFiles(machine.organizationId, input.names),
+  };
 });
 
 /**
@@ -118,10 +134,10 @@ export const organizationSkillsServerApi = HttpApiBuilder.group(
   RelayApi,
   "organizationSkillsServer",
   (handlers) =>
-    handlers.handle(
-      "fetchOrganizationSkills",
-      Effect.fn("relay.api.organization_skills.fetch")(
-        function* (args) {
+    handlers
+      .handle(
+        "fetchOrganizationSkills",
+        Effect.fn("relay.api.organization_skills.fetch")(function* (args) {
           const { machine, skills } = yield* openOrganizationSkillsForExecutor({
             environmentId: args.params.environmentId,
           });
@@ -131,12 +147,13 @@ export const organizationSkillsServerApi = HttpApiBuilder.group(
             skills: skills.map((skill) => skill.name),
           });
           return { skills };
-        },
-        mapErrorTags({
-          OrganizationSkillFilesUnreadable: (_error, traceId) =>
-            new RelayInternalError({ code: "internal_error", reason: "internal_error", traceId }),
-        }),
-        mapRelayCommonApiErrors("not_authorized"),
+        }, mapRelayCommonApiErrors("not_authorized")),
+      )
+      .handle("resolveOrganizationSkills", ({ params, payload }) =>
+        Effect.gen(function* () {
+          yield* appendRelayCredentialResponseHeaders;
+          const { skills } = yield* openOrganizationSkillsForExecutor({ ...params, ...payload });
+          return { skills };
+        }).pipe(mapRelayCommonApiErrors("not_authorized")),
       ),
-    ),
 );

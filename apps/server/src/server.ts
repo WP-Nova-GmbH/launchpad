@@ -121,6 +121,7 @@ import * as OrganizationProjectCatalogRelay from "./relay/OrganizationProjectCat
 import * as OrganizationProviderAccounts from "./relay/OrganizationProviderAccounts.ts";
 import { threadVmCodexAuthContextLayer } from "./relay/ThreadVmCodexAuthSource.ts";
 import * as OrganizationSkills from "./relay/OrganizationSkills.ts";
+import * as OrganizationSkillDelivery from "./relay/OrganizationSkillDelivery.ts";
 import * as OrganizationSourceControlCredentials from "./relay/OrganizationSourceControlCredentials.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import { ProviderRegistryLive } from "./provider/Layers/ProviderRegistry.ts";
@@ -672,6 +673,7 @@ const RuntimeCoreDependenciesLive = Layer.mergeAll(
       Layer.mergeAll(NativeAppIconResolver.layer, ProjectFaviconResolverLayerLive),
     ),
     Layer.provideMerge(RepositoryIdentityResolverLayerLive),
+    Layer.provideMerge(OrganizationSkillDelivery.layer),
     Layer.provideMerge(ServerEnvironmentLayerLive),
     Layer.provideMerge(AuthLayerLive),
     Layer.provideMerge(ServerSecretStore.layer),

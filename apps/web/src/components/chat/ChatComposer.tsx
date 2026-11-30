@@ -73,7 +73,7 @@ import {
   collapseExpandedComposerCursor,
   composerStateAtPromptEnd,
   composerSubmissionIntentForEnter,
-  detectComposerTrigger,
+  detectComposerTrigger as detectExistingComposerTrigger,
   expandCollapsedComposerCursor,
   formatAssistantCitationForComposer,
   replaceTextRange,
@@ -246,6 +246,15 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useDebouncedValue } from "~/state/queries";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
+import {
+  insertOrganizationSkill,
+  canSelectOrganizationSkill,
+  organizationSkillLimitMessage,
+  supportsOrganizationSkillProvider,
+  matchOrganizationSkills,
+  organizationSkillTrigger,
+} from "@t3tools/client-runtime/organizationSkillMentions";
+import { useOrganizationSkillSuggestions } from "../../cloud/managedRelayState";
 import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
@@ -1319,6 +1328,7 @@ export interface ChatComposerHandle {
 // --------------------------------------------------------------------------
 
 export interface ChatComposerProps {
+  readonly privateVmSkillPicker?: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   attachmentUploadsCapabilityKnown: boolean;
@@ -1485,6 +1495,15 @@ export interface ChatComposerProps {
 // --------------------------------------------------------------------------
 
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
+  const detectComposerTrigger = useCallback(
+    (text: string, cursor: number) => {
+      const trigger = detectExistingComposerTrigger(text, cursor);
+      const inline =
+        !trigger && props.privateVmSkillPicker ? organizationSkillTrigger(text, cursor) : null;
+      return inline ? { kind: "slash-command" as const, ...inline } : trigger;
+    },
+    [props.privateVmSkillPicker],
+  );
   const {
     composerDraftTarget,
     environmentId,
@@ -2358,6 +2377,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }),
   );
 
+  const orgSkillPicker =
+    props.privateVmSkillPicker === true &&
+    supportsOrganizationSkillProvider(selectedProvider) &&
+    multipleModelSelections === null &&
+    pendingUserInputs.length === 0;
+  const organizationSkillCatalog = useOrganizationSkillSuggestions(
+    orgSkillPicker && composerTrigger?.kind === "slash-command",
+  );
   const composerMenuItems = useMemo<ComposerCommandItem[]>(() => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
@@ -2432,7 +2459,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
         composerTrigger.rangeStart === 0,
       );
-      return searchSlashCommandItems(slashCommandItems, query);
+      const orgItems = orgSkillPicker
+        ? matchOrganizationSkills(organizationSkillCatalog.data ?? [], query).map((skill) => ({
+            type: "organization-skill" as const,
+            id: `organization-skill:${skill.name}`,
+            name: skill.name,
+            label: `/${skill.name}`,
+            description: `Organization · ${composerDraft?.organizationSkills?.includes(skill.name) ? "Already selected" : skill.description}`,
+          }))
+        : [];
+      return [...orgItems, ...searchSlashCommandItems(slashCommandItems, query)];
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({
@@ -2509,6 +2545,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestRepository,
     pullRequestTriggerNumber,
     selectedProvider,
+    orgSkillPicker,
+    composerDraft?.organizationSkills,
+    organizationSkillCatalog.data,
     selectedProviderSkills,
     selectedProviderSlashCommands,
     selectedProviderStatus,
@@ -2641,6 +2680,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
     [
       composerDraftTarget,
+      detectComposerTrigger,
       promptRef,
       scheduleComposerFocus,
       setComposerDraftPrompt,
@@ -3208,7 +3248,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resetComposerTrigger(detectComposerTrigger(promptRef.current, promptRef.current.length));
     setIsDragOverComposer(false);
     setIsComposerScrollCollapsed(false);
-  }, [draftId, activeThreadId, promptRef, resetComposerTrigger, setIsComposerScrollCollapsed]);
+  }, [
+    detectComposerTrigger,
+    draftId,
+    activeThreadId,
+    promptRef,
+    resetComposerTrigger,
+    setIsComposerScrollCollapsed,
+  ]);
 
   // ------------------------------------------------------------------
   // Footer compact layout observation
@@ -3468,6 +3515,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activePendingProgress?.activeQuestion,
       expandComposerForEditorChange,
+      detectComposerTrigger,
       pendingUserInputs.length,
       onChangeActivePendingUserInputCustomAnswer,
       promptRef,
@@ -3565,6 +3613,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activePendingProgress?.activeQuestion,
       activePendingUserInput,
+      detectComposerTrigger,
       onChangeActivePendingUserInputCustomAnswer,
       promptRef,
       setPrompt,
@@ -3601,7 +3650,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         detectComposerTrigger(snapshot.value, snapshot.expandedCursor),
       ),
     };
-  }, [readComposerSnapshot, resolveComposerTrigger]);
+  }, [detectComposerTrigger, readComposerSnapshot, resolveComposerTrigger]);
 
   const { onUsageLimitsCommand } = props;
   const onSelectComposerItem = useCallback(
@@ -3682,6 +3731,45 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.type === "organization-skill") {
+        if (
+          !orgSkillPicker ||
+          !organizationSkillCatalog.data?.some((skill) => skill.name === item.name)
+        )
+          return;
+        const selected =
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
+            ?.organizationSkills ?? [];
+        if (!canSelectOrganizationSkill(item.name, selected)) {
+          toastManager.add({
+            type: "info",
+            title: selected.includes(item.name)
+              ? "This skill is already selected."
+              : organizationSkillLimitMessage,
+          });
+          return;
+        }
+        const edit = insertOrganizationSkill(
+          snapshot.value,
+          snapshot.expandedCursor,
+          item.name,
+          selected,
+        );
+        const selection = organizationSkillTrigger(snapshot.value, snapshot.expandedCursor);
+        if (!edit || !selection) return;
+        if (
+          applyPromptReplacement(
+            selection.rangeStart,
+            selection.rangeEnd,
+            edit.text.slice(selection.rangeStart, edit.cursor),
+            { expectedText: snapshot.value.slice(selection.rangeStart, selection.rangeEnd) },
+          )
+        ) {
+          setComposerDraftPrompt(composerDraftTarget, promptRef.current, edit.organizationSkills);
+          setComposerHighlightedItemId(null);
+        }
+        return;
+      }
       if (item.type === "skill") {
         const replacement = `$${item.skill.name} `;
         const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
@@ -3734,6 +3822,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       addComposerDraftReviewComment,
       applyPromptReplacement,
+      orgSkillPicker,
+      organizationSkillCatalog.data,
+      setComposerDraftPrompt,
+      promptRef,
       composerDraftTarget,
       handleInteractionModeChange,
       planModeUiEnabled,
@@ -6084,6 +6176,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }),
     [
       activeThread,
+      detectComposerTrigger,
       addComposerAttachments,
       foldPastedText,
       composerDraftTarget,

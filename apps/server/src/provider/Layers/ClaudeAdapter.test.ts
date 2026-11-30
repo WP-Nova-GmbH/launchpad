@@ -1,3 +1,4 @@
+import { OrganizationSkillDelivery } from "../../relay/OrganizationSkillDelivery.ts";
 // @effect-diagnostics abortControllerInEffect:off - Tests hand-built AbortSignals to the SDK query stub to exercise cancellation.
 import { query as createActualSdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
@@ -1125,6 +1126,168 @@ describe("ClaudeAdapterLive", () => {
         blocks.map((block) => (block.type === "text" ? block.text : block.type)),
         ["image", "/review this screenshot"],
       );
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect(
+    "uses the pinned manifests and helper directories even when issue text names another skill",
+    () => {
+      const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-explicit-skills-"));
+      const writeSkill = (root: string, name: string, body: string) => {
+        const folder = NodePath.join(homeDir, root, name);
+        NodeFS.mkdirSync(folder, { recursive: true });
+        const path = NodePath.join(folder, "SKILL.md");
+        NodeFS.writeFileSync(path, body);
+        return { name, path };
+      };
+      writeSkill("skills", "review", "same-name decoy");
+      writeSkill("skills", "deploy", "unselected deploy");
+      const review = writeSkill("pinned", "review", "Use review-helper.ts");
+      const check = writeSkill("pinned", "check", "Use check-helper.ts");
+      const hidden = writeSkill("pinned", "hidden", "---\nuser-invocable: false\n---\ninternal");
+      const harness = makeHarness({ claudeConfig: { homePath: homeDir } });
+      return Effect.gen(function* () {
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => NodeFS.rmSync(homeDir, { recursive: true, force: true })),
+        );
+        const adapter = yield* ClaudeAdapter;
+        const session = yield* adapter.startSession({
+          threadId: THREAD_ID,
+          provider: ProviderDriverKind.make("claudeAgent"),
+          runtimeMode: "approval-required",
+        });
+        const input = {
+          threadId: session.threadId,
+          input: "Review $review. Issue mentions $deploy",
+          literalSkillMentions: true as const,
+        };
+        for (const organizationSkillPaths of [[hidden], [review]]) {
+          if (organizationSkillPaths[0] === review)
+            NodeFS.writeFileSync(
+              NodePath.join(homeDir, "settings.json"),
+              encodeUnknownJsonString({ skillOverrides: { review: "off" } }),
+            );
+          const rejected = yield* Effect.flip(
+            adapter.sendTurn({ ...input, organizationSkillPaths }),
+          );
+          assert.include(rejected.message, organizationSkillPaths[0]!.name);
+        }
+        NodeFS.unlinkSync(NodePath.join(homeDir, "settings.json"));
+        yield* adapter.sendTurn({ ...input, organizationSkillPaths: [review, check] });
+        const message = yield* Effect.promise(() =>
+          readFirstPromptMessage(harness.getLastCreateQueryInput()),
+        );
+        assert.isDefined(message);
+        const text = (message.message.content as Array<{ text: string }>).map(
+          (block) => block.text,
+        );
+        assert.include(text[0], review.path);
+        assert.include(text[0], "Use review-helper.ts");
+        assert.include(text[1], check.path);
+        assert.include(text[1], "Use check-helper.ts");
+        assert.equal(text[2], input.input);
+        assert.notInclude(text.join("\n"), "same-name decoy");
+        assert.notInclude(text.join("\n"), "unselected deploy");
+        const canUseTool = harness.getLastCreateQueryInput()?.options.canUseTool;
+        assert.isDefined(canUseTool);
+        const helper = { file_path: NodePath.join(NodePath.dirname(review.path), "helper.ts") };
+        const outside = {
+          requestId: "read-skill-request",
+          decisionReason: "Path is outside allowed working directories",
+          toolUseID: "read-skill",
+          signal: new AbortController().signal,
+        };
+        const permission = yield* Effect.promise(() =>
+          canUseTool("Read", helper, {
+            ...outside,
+            suggestions: [
+              {
+                type: "addRules",
+                behavior: "allow",
+                destination: "session",
+                rules: [{ toolName: "Read", ruleContent: "/test/**" }],
+              },
+            ],
+          }),
+        );
+        assert.deepEqual(permission, { behavior: "allow", updatedInput: helper });
+        // An explicit Ask (same outside-directory reason, no rule suggestion)
+        // still starts the normal approval flow. Cancel it as soon as it opens.
+        const controller = new AbortController();
+        const gate = canUseTool("Read", helper, {
+          ...outside,
+          matchedAskRule: { source: "projectSettings", toolName: "Read" },
+          signal: controller.signal,
+        });
+        yield* adapter.streamEvents.pipe(
+          Stream.filter((event) => event.type === "request.opened"),
+          Stream.runHead,
+        );
+        controller.abort();
+        const cancelled = yield* Effect.promise(() => gate);
+        assert.equal(cancelled?.behavior, "deny");
+      }).pipe(
+        Effect.provideService(Random.Random, makeDeterministicRandomService()),
+        Effect.provide(
+          harness.layer.pipe(
+            Layer.provide(
+              Layer.succeed(OrganizationSkillDelivery, {
+                ...OrganizationSkillDelivery.defaultValue(),
+                canReadStagedFile: (threadId, file, selected) =>
+                  Effect.succeed(
+                    threadId === THREAD_ID &&
+                      file === NodePath.join(NodePath.dirname(review.path), "helper.ts") &&
+                      selected?.some((skill) => skill.path === review.path) === true,
+                  ),
+              }),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  it.effect("sends both a pinned org skill and a native skill in one private chat message", () => {
+    const homeDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-mixed-skills-"));
+    const local = NodePath.join(homeDir, "skills", "check");
+    const pinned = NodePath.join(homeDir, "pinned", "review", "SKILL.md");
+    NodeFS.mkdirSync(local, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(local, "SKILL.md"),
+      "---\ndescription: Check.\n---\nUse local checks.",
+    );
+    NodeFS.mkdirSync(NodePath.dirname(pinned), { recursive: true });
+    NodeFS.writeFileSync(pinned, "Apply the pinned org review; example $other");
+    const harness = makeHarness({ claudeConfig: { homePath: homeDir } });
+    return Effect.gen(function* () {
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => NodeFS.rmSync(homeDir, { recursive: true, force: true })),
+      );
+      const adapter = yield* ClaudeAdapter;
+      const session = yield* adapter.startSession({
+        threadId: THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "approval-required",
+      });
+      yield* adapter.sendTurn({
+        threadId: session.threadId,
+        input: "Apply $org:review and $check to these changes",
+        organizationSkillPaths: [{ name: "review", path: pinned }],
+      });
+      const message = yield* Effect.promise(() =>
+        readFirstPromptMessage(harness.getLastCreateQueryInput()),
+      );
+      assert.isDefined(message);
+      const blocks = (message.message.content as Array<{ text: string }>).map(
+        (block) => block.text,
+      );
+      assert.equal(blocks[0], "Apply $org:review and");
+      assert.include(blocks[1], pinned);
+      assert.include(blocks[1], "Apply the pinned org review; example $other");
+      assert.equal(blocks.at(-1), "/check to these changes");
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

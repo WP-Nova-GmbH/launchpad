@@ -1,5 +1,9 @@
 import { assertWorkflowThreadReleased } from "../persistence/WorkflowThreadOwnership.ts";
 import { ThreadId, TurnId, ThreadPromptQueue } from "@t3tools/contracts";
+import {
+  promptNeedsLocalSkillFiles,
+  queuedSkillMoveError,
+} from "@t3tools/shared/threadPromptQueue";
 import type { RelayThreadVmWorkflowCheckpoint } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -41,6 +45,7 @@ export function makeThreadTransferSource(
     readonly operationId: string;
     readonly requireIdleQueue?: boolean;
     readonly workflowCheckpoint?: RelayThreadVmWorkflowCheckpoint;
+    readonly forPlacementMove?: true;
     readonly allowSettledCancelledSetup?: true;
   }) {
     const fail = (detail: string) =>
@@ -71,6 +76,8 @@ export function makeThreadTransferSource(
     }>`SELECT state_json AS state FROM projection_thread_prompt_queues WHERE thread_id=${input.threadId}`;
     if (queueRow) {
       const queue = yield* decodeQueue(queueRow.state);
+      if (input.forPlacementMove && queue.entries.some(promptNeedsLocalSkillFiles))
+        return yield* fail(queuedSkillMoveError);
       if (
         queue.handoff ||
         queue.awaitingTurnId ||

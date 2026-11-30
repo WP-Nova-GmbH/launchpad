@@ -125,6 +125,13 @@ letters, digits, and hyphens. If your skill is that one file, **Upload a SKILL.m
 same. Uploading a skill whose name already exists replaces it, and the trash can takes it away from
 every executor on their next check, within a few minutes.
 
+Type `/` in a workflow Agent's instructions, in **Request changes**, or in private VM chat and
+choose an organization skill. Workflow selections work with Codex on VMs and with Codex or Claude
+on enrolled machines. For example, pick your team's `review` skill when requesting changes. The
+Agent revising that step gets the skill and its helper files. Other steps keep their own selections.
+Each new Agent pass loads the latest copy. If someone has removed a required skill, restore it
+under the same name and retry from the run details.
+
 Skills that belong to one repository still belong in that repository (`.claude/skills` or
 `.agents/skills` in the checkout); organization skills are for what applies everywhere. Your own
 devices keep their own skills — nothing here changes what is installed on your laptop.

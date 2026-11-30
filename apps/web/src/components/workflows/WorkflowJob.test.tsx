@@ -110,6 +110,13 @@ vi.mock("@tanstack/react-router", () => ({
   }: PropsWithChildren<{ to: string; hash?: string; ref?: Ref<HTMLAnchorElement> }>) =>
     createElement("a", { href: hash ? `${to}#${hash}` : to, ref }, children),
 }));
+vi.mock("../../cloud/managedRelayState", () => ({
+  useOrganizationSkillSuggestions: () => ({
+    data: [{ name: "review", description: "Review the changes" }],
+    error: null,
+    isPending: false,
+  }),
+}));
 vi.mock("../../state/threads", () => ({ openPortableThreadChat: "open" }));
 vi.mock("../../state/workflowVmFollowUp", () => ({ connectWorkflowVmFollowUp: "follow-up" }));
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: () => fixture.open }));
@@ -1029,6 +1036,39 @@ describe("workflow result location navigation", () => {
       .findAllByType("button")
       .find((button) => button.props.children === "Approval pending")!;
     expect(approval.props.disabled).toBe(true);
+  });
+
+  it("sends the organization skill chosen in review feedback and leaves quoted names as text", async () => {
+    fixture.call.mockResolvedValue({
+      ...vmReview,
+      viewerControls: { ...vmReview.viewerControls, canRespond: true },
+    });
+    await mount();
+    await press("Request changes");
+    const draft = "Quote $local. Apply /rev";
+    await act(() =>
+      renderer!.root
+        .findByType("textarea")
+        .props.onChange({ currentTarget: { value: draft, selectionStart: draft.length } }),
+    );
+    const option = renderer!.root.findByProps({ role: "option" });
+    expect(text(option)).toContain("Review the changes");
+    await act(() => option.props.onClick());
+    const receipt = deferred();
+    const send = vi.fn().mockReturnValue(receipt.promise);
+    fixture.call.mockImplementationOnce((request) =>
+      request({ respondToWorkflowJob: send }, "token"),
+    );
+    await act(() => renderer!.root.findByType("form").props.onSubmit({ preventDefault: vi.fn() }));
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({
+          text: "Quote $local. Apply $org:review ",
+          organizationSkills: ["review"],
+        }),
+      }),
+    );
+    await act(async () => receipt.resolve(vmReview));
   });
 
   it("keeps acknowledged review feedback visible while the saved VM waits and recovers", async () => {

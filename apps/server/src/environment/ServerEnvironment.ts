@@ -284,6 +284,9 @@ export const make = Effect.gen(function* () {
           organizationRepositoryAccess: policy.enabled,
           repositoryPolicyReady: policy.ready,
           workflowVmResultReader: repositoryAccess.workflowVm === true,
+          ...(threadVm && !repositoryAccess.workflowVm
+            ? { organizationSkillPrompts: true as const }
+            : {}),
         },
       };
     }),

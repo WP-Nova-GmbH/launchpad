@@ -10,6 +10,29 @@ import type { WorkflowRun } from "./WorkflowRunStore.ts";
 export const activeWorkflowStep = (run: WorkflowRun) =>
   run.workflow.definition.steps[run.sequence?.cursor ?? 0];
 
+export function workflowSkillPass(run: WorkflowRun) {
+  const step = activeWorkflowStep(run);
+  if (step?.kind !== "agent") return null;
+  const sequence = run.sequence;
+  const feedback = sequence?.feedback ? sequence.responses.at(-1) : undefined;
+  const names = [
+    ...new Set([
+      ...(step.organizationSkills ?? []),
+      ...(feedback?.operation === "request_changes" &&
+      feedback.generation + 1 === sequence?.generation
+        ? (feedback.organizationSkills ?? [])
+        : []),
+    ]),
+  ];
+  if (!names.length) return null;
+  return {
+    threadId: run.progress.threadId,
+    jobId: run.jobId,
+    passId: `${sequence?.generation ?? 0}/${step.id}`,
+    names,
+  };
+}
+
 export function workflowPromptId(run: WorkflowRun) {
   const sequence = run.sequence;
   return workflowAgentPromptId(
@@ -113,6 +136,7 @@ export function advanceWorkflow(run: WorkflowRun): WorkflowRun {
       approvalPending: false,
       retryableApproval: false,
       retryablePreparation: false,
+      skillPreparationFailed: undefined,
       detail: status === "waiting_capacity" ? "Waiting for executor capacity." : null,
     },
   };

@@ -6,8 +6,16 @@ import type {
   ThreadPromptQueue,
   ThreadPromptPauseReason,
 } from "@t3tools/contracts";
-import { EventId, isImportedAgentSessionMessageId } from "@t3tools/contracts";
-import { emptyThreadPromptQueue } from "@t3tools/shared/threadPromptQueue";
+import {
+  admittedMessageContext,
+  EventId,
+  isImportedAgentSessionMessageId,
+} from "@t3tools/contracts";
+import {
+  emptyThreadPromptQueue,
+  promptNeedsLocalSkillFiles,
+  queuedSkillMoveError,
+} from "@t3tools/shared/threadPromptQueue";
 import * as Effect from "effect/Effect";
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 
@@ -131,6 +139,11 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
       // replace an in-flight delivery, frozen handoff or blocked recovery.
       // Insertion preserves existing order/control revision so it cannot revoke a claimed delivery.
       const protectedPrefix = queue.entries.findLastIndex((item) => item.state !== "pending") + 1;
+      if (
+        command.position === "next" &&
+        queue.entries.slice(protectedPrefix).some(promptNeedsLocalSkillFiles)
+      )
+        return yield* fail(queuedSkillMoveError);
       return [
         change({
           ...initialQueueState,
@@ -174,6 +187,7 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         return yield* fail(
           "The move is not ready to start. Wait for the preceding work to settle.",
         );
+      if (queue.entries.some(promptNeedsLocalSkillFiles)) return yield* fail(queuedSkillMoveError);
       const { detail: _pendingDetail, waitingForCheckout: _pendingWait, ...claimed } = candidate;
       return [
         change({
@@ -267,18 +281,22 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
       ];
     }
     case "thread.queue.reorder": {
-      const entryIds = new Set(queue.entries.map((item) => item.messageId));
+      const entriesById = new Map(queue.entries.map((item) => [item.messageId, item]));
       if (
         queue.revision !== command.expectedRevision ||
         queue.handoff ||
         queue.entries.some((item) => item.state !== "pending") ||
         command.order.length !== queue.entries.length ||
         new Set(command.order).size !== command.order.length ||
-        command.order.some((id) => !entryIds.has(id))
+        command.order.some((id) => !entriesById.has(id))
       )
         return yield* fail(
           "Queue order changed or an entry has started. Review the queue before reordering.",
         );
+      const ordered = command.order.map((id) => entriesById.get(id)!);
+      const move = ordered.findIndex((item) => item.kind === "move");
+      if (move >= 0 && ordered.slice(move + 1).some(promptNeedsLocalSkillFiles))
+        return yield* fail(queuedSkillMoveError);
       return [
         change({
           order: command.order,
@@ -388,6 +406,11 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         return yield* fail("This message id is reserved for imported history.");
       if (thread.archivedAt !== null)
         return yield* fail("Unarchive this thread before adding a prompt.");
+      if (
+        command.message.organizationSkillPaths?.length &&
+        queue.entries.some((item) => item.kind === "move")
+      )
+        return yield* fail(queuedSkillMoveError);
       if (!command.message.text.trim() && command.message.attachments.length === 0)
         return yield* fail("A prompt needs text or an attachment.");
       if (
@@ -418,6 +441,9 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
           entry: {
             kind: "prompt",
             ...command.message,
+            ...(command.message.organizationSkillPaths?.length
+              ? { organizationSkillCommandId: command.commandId }
+              : {}),
             modelSelection: command.modelSelection ?? thread.modelSelection,
             ...(command.titleSeed ? { titleSeed: command.titleSeed } : {}),
             ...(command.sourceProposedPlan
@@ -444,6 +470,11 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         return yield* fail(
           "Prompt conflict: this entry's runtime mode changed. Review it before saving.",
         );
+      if (
+        command.message.organizationSkillPaths?.length &&
+        queue.entries.slice(0, queue.entries.indexOf(entry)).some((item) => item.kind === "move")
+      )
+        return yield* fail(queuedSkillMoveError);
       if (!command.message.text.trim() && command.message.attachments.length === 0)
         return yield* fail("A prompt needs text or an attachment.");
       return [
@@ -454,6 +485,10 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
             // Editing replaces authorization, including an edit by a signed-out
             // participant. Never retain the previous revision's grant.
             issueTrackerAuthorizationId: command.message.issueTrackerAuthorizationId,
+            organizationSkillPaths: command.message.organizationSkillPaths,
+            organizationSkillCommandId: command.message.organizationSkillPaths?.length
+              ? command.commandId
+              : undefined,
             revision: entry.revision + 1,
             ...(command.author ? { editedBy: command.author } : {}),
           },
@@ -553,6 +588,7 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
       // A selected turn can finish before its steer RPC acknowledges admission.
       // Its terminal checkpoint already owns the boundary; do not await it twice.
       const alreadyFinalized = handoff.mode === "steer" && queue.finalizedTurnId === command.turnId;
+      const context = admittedMessageContext(prompt.context, prompt.organizationSkillPaths);
       const admittedEvents: PlannedEvent[] = [
         {
           ...base(),
@@ -563,7 +599,7 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
             role: "user",
             text: prompt.text,
             attachments: prompt.attachments,
-            ...(prompt.context ? { context: prompt.context } : {}),
+            ...(context ? { context } : {}),
             ...(prompt.author ? { author: prompt.author } : {}),
             ...(prompt.workflowOrigin ? { workflowOrigin: prompt.workflowOrigin } : {}),
             ...(prompt.editedBy ? { editedBy: prompt.editedBy } : {}),
@@ -649,7 +685,11 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
             detail: command.detail,
             ...(resumable ? { resumeOnConfirmedAttemptId: command.attemptId } : {}),
           }),
-          ...(prompt ? { entry: { ...prompt, state: "unknown" } } : {}),
+          // The provider may already have seen these files. Preserve them for
+          // follow-up reads even if the user later retries, edits, or removes the entry.
+          ...(prompt
+            ? { entry: { ...prompt, organizationSkillCommandId: undefined, state: "unknown" } }
+            : {}),
           // A late uncertain admission was removed from the queue already. Put
           // recovery before every remaining entry, especially a queued move.
           ...(prompt && !queue.entries.some((entry) => entry.messageId === prompt.messageId)

@@ -1,3 +1,9 @@
+import {
+  mergeOrganizationSkillSelections,
+  skillDraftOverflowMessage,
+  remainingOrganizationSkills,
+  sameOrganizationSkills,
+} from "@t3tools/client-runtime/organizationSkillMentions";
 import { useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId as EnvironmentIdSchema,
@@ -322,6 +328,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<ComposerDr
 }
 
 export interface ComposerDraft {
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -345,6 +352,7 @@ export interface ComposerDraftProject {
 }
 
 export interface ComposerDraftContent {
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -384,6 +392,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 });
 
 const ComposerDraftSchema = Schema.Struct({
+  organizationSkills: Schema.optional(Schema.Array(Schema.String)),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -1251,12 +1260,28 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
-export function setComposerDraftText(draftKey: string, value: string): void {
+export function setComposerDraftText(
+  draftKey: string,
+  value: string,
+  skills?: readonly string[],
+): void {
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
     const context = referencedComposerContext(value, existing.context);
-    const draft = withReferencedContextFiles(existing, value, context);
+    const organizationSkills = remainingOrganizationSkills(
+      value,
+      skills ?? existing.organizationSkills,
+      skills ? undefined : existing.text,
+    );
+    const draft = withReferencedContextFiles(
+      {
+        ...existing,
+        organizationSkills: organizationSkills.length ? organizationSkills : undefined,
+      },
+      value,
+      context,
+    );
     removed = existing.attachments.filter((attachment) => !draft.attachments.includes(attachment));
     return withComposerDraft(current, draftKey, draft);
   });
@@ -1485,6 +1510,7 @@ export function clearComposerDraftContentState(
   // discarded), so the project stamp goes too and an otherwise-empty new-task
   // draft leaves the store rather than lingering as a blank row.
   const {
+    organizationSkills: _organizationSkills,
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
@@ -1581,12 +1607,19 @@ export function mergeComposerDraftContentState(
     PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   );
   const text = mergeComposerDraftText(existing.text, content.text);
+  const selected = mergeOrganizationSkillSelections(
+    existing.organizationSkills,
+    content.organizationSkills,
+  );
+  if (!selected) throw new Error(skillDraftOverflowMessage);
+  const organizationSkills = remainingOrganizationSkills(text, selected);
   const context = mergeReferencedComposerContext(text, existing.context, content.context);
   const importedShareIds = content.sourceShareId
     ? [...(existing.importedShareIds ?? []), content.sourceShareId]
     : existing.importedShareIds;
   if (
     text === existing.text &&
+    sameOrganizationSkills(organizationSkills, existing.organizationSkills) &&
     attachments.length === existing.attachments.length &&
     content.context === undefined &&
     importedShareIds === existing.importedShareIds
@@ -1597,6 +1630,7 @@ export function mergeComposerDraftContentState(
     ...current,
     [draftKey]: {
       ...existing,
+      organizationSkills: organizationSkills.length ? organizationSkills : undefined,
       text,
       attachments,
       context,
@@ -1617,12 +1651,12 @@ export async function mergeComposerDraftContent(
   if (loadPromise !== null) {
     await loadPromise;
   }
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const next = mergeComposerDraftContentState(current, draftKey, content);
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  const current = appAtomRegistry.get(composerDraftsAtom);
-  const next = mergeComposerDraftContentState(current, draftKey, content);
   const currentAttachmentIds = new Set(
     normalizeDraft(current[draftKey]).attachments.map((attachment) => attachment.id),
   );
@@ -1672,6 +1706,7 @@ export async function restoreComposerDraftSnapshot(
 export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): boolean {
   return (
     a.text === b.text &&
+    sameOrganizationSkills(a.organizationSkills, b.organizationSkills) &&
     a.attachments === b.attachments &&
     a.context === b.context &&
     a.importedShareIds === b.importedShareIds &&
@@ -1724,6 +1759,15 @@ export function undoComposerDraftMergeState(
   const draft = {
     ...existing,
     text,
+    ...(existing.organizationSkills?.length
+      ? {
+          organizationSkills: remainingOrganizationSkills(
+            text,
+            existing.organizationSkills,
+            existing.text,
+          ),
+        }
+      : {}),
     context: referencedComposerContext(text, existing.context),
     attachments: existing.attachments.filter(
       (attachment) => !insertedAttachmentIds.has(attachment.id),

@@ -77,14 +77,20 @@ export function buildPlanImplementationPrompt(planMarkdown: string): string {
   return `${PLAN_IMPLEMENTATION_PROMPT_PREFIX}${planMarkdown.trim()}`;
 }
 
-export function resolvePlanFollowUpSubmission(input: { draftText: string; planMarkdown: string }): {
+export function resolvePlanFollowUpSubmission(input: {
+  draftText: string;
+  planMarkdown: string;
+  organizationSkills?: readonly string[] | undefined;
+}): {
   text: string;
+  organizationSkills?: readonly string[];
   interactionMode: "default" | "plan";
 } {
   const trimmedDraftText = input.draftText.trim();
   if (trimmedDraftText.length > 0) {
     return {
       text: trimmedDraftText,
+      ...(input.organizationSkills?.length ? { organizationSkills: input.organizationSkills } : {}),
       interactionMode: "plan",
     };
   }

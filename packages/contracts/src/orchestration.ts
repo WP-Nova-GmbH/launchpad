@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { OrganizationSkillPaths, OrganizationSkillSelection } from "./organizationSkill.ts";
 import { WorkflowAttribution } from "./workflowOrigin.ts";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
@@ -935,6 +936,9 @@ export const ThreadPromptQueueEntry = Schema.Struct({
   workflowOrigin: Schema.optional(WorkflowAttribution),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   messageId: MessageId,
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
+  /** Owner of this pending chat revision's staged files, for cleanup on edit or removal. */
+  organizationSkillCommandId: Schema.optional(CommandId),
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
   context: Schema.optional(OrchestrationMessageContext),
@@ -1564,11 +1568,13 @@ const ThreadInteractionModeSetCommand = Schema.Struct({
 const PromptCommandFields = { commandId: CommandId, threadId: ThreadId, createdAt: IsoDateTime };
 const PromptMessage = Schema.Struct({
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
   context: Schema.optional(OrchestrationMessageContext),
 });
 const ClientPromptMessage = Schema.Struct({
+  organizationSkills: Schema.optional(OrganizationSkillSelection),
   text: Schema.String,
   attachments: Schema.Array(Schema.Union([UploadChatAttachment, ChatAttachment])),
   context: Schema.optional(OrchestrationMessageContext),
@@ -1782,6 +1788,7 @@ export const ThreadTurnStartCommand = Schema.Struct({
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
+    organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
     text: Schema.String,
     attachments: Schema.Array(ChatAttachment),
     context: Schema.optional(OrchestrationMessageContext),
@@ -1809,6 +1816,7 @@ const ClientThreadTurnStartCommand = Schema.Struct({
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
+    organizationSkills: Schema.optional(OrganizationSkillSelection),
     text: Schema.String,
     attachments: Schema.Array(Schema.Union([UploadChatAttachment, ChatAttachment])),
     context: Schema.optional(OrchestrationMessageContext),
@@ -2483,6 +2491,7 @@ export const ThreadMessageSentPayload = Schema.Struct({
 });
 
 export const ThreadTurnStartRequestedPayload = Schema.Struct({
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   threadId: ThreadId,
   messageId: MessageId,

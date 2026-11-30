@@ -68,6 +68,11 @@ its original submitter. Both remain attributed after the prompt reaches the agen
 A repository-owned, named, ordered set of steps describing how work is carried out and
 reviewed.
 
+**Skill mention**:
+A named reference to an organization skill in an Agent step's instructions, a reviewer's
+request for changes, or a chat message in a thread VM. On either a Machine or a VM, a workflow
+Agent pass requires every skill it mentions and uses the versions current when the pass starts.
+
 **Workflow copy**:
 An independent workflow created from another workflow. Later edits to the source workflow
 do not change its copies.
@@ -134,7 +139,8 @@ A human checkpoint for supplying information required by later steps.
 
 **Rework**:
 A revision of prepared work in response to review feedback, carried out by its designated
-earlier agent step. The revised work requires a fresh review.
+earlier Agent step and requiring a fresh review. Skills requested in that feedback supplement
+the step's own skills for that revision only.
 
 ## Issue trackers
 

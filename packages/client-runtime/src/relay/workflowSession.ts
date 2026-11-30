@@ -11,6 +11,7 @@ import type {
   WorkflowVmTarget,
 } from "@t3tools/contracts/workflows";
 import type { EnvironmentId, ThreadId, OrchestrationGetTurnDiffResult } from "@t3tools/contracts";
+import { sameOrganizationSkills } from "@t3tools/contracts";
 import {
   WorkflowDefinition as WorkflowDefinitionSchema,
   WorkflowAutomation as WorkflowAutomationSchema,
@@ -131,6 +132,7 @@ interface WorkflowSessionSubmission extends WorkflowDraftSubmission {
 }
 
 export interface WorkflowResponseContext {
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly workflowName: string | null;
   readonly stepTitle: string | null;
   readonly kind: "input" | "review";
@@ -578,7 +580,10 @@ export function hasUnsavedWorkflowWork(state: WorkflowDraftState, reads?: Workfl
       Object.entries(drafts).some(
         ([checkpointId, text]) =>
           !!text.trim() &&
-          !durablyQueuedWorkflowResponse(state, jobKey, checkpointId, text, jobs[jobKey]?.job),
+          !durablyQueuedWorkflowResponse(
+            matchingWorkflowSubmission(state, jobKey, checkpointId, text),
+            jobs[jobKey]?.job,
+          ),
       ),
     )
   );
@@ -605,19 +610,29 @@ function workflowQueueReceiptWithdrawn(
   );
 }
 
-function durablyQueuedWorkflowResponse(
+function matchingWorkflowSubmission(
   state: WorkflowDraftState,
   jobKey: string,
   checkpointId: string,
   text: string,
-  job: RepositoryWorkflowJob | null | undefined,
 ) {
   const submission = state.submitted[jobKey]?.[checkpointId];
-  if (!state.accountId || submission?.userId !== state.accountId || submission.text !== text)
-    return false;
+  const skills = state.responseContexts?.[jobKey]?.[checkpointId]?.organizationSkills;
+  return state.accountId &&
+    submission?.userId === state.accountId &&
+    submission.text === text &&
+    sameOrganizationSkills(submission.organizationSkills, skills)
+    ? submission
+    : undefined;
+}
+
+function durablyQueuedWorkflowResponse(
+  submission: WorkflowSessionSubmission | undefined,
+  job: RepositoryWorkflowJob | null | undefined,
+) {
   // Legacy Machine acknowledgements do not identify whose exact response is still queued.
   return (
-    !!submission.acceptedPendingResponseId &&
+    !!submission?.acceptedPendingResponseId &&
     (job ? !workflowQueueReceiptWithdrawn(submission, job) : !submission.pendingResponseUnconfirmed)
   );
 }
@@ -722,7 +737,8 @@ export function summarizeWorkflowClose(
         (entry) => entry.checkpointId === checkpointId,
       );
       const submitted = state.submitted[jobKey]?.[checkpointId];
-      if (durablyQueuedWorkflowResponse(state, jobKey, checkpointId, draft, job)) continue;
+      const matchingSubmission = matchingWorkflowSubmission(state, jobKey, checkpointId, draft);
+      if (durablyQueuedWorkflowResponse(matchingSubmission, job)) continue;
       const context = state.responseContexts?.[jobKey]?.[checkpointId];
       const operation = recorded?.operation ?? submitted?.operation;
       const kind = checkpoint
@@ -742,7 +758,7 @@ export function summarizeWorkflowClose(
         workflowName: job?.workflow?.definition.name.trim() || context?.workflowName || null,
         stepTitle: step?.title.trim() || context?.stepTitle || null,
         kind,
-        deliveryUnconfirmed: submitted?.userId === state.accountId && submitted?.text === draft,
+        deliveryUnconfirmed: !!matchingSubmission,
       });
     }
   }
@@ -1009,7 +1025,15 @@ export function settleWorkflowJobRequest(
       const submissions = drafts.submitted[request.key];
       if (settledJob)
         for (const submission of Object.values(submissions ?? {}))
-          responses = clearAcknowledgedWorkflowDraft(responses, submission, settledJob.progress);
+          responses = clearAcknowledgedWorkflowDraft(
+            responses,
+            submission,
+            settledJob.progress,
+            submission.checkpointId
+              ? drafts.responseContexts?.[request.key]?.[submission.checkpointId]
+                  ?.organizationSkills
+              : undefined,
+          );
 
       const pendingId = settledJob?.responsePending
         ? settledJob.progress?.checkpoint?.checkpointId

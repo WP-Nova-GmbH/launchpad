@@ -100,6 +100,16 @@ vi.mock("../state/entities", async (original) => ({
   useProjects: () => [mocks.project],
   useThreadRefs: () => [],
 }));
+vi.mock("../state/server", async (original) => {
+  const actual = await original<typeof import("../state/server")>();
+  return {
+    ...actual,
+    environmentServerConfigsAtom: Atom.make((get) => {
+      const config = get(testServerConfig);
+      return config ? new Map([[environmentId, config]]) : new Map<EnvironmentId, ServerConfig>();
+    }),
+  };
+});
 vi.mock("../state/environments", () => ({
   useEnvironments: () => ({ environments: [mocks.environment] }),
   usePrimaryEnvironment: () => mocks.environment,
@@ -190,6 +200,7 @@ import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
 import { portableThreadCommands, threadEnvironment } from "../state/threads";
 import { makeSubmissionRuntime, preparationBarrier } from "./chat/submissionTestUtils";
 import { useComposerDraftStore } from "../composerDraftStore";
+import { useQueuedMessageStore } from "../queuedMessageStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import { serverEnvironment } from "../state/server";
 import { RelayRepositoryId } from "@t3tools/contracts/relay";
@@ -204,8 +215,10 @@ let transport: ReturnType<typeof makeSubmissionRuntime>;
 
 beforeEach(() => {
   vi.clearAllMocks();
+  appAtomRegistry.set(testServerConfig, null);
   mocks.locationState = {};
   mocks.checkpointDiff = null;
+  useQueuedMessageStore.setState({ queuesByThreadKey: {}, drainGeneration: 0 });
   useRightPanelStore.setState({ byThreadKey: {} });
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -373,6 +386,25 @@ async function render(id = threadId, workflowFollowUp = false) {
   await act(async () => {
     renderer = create(chatView(id, workflowFollowUp));
   });
+}
+
+function selectPrivateVmSkill() {
+  const config = mocks.environment!.serverConfig!;
+  const vmConfig = {
+    ...config,
+    environment: {
+      ...config.environment,
+      threadVm: { threadId },
+      capabilities: { ...config.environment.capabilities, organizationSkillPrompts: true as const },
+    },
+  };
+  mocks.environment = { ...mocks.environment!, serverConfig: vmConfig };
+  appAtomRegistry.set(testServerConfig, vmConfig);
+  const prompt = "Follow up using $org:review";
+  useComposerDraftStore
+    .getState()
+    .setPrompt(scopeThreadRef(environmentId, threadId), prompt, ["review"]);
+  return prompt;
 }
 
 function composerProps() {
@@ -892,7 +924,7 @@ describe("plan submission ownership", () => {
       },
     ];
     const threadRef = scopeThreadRef(environmentId, threadId);
-    useComposerDraftStore.getState().setPrompt(threadRef, "Follow up on the plan");
+    selectPrivateVmSkill();
     useComposerDraftStore.getState().setReviewComments(threadRef, context.reviewComments);
     await render();
     expect(composerProps().showPlanFollowUpPrompt).toBe(true);
@@ -914,18 +946,66 @@ describe("plan submission ownership", () => {
     expect(transport.dispatched).toHaveLength(0);
     const restored = useComposerDraftStore.getState().getComposerDraft(threadRef)!;
     expect(restored.prompt).toBe(original.prompt);
+    expect(restored.organizationSkills).toEqual(["review"]);
     expect(restored.reviewComments).toEqual(original.reviewComments);
     expect(composerProps().promptRef.current).toBe(original.prompt);
     expect(composerProps().isSendBusy).toBe(false);
   });
 
+  it.each([true, false])(
+    "preserves a newer draft after a failed plan send (original had a skill: %s)",
+    async (hadSkill) => {
+      const pending = preparationBarrier();
+      vi.spyOn(threadEnvironment.updateMetadata, "run").mockImplementation(async () => {
+        await pending.wait();
+        return AsyncResult.success({ sequence: 1 });
+      });
+      const context = mocks.composer!.current.getSendContext();
+      context.selectedModel = "gpt-5.4-mini";
+      context.selectedModelSelection = {
+        ...context.selectedModelSelection,
+        model: context.selectedModel,
+      };
+      const original = hadSkill ? selectPrivateVmSkill() : "";
+      const ref = scopeThreadRef(environmentId, threadId);
+      await render();
+      composerProps().promptRef.current = original;
+      let sending!: Promise<void>;
+      await act(() => {
+        sending = Promise.resolve(composerProps().onSend());
+      });
+      await pending.entered;
+      await act(() => {
+        useComposerDraftStore.getState().setPrompt(ref, "A new idea");
+      });
+      switchAccount("bob");
+      await act(async () => {
+        pending.release();
+        await sending;
+      });
+      expect(useComposerDraftStore.getState().getComposerDraft(ref)?.prompt).toBe("A new idea");
+      const held = Object.values(useQueuedMessageStore.getState().queuesByThreadKey).flat();
+      if (hadSkill)
+        expect(held).toEqual([
+          expect.objectContaining({
+            prompt: original,
+            organizationSkills: ["review"],
+            holdUntilUserAction: true,
+          }),
+        ]);
+      else expect(held).toEqual([]);
+      expect(composerProps().showPlanFollowUpPrompt).toBe(true);
+    },
+  );
+
   it("sends a plan follow-up with the captured account when it stays the same", async () => {
     vi.spyOn(threadEnvironment.updateMetadata, "run").mockResolvedValue(
       AsyncResult.success({ sequence: 1 }),
     );
+    const prompt = selectPrivateVmSkill();
     await render();
     expect(composerProps().showPlanFollowUpPrompt).toBe(true);
-    composerProps().promptRef.current = "Clarify how to implement WP-218";
+    composerProps().promptRef.current = prompt;
     await act(async () => {
       await composerProps().onSend();
     });
@@ -935,6 +1015,7 @@ describe("plan submission ownership", () => {
         type: "thread.turn.start",
         threadId,
         interactionMode: "plan",
+        message: { text: prompt, organizationSkills: ["review"] },
         issueTrackerAuthorization: "personal-grant",
       },
     ]);

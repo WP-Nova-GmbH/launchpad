@@ -56,6 +56,8 @@ describe("thread VM credential HTTP boundary", () => {
       expect(threadVmCredentialAllows(principal, "POST", path + "/workflow/" + action)).toBe(false);
     }
     expect(threadVmCredentialAllows(principal, "POST", path + "/credentials/github")).toBe(true);
+    expect(threadVmCredentialAllows(principal, "POST", path + "/skills")).toBe(true);
+    expect(threadVmCredentialAllows(principal, "GET", path + "/skills")).toBe(false);
     expect(threadVmCredentialAllows(principal, "POST", path + "/credentials/codex")).toBe(true);
     expect(threadVmCredentialAllows(principal, "POST", path + "/provider-auth/source")).toBe(true);
     expect(threadVmCredentialAllows(principal, "POST", path + "/repository/binding")).toBe(true);
@@ -80,6 +82,10 @@ describe("thread VM credential HTTP boundary", () => {
       "/v1/environments/vm-env/provider-accounts",
       "/v1/environments/vm-env/jobs",
       "/v1/organization/skills",
+      "/v1/environments/vm-env/skills",
+      path.replace("private-thread", "another-thread") + "/skills",
+      path.replace("vm-env", "another-env") + "/skills",
+      path + "/skills/extra",
       path + "/repository/binding/extra",
       path + "/repository/another",
       path + "/credentials/provider-accounts",

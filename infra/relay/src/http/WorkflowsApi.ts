@@ -5,6 +5,7 @@ import {
   readWorkflowVmFollowUp,
 } from "../threads/WorkflowVmFollowUpLifecycle.ts";
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
+import { sameOrganizationSkills } from "@t3tools/contracts";
 import {
   WorkflowDefinition,
   WorkflowConflictError,
@@ -64,7 +65,21 @@ import {
 import { tenancyNotFound } from "./tenancyErrors.ts";
 import { mapRelayCommonApiErrors, relayInternalErrorResponse } from "./Api.ts";
 
-const sameWorkflowResponse = Schema.toEquivalence(RespondToWorkflowJob);
+const equivalentWorkflowResponses = Schema.toEquivalence(RespondToWorkflowJob);
+function sameWorkflowResponse(
+  a: typeof RespondToWorkflowJob.Type,
+  b: typeof RespondToWorkflowJob.Type,
+) {
+  if (a.operation === "request_changes" && b.operation === "request_changes") {
+    return (
+      a.checkpointId === b.checkpointId &&
+      a.expectedRevision === b.expectedRevision &&
+      a.text === b.text &&
+      sameOrganizationSkills(a.organizationSkills, b.organizationSkills)
+    );
+  }
+  return equivalentWorkflowResponses(a, b);
+}
 
 function canReplaceBlockedCheckpoint(row: WorkflowJobRecord) {
   const pending = row.pendingControl;

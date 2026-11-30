@@ -99,6 +99,9 @@ test "$(id -u user)" = 1000 && test "$(id -g user)" = 1000
 groupadd --gid 10001 launchpad-workflow
 useradd --create-home --uid 10001 --gid 10001 --shell /usr/sbin/nologin launchpad-workflow
 chmod 0700 /home/launchpad-workflow
+# Keep selected skills across cold restore, which replaces the coordinator's home.
+# The isolated Agent can read its skill paths, but cannot replace the staged files.
+install -d -m0710 -o user -g launchpad-workflow /var/lib/launchpad/organization-skills
 install -d -m0700 -o launchpad-workflow -g launchpad-workflow /home/launchpad-workflow/.codex
 mkdir -p /workspace /home/user/.launchpad /home/user/.codex
 chown user:user /workspace /home/user/.launchpad /home/user/.codex

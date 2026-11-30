@@ -1,6 +1,8 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { WorkflowJobProgress, RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
 import { describe, expect, it } from "vite-plus/test";
+import * as Schema from "effect/Schema";
+import { RespondToWorkflowJob } from "@t3tools/contracts/workflows";
 import {
   clearAcknowledgedWorkflowDraft,
   workflowActionState,
@@ -10,6 +12,7 @@ import {
   type WorkflowDraftSubmission,
 } from "./workflowResponses.ts";
 
+const encodeWorkflowResponse = Schema.encodeSync(RespondToWorkflowJob);
 const submitted: WorkflowDraftSubmission = {
   checkpointId: "checkpoint-a",
   operation: "input",
@@ -121,6 +124,57 @@ describe("workflow response draft acknowledgement", () => {
       ),
     ).toBe(drafts);
   });
+});
+
+it("acknowledges the picker's trailing space through the relay while preserving later edits", () => {
+  const text = "Use $org:review ";
+  const feedback = {
+    ...submitted,
+    operation: "request_changes" as const,
+    text,
+    organizationSkills: ["review"],
+  };
+  const sent = encodeWorkflowResponse({
+    operation: "request_changes",
+    checkpointId: "checkpoint-a",
+    expectedRevision: 1,
+    text,
+    organizationSkills: ["review"],
+  });
+  if (sent.operation !== "request_changes") throw new Error("Expected review feedback");
+  const progress = acknowledgement(feedback);
+  const receipt = {
+    ...progress,
+    responses: [
+      { ...progress.responses![0]!, text: sent.text, organizationSkills: sent.organizationSkills },
+    ],
+  };
+  expect(
+    clearAcknowledgedWorkflowDraft({ "checkpoint-a": text }, feedback, receipt, ["review"]),
+  ).toEqual({});
+  const edited = { "checkpoint-a": text.trimEnd() };
+  expect(clearAcknowledgedWorkflowDraft(edited, feedback, receipt, ["review"])).toBe(edited);
+});
+
+it("keeps a newer review draft when only its skill selection changed", () => {
+  const selected = {
+    ...submitted,
+    operation: "request_changes" as const,
+    text: "$review",
+    organizationSkills: ["review"],
+  };
+  const draft = { "checkpoint-a": "$review" };
+  const progress = acknowledgement(selected);
+  const ack = {
+    ...progress,
+    responses: progress.responses!.map((response) => ({
+      ...response,
+      organizationSkills: ["review"],
+    })),
+  };
+  expect(clearAcknowledgedWorkflowDraft(draft, selected, ack, [])).toBe(draft);
+  expect(clearAcknowledgedWorkflowDraft(draft, selected, progress, ["review"])).toBe(draft);
+  expect(clearAcknowledgedWorkflowDraft(draft, selected, ack, ["review"])).toEqual({});
 });
 
 const manualJob = (): RepositoryWorkflowJob => ({
