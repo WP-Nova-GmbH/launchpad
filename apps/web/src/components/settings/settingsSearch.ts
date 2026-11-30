@@ -810,6 +810,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: ["pull request trusted environments shared credentials permissions read actions"],
   },
   {
+    id: "personal-issue-trackers",
+    title: "Issue trackers",
+    to: "/settings/connections",
+    cloudOnly: true,
+    searchTerms: ["Linear Jira personal account issues connect disconnect read-only OAuth"],
+  },
+  {
     id: "organization",
     title: "Organization",
     to: "/settings/organization",
@@ -830,13 +837,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/organization",
     cloudOnly: true,
     searchTerms: ["Linear workflow source repository consent connect reconnect disconnect"],
-  },
-  {
-    id: "personal-issue-trackers",
-    title: "Issue trackers",
-    to: "/settings/connections",
-    cloudOnly: true,
-    searchTerms: ["Linear Jira personal account issues connect disconnect read-only OAuth"],
   },
   {
     id: "organization-codex-vms",

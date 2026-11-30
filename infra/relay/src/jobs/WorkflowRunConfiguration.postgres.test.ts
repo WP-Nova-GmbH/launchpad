@@ -925,8 +925,9 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
               }),
             ),
           ).pipe(
-            Effect.provide(repositories),
-            Effect.provide(Layer.effect(RelayDb, PgDrizzle.makeWithDefaults())),
+            Effect.provide(
+              repositories.pipe(Layer.provide(Layer.effect(RelayDb, PgDrizzle.makeWithDefaults()))),
+            ),
           );
           expect(removed).toBe(true);
           expect(
