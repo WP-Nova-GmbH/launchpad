@@ -810,6 +810,7 @@ export function SavedWorkflowResults({
   );
   const checkpoint = workflowResultCheckpoint(job.progress?.checkpoint);
   const [renderedRead, setRenderedRead] = useState<number | null>(null);
+  const rawPatchRef = useRef<HTMLPreElement>(null);
   const activeRead =
     loaded &&
     loaded.scope === resultsScope &&
@@ -924,9 +925,10 @@ export function SavedWorkflowResults({
       !checkpoint ||
       !canVerifyResult ||
       !reviewingCurrent ||
-      patch?.kind === "raw" ||
       activeRead.readId !== generation.current ||
-      (activeRead.patch !== "" && renderedRead !== activeRead.readId) ||
+      (activeRead.patch !== "" &&
+        renderedRead !== activeRead.readId &&
+        !(patch?.kind === "raw" && rawPatchRef.current)) ||
       document.visibilityState === "hidden"
     )
       return;
@@ -1658,7 +1660,9 @@ export function SavedWorkflowResults({
                   </div>
                 </div>
               ) : (
-                <pre className="overflow-auto p-4 text-xs">{activeRead.patch}</pre>
+                <pre ref={rawPatchRef} className="overflow-auto p-4 text-xs">
+                  {activeRead.patch}
+                </pre>
               )}
             </div>
           ) : null

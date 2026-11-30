@@ -25,6 +25,10 @@ import {
   activateWorkflowJobView,
   beginWorkflowJobRequest,
   settleWorkflowJobRequest,
+  workflowDraftAtom,
+  workflowJobReadAtom,
+  workflowReviewApprovalState,
+  workflowSessionKey,
 } from "@t3tools/client-runtime/relay/workflow-session";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { Atom } from "effect/unstable/reactivity";
@@ -461,6 +465,55 @@ it("requires the current saved diff to render before recording a Review visit", 
     expect(fixture.refresh).toHaveBeenCalledOnce();
     await act(() => diff.props.options.onPostRender());
     expect(fixture.refresh).toHaveBeenCalledOnce();
+  }));
+
+it("allows approval after showing the raw saved diff and refreshing the run", () =>
+  withClient(async () => {
+    const rawPatch = [
+      "diff --git a/hook.sh b/hook.sh",
+      "new file mode 100755",
+      "index 0000000..1a24852",
+      "--- /dev/null",
+      "+++ b/hook.sh",
+      "@@ -0,0 +1 @@",
+      "+#!/bin/sh",
+      "",
+    ].join("\n");
+    loadSavedDiff(rawPatch);
+    const testDocument = Object.assign(new EventTarget(), { visibilityState: "hidden" });
+    vi.stubGlobal("document", testDocument);
+    const key = workflowSessionKey(scope, job.jobId);
+    const approval = () =>
+      workflowReviewApprovalState(
+        appAtomRegistry.get(workflowDraftAtom).reviews[key],
+        appAtomRegistry.get(workflowJobReadAtom).jobs[key]!,
+      );
+
+    await mount(job, true, {
+      createNodeMock: ({ type }) => (type === "pre" ? {} : null),
+    });
+    expect(renderer.root.findByType("pre").children).toEqual([rawPatch]);
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    expect(approval()).toBe("inspect");
+
+    await act(() => {
+      testDocument.visibilityState = "visible";
+      testDocument.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(fixture.renderChange).toHaveBeenLastCalledWith(
+      expect.objectContaining({ checkpointId: "checkpoint" }),
+    );
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+    expect(approval()).toBe("checking");
+
+    await act(() => {
+      settleWorkflowJobRequest(
+        appAtomRegistry,
+        beginWorkflowJobRequest(appAtomRegistry, scope, job.jobId)!,
+        job,
+      );
+    });
+    expect(approval()).toBe("allowed");
   }));
 
 it("requires a fresh render when returning to the same saved review result", () =>
