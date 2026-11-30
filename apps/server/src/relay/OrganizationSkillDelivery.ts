@@ -7,9 +7,9 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
 import * as HttpClient from "effect/unstable/http/HttpClient";
-import { createHash } from "node:crypto";
-import * as fs from "node:fs/promises";
-import * as path from "node:path";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFSP from "node:fs/promises";
+import * as NodePath from "node:path";
 import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { readManagedExecutorRelayConfig } from "../cloud/machineEnrollment.ts";
 import { ServerConfig } from "../config.ts";
@@ -71,9 +71,9 @@ export const OrganizationSkillDelivery = Context.Reference<OrganizationSkillDeli
 );
 
 const isName = Schema.is(OrganizationSkillName);
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
+const digest = (value: string) => NodeCrypto.createHash("sha256").update(value).digest("hex");
 const passDirectory = (root: string, input: Pass) =>
-  path.join(root, digest(input.threadId), digest(JSON.stringify([input.jobId, input.passId])));
+  NodePath.join(root, digest(input.threadId), digest(JSON.stringify([input.jobId, input.passId])));
 const isFsError = (error: unknown, code: string) =>
   error instanceof Error && "code" in error && error.code === code;
 const storageError = () =>
@@ -97,7 +97,7 @@ export const stageOrganizationSkillFiles = Effect.fn("OrganizationSkillDelivery.
       io(async () => {
         let entries;
         try {
-          entries = await fs.readdir(target, { withFileTypes: true });
+          entries = await NodeFSP.readdir(target, { withFileTypes: true });
         } catch (error) {
           if (isFsError(error, "ENOENT")) return null;
           throw error;
@@ -109,7 +109,7 @@ export const stageOrganizationSkillFiles = Effect.fn("OrganizationSkillDelivery.
           throw new Error("Pinned skill selection differs.");
         return names.map((name) => ({
           name,
-          path: path.join(target, name, ORGANIZATION_SKILL_MANIFEST_FILE),
+          path: NodePath.join(target, name, ORGANIZATION_SKILL_MANIFEST_FILE),
         }));
       });
     const pinned = yield* readPinned();
@@ -126,18 +126,18 @@ export const stageOrganizationSkillFiles = Effect.fn("OrganizationSkillDelivery.
       });
     }
     yield* io(async () => {
-      const thread = path.dirname(target);
-      await fs.mkdir(thread, { recursive: true, mode: 0o755 });
+      const thread = NodePath.dirname(target);
+      await NodeFSP.mkdir(thread, { recursive: true, mode: 0o755 });
       // The VM server may run with umask 077. The workflow UID needs to traverse
       // this directory; its ancestors already enforce the Machine/VM boundary.
-      await fs.chmod(thread, 0o711);
-      const temporary = await fs.mkdtemp(path.join(thread, ".pending-"));
+      await NodeFSP.chmod(thread, 0o711);
+      const temporary = await NodeFSP.mkdtemp(NodePath.join(thread, ".pending-"));
       try {
         for (const name of names) {
           const skill = skills.find((current) => current.name === name)!;
-          const directory = path.join(temporary, name);
-          await fs.mkdir(directory, { mode: 0o755 });
-          await fs.chmod(directory, 0o755);
+          const directory = NodePath.join(temporary, name);
+          await NodeFSP.mkdir(directory, { mode: 0o755 });
+          await NodeFSP.chmod(directory, 0o755);
           for (const file of skill.files) {
             const segments = file.path.split("/");
             if (
@@ -148,23 +148,23 @@ export const stageOrganizationSkillFiles = Effect.fn("OrganizationSkillDelivery.
               throw new Error("Invalid organization skill file path.");
             let parent = directory;
             for (const part of segments.slice(0, -1)) {
-              parent = path.join(parent, part);
-              await fs.mkdir(parent, { recursive: true, mode: 0o755 });
-              await fs.chmod(parent, 0o755);
+              parent = NodePath.join(parent, part);
+              await NodeFSP.mkdir(parent, { recursive: true, mode: 0o755 });
+              await NodeFSP.chmod(parent, 0o755);
             }
-            const filePath = path.join(directory, file.path);
-            await fs.writeFile(filePath, file.content, { flag: "wx" });
-            await fs.chmod(filePath, file.content.startsWith("#!") ? 0o555 : 0o444);
+            const filePath = NodePath.join(directory, file.path);
+            await NodeFSP.writeFile(filePath, file.content, { flag: "wx" });
+            await NodeFSP.chmod(filePath, file.content.startsWith("#!") ? 0o555 : 0o444);
           }
         }
-        await fs.chmod(temporary, 0o711);
+        await NodeFSP.chmod(temporary, 0o711);
         try {
-          await fs.rename(temporary, target);
+          await NodeFSP.rename(temporary, target);
         } catch (error) {
           if (!isFsError(error, "EEXIST") && !isFsError(error, "ENOTEMPTY")) throw error;
         }
       } finally {
-        await fs.rm(temporary, { recursive: true, force: true });
+        await NodeFSP.rm(temporary, { recursive: true, force: true });
       }
     });
     const installed = yield* readPinned();
@@ -175,9 +175,9 @@ export const stageOrganizationSkillFiles = Effect.fn("OrganizationSkillDelivery.
 
 function stagedSkillFile(root: string, threadId: string, file: string) {
   const thread = digest(threadId);
-  const base = path.join(root, thread);
-  const relative = path.relative(base, file);
-  const [pass, name, ...files] = relative.split(path.sep);
+  const base = NodePath.join(root, thread);
+  const relative = NodePath.relative(base, file);
+  const [pass, name, ...files] = relative.split(NodePath.sep);
   if (
     !pass ||
     !/^[a-f0-9]{64}$/.test(pass) ||
@@ -185,13 +185,13 @@ function stagedSkillFile(root: string, threadId: string, file: string) {
     !isName(name) ||
     !files.length ||
     files.some((part) => !/^[A-Za-z0-9._-]+$/.test(part) || part === "." || part === "..") ||
-    file !== path.join(base, relative)
+    file !== NodePath.join(base, relative)
   )
     return null;
   return {
     name,
-    relative: path.join(thread, relative),
-    manifest: path.join(base, pass, name, ORGANIZATION_SKILL_MANIFEST_FILE),
+    relative: NodePath.join(thread, relative),
+    manifest: NodePath.join(base, pass, name, ORGANIZATION_SKILL_MANIFEST_FILE),
   };
 }
 
@@ -210,10 +210,10 @@ export const canReadStagedSkillFile = (
   )
     return Effect.succeed(false);
   return io(async () => {
-    const realRoot = await fs.realpath(root);
+    const realRoot = await NodeFSP.realpath(root);
     return (
-      (await fs.realpath(file)) === path.join(realRoot, entry.relative) &&
-      (await fs.lstat(file)).isFile()
+      (await NodeFSP.realpath(file)) === NodePath.join(realRoot, entry.relative) &&
+      (await NodeFSP.lstat(file)).isFile()
     );
   }).pipe(Effect.catch(() => Effect.succeed(false)));
 };
@@ -245,7 +245,7 @@ const make = Effect.gen(function* () {
       Effect.provideService(ServerSecretStore, secrets),
       Effect.mapError(() => unavailable()),
     );
-  const machineDirectory = path.join(config.stateDir, "organization-skills");
+  const machineDirectory = NodePath.join(config.stateDir, "organization-skills");
   const root = Effect.map(installed(), (vm) => (vm ? vmDirectory : machineDirectory));
   return {
     stage: Effect.fn("OrganizationSkillDelivery.stage")(function* (input: Selection) {
@@ -292,7 +292,7 @@ const make = Effect.gen(function* () {
           Schema.is(OrganizationSkillDeliveryError)(error) ? error : unavailable(),
         ),
       );
-      if (!vm) yield* io(() => fs.mkdir(machineDirectory, { recursive: true, mode: 0o700 }));
+      if (!vm) yield* io(() => NodeFSP.mkdir(machineDirectory, { recursive: true, mode: 0o700 }));
       return yield* stageOrganizationSkillFiles(vm ? vmDirectory : machineDirectory, input, fetch);
     }),
     authorizePaths: (threadId, paths) =>
@@ -302,7 +302,10 @@ const make = Effect.gen(function* () {
     canReadStagedFile: (threadId, file, selected) => {
       // Claude asks about ordinary project reads too. Avoid reading enrollment
       // or the filesystem for paths outside both skill directories.
-      if (!file.startsWith(machineDirectory + path.sep) && !file.startsWith(vmDirectory + path.sep))
+      if (
+        !file.startsWith(machineDirectory + NodePath.sep) &&
+        !file.startsWith(vmDirectory + NodePath.sep)
+      )
         return Effect.succeed(false);
       return installed().pipe(
         Effect.flatMap((vm) => {
@@ -319,11 +322,13 @@ const make = Effect.gen(function* () {
     },
     release: (pass) =>
       Effect.flatMap(root, (dir) =>
-        io(() => fs.rm(passDirectory(dir, pass), { recursive: true, force: true })),
+        io(() => NodeFSP.rm(passDirectory(dir, pass), { recursive: true, force: true })),
       ),
     releaseThread: (threadId) =>
       Effect.flatMap(root, (dir) =>
-        io(() => fs.rm(path.join(dir, digest(threadId)), { recursive: true, force: true })),
+        io(() =>
+          NodeFSP.rm(NodePath.join(dir, digest(threadId)), { recursive: true, force: true }),
+        ),
       ),
   } satisfies OrganizationSkillDeliveryShape;
 });

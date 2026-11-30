@@ -7,7 +7,7 @@ import {
 } from "@t3tools/contracts";
 import type { RelayThreadVmSetupReceipt } from "@t3tools/contracts/relay";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
-import { randomUUID } from "node:crypto";
+import * as NodeCrypto from "node:crypto";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { ThreadExecution } from "../relay/ThreadExecution.ts";
@@ -184,7 +184,7 @@ export const makeThreadVmRepositoryAccess = Effect.fn("ThreadVmRepositoryAccess.
       const work = {
         kind: "workspace" as const,
         threadId: vm.scope.threadId,
-        workId: `follow-up-prepare:${randomUUID()}`,
+        workId: `follow-up-prepare:${NodeCrypto.randomUUID()}`,
         expectedGeneration: vm.scope.generation,
         followUpUserId: userId,
         followUpPreparing: true as const,
