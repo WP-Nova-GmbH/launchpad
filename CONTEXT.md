@@ -135,7 +135,7 @@ A job's preserved file changes from an Agent turn, including partial work captur
 or cancellation. It belongs to the thread's work history, distinct from a recoverable VM disk.
 
 **Input checkpoint**:
-A human checkpoint for supplying information required by later steps.
+A human checkpoint with a question defined in the workflow. The answer supplies context for later steps.
 
 **Rework**:
 A revision of prepared work in response to review feedback, carried out by its designated

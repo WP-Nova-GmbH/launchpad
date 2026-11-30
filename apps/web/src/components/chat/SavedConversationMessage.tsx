@@ -1,5 +1,12 @@
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
-import { DownloadIcon, FileTextIcon, ImageIcon, RefreshCwIcon } from "lucide-react";
+import {
+  DownloadIcon,
+  FileTextIcon,
+  ImageIcon,
+  RefreshCwIcon,
+  TerminalIcon,
+  WorkflowIcon,
+} from "lucide-react";
 import { memo, type Ref } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -41,6 +48,7 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
   busy = false,
   attachmentDownloads,
   viewerAccountId,
+  assistantLabel,
   linearIssue,
   issueInstruction,
   timeZone,
@@ -51,6 +59,7 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
   busy?: boolean;
   attachmentDownloads: ReadonlyMap<string, AttachmentDownloadState>;
   viewerAccountId?: string;
+  assistantLabel?: string | undefined;
   linearIssue?: WorkflowIssueSnapshot | undefined;
   issueInstruction?: string | undefined;
   timeZone?: string;
@@ -65,7 +74,11 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
     workflowPrompt && linearIssue && issueInstruction
       ? linearPromptPreview(message.text, linearIssue, issueInstruction)
       : null;
-  const roleLabel = isUser ? "You" : message.role === "system" ? "System" : "Assistant";
+  const roleLabel = isUser
+    ? "You"
+    : message.role === "system"
+      ? "System"
+      : (assistantLabel ?? "Assistant");
   let authorLabel = message.author?.displayName ?? roleLabel;
   if (workflowTranscript) {
     authorLabel = roleLabel;
@@ -73,11 +86,15 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
     else if (isUser && message.author?.userId !== viewerAccountId)
       authorLabel = message.author?.displayName ?? "Unknown author";
   }
-  const messageClass = workflowPrompt
-    ? "border-s-2 border-border/60 ps-3"
-    : isUser
-      ? "ml-6 rounded-xl bg-muted/40 px-4 py-3"
-      : "px-1";
+  const assistantRow = workflowTranscript && message.role === "assistant";
+  const messageClass =
+    workflowTranscript && isUser
+      ? "ms-auto w-fit max-w-[93%] rounded-xl rounded-ee-sm bg-(--run-layer) px-3.5 py-2.5 @[651px]/run-detail:max-w-[84%]"
+      : isUser
+        ? "ml-6 rounded-xl bg-muted/40 px-4 py-3"
+        : workflowTranscript
+          ? ""
+          : "px-1";
 
   const sentAt = parseTimestampDate(message.createdAt);
   const body = (
@@ -85,7 +102,8 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
       <div
         className={cn(
           "break-words text-sm leading-relaxed [&_p]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-lg [&_pre]:bg-muted [&_pre]:p-3 [&_code]:font-mono [&_a]:text-primary [&_a]:underline [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5",
-          workflowTranscript && "[&_:is(p,li:not(:has(pre,table)))]:max-w-[72ch]",
+          workflowTranscript &&
+            "leading-relaxed [&_:is(p,li:not(:has(pre,table)))]:max-w-[72ch] [&_p]:my-1 [&_p:last-child]:mb-0",
         )}
       >
         <SavedMessageMarkdown remarkPlugins={SAVED_MARKDOWN_PLUGINS}>
@@ -176,33 +194,50 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
     <article
       ref={focusRef}
       tabIndex={focusRef ? -1 : undefined}
-      className={
-        focusRef
-          ? `${messageClass} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`
-          : messageClass
-      }
+      className={cn(
+        messageClass,
+        assistantRow && "grid grid-cols-[26px_minmax(0,1fr)] gap-2.25",
+        "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
+      )}
     >
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="font-medium text-foreground">{authorLabel}</span>
-        {sentAt ? (
-          <time
-            dateTime={message.createdAt}
-            aria-label={sentAt.toLocaleString(undefined, { timeZone })}
+      {assistantRow ? (
+        <span className="grid size-6.5 place-items-center rounded-lg bg-(--run-accent-bg) text-(--run-accent)">
+          <TerminalIcon aria-hidden className="size-4" />
+        </span>
+      ) : null}
+      <div className="min-w-0">
+        <div className="mb-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {workflowPrompt ? (
+            <WorkflowIcon aria-hidden className="size-3.5 shrink-0 self-center" />
+          ) : null}
+          <span
+            className={cn(
+              "font-medium text-foreground",
+              workflowTranscript && "text-sm font-semibold",
+            )}
           >
-            {sentAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone })}
-          </time>
+            {authorLabel}
+          </span>
+          {sentAt ? (
+            <time
+              dateTime={message.createdAt}
+              aria-label={sentAt.toLocaleString(undefined, { timeZone })}
+            >
+              {sentAt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone })}
+            </time>
+          ) : (
+            <span>Time unavailable</span>
+          )}
+        </div>
+        {message.role === "reasoning" ? (
+          <details className="text-muted-foreground">
+            <summary className="cursor-pointer py-1 text-xs">Reasoning</summary>
+            {body}
+          </details>
         ) : (
-          <span>Time unavailable</span>
+          body
         )}
       </div>
-      {message.role === "reasoning" ? (
-        <details className="text-muted-foreground">
-          <summary className="cursor-pointer py-1 text-xs">Reasoning</summary>
-          {body}
-        </details>
-      ) : (
-        body
-      )}
     </article>
   );
 });

@@ -10,7 +10,6 @@ import {
 import {
   ActivityIcon,
   CheckIcon,
-  ChevronRightIcon,
   CircleAlertIcon,
   ClockIcon,
   MinusIcon,
@@ -28,6 +27,12 @@ const unknownStep = { ...upcomingStep, label: "Status unavailable" };
 const activeStep = { Icon: ActivityIcon, tone: "text-info-foreground" };
 const waitingStep = { Icon: ClockIcon, tone: "text-warning-foreground" };
 const attentionStep = { Icon: CircleAlertIcon, tone: "text-error-foreground" };
+
+const stepKindLabels = { agent: "Agent", input: "Input", review: "Review", action: "GitHub" };
+const shortStatusLabels = new Map([
+  ["Waiting for input", "Needs input"],
+  ["Waiting for review", "Needs review"],
+]);
 
 function workflowProgressStatus(job: RepositoryWorkflowJob, recovery?: WorkflowRecovery | null) {
   const { status, progress, pendingManualControl, pendingResponseOperation } = job;
@@ -168,33 +173,33 @@ export function WorkflowProgress({
     ? { ...notReachedStep, label: "Not reached on this attempt" }
     : notReachedStep;
 
+  const counter =
+    job.status === "done"
+      ? "Complete"
+      : current
+        ? `${currentIndex + 1} of ${steps.length}`
+        : completionCount;
   return (
-    <div className="min-w-0 flex-[1_1_20rem]">
+    <div className="min-w-0">
       <span role="status" className="sr-only">
         {completionCount ? `${context}. ${completionCount}` : current || recovery ? context : null}
       </span>
-      <details
-        aria-label="Run progress"
-        className="group rounded-lg border bg-muted/20 text-sm wrap-anywhere"
-      >
-        <summary className="grid cursor-pointer list-none grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-2 gap-y-1 rounded-md px-4 py-3 focus-visible:outline-2 focus-visible:outline-ring sm:grid-cols-[auto_minmax(0,1fr)_auto] [&::-webkit-details-marker]:hidden">
-          <ChevronRightIcon
-            aria-hidden
-            className="size-4 shrink-0 self-center text-muted-foreground group-open:rotate-90"
-          />
-          <span className="font-medium">Workflow progress</span>
-          {completionCount ? (
-            <span className="col-start-2 text-xs text-muted-foreground sm:col-start-3">
-              {completionCount}
-            </span>
+      <section aria-label="Run progress" className="text-sm wrap-anywhere">
+        <header>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
+            <h3 className="font-semibold">Run progress</h3>
+            {counter ? (
+              <span className="text-2xs tabular-nums text-(--run-muted)">{counter}</span>
+            ) : null}
+          </div>
+          {!beforeFirstStep && (!current || runLevelRecovery) && job.status !== "done" ? (
+            <p className="mt-1 text-xs text-(--run-muted)">{context}</p>
           ) : null}
-          {!beforeFirstStep ? (
-            <span className="col-start-2 col-end-3 text-xs text-muted-foreground sm:col-end-4">
-              {context}
-            </span>
-          ) : null}
-        </summary>
-        <ol aria-label="Workflow steps" className="divide-y border-t">
+        </header>
+        <ol
+          aria-label="Workflow steps"
+          className="mt-2 flex flex-wrap gap-x-3.5 gap-y-2 @[651px]/run-detail:mt-4 @[651px]/run-detail:block"
+        >
           {rows.map((row, index) => {
             const isCurrent = row === current;
             let presentation = unknownStep;
@@ -208,25 +213,64 @@ export function WorkflowProgress({
             } else if (beforeFirstStep || (!terminal && row.state === "pending"))
               presentation = upcomingStep;
             const { label, Icon, tone } = presentation;
+            const kind = stepKindLabels[row.step.kind];
+            const showKind = presentation === completedStep || presentation === upcomingStep;
+            const subtitle = showKind
+              ? kind
+              : label === "Running" && row.step.kind === "agent"
+                ? "Working"
+                : label === "Running" && row.step.kind === "action"
+                  ? "Publishing"
+                  : (shortStatusLabels.get(label) ?? label);
+            const numbered =
+              presentation === upcomingStep || (isCurrent && !stopped && Icon !== CircleAlertIcon);
             return (
               <li
                 key={row.step.id}
                 aria-current={isCurrent && !terminal ? "step" : undefined}
-                className={cn(
-                  "flex min-w-0 items-center gap-2 px-4 py-2",
-                  isCurrent && "bg-muted/40",
-                )}
+                className="relative flex min-w-0 items-center gap-x-1.5 text-xs @[651px]/run-detail:grid @[651px]/run-detail:grid-cols-[1.25rem_minmax(0,1fr)] @[651px]/run-detail:items-start @[651px]/run-detail:gap-x-2 @[651px]/run-detail:pb-4.75 @[651px]/run-detail:text-sm @[651px]/run-detail:before:absolute @[651px]/run-detail:before:inset-s-2.25 @[651px]/run-detail:before:top-5.25 @[651px]/run-detail:before:bottom-px @[651px]/run-detail:before:border-s @[651px]/run-detail:before:border-(--run-line) last:pb-0 last:before:hidden"
               >
-                <Icon aria-hidden className={cn("size-4 shrink-0", tone)} />
-                <span className={cn("min-w-0 flex-1", isCurrent && "font-medium")}>
-                  {row.step.title || "Untitled step"}
+                <span
+                  aria-hidden
+                  className={cn(
+                    "grid size-4 shrink-0 place-items-center rounded-full border border-(--run-line) font-mono text-2xs leading-none text-(--run-muted) @[651px]/run-detail:size-5",
+                    presentation === completedStep &&
+                      "border-transparent bg-(--run-layer) text-(--run-ok)",
+                    isCurrent &&
+                      numbered &&
+                      "border-(--run-accent) bg-(--run-accent-bg) text-(--run-accent)",
+                    !numbered && presentation !== completedStep && tone,
+                  )}
+                >
+                  {numbered ? index + 1 : <Icon className="size-3" />}
                 </span>
-                <span className={cn("max-w-32 text-right text-xs", tone)}>{label}</span>
+                <span className="min-w-0">
+                  <span
+                    className={cn(
+                      "block leading-5 text-(--run-muted)",
+                      isCurrent && "font-semibold text-foreground",
+                    )}
+                  >
+                    {row.step.title || "Untitled step"}
+                  </span>
+                  {subtitle !== label ? <span className="sr-only"> {label}</span> : null}
+                  <span
+                    aria-hidden={!showKind && subtitle !== label ? true : undefined}
+                    className={cn(
+                      "mt-0.5 text-2xs leading-tight text-(--run-muted)",
+                      showKind || subtitle !== label
+                        ? "sr-only @[651px]/run-detail:not-sr-only @[651px]/run-detail:block"
+                        : "block",
+                    )}
+                  >
+                    {subtitle}
+                  </span>
+                </span>
               </li>
             );
           })}
         </ol>
-      </details>
+      </section>
     </div>
   );
 }

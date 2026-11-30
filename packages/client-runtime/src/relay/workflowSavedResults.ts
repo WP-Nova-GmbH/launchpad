@@ -22,6 +22,21 @@ export function savedWorkflowThreadState(job: RepositoryWorkflowJob) {
   return "available";
 }
 
+/** A client can miss the intermediate saving state between two running Agent steps. */
+export function workflowSavedResultIndexKey(job: RepositoryWorkflowJob) {
+  const progress = job.progress;
+  return JSON.stringify([
+    job.status,
+    job.runtime?.kind === "vm" ? job.runtime.threadId : null,
+    progress?.stepId,
+    progress?.generation,
+    progress?.agentRetryAttempt,
+    progress?.checkpoint?.checkpointId,
+    progress?.resultSaving?.publicationId,
+    progress?.resultSaving?.state,
+  ]);
+}
+
 export function canDeleteSavedWorkflowThread(
   job: RepositoryWorkflowJob,
   canConfigure: boolean,

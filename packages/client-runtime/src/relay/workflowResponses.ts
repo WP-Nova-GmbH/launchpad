@@ -2,6 +2,7 @@ import { sameOrganizationSkills } from "../organizationSkillMentions.ts";
 import {
   WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
   isTerminalWorkflowJob,
+  workflowIsFinishing,
   type WorkflowControl,
   type WorkflowJobProgress,
   type RepositoryWorkflowJob,
@@ -31,6 +32,24 @@ export function workflowViewerControls(job: RepositoryWorkflowJob | null, canCon
 
 export function workflowApprovalPending(job: RepositoryWorkflowJob | null): boolean {
   return job?.pendingResponseOperation === "approve" || job?.progress?.approvalPending === true;
+}
+
+/** A sleeping VM can wake on a response; a manually paused workflow cannot. */
+export function workflowCanWriteCheckpoint(
+  job: RepositoryWorkflowJob | null,
+  canConfigure: boolean,
+) {
+  const checkpoint = job?.progress?.checkpoint;
+  if (!checkpoint || workflowIsFinishing(job)) return false;
+  const status = checkpoint.kind === "input" ? "awaiting_input" : "awaiting_review";
+  const manual = workflowManualControlState(job);
+  return (
+    job.status === status &&
+    manual.status === status &&
+    !manual.checkpointBlocked &&
+    !workflowApprovalPending(job) &&
+    workflowViewerControls(job, canConfigure).canRespond
+  );
 }
 
 const workflowVmRecoveryCopy = {

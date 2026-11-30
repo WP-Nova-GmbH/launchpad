@@ -1,6 +1,7 @@
 import {
   WORKFLOW_RESPONSE_SUMMARY_COUNT_LIMIT,
   WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
+  type RepositoryWorkflowJob,
   type WorkflowResponseSummary,
   type WorkflowStep,
 } from "@t3tools/contracts/workflows";
@@ -36,6 +37,70 @@ const responseTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
   timeStyle: "short",
 });
+
+export function WorkflowAgentReplies({
+  job,
+  accountId,
+}: {
+  job: RepositoryWorkflowJob;
+  accountId: string;
+}) {
+  const progress = job.progress;
+  const steps = job.workflow?.definition.steps;
+  if (!steps || progress?.generation === undefined || !progress.responses?.length) return null;
+  const agentIndex = steps.findIndex(
+    (step) => step.id === progress.stepId && step.kind === "agent",
+  );
+  if (agentIndex < 0) return null;
+
+  // Earlier Agent turns already contain their inputs in the saved transcript.
+  const previousAgentIndex = steps
+    .slice(0, agentIndex)
+    .findLastIndex((step) => step.kind === "agent");
+  const newInputs = steps
+    .slice(previousAgentIndex + 1, agentIndex)
+    .filter((step) => step.kind === "input");
+  return progress.responses.map((response) => {
+    if (!response.text) return null;
+    let label: string;
+    if (response.operation === "input") {
+      const input = newInputs.find((step) => step.id === response.stepId);
+      if (!input || response.generation !== progress.generation) return null;
+      label = input.question;
+    } else if (
+      response.operation === "request_changes" &&
+      response.generation + 1 === progress.generation
+    ) {
+      const reviewIndex = steps.findIndex((step) => step.id === response.stepId);
+      const review = steps[reviewIndex];
+      if (review?.kind !== "review") return null;
+      const target =
+        review.reworkStepId ??
+        steps.slice(0, reviewIndex).findLast((step) => step.kind === "agent")?.id;
+      if (target !== progress.stepId) return null;
+      label = "Requested changes";
+    } else {
+      return null;
+    }
+    return (
+      <div
+        key={response.checkpointId}
+        className="ms-auto w-fit max-w-[93%] space-y-1 rounded-xl rounded-ee-sm bg-(--run-layer) px-3.5 py-2.5 wrap-anywhere @[651px]/run-detail:max-w-[84%]"
+      >
+        <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+          <span className="font-semibold">
+            {response.userId === accountId ? "You" : response.userId}
+          </span>
+          <span className="text-muted-foreground">{label}</span>
+        </div>
+        <p className="text-sm leading-relaxed whitespace-pre-wrap">{response.text}</p>
+        {response.text.length >= WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT ? (
+          <p className="text-xs text-muted-foreground">Response preview</p>
+        ) : null}
+      </div>
+    );
+  });
+}
 
 export function WorkflowCheckpointHistory({
   responses,

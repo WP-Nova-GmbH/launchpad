@@ -1,3 +1,4 @@
+import layout from "./workflowRunLayout.module.css";
 import { SavedWorkflowResults } from "./SavedWorkflowResults";
 import { WorkflowVmFollowUpButton } from "./WorkflowVmFollowUpButton";
 import {
@@ -10,6 +11,9 @@ import {
   CloudIcon,
   FileDiffIcon,
   GitBranchIcon,
+  GitForkIcon,
+  CircleCheckIcon,
+  type LucideIcon,
   LockKeyholeIcon,
   MessageSquareIcon,
   MonitorIcon,
@@ -18,6 +22,7 @@ import {
   RefreshCwIcon,
   RotateCwIcon,
   Settings2Icon,
+  TerminalIcon,
   SquareIcon,
 } from "lucide-react";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -32,7 +37,9 @@ import {
 } from "./WorkflowCompletionRecovery";
 import { WorkflowIssueDetails } from "./WorkflowIssueDetails";
 import { WorkflowRunInstructions } from "./WorkflowRunInstructions";
+import { WorkflowAgentMessages } from "./WorkflowAgentMessages";
 import {
+  WorkflowAgentReplies,
   WorkflowCheckpointHistory,
   WorkflowUnsentDrafts,
   type RetainedCheckpointDraft,
@@ -48,6 +55,7 @@ import {
   useLayoutEffect,
   useMemo,
   type RefObject,
+  type ReactNode,
 } from "react";
 import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -56,6 +64,7 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   clearAcknowledgedWorkflowDraft,
+  workflowCanWriteCheckpoint,
   workflowManualControlState,
   workflowActionState,
   workflowManualSubmission,
@@ -83,7 +92,6 @@ import {
   emptyWorkflowJobRead,
   workflowStatusLabel,
   workflowAgentActivityView,
-  workflowActivityTimeLabel,
   workflowJobAccessLost,
   requireFreshWorkflowReviewRead,
   workflowReviewApprovalState,
@@ -94,6 +102,7 @@ import {
   workflowApprovalCanRetry,
   workflowIsFinishing,
   type RepositoryWorkflowJob,
+  type WorkflowAgentMessageQuery,
   type WorkflowControl,
 } from "@t3tools/contracts/workflows";
 import { TurnId } from "@t3tools/contracts";
@@ -195,6 +204,44 @@ function useRunActionFocus<Action extends HTMLElement = HTMLButtonElement>(
     focusedRun.current = null;
   });
   return registerAction;
+}
+
+function RunStepFooter({
+  icon: Icon,
+  title,
+  hint,
+  attention = false,
+  children,
+}: {
+  icon: LucideIcon;
+  title: string;
+  hint?: string | undefined;
+  attention?: boolean;
+  children?: ReactNode;
+}) {
+  return (
+    <footer className={layout["run-step-footer"]}>
+      <div className="flex items-start gap-2.5">
+        <span
+          className={cn(
+            "grid size-6.5 shrink-0 place-items-center rounded-lg",
+            attention
+              ? "bg-warning-surface text-warning-foreground"
+              : "bg-(--run-accent-bg) text-(--run-accent)",
+          )}
+        >
+          <Icon aria-hidden className="size-4" />
+        </span>
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold">{title}</h3>
+          {hint ? (
+            <p className="mt-0.5 text-xs leading-relaxed text-(--run-muted)">{hint}</p>
+          ) : null}
+        </div>
+      </div>
+      {children ? <div className="mt-3 space-y-2 @[651px]/run-detail:ms-9">{children}</div> : null}
+    </footer>
+  );
 }
 
 function publishedBranchName(branchUrl: string) {
@@ -334,6 +381,7 @@ function CancelledVmPublication({
 export function WorkflowJob({
   scope: { accountId, organizationId, repositoryId },
   jobId,
+  repositoryName,
   projects,
   canConfigure,
   organizationAdmin,
@@ -341,6 +389,7 @@ export function WorkflowJob({
 }: {
   scope: WorkflowScope;
   jobId: string;
+  repositoryName?: string;
   projects: ReadonlyArray<RelayOrganizationProject>;
   canConfigure: boolean;
   organizationAdmin: boolean;
@@ -446,9 +495,24 @@ export function WorkflowJob({
     selectedJob?.progress?.hasThread === false ? undefined : selectedJob?.progress?.threadId;
   const agentActivity = workflowAgentActivityView(selectedJob);
   const liveVmConversation = agentActivity?.available === true;
-  const liveStepId = liveVmConversation ? selectedJob?.progress?.stepId : undefined;
-  const liveGeneration = liveVmConversation ? selectedJob?.progress?.generation : undefined;
-  const liveRetry = liveVmConversation ? selectedJob?.progress?.agentRetryAttempt : undefined;
+  const liveStepId = agentActivity ? selectedJob?.progress?.stepId : undefined;
+  const liveGeneration = agentActivity ? selectedJob?.progress?.generation : undefined;
+  const liveRetry = agentActivity ? selectedJob?.progress?.agentRetryAttempt : undefined;
+  const messageAttemptKey = JSON.stringify([
+    key,
+    runEntryKey,
+    resultThreadId,
+    liveStepId,
+    liveGeneration,
+    liveRetry,
+  ]);
+  const [messageHistory, setMessageHistory] = useState<{
+    attempt: string;
+    query: WorkflowAgentMessageQuery;
+  } | null>(null);
+  const messageQuery =
+    messageHistory?.attempt === messageAttemptKey ? messageHistory.query : "latest";
+  const hiddenLiveConversation = useRef<string | null>(null);
   const resultCanOpen = !!resultThreadId && (!!resultEnvironmentId || liveVmConversation);
   const resultScope =
     resultCanOpen && !(liveVmConversation && read.error)
@@ -494,8 +558,12 @@ export function WorkflowJob({
   const actionState = workflowActionState(selectedJob);
   const detail = selectedJob?.detail ?? selectedJob?.progress?.detail ?? actionState.action?.detail;
   const [reviewingCurrentResult, setReviewingCurrentResult] = useState(true);
-  const [feedbackView, setFeedbackView] = useState<{ key: string; open: boolean } | null>(null);
-  const [collapsedDraftKey, setCollapsedDraftKey] = useState<string | null>(null);
+  const [currentInputKey, setCurrentInputKey] = useState<string | null>(null);
+  const onCurrentInputTargetChange = useCallback(
+    (id: string | null) => setCurrentInputKey(id === null ? null : `${key}:${id}`),
+    [key],
+  );
+  const [openFeedbackKey, setOpenFeedbackKey] = useState<string | null>(null);
   const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackButton = useRef<HTMLButtonElement>(null);
   const feedbackFocus = useRef<{
@@ -553,12 +621,9 @@ export function WorkflowJob({
   const responseDrafts = drafts.responses[key] ?? {};
   const response = checkpoint ? (responseDrafts[checkpoint.checkpointId] ?? "") : "";
   const feedbackKey = `${key}:${checkpoint?.checkpointId ?? ""}`;
-  const feedbackOpen = feedbackView?.key === feedbackKey ? feedbackView.open : !!response;
+  const feedbackOpen = openFeedbackKey === feedbackKey;
   const manualHold =
     selectedJob?.status === "paused" && selectedJob.progress?.manualPause?.state === "paused";
-  if (collapsedDraftKey !== null && (!manualHold || collapsedDraftKey !== feedbackKey)) {
-    setCollapsedDraftKey(null);
-  }
   const saving = selectedJob?.progress?.resultSaving;
   const hasResultSave = !!saving && saving.state !== "saved";
   const finishing = workflowIsFinishing(selectedJob);
@@ -568,6 +633,20 @@ export function WorkflowJob({
   const waiting =
     !hasResultSave && !finishing && !!checkpoint && !terminal && !cancelling && atCheckpoint;
   const input = checkpoint?.kind === "input";
+  const currentInput = !vmReview || currentInputKey === feedbackKey;
+  const canWriteCheckpoint =
+    workflowCanWriteCheckpoint(selectedJob, canConfigure) &&
+    !read.mutation &&
+    !read.error &&
+    (input ? currentInput : !vmReview || reviewingCurrentResult);
+  const composerOpen = canWriteCheckpoint && (input || feedbackOpen);
+  const activeComposer = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeComposer.current = composerOpen ? feedbackKey : null;
+    return () => {
+      activeComposer.current = null;
+    };
+  }, [composerOpen, feedbackKey]);
   const readOnlyCheckpoint =
     waiting && checkpoint && !viewerControls.canRespond && (input || !viewerControls.canApprove)
       ? checkpoint
@@ -670,7 +749,12 @@ export function WorkflowJob({
           appAtomRegistry,
           request,
           await call((client, token) =>
-            client.getWorkflowJob({ clerkToken: token, repositoryId: scope.repositoryId, jobId }),
+            client.getWorkflowJob({
+              clerkToken: token,
+              repositoryId: scope.repositoryId,
+              jobId,
+              ...(hiddenLiveConversation.current === key ? {} : { agentMessages: messageQuery }),
+            }),
           ),
         );
       } catch (cause) {
@@ -682,7 +766,20 @@ export function WorkflowJob({
         );
       }
     },
-    [call, scope, jobId, isRunEntryCurrent],
+    [call, scope, jobId, key, isRunEntryCurrent, messageQuery],
+  );
+  const onLiveConversationVisibilityChange = useCallback(
+    (visible: boolean) => {
+      const wasHidden = hiddenLiveConversation.current === key;
+      hiddenLiveConversation.current = visible ? null : key;
+      if (visible && wasHidden) {
+        if (appAtomRegistry.get(workflowJobReadAtom).jobs[key]?.reading) {
+          invalidateWorkflowJobRead(appAtomRegistry, scope, jobId);
+        }
+        void refresh();
+      }
+    },
+    [key, scope, jobId, refresh],
   );
   useLayoutEffect(() => {
     if (!isRunEntryCurrent()) return;
@@ -759,7 +856,18 @@ export function WorkflowJob({
               currentReview?.id,
             )) ||
           workflowReviewApprovalState(currentReview, currentRead) !== "allowed")) ||
-      ((operation === "input" || operation === "request_changes") && !viewerControls.canRespond)
+      ((operation === "input" || operation === "request_changes") &&
+        (!composerOpen ||
+          activeComposer.current !== feedbackKey ||
+          operation !== (input ? "input" : "request_changes") ||
+          currentReads.activeKey !== key ||
+          currentRead.job !== selectedJob ||
+          !!currentRead.error ||
+          !!currentRead.mutation ||
+          !checkpoint ||
+          !appAtomRegistry
+            .get(workflowDraftAtom)
+            .responses[key]?.[checkpoint.checkpointId]?.trim()))
     )
       return;
     if (
@@ -805,7 +913,6 @@ export function WorkflowJob({
       setPendingRetry({ key, epoch: request.epoch, operation });
     }
     const current = appAtomRegistry.get(workflowDraftAtom);
-    const checkpoint = selectedJob.progress?.checkpoint;
     let intent = current.manual[key];
     if (operation === "pause" || operation === "resume") {
       intent = workflowManualSubmission(intent ?? null, selectedJob, operation, randomUUID);
@@ -994,12 +1101,8 @@ export function WorkflowJob({
       }
     }
   };
-  const keepPausedFeedbackOpenOnResume = () => {
-    if (manualHold && !input && !feedbackOpen) setFeedbackView({ key: feedbackKey, open: true });
-  };
   const setResponse = (text: string, organizationSkills?: readonly string[]) => {
-    if (!checkpoint) return;
-    keepPausedFeedbackOpenOnResume();
+    if (!checkpoint || !composerOpen || activeComposer.current !== feedbackKey) return;
     setWorkflowResponseDraft(appAtomRegistry, scope, jobId, checkpoint.checkpointId, text, {
       workflowName: selectedJob?.workflow?.definition.name ?? null,
       stepTitle: checkpointStep?.title ?? null,
@@ -1141,14 +1244,7 @@ export function WorkflowJob({
               ? `Saved ${responseKind}`
               : `Your last submitted ${responseKind}`,
         };
-  const composingFeedback =
-    waiting &&
-    !checkpointResponsePending &&
-    !manualHold &&
-    !input &&
-    feedbackOpen &&
-    viewerControls.canRespond &&
-    !approvalPending;
+  const composingFeedback = composerOpen && !input;
   const approval =
     !terminal &&
     !cancelling &&
@@ -1182,7 +1278,7 @@ export function WorkflowJob({
             submission?.organizationSkills,
           )
         );
-      return !waiting || !viewerControls.canRespond || approvalPending;
+      return !canWriteCheckpoint;
     })
     .map(([id, text]) => ({
       id,
@@ -1539,7 +1635,6 @@ export function WorkflowJob({
         ) : null}
       </div>
     ) : null;
-  const draftOpen = !manualHold || collapsedDraftKey !== feedbackKey;
   const openSavedResults = () => {
     const results = savedResults.current;
     if (!results) return;
@@ -1595,6 +1690,15 @@ export function WorkflowJob({
         Open saved results
       </Button>
     ) : undefined;
+  const inputInThread =
+    vmReview &&
+    needsInput &&
+    checkpoint?.kind === "input" &&
+    !manualHold &&
+    !confirmationPending &&
+    !checkpointResponsePending &&
+    !recovery &&
+    !vmCheckpointRecovery;
   const checkpointResponse = checkpointResponsePending ? (
     <>
       {checkpoint?.kind === "input" ? (
@@ -1621,93 +1725,72 @@ export function WorkflowJob({
         </div>
       ) : null}
     </>
-  ) : waiting &&
-    checkpoint &&
-    viewerControls.canRespond &&
-    !approvalPending &&
-    (input || feedbackOpen || (manualHold && !!response.trim())) ? (
-    <details
+  ) : composerOpen && checkpoint ? (
+    <form
+      ref={checkpointForm}
+      className="space-y-3"
       key={feedbackKey}
-      open={draftOpen}
-      className={cn(manualHold && "space-y-2 border-t pt-3")}
-      onToggle={(event) => {
-        const open = event.currentTarget.open;
-        if (!manualHold || open === draftOpen) return;
-        setCollapsedDraftKey(open ? null : feedbackKey);
+      onSubmit={(event) => {
+        event.preventDefault();
+        void respond(input ? "input" : "request_changes");
       }}
     >
-      <summary hidden={!manualHold} className="cursor-pointer text-sm font-medium">
-        {manualHold ? (input ? "Answer draft" : "Feedback draft") : null}
-      </summary>
-      <form
-        ref={checkpointForm}
-        className="max-w-2xl space-y-3"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void respond(input ? "input" : "request_changes");
-        }}
-      >
-        <label className="block space-y-2">
-          <span className="text-sm font-medium">
-            {checkpoint.kind === "input" ? checkpoint.question : "Feedback for the agent"}
-          </span>
-          {input ? (
-            <Textarea
-              ref={feedbackInput}
-              rows={3}
-              maxLength={8000}
-              value={response}
-              onFocus={keepPausedFeedbackOpenOnResume}
-              onChange={(event) => setResponse(event.target.value)}
-            />
-          ) : (
-            <OrganizationSkillTextarea
-              organizationId={organizationId}
-              ref={feedbackInput}
-              placeholder="Describe the changes…"
-              rows={4}
-              maxLength={8000}
-              value={response}
-              organizationSkills={
-                drafts.responseContexts?.[key]?.[checkpoint.checkpointId]?.organizationSkills
-              }
-              onFocus={keepPausedFeedbackOpenOnResume}
-              onEdit={setResponse}
-            />
-          )}
-        </label>
-        {!manualHold ? (
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            {composingFeedback ? (
-              <div className="mr-auto">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    feedbackFocus.current = { target: "button", key: feedbackKey };
-                    setFeedbackView({ key: feedbackKey, open: false });
-                  }}
-                >
-                  Back to review
-                </Button>
-              </div>
-            ) : null}
+      <label className="block space-y-2">
+        <span className="text-sm font-medium">
+          {checkpoint.kind === "input"
+            ? inputInThread
+              ? "Your answer"
+              : checkpoint.question
+            : "Feedback for the agent"}
+        </span>
+        {input ? (
+          <Textarea
+            ref={feedbackInput}
+            rows={2}
+            maxLength={8000}
+            value={response}
+            onChange={(event) => setResponse(event.target.value)}
+          />
+        ) : (
+          <OrganizationSkillTextarea
+            organizationId={organizationId}
+            ref={feedbackInput}
+            placeholder="Describe the changes…"
+            rows={2}
+            maxLength={8000}
+            value={response}
+            organizationSkills={
+              drafts.responseContexts?.[key]?.[checkpoint.checkpointId]?.organizationSkills
+            }
+            onEdit={setResponse}
+          />
+        )}
+      </label>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {composingFeedback ? (
+          <div className="mr-auto">
             <Button
-              type="submit"
+              type="button"
+              variant="ghost"
               size="sm"
-              disabled={busy || manualState.checkpointBlocked || !response.trim()}
+              onClick={() => {
+                feedbackFocus.current = { target: "button", key: feedbackKey };
+                setOpenFeedbackKey(null);
+              }}
             >
-              {input ? "Submit answer" : "Send feedback"}
+              Back to review
             </Button>
           </div>
         ) : null}
-      </form>
-    </details>
-  ) : readOnlyCheckpoint ? (
+        <Button type="submit" size="sm" disabled={!response.trim()}>
+          {input ? "Submit answer" : "Send feedback"}
+        </Button>
+      </div>
+    </form>
+  ) : readOnlyCheckpoint || (waiting && input && currentInput) ? (
     <>
-      {readOnlyCheckpoint.kind === "input" ? (
-        <p className="text-sm font-medium">{readOnlyCheckpoint.question}</p>
+      {checkpoint?.kind === "input" && !inputInThread ? (
+        <p className="text-sm font-medium">{checkpoint.question}</p>
       ) : null}
       {checkpointAccessMessage ? (
         <div className="flex items-start gap-2 border-t pt-3 text-sm text-muted-foreground">
@@ -1717,52 +1800,52 @@ export function WorkflowJob({
       ) : null}
     </>
   ) : null;
-  const reviewActions =
+  const renderReviewActions = (viewChanges?: ReactNode) =>
     !recovery &&
-    (approval || (waiting && !input && viewerControls.canRespond && !approvalPending)) &&
+    (approval || (canWriteCheckpoint && !input)) &&
     !manualHold &&
     !composingFeedback &&
     !checkpointResponsePending &&
     (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult) ? (
       <div className="flex flex-wrap items-center gap-2">
-        {approval ? (
-          <Button
-            variant={
-              waiting &&
-              selectedJob.runtime?.kind !== "vm" &&
-              checkpoint?.kind !== "input" &&
-              selectedJob.progress?.hasThread !== false
-                ? "outline"
-                : "default"
-            }
-            disabled={
-              busy ||
-              reviewNeedsInspection ||
-              checkingReturnedReview ||
-              (!!machine && openingResult === "diff") ||
-              waitingForSavedReviewRender ||
-              manualState.checkpointBlocked ||
-              approvalPending
-            }
-            onClick={() => void respond("approve")}
-          >
-            {approvalPending
-              ? "Approval pending"
-              : manualState.responsePending
-                ? "Response pending"
-                : selectedJob.progress?.retryableApproval
-                  ? "Retry approval"
-                  : "Approve result"}
-          </Button>
-        ) : null}
-        {waiting && viewerControls.canRespond && !approvalPending ? (
+        {viewChanges ??
+          (approval ? (
+            <Button
+              variant={
+                waiting &&
+                selectedJob.runtime?.kind !== "vm" &&
+                checkpoint?.kind !== "input" &&
+                selectedJob.progress?.hasThread !== false
+                  ? "outline"
+                  : "default"
+              }
+              disabled={
+                busy ||
+                reviewNeedsInspection ||
+                checkingReturnedReview ||
+                (!!machine && openingResult === "diff") ||
+                waitingForSavedReviewRender ||
+                manualState.checkpointBlocked ||
+                approvalPending
+              }
+              onClick={() => void respond("approve")}
+            >
+              {approvalPending
+                ? "Approval pending"
+                : manualState.responsePending
+                  ? "Response pending"
+                  : selectedJob.progress?.retryableApproval
+                    ? "Retry approval"
+                    : "Approve result"}
+            </Button>
+          ) : null)}
+        {canWriteCheckpoint && !input ? (
           <Button
             variant="outline"
-            disabled={busy || manualState.checkpointBlocked}
             ref={feedbackButton}
             onClick={() => {
               feedbackFocus.current = { target: "input", key: feedbackKey };
-              setFeedbackView({ key: feedbackKey, open: true });
+              setOpenFeedbackKey(feedbackKey);
             }}
           >
             Request changes
@@ -1773,8 +1856,339 @@ export function WorkflowJob({
         ) : null}
       </div>
     ) : null;
+  const reviewActions = renderReviewActions();
+  const publishingInThread =
+    vmReview &&
+    running &&
+    checkpointStep?.kind === "action" &&
+    !confirmationPending &&
+    !recovery &&
+    !vmRecovery;
+  const threadFirst = vmRun && (waiting || !!agentActivity || publishingInThread || completed);
+  const reviewInThread =
+    vmReview &&
+    showingReview &&
+    reviewingCurrentResult &&
+    !manualHold &&
+    !confirmationPending &&
+    !checkpointResponsePending &&
+    !vmCheckpointRecovery &&
+    !recovery;
+  const savedReviewFooter = reviewInThread
+    ? (viewChanges: ReactNode) => (
+        <RunStepFooter
+          icon={ClipboardCheckIcon}
+          attention
+          title={composingFeedback ? "Request changes" : "Review the changes"}
+          hint={
+            composingFeedback
+              ? "Send feedback to start another Agent pass."
+              : viewerControls.canApprove || viewerControls.canRespond
+                ? "Inspect the saved changes before deciding."
+                : undefined
+          }
+        >
+          {checkpointResponse}
+          {renderReviewActions(viewChanges)}
+        </RunStepFooter>
+      )
+    : showingReview
+      ? reviewActions
+      : null;
+  const agentName =
+    checkpointStep?.kind === "agent" &&
+    (!checkpointStep.modelSelection || checkpointStep.modelSelection.instanceId === "codex")
+      ? "Codex"
+      : "Agent";
+  const liveConversation = agentActivity ? (
+    <section aria-label="Agent activity" className="space-y-5">
+      {checkpointStep?.kind === "agent" && !manualRun ? (
+        <WorkflowRunInstructions
+          key={checkpointStep.id}
+          label="Workflow"
+          instruction={checkpointStep.instruction}
+        />
+      ) : null}
+      <WorkflowAgentReplies job={selectedJob} accountId={scope.accountId} />
+      <WorkflowAgentMessages
+        name={agentName}
+        activity={selectedJob.agentActivity}
+        timestampFormat={timestampFormat}
+        readError={!!read.error}
+        query={messageQuery}
+        onPage={(query) => setMessageHistory({ attempt: messageAttemptKey, query })}
+      />
+    </section>
+  ) : null;
+  const completionActions = (
+    <>
+      {pullRequestUrl ? (
+        <Button render={<a href={pullRequestUrl} target="_blank" rel="noreferrer" />}>
+          Open pull request
+          <ArrowUpRightIcon aria-hidden />
+        </Button>
+      ) : null}
+      {savedResultsAction && !workspaceUnavailable && (!pullRequestUrl || canContinueInVm)
+        ? savedResultsAction
+        : !pullRequestUrl && conversationActions}
+    </>
+  );
+  const taskPanel = cancelling ? (
+    <WorkflowAlert
+      title={cancellationNeedsAttention ? "Cancellation needs attention" : "Canceling run"}
+      variant={cancellationNeedsAttention ? "warning" : "info"}
+      actions={
+        cancellationNeedsAttention && viewerControls.canCancel ? (
+          <Button
+            ref={retryCancellationButton}
+            size="sm"
+            variant="outline"
+            aria-disabled={busy}
+            onClick={() => void respond("retry_cancellation")}
+          >
+            <RotateCwIcon aria-hidden />
+            Retry cancellation
+          </Button>
+        ) : undefined
+      }
+    >
+      {selectedJob.detail ??
+        selectedJob.progress?.detail ??
+        (cancellationNeedsAttention
+          ? "The environment couldn’t confirm that the run stopped."
+          : "Waiting for the environment to confirm the run has stopped.")}
+    </WorkflowAlert>
+  ) : queuedTask ? (
+    <WorkflowQueuedTask
+      task={queuedTask}
+      organizationAdmin={organizationAdmin}
+      recoveryLinkRef={recoverySettingsLink}
+    />
+  ) : failed ? (
+    <WorkflowOutcome
+      title={checkpointStep ? `${checkpointStep.title} failed` : "Run failed"}
+      tone="error"
+      actions={conversationActions}
+    >
+      <p>{detail ?? "This run stopped before completing."}</p>
+    </WorkflowOutcome>
+  ) : publishingFailure ? (
+    <WorkflowOutcome
+      title={publishingTitle}
+      tone="warning"
+      actions={
+        <>
+          {canRetryPublishing ? (
+            <Button
+              ref={retryPublishingButton}
+              disabled={busy}
+              onClick={() => void respond("retry_action")}
+            >
+              <RotateCwIcon aria-hidden />
+              Retry publishing action
+            </Button>
+          ) : (
+            resumeAction
+          )}
+          {conversationActions}
+        </>
+      }
+    >
+      {detail ? <p>{detail}</p> : null}
+      {canRetryPublishing ? <p>Retry starts at {publishingStep}.</p> : null}
+    </WorkflowOutcome>
+  ) : recoveryInTask ? (
+    recoveryCard
+  ) : preparationInTask ? (
+    <WorkflowOutcome
+      title={preparationTitle}
+      announce={false}
+      tone={preparationFailed && !preparationRetrying ? "warning" : "neutral"}
+      icon={preparationFailed && !preparationRetrying ? undefined : ClockIcon}
+      actions={
+        preparationFailed && !preparationRetrying && canConfigure ? (
+          <Button
+            ref={retryPreparationButton}
+            size="sm"
+            variant="outline"
+            disabled={busy || manualState.checkpointBlocked}
+            onClick={() => void respond("retry_preparation")}
+          >
+            <RotateCwIcon aria-hidden />
+            {selectedJob.progress?.skillPreparationFailed
+              ? "Retry loading skills"
+              : "Retry preparation"}
+          </Button>
+        ) : undefined
+      }
+    >
+      <p className="wrap-anywhere">
+        {preparationRetryRequested
+          ? target
+            ? `Waiting for ${target.machineLabel} to confirm the retry.`
+            : "Waiting for the environment to confirm the retry."
+          : sendingPreparationRetry
+            ? "Sending the preparation retry request."
+            : preparationFailed
+              ? (preparationFailureDetail ?? "Workspace setup failed.")
+              : (detail ??
+                (preparingStep && !preparingWorkspace
+                  ? "Waiting for the execution environment to start this step."
+                  : "Waiting for the execution environment to get the run ready."))}
+      </p>
+      {preparationFailed && preparationRelayDetail ? (
+        <p className="wrap-anywhere">{preparationRelayDetail}</p>
+      ) : null}
+    </WorkflowOutcome>
+  ) : completed && vmReview ? (
+    <RunStepFooter
+      icon={CircleCheckIcon}
+      title={completionTitle}
+      hint={pullRequestNumber !== undefined ? `PR #${pullRequestNumber}` : undefined}
+    >
+      {completionActions}
+    </RunStepFooter>
+  ) : completed ? (
+    <WorkflowOutcome
+      title={completionTitle}
+      tone="success"
+      icon={pullRequestUrl ? PullRequestGlyph.pullRequest : undefined}
+      announce={false}
+      actions={completionActions}
+    >
+      {pullRequestNumber !== undefined ? <p>PR #{pullRequestNumber}</p> : null}
+    </WorkflowOutcome>
+  ) : cancelledVm ? (
+    publicationOutcome ? (
+      <CancelledVmPublication
+        outcome={publicationOutcome}
+        detail={publishingCancellationDetail}
+        progressPullRequestUrl={pullRequestUrl}
+      />
+    ) : null
+  ) : liveConversation ? (
+    <RunStepFooter
+      icon={TerminalIcon}
+      title={`${agentName} is working`}
+      hint={
+        read.error
+          ? "Showing the last received update."
+          : agentActivity?.available
+            ? "New Agent messages appear here as the work progresses."
+            : undefined
+      }
+    >
+      {conversationActions}
+    </RunStepFooter>
+  ) : inputInThread ? (
+    <RunStepFooter
+      icon={MessageSquareIcon}
+      attention
+      title={checkpoint.question}
+      hint={composerOpen ? "Your answer will be passed to the workflow." : undefined}
+    >
+      {checkpointResponse}
+    </RunStepFooter>
+  ) : publishingInThread ? (
+    <RunStepFooter
+      icon={GitBranchIcon}
+      title={
+        checkpointStep.action === "push" ? "Publishing the branch" : "Opening the pull request"
+      }
+      hint={nextStep ? `Up next is ${nextStep.title}.` : undefined}
+    >
+      {conversationActions}
+    </RunStepFooter>
+  ) : reviewInThread ? null : (
+    <div
+      className={
+        vmCheckpointRecovery
+          ? "space-y-3"
+          : TaskIcon
+            ? "space-y-3 rounded-lg border bg-card p-4 text-card-foreground"
+            : "space-y-3 border-t pt-5"
+      }
+    >
+      {vmCheckpointRecovery ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b pb-3">
+          <h2 className="flex min-w-0 items-center gap-2 text-sm font-medium">
+            {input ? (
+              <MessageSquareIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <ClipboardCheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            )}
+            {composingFeedback
+              ? "Request changes"
+              : (checkpointStep?.title ?? (input ? "Input checkpoint" : "Review checkpoint"))}
+          </h2>
+          {stepIndex >= 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Step {stepIndex + 1} of {selectedJob.workflow!.definition.steps.length}
+            </p>
+          ) : null}
+        </div>
+      ) : TaskIcon || (!terminal && stepIndex >= 0) ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {TaskIcon ? (
+            <span
+              aria-hidden={!composingFeedback}
+              className={cn(
+                "inline-flex items-center gap-2 text-sm font-medium",
+                (needsInput || needsReview || composingFeedback) &&
+                  !checkpointResponsePending &&
+                  "text-warning-foreground",
+                running && "text-info-foreground",
+              )}
+            >
+              <TaskIcon aria-hidden className="size-4" />
+              {checkpointResponsePending
+                ? input
+                  ? "Input"
+                  : "Review"
+                : composingFeedback
+                  ? (checkpointStep?.title ?? "Review")
+                  : statusLabel}
+            </span>
+          ) : null}
+          {!terminal && stepIndex >= 0 ? (
+            <p className="text-xs text-muted-foreground">
+              {pausedBeforeStep ? "Next step" : "Step"} {stepIndex + 1} of{" "}
+              {selectedJob.workflow!.definition.steps.length}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {vmCheckpointRecovery ? (
+        <WorkflowVmRecoveryStatus
+          task={vmCheckpointRecovery}
+          receipt={responseReceipt}
+          actions={vmRecoveryActions}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 space-y-1">
+            {taskTitle ? (
+              <h2 className={TaskIcon ? "text-base font-semibold" : "text-sm font-medium"}>
+                {taskTitle}
+              </h2>
+            ) : null}
+            {conversationInTask && nextStep ? (
+              <p className="text-xs text-muted-foreground">Up next is {nextStep.title}.</p>
+            ) : null}
+            {showPauseDetail ? (
+              <p className="text-xs text-muted-foreground">Setup and previews remain running.</p>
+            ) : null}
+          </div>
+          {conversationInTask ? conversationActions : null}
+          {paused ? resumeAction : null}
+        </div>
+      )}
+      {checkpointResponse}
+      {inspectReviewInTask ? conversationActions : null}
+    </div>
+  );
   return (
-    <div className="min-w-0 w-full space-y-6 wrap-anywhere">
+    <div className="@container/run-detail w-full min-w-0 space-y-4 wrap-anywhere">
       {runNavigation}
       <p role="status" aria-label="Checkpoint response access" className="sr-only">
         {checkpointAccessAnnouncement}
@@ -1819,593 +2233,377 @@ export function WorkflowJob({
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
-      <header>
-        <span role="status" className="sr-only">
-          {recoveryInTask
-            ? recovery.title
-            : vmCheckpointRecovery
-              ? [
-                  ...(showingCheckpointConfirmation ? [checkpointConfirmationTitle] : []),
-                  vmCheckpointRecovery.title,
-                  vmCheckpointRecovery.message,
-                ].join(". ")
-              : showingCheckpointConfirmation
-                ? checkpointConfirmationTitle
-                : queuedTask
-                  ? `${statusLabel}. ${queuedTask.title}`
-                  : preparationInTask
-                    ? preparationAnnouncement
-                    : recovery
-                      ? `${statusLabel}. ${recovery.title}`
-                      : completed
-                        ? completionTitle
-                        : statusLabel}
-        </span>
-        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
-          <h1 ref={runHeading} tabIndex={-1} className="text-xl font-semibold">
-            {runName}
-          </h1>
-          <div className="flex flex-wrap items-center gap-3">
-            {(!TaskIcon || preparationInTask) &&
-            !completed &&
-            !vmCheckpointRecovery &&
-            !cancelling &&
-            !recoveryInTask ? (
-              <span aria-hidden className="text-sm font-medium">
-                {statusLabel}
-              </span>
-            ) : null}
-            {canPauseRun || canCancelRun ? (
-              <Menu>
-                <MenuTrigger
-                  ref={runControlsTrigger}
-                  disabled={busy}
-                  render={<Button size="sm" variant="outline" />}
-                >
-                  Run controls
-                  <ChevronDownIcon aria-hidden />
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  {canPauseRun ? (
-                    <MenuItem disabled={busy} onClick={() => void respond("pause")}>
-                      <PauseIcon aria-hidden />
-                      {atCheckpoint ? "Pause at this checkpoint" : "Pause after current step"}
-                    </MenuItem>
-                  ) : null}
-                  {canCancelRun ? (
-                    <MenuItem
-                      variant="destructive"
-                      disabled={busy}
-                      onClick={() => setCancelDialogKey(key)}
-                    >
-                      <SquareIcon aria-hidden />
-                      Cancel run
-                    </MenuItem>
-                  ) : null}
-                </MenuPopup>
-              </Menu>
-            ) : null}
-          </div>
-        </div>
-        <dl
-          aria-label="Run context"
-          className="mt-3 grid grid-cols-2 gap-x-5 gap-y-2 border-b pb-3 text-sm sm:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]"
-        >
-          <div>
-            <dt className="text-xs text-muted-foreground">Trigger</dt>
-            <dd className="mt-0.5 font-medium">{triggerLabel}</dd>
-          </div>
-          <div>
-            <dt className="text-xs text-muted-foreground">{target ? "Machine" : "Target"}</dt>
-            <dd className="mt-0.5">
-              <span className="flex items-start gap-1.5 font-medium">
-                {machine ? (
-                  <MonitorIcon
-                    aria-hidden
-                    className="mt-1 size-3.5 shrink-0 text-muted-foreground"
-                  />
-                ) : vmRun ? (
-                  <CloudIcon aria-hidden className="mt-1 size-3.5 shrink-0 text-muted-foreground" />
-                ) : null}
-                <span>{targetLabel}</span>
-              </span>
-              {target ? (
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Checkout <span className="font-medium text-foreground">{target.title}</span>
-                </span>
-              ) : machine ? (
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  Checkout details unavailable
+      <article className={layout["workflow-run-frame"]}>
+        <header className={layout["workflow-run-header"]}>
+          {(repositoryName || runIssue) && (
+            <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+              <GitForkIcon aria-hidden className="size-3.5" />
+              {repositoryName}
+              {repositoryName && runIssue ? <span aria-hidden>/</span> : null}
+              {runIssue ? runName : null}
+            </p>
+          )}
+          <span role="status" className="sr-only">
+            {recoveryInTask
+              ? recovery.title
+              : vmCheckpointRecovery
+                ? [
+                    ...(showingCheckpointConfirmation ? [checkpointConfirmationTitle] : []),
+                    vmCheckpointRecovery.title,
+                    vmCheckpointRecovery.message,
+                  ].join(". ")
+                : showingCheckpointConfirmation
+                  ? checkpointConfirmationTitle
+                  : queuedTask
+                    ? `${statusLabel}. ${queuedTask.title}`
+                    : preparationInTask
+                      ? preparationAnnouncement
+                      : recovery
+                        ? `${statusLabel}. ${recovery.title}`
+                        : completed
+                          ? completionTitle
+                          : statusLabel}
+          </span>
+          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2">
+            <h1
+              ref={runHeading}
+              tabIndex={-1}
+              className="min-w-0 flex-1 basis-64 text-lg @[651px]/run-detail:text-xl leading-tight font-semibold tracking-tight"
+            >
+              {runIssue ? (
+                <>
+                  <span className="me-2.5 font-mono text-xs font-medium text-(--run-accent) block @[651px]/run-detail:inline-block">
+                    {runIssue.identifier}
+                  </span>
+                  {runIssue.title}
+                </>
+              ) : (
+                runName
+              )}
+            </h1>
+            <div className="flex flex-wrap items-center gap-3">
+              {(!TaskIcon || preparationInTask) &&
+              !completed &&
+              !vmCheckpointRecovery &&
+              !cancelling &&
+              !recoveryInTask ? (
+                <span aria-hidden className="text-sm font-medium">
+                  {statusLabel}
                 </span>
               ) : null}
-            </dd>
-          </div>
-          <div>
-            <dt className="text-xs text-muted-foreground">Submitted</dt>
-            <dd className="mt-0.5 font-medium">
-              {submittedAt ? (
-                <time dateTime={selectedJob.createdAt}>{submittedAt}</time>
-              ) : (
-                "Unknown"
-              )}
-            </dd>
-          </div>
-        </dl>
-        {!manualRun ? <WorkflowIssueDetails key={key} job={selectedJob} /> : null}
-      </header>
-      {read.error && !showReviewCheck ? (
-        <WorkflowAlert
-          title="Could not refresh this run"
-          actions={
-            <Button variant="outline" size="sm" disabled={read.reading} onClick={refreshRun}>
-              Retry refresh
-            </Button>
-          }
-        >
-          {read.error} Showing the last acknowledged state.
-        </WorkflowAlert>
-      ) : null}
-      <div className="min-w-0 space-y-5">
-        <section
-          ref={showingReview ? reviewSection : undefined}
-          id={showingReview ? WORKFLOW_REVIEW_ANCHOR : undefined}
-          tabIndex={showingReview ? -1 : undefined}
-          className={cn(
-            "space-y-4",
-            vmCheckpointRecovery && "rounded-lg border bg-card p-4 text-card-foreground",
-          )}
-          aria-label="Current workflow task"
-        >
-          {cancelling ? (
-            <WorkflowAlert
-              title={cancellationNeedsAttention ? "Cancellation needs attention" : "Canceling run"}
-              variant={cancellationNeedsAttention ? "warning" : "info"}
-              actions={
-                cancellationNeedsAttention && viewerControls.canCancel ? (
-                  <Button
-                    ref={retryCancellationButton}
-                    size="sm"
-                    variant="outline"
-                    aria-disabled={busy}
-                    onClick={() => void respond("retry_cancellation")}
+              {canPauseRun || canCancelRun ? (
+                <Menu>
+                  <MenuTrigger
+                    ref={runControlsTrigger}
+                    disabled={busy}
+                    render={<Button size="sm" variant="outline" />}
                   >
-                    <RotateCwIcon aria-hidden />
-                    Retry cancellation
-                  </Button>
-                ) : undefined
-              }
-            >
-              {selectedJob.detail ??
-                selectedJob.progress?.detail ??
-                (cancellationNeedsAttention
-                  ? "The environment couldn’t confirm that the run stopped."
-                  : "Waiting for the environment to confirm the run has stopped.")}
-            </WorkflowAlert>
-          ) : queuedTask ? (
-            <WorkflowQueuedTask
-              task={queuedTask}
-              organizationAdmin={organizationAdmin}
-              recoveryLinkRef={recoverySettingsLink}
+                    Run controls
+                    <ChevronDownIcon aria-hidden />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    {canPauseRun ? (
+                      <MenuItem disabled={busy} onClick={() => void respond("pause")}>
+                        <PauseIcon aria-hidden />
+                        {atCheckpoint ? "Pause at this checkpoint" : "Pause after current step"}
+                      </MenuItem>
+                    ) : null}
+                    {canCancelRun ? (
+                      <MenuItem
+                        variant="destructive"
+                        disabled={busy}
+                        onClick={() => setCancelDialogKey(key)}
+                      >
+                        <SquareIcon aria-hidden />
+                        Cancel run
+                      </MenuItem>
+                    ) : null}
+                  </MenuPopup>
+                </Menu>
+              ) : null}
+            </div>
+          </div>
+        </header>
+        {read.error && !showReviewCheck ? (
+          <WorkflowAlert
+            title="Could not refresh this run"
+            actions={
+              <Button variant="outline" size="sm" disabled={read.reading} onClick={refreshRun}>
+                Retry refresh
+              </Button>
+            }
+          >
+            {read.error} Showing the last acknowledged state.
+          </WorkflowAlert>
+        ) : null}
+        <div className={layout["workflow-run-grid"]}>
+          <aside aria-label="Run details" className={layout["workflow-run-rail"]}>
+            <WorkflowProgress
+              key={key}
+              job={selectedJob}
+              recovery={recovery}
+              preparing={preparationInTask}
             />
-          ) : failed ? (
-            <WorkflowOutcome
-              title={checkpointStep ? `${checkpointStep.title} failed` : "Run failed"}
-              tone="error"
-              actions={conversationActions}
+            <details className="group/context border-t pt-2">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronDownIcon
+                  aria-hidden
+                  className="size-3.5 -rotate-90 group-open/context:rotate-0"
+                />
+                Run context
+              </summary>
+              <dl
+                aria-label="Run context"
+                className="mt-3 grid grid-cols-[repeat(auto-fit,minmax(min(100%,8rem),1fr))] gap-x-4 gap-y-3 text-sm"
+              >
+                <div>
+                  <dt className="text-xs text-muted-foreground">Trigger</dt>
+                  <dd className="mt-0.5 font-medium">{triggerLabel}</dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">{target ? "Machine" : "Target"}</dt>
+                  <dd className="mt-0.5">
+                    <span className="flex items-start gap-1.5 font-medium">
+                      {machine ? (
+                        <MonitorIcon
+                          aria-hidden
+                          className="mt-1 size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : vmRun ? (
+                        <CloudIcon
+                          aria-hidden
+                          className="mt-1 size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      ) : null}
+                      <span>{targetLabel}</span>
+                    </span>
+                    {target ? (
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        Checkout <span className="font-medium text-foreground">{target.title}</span>
+                      </span>
+                    ) : machine ? (
+                      <span className="mt-0.5 block text-xs text-muted-foreground">
+                        Checkout details unavailable
+                      </span>
+                    ) : null}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-xs text-muted-foreground">Submitted</dt>
+                  <dd className="mt-0.5 font-medium">
+                    {submittedAt ? (
+                      <time dateTime={selectedJob.createdAt}>{submittedAt}</time>
+                    ) : (
+                      "Unknown"
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              {!manualRun ? <WorkflowIssueDetails key={key} job={selectedJob} /> : null}
+            </details>
+          </aside>
+          <div className={layout["workflow-run-main"]}>
+            <section
+              ref={showingReview ? reviewSection : undefined}
+              id={showingReview ? WORKFLOW_REVIEW_ANCHOR : undefined}
+              tabIndex={showingReview ? -1 : undefined}
+              className={cn(
+                layout["workflow-run-task"],
+                vmCheckpointRecovery && "rounded-lg border bg-card p-4 text-card-foreground",
+              )}
+              aria-label="Current workflow task"
             >
-              <p>{detail ?? "This run stopped before completing."}</p>
-            </WorkflowOutcome>
-          ) : publishingFailure ? (
-            <WorkflowOutcome
-              title={publishingTitle}
-              tone="warning"
-              actions={
-                <>
-                  {canRetryPublishing ? (
+              {!threadFirst ? taskPanel : null}
+              {vmRun ? runInstructions : null}
+              {selectedJob.runtime?.kind === "vm" ? (
+                <SavedWorkflowResults
+                  key={`${scope.accountId}:${scope.repositoryId}:${jobId}`}
+                  scope={scope}
+                  job={selectedJob}
+                  refresh={refresh}
+                  canConfigure={canConfigure}
+                  onReviewTargetChange={setReviewingCurrentResult}
+                  onCurrentInputTargetChange={onCurrentInputTargetChange}
+                  onLiveConversationVisibilityChange={onLiveConversationVisibilityChange}
+                  onReviewRenderChange={onSavedReviewRenderChange}
+                  reviewActions={savedReviewFooter}
+                  liveConversation={liveConversation}
+                  showSupersededReviewApproval={approval && !manualHold && !confirmationPending}
+                  onResultsAvailableChange={
+                    completed || canContinueInVm ? onSavedResultsAvailableChange : undefined
+                  }
+                  showCancellationDetail={publishingCancellationDetail === undefined}
+                  revealPartialResultRef={revealPartialResult}
+                  resultsRef={savedResults}
+                />
+              ) : null}
+              {threadFirst ? taskPanel : null}
+              {followUpAction}
+              {selectedJob.status === "queued" && !queuedTask ? (
+                <p className="text-sm text-muted-foreground">
+                  Waiting for an execution target. No steps have started.
+                </p>
+              ) : null}
+              {vmCheckpointRecovery ? null : vmRecovery &&
+                !checkpointResponsePending &&
+                (!cancelling || vmRecovery.warning) ? (
+                <WorkflowAlert
+                  title={vmRecovery.title}
+                  variant={vmRecovery.warning ? "warning" : "info"}
+                >
+                  {vmRecovery.message}
+                </WorkflowAlert>
+              ) : !cancelling &&
+                !checkpointResponsePending &&
+                (!recoveryInTask || selectedJob.pendingManualControl) &&
+                !(preparationInTask && preparationRetryRequested) &&
+                !selectedJob.resultSaveRetryPending &&
+                manualState.message &&
+                !showPauseDetail ? (
+                <WorkflowAlert
+                  title={confirmationPending ? "Waiting for confirmation" : "Run needs attention"}
+                  variant={confirmationPending ? "info" : "warning"}
+                >
+                  {manualState.message}
+                </WorkflowAlert>
+              ) : null}
+              {!cancelling &&
+              !failed &&
+              !publishingFailure &&
+              !cancelledVm &&
+              !queuedTask &&
+              !recoveryInTask &&
+              !preparationInTask &&
+              detail &&
+              !(
+                checkpointResponsePending &&
+                detail === "Response saved; waiting for the environment."
+              ) &&
+              detail !== vmRecovery?.message &&
+              !(pausedBeforeStep && detail === "Waiting for executor capacity.") ? (
+                <p className="text-sm text-muted-foreground">{detail}</p>
+              ) : null}
+              {waiting &&
+              !reviewInThread &&
+              !manualHold &&
+              !input &&
+              viewerControls.canApprove &&
+              !composingFeedback &&
+              !checkpointResponsePending &&
+              (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult) &&
+              stepIndex >= 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  {nextStep
+                    ? `Approval continues to “${nextStep.title}”.`
+                    : "Approval completes this workflow."}
+                </p>
+              ) : null}
+              {!recoveryInTask ? recoveryCard : null}
+              {!conversationInTask &&
+              !inspectReviewInTask &&
+              !failed &&
+              !publishingFailure &&
+              (!completed || pullRequestUrl)
+                ? conversationActions
+                : null}
+              {/* Keep result feedback in place as the action row moves between run states. */}
+              {resultCanOpen ? (
+                <span role="status" className="sr-only">
+                  {openingResult ? resultOpeningLabel : ""}
+                </span>
+              ) : null}
+              {resultError ? (
+                <WorkflowAlert
+                  title={
+                    earlierDiff
+                      ? "Couldn’t open the earlier saved diff"
+                      : failedDiff
+                        ? "Couldn’t open the saved diff"
+                        : "Couldn’t open the conversation"
+                  }
+                  actions={
                     <Button
-                      ref={retryPublishingButton}
-                      disabled={busy}
-                      onClick={() => void respond("retry_action")}
+                      ref={retryResultButton}
+                      variant="outline"
+                      size="sm"
+                      disabled={failedDiff && checkingReturnedReview}
+                      onClick={() => void inspect(resultError.destination)}
                     >
                       <RotateCwIcon aria-hidden />
-                      Retry publishing action
+                      {failedDiff ? "Retry saved diff" : "Retry conversation"}
                     </Button>
-                  ) : (
-                    resumeAction
-                  )}
-                  {conversationActions}
-                </>
-              }
-            >
-              {detail ? <p>{detail}</p> : null}
-              {canRetryPublishing ? <p>Retry starts at {publishingStep}.</p> : null}
-            </WorkflowOutcome>
-          ) : recoveryInTask ? (
-            recoveryCard
-          ) : preparationInTask ? (
-            <WorkflowOutcome
-              title={preparationTitle}
-              announce={false}
-              tone={preparationFailed && !preparationRetrying ? "warning" : "neutral"}
-              icon={preparationFailed && !preparationRetrying ? undefined : ClockIcon}
-              actions={
-                preparationFailed && !preparationRetrying && canConfigure ? (
-                  <Button
-                    ref={retryPreparationButton}
-                    size="sm"
-                    variant="outline"
-                    disabled={busy || manualState.checkpointBlocked}
-                    onClick={() => void respond("retry_preparation")}
-                  >
-                    <RotateCwIcon aria-hidden />
-                    {selectedJob.progress?.skillPreparationFailed
-                      ? "Retry loading skills"
-                      : "Retry preparation"}
-                  </Button>
-                ) : undefined
-              }
-            >
-              <p className="wrap-anywhere">
-                {preparationRetryRequested
-                  ? target
-                    ? `Waiting for ${target.machineLabel} to confirm the retry.`
-                    : "Waiting for the environment to confirm the retry."
-                  : sendingPreparationRetry
-                    ? "Sending the preparation retry request."
-                    : preparationFailed
-                      ? (preparationFailureDetail ?? "Workspace setup failed.")
-                      : (detail ??
-                        (preparingStep && !preparingWorkspace
-                          ? "Waiting for the execution environment to start this step."
-                          : "Waiting for the execution environment to get the run ready."))}
-              </p>
-              {preparationFailed && preparationRelayDetail ? (
-                <p className="wrap-anywhere">{preparationRelayDetail}</p>
-              ) : null}
-            </WorkflowOutcome>
-          ) : completed ? (
-            <WorkflowOutcome
-              title={completionTitle}
-              tone="success"
-              icon={pullRequestUrl ? PullRequestGlyph.pullRequest : undefined}
-              announce={false}
-              actions={
-                <>
-                  {pullRequestUrl ? (
-                    <Button render={<a href={pullRequestUrl} target="_blank" rel="noreferrer" />}>
-                      Open pull request
-                      <ArrowUpRightIcon aria-hidden />
-                    </Button>
-                  ) : null}
-                  {savedResultsAction &&
-                  !workspaceUnavailable &&
-                  (!pullRequestUrl || canContinueInVm)
-                    ? savedResultsAction
-                    : !pullRequestUrl && conversationActions}
-                </>
-              }
-            >
-              {pullRequestNumber !== undefined ? <p>PR #{pullRequestNumber}</p> : null}
-            </WorkflowOutcome>
-          ) : cancelledVm ? (
-            publicationOutcome ? (
-              <CancelledVmPublication
-                outcome={publicationOutcome}
-                detail={publishingCancellationDetail}
-                progressPullRequestUrl={pullRequestUrl}
-              />
-            ) : null
-          ) : (
-            <div
-              className={
-                vmCheckpointRecovery
-                  ? "space-y-3"
-                  : TaskIcon
-                    ? "space-y-3 rounded-lg border bg-card p-4 text-card-foreground"
-                    : "space-y-3 border-t pt-5"
-              }
-            >
-              {vmCheckpointRecovery ? (
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b pb-3">
-                  <h2 className="flex min-w-0 items-center gap-2 text-sm font-medium">
-                    {input ? (
-                      <MessageSquareIcon
-                        aria-hidden
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                    ) : (
-                      <ClipboardCheckIcon
-                        aria-hidden
-                        className="size-4 shrink-0 text-muted-foreground"
-                      />
-                    )}
-                    {composingFeedback
-                      ? "Request changes"
-                      : (checkpointStep?.title ??
-                        (input ? "Input checkpoint" : "Review checkpoint"))}
-                  </h2>
-                  {stepIndex >= 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      Step {stepIndex + 1} of {selectedJob.workflow!.definition.steps.length}
-                    </p>
-                  ) : null}
-                </div>
-              ) : TaskIcon || (!terminal && stepIndex >= 0) ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  {TaskIcon ? (
-                    <span
-                      aria-hidden={!composingFeedback}
-                      className={cn(
-                        "inline-flex items-center gap-2 text-sm font-medium",
-                        (needsInput || needsReview || composingFeedback) &&
-                          !checkpointResponsePending &&
-                          "text-warning-foreground",
-                        running && "text-info-foreground",
-                      )}
-                    >
-                      <TaskIcon aria-hidden className="size-4" />
-                      {checkpointResponsePending
-                        ? input
-                          ? "Input"
-                          : "Review"
-                        : composingFeedback
-                          ? (checkpointStep?.title ?? "Review")
-                          : statusLabel}
-                    </span>
-                  ) : null}
-                  {!terminal && stepIndex >= 0 ? (
-                    <p className="text-xs text-muted-foreground">
-                      {pausedBeforeStep ? "Next step" : "Step"} {stepIndex + 1} of{" "}
-                      {selectedJob.workflow!.definition.steps.length}
-                    </p>
-                  ) : null}
-                </div>
-              ) : null}
-              {vmCheckpointRecovery ? (
-                <WorkflowVmRecoveryStatus
-                  task={vmCheckpointRecovery}
-                  receipt={responseReceipt}
-                  actions={vmRecoveryActions}
-                />
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="min-w-0 space-y-1">
-                    {taskTitle ? (
-                      <h2 className={TaskIcon ? "text-base font-semibold" : "text-sm font-medium"}>
-                        {taskTitle}
-                      </h2>
-                    ) : null}
-                    {agentActivity ? (
-                      <div aria-label="Agent activity" role="group" className="min-w-0 space-y-1">
-                        {agentActivity.message ? (
-                          <p className="line-clamp-3 wrap-anywhere whitespace-pre-line text-sm">
-                            {agentActivity.message}
-                          </p>
-                        ) : null}
-                        {agentActivity.tool ? (
-                          <p className="text-sm text-muted-foreground">{agentActivity.tool}</p>
-                        ) : null}
-                        {agentActivity.updatedAt ? (
-                          <time
-                            className="block text-xs text-muted-foreground"
-                            dateTime={agentActivity.updatedAt}
-                          >
-                            {workflowActivityTimeLabel(agentActivity.updatedAt)}
-                          </time>
-                        ) : !agentActivity.message && !agentActivity.tool ? (
-                          <p className="text-sm text-muted-foreground">
-                            {agentActivity.available
-                              ? "Waiting for the Agent’s first update."
-                              : "Live activity is unavailable."}
-                          </p>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    {conversationInTask && nextStep ? (
-                      <p className="text-xs text-muted-foreground">Up next is {nextStep.title}.</p>
-                    ) : null}
-                    {showPauseDetail ? (
-                      <p className="text-xs text-muted-foreground">
-                        Setup and previews remain running.
-                      </p>
-                    ) : null}
-                  </div>
-                  {conversationInTask ? conversationActions : null}
-                  {paused ? resumeAction : null}
-                </div>
-              )}
-              {checkpointResponse}
-              {inspectReviewInTask ? conversationActions : null}
-            </div>
-          )}
-          {followUpAction}
-          {selectedJob.status === "queued" && !queuedTask ? (
-            <p className="text-sm text-muted-foreground">
-              Waiting for an execution target. No steps have started.
-            </p>
-          ) : null}
-          {vmCheckpointRecovery ? null : vmRecovery &&
-            !checkpointResponsePending &&
-            (!cancelling || vmRecovery.warning) ? (
-            <WorkflowAlert
-              title={vmRecovery.title}
-              variant={vmRecovery.warning ? "warning" : "info"}
-            >
-              {vmRecovery.message}
-            </WorkflowAlert>
-          ) : !cancelling &&
-            !checkpointResponsePending &&
-            (!recoveryInTask || selectedJob.pendingManualControl) &&
-            !(preparationInTask && preparationRetryRequested) &&
-            !selectedJob.resultSaveRetryPending &&
-            manualState.message &&
-            !showPauseDetail ? (
-            <WorkflowAlert
-              title={confirmationPending ? "Waiting for confirmation" : "Run needs attention"}
-              variant={confirmationPending ? "info" : "warning"}
-            >
-              {manualState.message}
-            </WorkflowAlert>
-          ) : null}
-          {!cancelling &&
-          !failed &&
-          !publishingFailure &&
-          !cancelledVm &&
-          !queuedTask &&
-          !recoveryInTask &&
-          !preparationInTask &&
-          detail &&
-          !(
-            checkpointResponsePending && detail === "Response saved; waiting for the environment."
-          ) &&
-          detail !== vmRecovery?.message &&
-          !(pausedBeforeStep && detail === "Waiting for executor capacity.") ? (
-            <p className="text-sm text-muted-foreground">{detail}</p>
-          ) : null}
-          {waiting &&
-          !manualHold &&
-          !input &&
-          viewerControls.canApprove &&
-          !composingFeedback &&
-          !checkpointResponsePending &&
-          (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult) &&
-          stepIndex >= 0 ? (
-            <p className="text-sm text-muted-foreground">
-              {nextStep
-                ? `Approval continues to “${nextStep.title}”.`
-                : "Approval completes this workflow."}
-            </p>
-          ) : null}
-          {vmRun ? runInstructions : null}
-          {!composingFeedback && selectedJob.runtime?.kind === "vm" ? (
-            <SavedWorkflowResults
-              key={`${scope.accountId}:${scope.repositoryId}:${jobId}`}
-              scope={scope}
-              job={selectedJob}
-              refresh={refresh}
-              canConfigure={canConfigure}
-              onReviewTargetChange={setReviewingCurrentResult}
-              onReviewRenderChange={onSavedReviewRenderChange}
-              reviewActions={showingReview ? reviewActions : null}
-              showSupersededReviewApproval={approval && !manualHold && !confirmationPending}
-              onResultsAvailableChange={
-                completed || canContinueInVm ? onSavedResultsAvailableChange : undefined
-              }
-              showCancellationDetail={publishingCancellationDetail === undefined}
-              revealPartialResultRef={revealPartialResult}
-              resultsRef={savedResults}
-            />
-          ) : null}
-          {!recoveryInTask ? recoveryCard : null}
-          {!conversationInTask &&
-          !inspectReviewInTask &&
-          !failed &&
-          !publishingFailure &&
-          (!completed || pullRequestUrl)
-            ? conversationActions
-            : null}
-          {/* Keep result feedback in place as the action row moves between run states. */}
-          {resultCanOpen ? (
-            <span role="status" className="sr-only">
-              {openingResult ? resultOpeningLabel : ""}
-            </span>
-          ) : null}
-          {resultError ? (
-            <WorkflowAlert
-              title={
-                earlierDiff
-                  ? "Couldn’t open the earlier saved diff"
-                  : failedDiff
-                    ? "Couldn’t open the saved diff"
-                    : "Couldn’t open the conversation"
-              }
-              actions={
-                <Button
-                  ref={retryResultButton}
-                  variant="outline"
-                  size="sm"
-                  disabled={failedDiff && checkingReturnedReview}
-                  onClick={() => void inspect(resultError.destination)}
+                  }
                 >
-                  <RotateCwIcon aria-hidden />
-                  {failedDiff ? "Retry saved diff" : "Retry conversation"}
-                </Button>
-              }
-            >
-              {resultError.detail}
-            </WorkflowAlert>
-          ) : null}
-          {showReviewCheck ? (
-            reviewCheckFailed ? (
-              <WorkflowAlert
-                title="Couldn’t verify the current review"
-                actions={
-                  <Button
-                    ref={retryReviewCheckButton}
-                    type="button"
-                    size="sm"
-                    onClick={() => void refresh()}
+                  {resultError.detail}
+                </WorkflowAlert>
+              ) : null}
+              {showReviewCheck ? (
+                reviewCheckFailed ? (
+                  <WorkflowAlert
+                    title="Couldn’t verify the current review"
+                    actions={
+                      <Button
+                        ref={retryReviewCheckButton}
+                        type="button"
+                        size="sm"
+                        onClick={() => void refresh()}
+                      >
+                        <RotateCwIcon aria-hidden />
+                        Retry check
+                      </Button>
+                    }
                   >
-                    <RotateCwIcon aria-hidden />
-                    Retry check
-                  </Button>
-                }
-              >
-                {read.error ??
-                  (approval
-                    ? "Approval needs a fresh check of the result you inspected."
-                    : "Retry the check to see if the result you inspected is still current.")}
-              </WorkflowAlert>
-            ) : (
-              <WorkflowAlert title="Checking the current review" variant="info">
-                {approval
-                  ? "Approval is available once the result you inspected is confirmed current."
-                  : "Checking whether the result you inspected is still current."}
-              </WorkflowAlert>
-            )
-          ) : showReviewInspection ? (
-            <WorkflowAlert
-              title={returnCheckpointChanged ? "Review changed" : "Current diff needs inspection"}
-              variant="warning"
-              actions={inspectDiffAction}
-            >
-              {returnCheckpointChanged
-                ? "Open the current diff before approving."
-                : "Let the saved diff load before returning to approve."}
-            </WorkflowAlert>
-          ) : null}
-          {vmReview && showingReview ? null : reviewActions}
-        </section>
-        {vmRun ? null : runInstructions}
-        <WorkflowUnsentDrafts
-          key={`drafts:${key}`}
-          drafts={oldDrafts}
-          activeCheckpointId={checkpointResponsePending ? checkpoint?.checkpointId : undefined}
-          fallbackFocus={runHeading}
-          onDiscard={(draft) => changeRetainedDraft(draft, false)}
-          onRestore={(draft) => changeRetainedDraft(draft, true)}
-        />
-        <WorkflowCheckpointHistory
-          key={`history:${key}`}
-          responses={selectedJob.progress?.responses}
-          steps={selectedJob.workflow?.definition.steps}
-          accountId={scope.accountId}
-        />
-        {!completed && !publicationOutcome && pullRequestUrl ? (
-          <a href={pullRequestUrl} target="_blank" rel="noreferrer">
-            Open pull request
-          </a>
-        ) : null}
-        <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-2 border-t pt-3">
-          <WorkflowProgress
-            key={key}
-            job={selectedJob}
-            recovery={recovery}
-            preparing={preparationInTask}
-          />
-          {!paused ? resumeAction : null}
+                    {read.error ??
+                      (approval
+                        ? "Approval needs a fresh check of the result you inspected."
+                        : "Retry the check to see if the result you inspected is still current.")}
+                  </WorkflowAlert>
+                ) : (
+                  <WorkflowAlert title="Checking the current review" variant="info">
+                    {approval
+                      ? "Approval is available once the result you inspected is confirmed current."
+                      : "Checking whether the result you inspected is still current."}
+                  </WorkflowAlert>
+                )
+              ) : showReviewInspection ? (
+                <WorkflowAlert
+                  title={
+                    returnCheckpointChanged ? "Review changed" : "Current diff needs inspection"
+                  }
+                  variant="warning"
+                  actions={inspectDiffAction}
+                >
+                  {returnCheckpointChanged
+                    ? "Open the current diff before approving."
+                    : "Let the saved diff load before returning to approve."}
+                </WorkflowAlert>
+              ) : null}
+              {vmReview && showingReview ? null : reviewActions}
+            </section>
+            {vmRun ? null : runInstructions}
+            <WorkflowUnsentDrafts
+              key={`drafts:${key}`}
+              drafts={oldDrafts}
+              activeCheckpointId={checkpointResponsePending ? checkpoint?.checkpointId : undefined}
+              fallbackFocus={runHeading}
+              onDiscard={(draft) => changeRetainedDraft(draft, false)}
+              onRestore={(draft) => changeRetainedDraft(draft, true)}
+            />
+            <WorkflowCheckpointHistory
+              key={`history:${key}`}
+              responses={selectedJob.progress?.responses}
+              steps={selectedJob.workflow?.definition.steps}
+              accountId={scope.accountId}
+            />
+            {!completed && !publicationOutcome && pullRequestUrl ? (
+              <a href={pullRequestUrl} target="_blank" rel="noreferrer">
+                Open pull request
+              </a>
+            ) : null}
+            {!paused ? resumeAction : null}
+          </div>
         </div>
-      </div>
+      </article>
     </div>
   );
 }

@@ -325,7 +325,10 @@ const view = (
     | "showCancellationDetail"
     | "showSupersededReviewApproval"
     | "reviewActions"
+    | "liveConversation"
     | "onResultsAvailableChange"
+    | "onCurrentInputTargetChange"
+    | "onLiveConversationVisibilityChange"
     | "revealPartialResultRef"
   > = {},
 ) =>
@@ -350,6 +353,10 @@ async function mount(
   await act(async () => {
     renderer = create(view(currentJob, canConfigure), options);
   });
+}
+async function openSavedChanges(...args: Parameters<typeof mount>) {
+  await mount(...args);
+  await press("Changes");
 }
 const findButton = (label: string, root = renderer.root) =>
   root
@@ -406,15 +413,15 @@ beforeEach(() => {
     errorTraceId: null,
     isPending: false,
   });
-  fixture.list.mockResolvedValue({
+  fixture.list.mockReset().mockResolvedValue({
     results: [result],
     nextCursor: null,
     threadId: "thread",
     generation: 1,
     relayUrl: "https://relay.invalid",
   });
-  fixture.read.mockResolvedValue({ result, patch });
-  fixture.history.mockResolvedValue({ entries: [] });
+  fixture.read.mockReset().mockResolvedValue({ result, patch });
+  fixture.history.mockReset().mockResolvedValue({ entries: [] });
   fixture.download.mockReset().mockResolvedValue(new Uint8Array([42]));
   fixture.deletion.mockImplementation(async ({ threadId, payload }) => ({
     threadId,
@@ -460,12 +467,332 @@ it("requires the current saved diff to render before recording a Review visit", 
   withClient(async () => {
     await mount();
     expect(fixture.refresh).not.toHaveBeenCalled();
+    expect(findButton("Conversation")?.props["aria-selected"]).toBe(true);
+    expect(fixture.history).toHaveBeenCalledTimes(1);
+    expect(fixture.read).not.toHaveBeenCalled();
+    await press("Changes");
     const diff = renderer.root.findByType("pre");
     await act(() => diff.props.options.onPostRender());
     expect(fixture.refresh).toHaveBeenCalledOnce();
     await act(() => diff.props.options.onPostRender());
     expect(fixture.refresh).toHaveBeenCalledOnce();
   }));
+
+it("keeps a conversation reader on the current review until they choose to inspect its changes", () =>
+  withClient(async () => {
+    const model = {
+      ...job,
+      viewerControls: { canApprove: true, canRespond: false, canCancel: false },
+    };
+    await act(async () => {
+      renderer = create(
+        view(model, true, {
+          reviewActions: (viewChanges) => viewChanges ?? <button>Approve result</button>,
+        }),
+      );
+    });
+    expect(findButton("Conversation")?.props["aria-selected"]).toBe(true);
+    expect(fixture.read).not.toHaveBeenCalled();
+    expect(findButton("Approve result")).toBeUndefined();
+    await press("View changes");
+    expect(findButton("Changes")?.props["aria-selected"]).toBe(true);
+    expect(fixture.refresh).not.toHaveBeenCalled();
+    await act(() => renderer.root.findByType("pre").props.options.onPostRender());
+    await press("Conversation");
+    expect(findButton("View changes")).toBeUndefined();
+    expect(findButton("Approve result")).toBeDefined();
+    expect(fixture.refresh).toHaveBeenCalledOnce();
+  }));
+
+it("opens a transcript’s saved change link on demand and then shows the known file name", () =>
+  withClient(async () => {
+    loadSavedDiff(docsPatch);
+    await mount();
+    expect(fixture.read).not.toHaveBeenCalled();
+    await press("Open saved changes");
+    expect(findButton("Changes")?.props["aria-selected"]).toBe(true);
+    expect(fixture.read).toHaveBeenCalledOnce();
+    await press("Conversation");
+    expect(JSON.stringify(findButton("Open saved changes")?.findByType("span").children)).toContain(
+      "docs/release.ts",
+    );
+    expect(fixture.read).toHaveBeenCalledOnce();
+  }));
+
+const runningJob: RepositoryWorkflowJob = {
+  ...job,
+  status: "running",
+  progress: { ...job.progress!, status: "running", checkpoint: null },
+};
+const inputJob: RepositoryWorkflowJob = {
+  ...runningJob,
+  status: "awaiting_input",
+  progress: {
+    ...runningJob.progress!,
+    status: "awaiting_input",
+    checkpoint: {
+      kind: "input",
+      checkpointId: "next-input",
+      stepId: "input",
+      generation: 1,
+      role: "member",
+      question: "Ship the changes?",
+    },
+  },
+};
+const livePreview = { liveConversation: <p>Checking the lockfile now.</p> };
+const liveCount = () =>
+  renderer.root.findAllByType("p").filter((p) => p.children.includes("Checking the lockfile now."))
+    .length;
+
+it.each([
+  { transition: "next Agent", stepId: "agent-2", generation: 1, agentRetryAttempt: 0 },
+  { transition: "rework", stepId: "agent-1", generation: 2, agentRetryAttempt: 0 },
+  { transition: "retried Agent", stepId: "agent-1", generation: 1, agentRetryAttempt: 1 },
+])(
+  "picks up the saved conversation on a direct running-to-running transition to the $transition",
+  ({ stepId, generation, agentRetryAttempt }) =>
+    withClient(async () => {
+      const first = {
+        ...runningJob,
+        progress: {
+          ...runningJob.progress!,
+          stepId: "agent-1",
+          generation: 1,
+          agentRetryAttempt: 0,
+        },
+      };
+      const page = { threadId: "thread", generation: 1, nextCursor: null, results: [] };
+      fixture.list.mockResolvedValue(page);
+      fixture.history.mockResolvedValue({
+        entries: [savedConversationStart(), savedMessage(2, "Finished the first Agent step.")],
+      });
+      await act(() => {
+        renderer = create(view(first, true, livePreview));
+      });
+      expect(findButton("Changes")?.props.disabled).toBe(true);
+      const second = {
+        ...first,
+        progress: { ...first.progress, stepId, generation, agentRetryAttempt },
+      };
+      fixture.list.mockResolvedValue({ ...page, results: [result] });
+      await act(() => renderer.update(view(second, true, livePreview)));
+      expect(JSON.stringify(renderer.toJSON())).toContain("Finished the first Agent step.");
+      expect(findButton("Changes")?.props.disabled).toBeFalsy();
+      expect(liveCount()).toBe(1);
+      const reads = fixture.list.mock.calls.length;
+      await act(() =>
+        renderer.update(
+          view(
+            {
+              ...second,
+              progress: { ...second.progress, revision: second.progress.revision + 1 },
+            },
+            true,
+            livePreview,
+          ),
+        ),
+      );
+      expect(fixture.list).toHaveBeenCalledTimes(reads);
+    }),
+);
+
+it("allows the first Input before an Agent creates the VM thread", () =>
+  withClient(async () => {
+    const onCurrentInputTargetChange = vi.fn();
+    const first: RepositoryWorkflowJob = {
+      ...job,
+      status: "awaiting_input",
+      progress: {
+        ...job.progress!,
+        status: "awaiting_input",
+        hasThread: false,
+        checkpoint: {
+          kind: "input",
+          checkpointId: "first",
+          generation: 1,
+          stepId: "input",
+          question: "Which branch?",
+          role: "member",
+        },
+      },
+    };
+    await act(() => {
+      renderer = create(view(first, true, { onCurrentInputTargetChange }));
+    });
+    expect(fixture.list).not.toHaveBeenCalled();
+    expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith("first");
+  }));
+
+it("shows live conversation while saved history loads, retries independently, and clears it on lost access", () =>
+  withClient(async () => {
+    const pending = deferred<never>();
+    fixture.list.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      renderer = create(view(runningJob, true, livePreview));
+    });
+    expect(liveCount()).toBe(1);
+    expect(findButton("Conversation")?.props["aria-selected"]).toBe(true);
+    expect(findButton("Changes")?.props.disabled).toBe(true);
+    expect(fixture.read).not.toHaveBeenCalled();
+    expect(JSON.stringify(renderer.toJSON())).not.toContain("No Agent result has been saved yet.");
+
+    await act(() => pending.reject(new Error("Saved history temporarily unavailable.")));
+    expect(liveCount()).toBe(1);
+    expect(findButton("Retry loading results")).toBeDefined();
+
+    fixture.list.mockRejectedValueOnce(savedThreadNotFound("listSavedWorkflowResults"));
+    await press("Retry loading results");
+    expect(liveCount()).toBe(0);
+
+    fixture.list.mockResolvedValueOnce({
+      results: [],
+      nextCursor: null,
+      threadId: "thread",
+      generation: 1,
+    });
+    await press("Retry loading results");
+    expect(liveCount()).toBe(1);
+    await act(() =>
+      renderer.update(
+        view(
+          {
+            ...runningJob,
+            progress: { ...runningJob.progress!, threadDeletionRequested: true },
+          },
+          true,
+          livePreview,
+        ),
+      ),
+    );
+    expect(liveCount()).toBe(0);
+  }));
+
+it("appends the live Agent after the latest saved messages and isolates Changes and earlier versions", () =>
+  withClient(async () => {
+    const onLiveConversationVisibilityChange = vi.fn();
+    const earlier = {
+      ...result,
+      resultId: "33333333-3333-4333-8333-333333333333",
+      turnId: "earlier",
+    };
+    fixture.list.mockResolvedValue({
+      results: [result, earlier],
+      nextCursor: null,
+      threadId: "thread",
+      generation: 1,
+    });
+    fixture.history.mockImplementation(async ({ resultId }) => ({
+      entries: [
+        savedConversationStart(),
+        savedMessage(2, resultId === result.resultId ? "Updated install." : "Earlier change."),
+      ],
+    }));
+    await act(async () => {
+      renderer = create(
+        view(runningJob, true, { ...livePreview, onLiveConversationVisibilityChange }),
+      );
+    });
+    expect(liveCount()).toBe(1);
+    expect(onLiveConversationVisibilityChange).toHaveBeenLastCalledWith(true);
+    const content = JSON.stringify(renderer.toJSON());
+    expect(content).toContain("Updated install.");
+    expect(content.indexOf("Updated install.")).toBeLessThan(
+      content.indexOf("Checking the lockfile now."),
+    );
+    await press("Changes");
+    expect(liveCount()).toBe(0);
+    expect(onLiveConversationVisibilityChange).toHaveBeenLastCalledWith(false);
+    await press("Conversation");
+    await selectSavedResult(earlier.resultId);
+    expect(JSON.stringify(renderer.toJSON())).toContain("Earlier change.");
+    expect(liveCount()).toBe(0);
+    expect(onLiveConversationVisibilityChange).toHaveBeenLastCalledWith(false);
+    await press("Return to live conversation");
+    expect(liveCount()).toBe(1);
+    expect(onLiveConversationVisibilityChange).toHaveBeenLastCalledWith(true);
+    expect(JSON.stringify(renderer.toJSON())).toContain("Updated install.");
+  }));
+
+it.each(["following the Agent", "reading history"] as const)(
+  "opens the next Input on the latest result or offers a way back when %s",
+  (initialView) =>
+    withClient(async () => {
+      const older = { ...result, resultId: "33333333-3333-4333-8333-333333333333" };
+      const next = { ...result, resultId: "44444444-4444-4444-8444-444444444444" };
+      const page = {
+        results: [result, older],
+        threadId: "thread",
+        nextCursor: null,
+        generation: 1,
+      };
+      fixture.list.mockResolvedValue(page);
+      fixture.history.mockImplementation(async ({ resultId }) => ({
+        entries: [
+          savedConversationStart(),
+          savedMessage(2, resultId === next.resultId ? "Ready for a decision." : "Previous work."),
+        ],
+      }));
+      const onCurrentInputTargetChange = vi.fn();
+      await act(async () => {
+        renderer = create(view(runningJob, true, { ...livePreview, onCurrentInputTargetChange }));
+      });
+      const incoming = deferred<typeof page>();
+      fixture.list.mockReturnValueOnce(incoming.promise);
+      await act(() => renderer.update(view(inputJob, true, { onCurrentInputTargetChange })));
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith(null);
+      if (initialView === "reading history") await selectSavedResult(older.resultId);
+      await act(() => incoming.reject(new Error("Results temporarily unavailable.")));
+      expect(onCurrentInputTargetChange).not.toHaveBeenCalledWith("next-input");
+      fixture.list.mockResolvedValueOnce({ ...page, results: [next, result, older] });
+      await press("Retry loading results");
+      expect(liveCount()).toBe(0);
+      if (initialView === "reading history") {
+        expect(findPicker()?.props["data-selection"]).toBe(older.resultId);
+        expect(onCurrentInputTargetChange).not.toHaveBeenCalledWith("next-input");
+        await press("Return to current input");
+      }
+      expect(findButton("Return to current input")).toBeUndefined();
+      expect(findPicker()?.props["data-selection"]).toBe(next.resultId);
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith("next-input");
+      expect(JSON.stringify(renderer.toJSON())).toContain("Ready for a decision.");
+    }),
+);
+
+it.each(["the workspace generation changes", "the same Input resumes"] as const)(
+  "disables Input through the replacement results read when %s",
+  (transition) =>
+    withClient(async () => {
+      const onCurrentInputTargetChange = vi.fn();
+      const options = { onCurrentInputTargetChange };
+      const page = { results: [result], nextCursor: 10, threadId: "thread", generation: 1 };
+      fixture.list.mockResolvedValue(page);
+      await act(() => {
+        renderer = create(view(inputJob, true, options));
+      });
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith("next-input");
+
+      const read = deferred<typeof page>();
+      if (transition === "the workspace generation changes") {
+        fixture.list
+          .mockResolvedValueOnce({ ...page, generation: 2 })
+          .mockReturnValueOnce(read.promise);
+        await press("Load older results");
+      } else {
+        const paused = deferred<typeof page>();
+        fixture.list.mockReturnValueOnce(paused.promise).mockReturnValueOnce(read.promise);
+        await act(() => renderer.update(view({ ...inputJob, status: "paused" }, true, options)));
+        await act(() => renderer.update(view(inputJob, true, options)));
+        await act(() => paused.resolve(page));
+      }
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith(null);
+      await act(() => read.reject(new Error("Cannot verify the current results.")));
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith(null);
+      expect(findButton("Retry loading results")).toBeDefined();
+      await press("Retry loading results");
+      expect(onCurrentInputTargetChange).toHaveBeenLastCalledWith("next-input");
+    }),
+);
 
 it("requires the raw patch to enter the visible Changes tab before a fresh run read allows approval", () =>
   withClient(async () => {
@@ -548,7 +875,7 @@ it("requires the raw patch to enter the visible Changes tab before a fresh run r
         appAtomRegistry.get(workflowJobReadAtom).jobs[key]!,
       );
 
-    await mount(job, true, {
+    await openSavedChanges(job, true, {
       createNodeMock: ({ type }) => (type === "code" ? content : null),
     });
     expect(renderer.root.findByType("code").children).toEqual([rawPatch]);
@@ -634,7 +961,7 @@ it("requires a fresh render when returning to the same saved review result", () 
       result: resultId === earlier.resultId ? earlier : result,
       patch,
     }));
-    await mount();
+    await openSavedChanges();
     const renderFirstReview = renderer.root.findByType("pre").props.options.onPostRender;
     await act(() => renderFirstReview());
     expect(fixture.refresh).toHaveBeenCalledOnce();
@@ -695,7 +1022,7 @@ it("does not replace a selected result with a late reply for an older selection"
           })
         : Promise.resolve({ result: next, patch }),
     );
-    await mount();
+    await openSavedChanges();
     await selectSavedResult(next.resultId);
     expect(renderer.root.findByType("pre").props.items[0].id).toContain(next.resultId);
     await act(async () => {
@@ -717,6 +1044,130 @@ const completedWithCheckpoint: RepositoryWorkflowJob = {
     checkpoint: { ...job.progress!.checkpoint!, checkpointId: "completion-checkpoint" },
   },
 };
+
+it.each([
+  "watching live",
+  "reading history",
+  "choosing the last listed result",
+  "inspecting changes",
+] as const)(
+  "hands the last Agent's live conversation over to its saved result on completion while %s",
+  (reading) =>
+    withClient(async () => {
+      const older = { ...result, resultId: "33333333-3333-4333-8333-333333333333" };
+      const final = {
+        ...result,
+        resultId: "55555555-5555-4555-8555-555555555555",
+        stepId: "Agent 2",
+      };
+      const page = {
+        results: [result, older],
+        nextCursor: null,
+        threadId: "thread",
+        generation: 1,
+      };
+      fixture.list.mockResolvedValue(page);
+      fixture.history.mockImplementation(async ({ resultId }) => ({
+        entries: [
+          savedConversationStart(),
+          savedMessage(2, resultId === final.resultId ? "Agent 2 finished." : "Earlier work."),
+        ],
+      }));
+      await act(() => {
+        renderer = create(view(runningJob, true, livePreview));
+      });
+      expect(liveCount()).toBe(1);
+      if (reading === "inspecting changes") await press("Changes");
+      await act(() =>
+        renderer.update(
+          view({
+            ...runningJob,
+            progress: {
+              ...runningJob.progress!,
+              resultSaving: {
+                publicationId: "77777777-7777-4777-8777-777777777777",
+                resultId: null,
+                state: "saving",
+                retryable: false,
+                detail: null,
+              },
+            },
+          }),
+        ),
+      );
+      const incoming = deferred<typeof page>();
+      fixture.list.mockReturnValueOnce(incoming.promise);
+      await act(() => renderer.update(view(completedJob)));
+      if (reading === "reading history" || reading === "choosing the last listed result") {
+        await selectSavedResult(older.resultId);
+        if (reading === "choosing the last listed result") await selectSavedResult(result.resultId);
+      }
+      await act(() => incoming.resolve({ ...page, results: [final, result, older] }));
+      if (reading === "inspecting changes") {
+        expect(findButton("Changes")?.props["aria-selected"]).toBe(true);
+        await press("Conversation");
+      }
+      const expected =
+        reading === "watching live" ? final : reading === "reading history" ? older : result;
+      expect(findPicker()?.props["data-selection"]).toBe(expected.resultId);
+      expect(JSON.stringify(renderer.toJSON())).toContain(
+        reading === "watching live" ? "Agent 2 finished." : "Earlier work.",
+      );
+      expect(liveCount()).toBe(0);
+      if (reading === "choosing the last listed result") {
+        await selectSavedResult(final.resultId);
+        expect(JSON.stringify(renderer.toJSON())).toContain("Agent 2 finished.");
+      }
+    }),
+);
+
+it("labels a single cached conversation until the final result is confirmed", () =>
+  withClient(async () => {
+    const final = {
+      ...result,
+      resultId: "55555555-5555-4555-8555-555555555555",
+      stepId: "Agent 2",
+    };
+    const page = { results: [result], nextCursor: null, threadId: "thread", generation: 1 };
+    fixture.list.mockResolvedValue(page);
+    fixture.history.mockImplementation(async ({ resultId }) => ({
+      entries: [
+        savedConversationStart(),
+        savedMessage(2, resultId === final.resultId ? "Agent 2 finished." : "Agent 1 finished."),
+      ],
+    }));
+    await act(() => {
+      renderer = create(view(runningJob, true, livePreview));
+    });
+    const incoming = deferred<typeof page>();
+    fixture.list.mockReturnValueOnce(incoming.promise);
+    await act(() => renderer.update(view(completedJob)));
+    const content = () => JSON.stringify(renderer.toJSON());
+    const expectCachedConversation = () => {
+      const metadata = renderer.root
+        .findAllByType("header")
+        .find((header) =>
+          header
+            .findAllByType("span")
+            .some((span) => span.children.includes("Previously saved result")),
+        );
+      expect(metadata).toBeDefined();
+      expect(metadata!.props.className).not.toContain("sr-only");
+      expect(content()).toContain("Agent 1 finished.");
+      expect(content()).not.toContain("Latest result");
+    };
+    expectCachedConversation();
+    expect(content()).toContain("Loading final results…");
+    await act(() => incoming.reject(new Error("Final results temporarily unavailable.")));
+    expectCachedConversation();
+    expect(content()).not.toContain("Loading final results…");
+    expect(content()).toContain("Final results temporarily unavailable.");
+    fixture.list.mockResolvedValueOnce({ ...page, results: [final, result] });
+    await press("Retry loading results");
+    expect(content()).toContain("Agent 2 finished.");
+    expect(content()).toContain("Latest result");
+    expect(content()).not.toContain("Previously saved result");
+  }));
 
 it("jumps to the chosen file in the active saved diff", () =>
   withClient(async () => {
@@ -750,7 +1201,7 @@ it("jumps to the chosen file in the active saved diff", () =>
       scrollIntoView: vi.fn(),
       setAttribute: vi.fn(),
     };
-    await mount(completedJob, true, {
+    await openSavedChanges(completedJob, true, {
       createNodeMock: (element) => (element.type === "pre" ? viewport : null),
     });
 
@@ -842,7 +1293,7 @@ it("jumps to both diffs when a file is replaced by a directory", () =>
         "",
       ].join("\n"),
     );
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
 
     expect(JSON.stringify(renderer.toJSON())).toContain("2 files");
     await press("Jump to config (file)");
@@ -865,7 +1316,7 @@ it("jumps to the exact file when two saved paths differ only by repeated spaces"
     const singleSpace = "docs/release notes.ts";
     const repeatedSpace = "docs/release  notes.ts";
     loadSavedDiff(savedFilePatch(singleSpace) + savedFilePatch(repeatedSpace));
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
 
     expect(
       renderer.root
@@ -899,7 +1350,7 @@ it("restores the saved diff's scroll position after navigating away without a fi
       focus: vi.fn(),
       ownerDocument: document,
     };
-    await mount(completedJob, true, {
+    await openSavedChanges(completedJob, true, {
       createNodeMock: (element) => (element.type === "pre" ? viewport : null),
     });
     await act(() => renderer.root.findByType("pre").props.onScroll(82));
@@ -930,7 +1381,7 @@ it("keeps focus on the newly focused shadow row when a queued file jump complete
       scrollIntoView: vi.fn(),
       setAttribute: vi.fn(),
     };
-    await mount(completedJob, true, {
+    await openSavedChanges(completedJob, true, {
       createNodeMock: (element) => (element.type === "pre" ? viewport : null),
     });
 
@@ -967,7 +1418,7 @@ it.each([
       generation: 1,
     });
     fixture.read.mockResolvedValue({ result: saved, patch: savedPatch });
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
 
     expect(JSON.stringify(renderer.toJSON())).toContain(summary);
     expect(findButton("Files")).toBeUndefined();
@@ -977,7 +1428,7 @@ it.each([
 
 it("keeps the selected diff visible when completing with an available saved result", () =>
   withClient(async () => {
-    await mount();
+    await openSavedChanges();
     expect(renderer.root.findByType("pre").props.items[0].id).toContain(result.resultId);
     fixture.list.mockRejectedValue(new Error("The result index is temporarily unavailable."));
 
@@ -1006,7 +1457,7 @@ it("keeps the selected patch error retryable when the completion index refresh s
   withClient(async () => {
     const patchError = "The selected patch could not be opened.";
     fixture.read.mockRejectedValueOnce(new Error(patchError));
-    await mount();
+    await openSavedChanges();
     expect(JSON.stringify(renderer.toJSON())).toContain(patchError);
 
     await act(() => renderer.update(view(completedWithCheckpoint)));
@@ -1097,7 +1548,7 @@ it.each([null, 4] as const)(
         if (before === 4) return { ...firstPage, results: [uncached], nextCursor: null };
         return firstPage;
       });
-      await mount();
+      await openSavedChanges();
       await press("Load older results");
       fixture.list.mockResolvedValueOnce(finalPage);
       await act(() => renderer.update(view(completedWithCheckpoint)));
@@ -1146,7 +1597,7 @@ it.each([null, 4] as const)(
 
 it("hides loaded results when the completion refresh reports that the thread is gone", () =>
   withClient(async () => {
-    await mount();
+    await openSavedChanges();
     expect(renderer.root.findByType("pre")).toBeDefined();
     fixture.list.mockRejectedValueOnce(
       ManagedRelay.relayRequestError("listSavedWorkflowResults")(
@@ -1169,9 +1620,10 @@ it("checks again for saved results when a run finishes with an empty index", () 
     const page = { results: [result], nextCursor: null, threadId: "thread", generation: 1 };
     fixture.list.mockResolvedValueOnce({ ...page, results: [] }).mockResolvedValue(page);
     await mount();
-    expect(renderer.root.findAllByType("pre")).toHaveLength(0);
+    expect(findButton("Conversation")).toBeUndefined();
 
     await act(() => renderer.update(view(completedJob)));
+    await press("Changes");
 
     expect(renderer.root.findByType("pre").props.items[0].id).toContain(result.resultId);
   }));
@@ -1180,7 +1632,7 @@ it("retries the exact deletion after an uncertain reply, even if the result inde
   withClient(async () => {
     fixture.deletion.mockRejectedValueOnce(new Error("Reply lost"));
     const finished = { ...job, status: "done" } as const;
-    await mount(finished);
+    await openSavedChanges(finished);
     await press("Delete thread permanently");
 
     expect(deleteDialog()).toBeDefined();
@@ -1269,7 +1721,7 @@ it.each([
   "checks thread %s generation %s after the relay blocks deletion",
   (threadId, generation) =>
     withClient(async () => {
-      await mount({ ...job, status: "done" });
+      await openSavedChanges({ ...job, status: "done" });
       const reads = fixture.list.mock.calls.length;
       const freshResult =
         threadId === "thread"
@@ -1329,7 +1781,7 @@ it.each([
 it("hides cached results while reconciling a deletion the relay can no longer find", () =>
   withClient(async () => {
     const finished = { ...job, status: "done" } as const;
-    await mount(finished);
+    await openSavedChanges(finished);
     expect(renderer.root.findByType("pre")).toBeDefined();
     const unavailable = deletionFailure(
       new RelayTenancyNotFoundError({
@@ -1363,7 +1815,7 @@ it("hides cached results while reconciling a deletion the relay can no longer fi
 
 it("restores only read access when the deletion endpoint hides lost maintainer authority", () =>
   withClient(async () => {
-    await mount({ ...job, status: "done" });
+    await openSavedChanges({ ...job, status: "done" });
     fixture.deletion.mockRejectedValueOnce(
       deletionFailure(
         new RelayTenancyNotFoundError({
@@ -1446,7 +1898,7 @@ it("rechecks a different thread returned by a page before showing its saved resu
       result: resultId === replacement.resultId ? replacement : result,
       patch,
     }));
-    await mount({ ...job, status: "done" });
+    await openSavedChanges({ ...job, status: "done" });
 
     await press("Load older results");
     expect(findPicker()).toBeUndefined();
@@ -1488,7 +1940,7 @@ it("retries the same older page without reloading a conversation selected while 
       result: resultId === earlier.resultId ? earlier : result,
       patch,
     }));
-    await mount();
+    await openSavedChanges();
     await searchSavedResults("agent");
     await press("Load older results");
     expect(JSON.stringify(renderer.toJSON())).toContain("Loading older results…");
@@ -1534,7 +1986,7 @@ it("keeps a late index refresh from restoring saved results after paging reports
       .mockResolvedValueOnce(firstPage)
       .mockReturnValueOnce(refresh.promise)
       .mockReturnValueOnce(olderPage.promise);
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
     await act(() => renderer.update(view(completedWithCheckpoint)));
     await press("Load older results");
 
@@ -1585,7 +2037,7 @@ it.each(["open popup", "closed trigger", "elsewhere"] as const)(
       const search = focusTarget();
       const section = focusTarget();
       const popup = { ownerDocument, contains: (node: unknown) => node === search };
-      await mount(completedJob, true, {
+      await openSavedChanges(completedJob, true, {
         createNodeMock: ({ type, props }) => {
           const host = props as { "aria-label"?: string; "data-result-picker-popup"?: boolean };
           const label = host["aria-label"];
@@ -1649,7 +2101,7 @@ it("keeps replacement thread results visible after a late denial from the previo
       result: resultId === replacement.resultId ? replacement : result,
       patch,
     }));
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
     await press("Load older results");
     await act(() => renderer.update(view(completedWithCheckpoint)));
     await selectSavedResult(replacement.resultId);
@@ -1689,10 +2141,10 @@ it("keeps earlier results read-only and returns to the exact current review", ()
     fixture.read.mockImplementation(({ resultId }: { resultId: string }) =>
       Promise.resolve({ result: resultId === result.resultId ? result : earlier, patch }),
     );
-    await mount();
+    await openSavedChanges();
     await act(() => renderer.root.findByType("pre").props.options.onPostRender());
     expect(fixture.target).toHaveBeenLastCalledWith(true);
-    expect(JSON.stringify(renderer.toJSON())).toContain('"Read-only"');
+    expect(JSON.stringify(renderer.toJSON())).toContain('"Current review result"');
     const approve = vi.fn();
     await act(() =>
       renderer.update(
@@ -1702,18 +2154,19 @@ it("keeps earlier results read-only and returns to the exact current review", ()
         }),
       ),
     );
-    expect(findButton("Approve result", renderer.root.findByType("header"))).toBeDefined();
+    expect(findButton("Approve result", renderer.root.findByType("header"))).toBeUndefined();
+    expect(findButton("Approve result")).toBeDefined();
     await selectSavedResult(earlier.resultId);
     await act(() => renderer.root.findByType("pre").props.options.onPostRender());
     expect(fixture.target).toHaveBeenLastCalledWith(false);
     expect(JSON.stringify(renderer.toJSON())).toContain('"Read-only result"');
     expect(findButton("Approve result")).toBeUndefined();
     await press("Return to current review");
-    await press("Approve result", renderer.root.findByType("header"));
+    await press("Approve result");
     expect(approve).toHaveBeenCalledOnce();
     expect(renderer.root.findByType("pre").props.items[0].id).toContain(result.resultId);
     expect(fixture.target).toHaveBeenLastCalledWith(true);
-    expect(JSON.stringify(renderer.toJSON())).toContain('"Read-only"');
+    expect(JSON.stringify(renderer.toJSON())).toContain('"Current review result"');
     await act(() => renderer.root.findByType("pre").props.options.onPostRender());
     expect(fixture.refresh).toHaveBeenCalledTimes(2);
   }));
@@ -1734,7 +2187,7 @@ it("keeps the open diff while finding and switching to the new review", () =>
       result: resultId === earlier.resultId ? earlier : result,
       patch,
     }));
-    await mount();
+    await openSavedChanges();
     await selectSavedResult(earlier.resultId);
     await selectSavedResult(result.resultId);
     const next = {
@@ -1808,7 +2261,7 @@ it.each(["access lost", "relay changed", "no relay identified"] as const)(
   "clears the open result when a review index refresh fails with %s",
   (failure) =>
     withClient(async (client) => {
-      await mount();
+      await openSavedChanges();
       const diff = renderer.root.findByType("pre");
       expect(diff.props.items[0].id).toContain(result.resultId);
       await act(() => diff.props.options.onPostRender());
@@ -1982,7 +2435,7 @@ it.each(["awaiting_review", "finishing"] as const)(
         beginWorkflowJobRequest(appAtomRegistry, scope, job.jobId)!,
         finalizing,
       );
-      await mount(finalizing);
+      await openSavedChanges(finalizing);
       await act(() => renderer.root.findByType("pre").props.options.onPostRender());
       expect(JSON.stringify(renderer.toJSON())).toContain("Latest result");
       expect(JSON.stringify(renderer.toJSON())).not.toContain("Current review result");
@@ -2009,6 +2462,7 @@ it("retries the initial results list before loading the selected patch", () =>
 
     await press("Retry loading results");
     expect(fixture.list).toHaveBeenCalledTimes(2);
+    await press("Changes");
     expect(fixture.read).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ resultId: result.resultId }),
     );
@@ -2034,7 +2488,7 @@ it("retries Changes for the selected result and keeps its previously loaded conv
       .mockResolvedValueOnce({ result, patch })
       .mockRejectedValueOnce(new Error("Saved patch unavailable."))
       .mockResolvedValueOnce({ result: earlier, patch });
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
     await selectSavedResult(earlier.resultId);
 
     expect(JSON.stringify(renderer.toJSON())).toContain("Couldn’t load changes");
@@ -2053,9 +2507,10 @@ it("retries Changes for the selected result and keeps its previously loaded conv
       earlier.resultId,
     ]);
     await press("Conversation");
-    expect(fixture.history).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ resultId: earlier.resultId }),
-    );
+    expect(fixture.history.mock.calls.map(([input]) => input.resultId)).toEqual([
+      result.resultId,
+      earlier.resultId,
+    ]);
   }));
 
 const savedThreadNotFound = (
@@ -2087,7 +2542,7 @@ it("keeps the selected result when a missing conversation rechecks accessible re
       [result.resultId, 0],
     ]);
     expect(fixture.list).toHaveBeenCalledTimes(2);
-    expect(fixture.read).toHaveBeenCalledOnce();
+    expect(fixture.read).not.toHaveBeenCalled();
     expect(findButton("Retry conversation")).toBeUndefined();
     expect(JSON.stringify(renderer.toJSON())).toContain("No saved messages for this Agent result.");
   }));
@@ -2109,7 +2564,7 @@ it("clears cached results when a previous selection's denial is confirmed for th
     }));
     const firstConversation = deferred<RelayThreadHistoryPage>();
     fixture.history.mockReturnValueOnce(firstConversation.promise);
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
     await selectSavedResult(other.resultId);
     await selectSavedResult(result.resultId);
     await press("Conversation");
@@ -2152,7 +2607,7 @@ it("checks a later ambiguous denial even while an earlier access check is pendin
       entries: [savedConversationStart(), savedMessage(2, "Release report", attachments)],
     } satisfies RelayThreadHistoryPage);
     fixture.download.mockRejectedValue(savedThreadNotFound("read saved thread attachment"));
-    await mount(completedJob);
+    await openSavedChanges(completedJob);
     await press("Conversation");
     await act(async () => {
       void findButton("Download release-notes.txt")!.props.onClick();
@@ -2961,7 +3416,7 @@ it("retries the failed conversation page without replacing the messages already 
     expect(fixture.history.mock.calls.map(([input]) => input.after)).toEqual([
       0, 200, 200, 400, 600,
     ]);
-    expect(fixture.read).toHaveBeenCalledOnce();
+    expect(fixture.read).not.toHaveBeenCalled();
     expect(fixture.list).toHaveBeenCalledOnce();
   }));
 
@@ -2977,7 +3432,7 @@ it("keeps Input-first runs empty until an Agent creates results, rather than cal
     expect(JSON.stringify(renderer.toJSON())).not.toMatch(/deletion requested/i);
     await act(() => renderer.update(view(job)));
     expect(fixture.list).toHaveBeenCalled();
-    expect(renderer.root.findAllByType("pre")).toHaveLength(1);
+    expect(findButton("Conversation")?.props["aria-selected"]).toBe(true);
   }));
 it.each([
   [patch, "Partial changes saved", "View saved changes", true],
@@ -3058,7 +3513,7 @@ it.each([
       expect(savedResults().props.hidden).toBe(false);
       if (savedPatch)
         expect(savedResults().findByType("pre").props.items[0].id).toContain(partial.resultId);
-      else expect(JSON.stringify(renderer.toJSON())).toContain("No file changes");
+      else expect(findButton("Conversation")?.props["aria-selected"]).toBe(true);
       expect(fixture.refresh).not.toHaveBeenCalled();
     }),
 );
@@ -3190,7 +3645,7 @@ it("keeps an open saved conversation in place when a live run is canceled", () =
 
 it("does not label an earlier completed result as partial when a run is canceled", () =>
   withClient(async () => {
-    await mount({
+    await openSavedChanges({
       ...job,
       status: "cancelled",
       progress: { ...job.progress!, status: "cancelled", checkpoint: null },
@@ -3271,7 +3726,7 @@ it("cannot submit a delete confirmation after permission becomes unavailable", (
   }));
 it("keeps deletion behind repository authority, completed cleanup and confirmation", () =>
   withClient(async () => {
-    await mount({ ...job, status: "done" }, false);
+    await openSavedChanges({ ...job, status: "done" }, false);
     expect(
       renderer.root
         .findAllByType("button")

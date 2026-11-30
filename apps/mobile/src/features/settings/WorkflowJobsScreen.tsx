@@ -51,6 +51,7 @@ import {
   workflowActionState,
   workflowManualSubmission,
   workflowViewerControls,
+  workflowCanWriteCheckpoint,
   workflowApprovalPending,
   workflowVmRecoveryDisplay,
 } from "@t3tools/client-runtime/relay/workflow-responses";
@@ -283,7 +284,6 @@ function WorkflowJobsContent(props: Props) {
   const detail = selectedJob?.detail ?? selectedJob?.progress?.detail ?? actionState.action?.detail;
   const terminal = !!selectedJob && isTerminalWorkflowJob(selectedJob.status);
   const responseDrafts = drafts.responses[jobKey] ?? {};
-  const [reviewingCurrentResult, setReviewingCurrentResult] = useState(true);
   const runScrollRef = useRef<ScrollView & { getInnerViewRef?: () => HostInstance | null }>(null);
   const checkReviewVisibility = useRef<(() => void) | null>(null);
   const reviewViewport = useMemo(
@@ -294,9 +294,17 @@ function WorkflowJobsContent(props: Props) {
   const feedbackInputRef = useRef<TextInput>(null);
   const feedbackFocusRequest = useRef<{ key: string } | null>(null);
   const [feedbackView, setFeedbackView] = useState<{ key: string; open: boolean } | null>(null);
-  const [openedVmReviewKey, setOpenedVmReviewKey] = useState<string | null>(null);
+  const [inspectedReview, setInspectedReview] = useState<{ key: string; visit: string } | null>(
+    null,
+  );
   const checkpoint = selectedJob?.progress?.checkpoint;
   const feedbackKey = `${jobKey}:${checkpoint?.checkpointId ?? ""}`;
+  const [savedTarget, setSavedTarget] = useState<{ key: string; current: boolean } | null>(null);
+  const onCurrentTargetChange = useCallback(
+    (current: boolean) => setSavedTarget({ key: feedbackKey, current }),
+    [feedbackKey],
+  );
+  const reviewingCurrentResult = savedTarget?.key === feedbackKey && savedTarget.current;
   const feedbackOpen =
     feedbackView?.key === feedbackKey
       ? feedbackView.open
@@ -531,12 +539,25 @@ function WorkflowJobsContent(props: Props) {
     : undefined;
   const canConfigure = membership?.role === "admin" || selectedRepository?.role === "maintainer";
   const viewerControls = workflowViewerControls(selectedJob, canConfigure);
-  const composingFeedback =
-    !terminal &&
-    manualState.status === "awaiting_review" &&
-    feedbackOpen &&
-    viewerControls.canRespond &&
-    !approvalPending;
+  const canWrite =
+    workflowCanWriteCheckpoint(selectedJob, canConfigure) &&
+    !read.error &&
+    !read.mutation &&
+    !busy &&
+    focused &&
+    (selectedJob?.runtime?.kind !== "vm" || reviewingCurrentResult);
+  const composingFeedback = canWrite && selectedJob?.status === "awaiting_review" && feedbackOpen;
+  const composerOpen = canWrite && (checkpoint?.kind === "input" || composingFeedback);
+  const activeComposer = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeComposer.current = composerOpen ? feedbackKey : null;
+    return () => {
+      activeComposer.current = null;
+    };
+  }, [composerOpen, feedbackKey]);
+  const retainedDrafts = Object.entries(responseDrafts).filter(
+    ([id, text]) => (id !== checkpoint?.checkpointId || !canWrite) && !!text.trim(),
+  );
   useLayoutEffect(() => {
     if (
       !focused ||
@@ -585,10 +606,7 @@ function WorkflowJobsContent(props: Props) {
     selectedJob?.status === "paused" && selectedJob.progress?.manualPause?.state === "paused";
   const pausedBeforeStep = manualHold && manualState.status === "waiting_capacity" && !checkpoint;
   const canOpenMachineResult =
-    !composingFeedback &&
-    !vm &&
-    !!selectedJob?.progress &&
-    selectedJob.progress.hasThread !== false;
+    !vm && !!selectedJob?.progress && selectedJob.progress.hasThread !== false;
   const reviewKey =
     checkpoint && checkpoint.kind !== "input"
       ? JSON.stringify([
@@ -601,8 +619,8 @@ function WorkflowJobsContent(props: Props) {
         ])
       : null;
   const primaryMachineDiff = needsReview && canOpenMachineResult && !!machine && reviewKey !== null;
-  const vmReviewCollapsed =
-    vm && needsReview && reviewKey !== null && openedVmReviewKey !== reviewKey;
+  const inspectReviewVisit =
+    needsReview && inspectedReview?.key === reviewKey ? inspectedReview.visit : null;
   const canResume = canConfigure && manualState.canResume;
   const canPause = canConfigure && manualState.canPause;
   const canCancel = viewerControls.canCancel && !terminal;
@@ -653,7 +671,13 @@ function WorkflowJobsContent(props: Props) {
             currentRead.job !== selectedJob ||
             workflowReviewApprovalState(currentReview, currentRead) !== "allowed")) ||
         ((operation === "input" || operation === "request_changes") &&
-          !viewerControls.canRespond) ||
+          (!canWrite ||
+            activeComposer.current !== feedbackKey ||
+            !currentAnswer.trim() ||
+            currentRead.job !== selectedJob ||
+            currentRead.error ||
+            currentRead.mutation ||
+            (operation === "input") !== (checkpoint?.kind === "input"))) ||
         ((operation === "cancel" || operation === "retry_cancellation") &&
           !viewerControls.canCancel)
       )
@@ -1080,30 +1104,37 @@ function WorkflowJobsContent(props: Props) {
                   onPress={() => void openResult(true)}
                 />
               ) : null}
-              {vmReviewCollapsed && reviewKey && !composingFeedback ? (
+              {vm && needsReview && reviewKey && !composingFeedback && reviewChanged ? (
                 <MaterialButton
                   tone="primary"
                   fullWidth
                   label="Inspect saved diff"
-                  onPress={() => setOpenedVmReviewKey(reviewKey)}
+                  onPress={() => setInspectedReview({ key: reviewKey, visit: uuidv4() })}
                 />
               ) : null}
             </View>
-            {!terminal &&
-            (manualState.status === "awaiting_input" || manualState.status === "awaiting_review") &&
-            viewerControls.canRespond &&
-            checkpoint &&
-            !approvalPending &&
-            (manualState.status === "awaiting_input" || feedbackOpen) ? (
+            {scope && vm ? (
+              <SavedWorkflowResults
+                key={`${scope.accountId}:${scope.repositoryId}:${selectedJob.jobId}`}
+                scope={scope}
+                job={selectedJob}
+                call={call}
+                refresh={refreshJob}
+                canConfigure={canConfigure}
+                inspectReviewVisit={inspectReviewVisit}
+                reviewViewport={reviewViewport}
+                focused={focused}
+                onCurrentTargetChange={onCurrentTargetChange}
+              />
+            ) : null}
+            {needsInput && checkpoint?.kind === "input" ? (
+              <Text className="px-4 pb-2 text-foreground">{checkpoint.question}</Text>
+            ) : null}
+            {checkpoint && composerOpen ? (
               <View className="gap-2 px-4 pb-4">
                 {manualState.status === "awaiting_review" ? (
                   <Text accessibilityRole="header" className="font-t3-medium text-foreground">
                     Request changes
-                  </Text>
-                ) : null}
-                {selectedJob.progress?.checkpoint?.kind === "input" ? (
-                  <Text className="text-foreground">
-                    {selectedJob.progress.checkpoint.question}
                   </Text>
                 ) : null}
                 {needsInput ? (
@@ -1162,21 +1193,9 @@ function WorkflowJobsContent(props: Props) {
                 <MaterialButton
                   tone="primary"
                   fullWidth
-                  label={
-                    manualState.responsePending
-                      ? "Response pending"
-                      : manualState.status === "awaiting_input"
-                        ? "Submit answer"
-                        : "Send changes"
-                  }
-                  disabled={
-                    busy ||
-                    manualState.checkpointBlocked ||
-                    !(responseDrafts[selectedJob.progress!.checkpoint!.checkpointId] ?? "").trim()
-                  }
-                  onPress={() =>
-                    respond(manualState.status === "awaiting_input" ? "input" : "request_changes")
-                  }
+                  label={needsInput ? "Submit answer" : "Send feedback"}
+                  disabled={!(responseDrafts[checkpoint.checkpointId] ?? "").trim()}
+                  onPress={() => respond(needsInput ? "input" : "request_changes")}
                 />
                 {manualState.status === "awaiting_review" ? (
                   <MaterialButton
@@ -1236,7 +1255,7 @@ function WorkflowJobsContent(props: Props) {
               />
             ) : null}
             {(reviewChanged && selectedJob.runtime?.kind !== "vm") ||
-            (checkingReturnedReview && reviewingCurrentResult && !read.error) ? (
+            (checkingReturnedReview && (!vm || reviewingCurrentResult) && !read.error) ? (
               <View className="p-4">
                 <ErrorBanner
                   title={reviewChanged ? "Review changed" : "Checking the current review"}
@@ -1269,21 +1288,6 @@ function WorkflowJobsContent(props: Props) {
                   />
                 ) : null}
               </View>
-            ) : null}
-            {!composingFeedback && scope && vm ? (
-              <SavedWorkflowResults
-                key={`${scope.accountId}:${scope.repositoryId}:${selectedJob.jobId}`}
-                scope={scope}
-                job={selectedJob}
-                call={call}
-                refresh={refreshJob}
-                canConfigure={canConfigure}
-                collapsed={vmReviewCollapsed}
-                openReviewKey={needsReview && openedVmReviewKey === reviewKey ? reviewKey : null}
-                reviewViewport={reviewViewport}
-                focused={focused}
-                onReviewTargetChange={setReviewingCurrentResult}
-              />
             ) : null}
             {canOpenMachineResult &&
             completed &&
@@ -1330,7 +1334,6 @@ function WorkflowJobsContent(props: Props) {
             ) : null}
             {!terminal &&
             !composingFeedback &&
-            !vmReviewCollapsed &&
             (!vm || reviewingCurrentResult) &&
             selectedJob.progress?.checkpoint &&
             viewerControls.canApprove &&
@@ -1361,13 +1364,7 @@ function WorkflowJobsContent(props: Props) {
                 onPress={() => respond("approve")}
               />
             ) : null}
-            {!terminal &&
-            !composingFeedback &&
-            !vmReviewCollapsed &&
-            (!vm || reviewingCurrentResult) &&
-            manualState.status === "awaiting_review" &&
-            viewerControls.canRespond &&
-            !approvalPending ? (
+            {canWrite && needsReview && !composingFeedback ? (
               <SettingsActionRow
                 icon="pencil"
                 label="Request changes"
@@ -1550,52 +1547,38 @@ function WorkflowJobsContent(props: Props) {
               ))}
             </RunDetailsDisclosure>
           ) : null}
-          {Object.entries(responseDrafts).some(
-            ([id, text]) =>
-              (terminal ||
-                !viewerControls.canRespond ||
-                approvalPending ||
-                !["awaiting_review", "awaiting_input"].includes(manualState.status ?? "") ||
-                id !== selectedJob.progress?.checkpoint?.checkpointId) &&
-              !!text.trim(),
-          ) ? (
+          {retainedDrafts.length ? (
             <SettingsSection title="Retained checkpoint drafts">
-              {Object.entries(responseDrafts)
-                .filter(
-                  ([id, text]) =>
-                    (terminal ||
-                      !viewerControls.canRespond ||
-                      approvalPending ||
-                      !["awaiting_review", "awaiting_input"].includes(manualState.status ?? "") ||
-                      id !== selectedJob.progress?.checkpoint?.checkpointId) &&
-                    !!text.trim(),
-                )
-                .map(([id, text]) => (
-                  <View key={id} className="gap-2 p-4">
-                    <Text selectable className="text-foreground">
-                      {text}
-                    </Text>
-                    <SettingsActionRow
-                      icon="trash"
-                      label="Discard previous draft"
-                      onPress={() =>
-                        Alert.alert("Discard this draft?", "This removes the unsent response.", [
-                          { text: "Keep draft", style: "cancel" },
-                          {
-                            text: "Discard",
-                            style: "destructive",
-                            onPress: () =>
-                              setResponseDrafts((previous) => {
-                                const next = { ...previous };
-                                delete next[id];
-                                return next;
-                              }),
-                          },
-                        ])
-                      }
-                    />
-                  </View>
-                ))}
+              {retainedDrafts.map(([id, text]) => (
+                <View key={id} className="gap-2 p-4">
+                  <Text selectable className="text-foreground">
+                    {text}
+                  </Text>
+                  <SettingsActionRow
+                    icon="trash"
+                    label="Discard previous draft"
+                    disabled={
+                      id === checkpoint?.checkpointId &&
+                      (busy || manualState.responsePending || approvalPending)
+                    }
+                    onPress={() =>
+                      Alert.alert("Discard this draft?", "This removes the unsent response.", [
+                        { text: "Keep draft", style: "cancel" },
+                        {
+                          text: "Discard",
+                          style: "destructive",
+                          onPress: () =>
+                            setResponseDrafts((previous) => {
+                              const next = { ...previous };
+                              delete next[id];
+                              return next;
+                            }),
+                        },
+                      ])
+                    }
+                  />
+                </View>
+              ))}
             </SettingsSection>
           ) : null}
           <RunDetailsDisclosure label="Run context" icon="text.alignleft">

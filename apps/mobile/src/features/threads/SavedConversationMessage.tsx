@@ -10,26 +10,40 @@ import { useUniwindTheme } from "../../lib/useUniwindTheme";
 export const SavedConversationMessage = memo(function SavedConversationMessage({
   message,
   expanded,
+  viewerAccountId,
   onToggle,
   busy,
   onDownload,
 }: {
   message: OrchestrationMessage;
   expanded: boolean;
+  viewerAccountId?: string;
   onToggle: (messageId: string) => void;
   busy: boolean;
   onDownload: (file: ChatAttachment) => Promise<void>;
 }) {
   const theme = useUniwindTheme();
+  const user = message.role === "user";
+  let author =
+    message.author?.displayName ??
+    (user ? "You" : message.role === "system" ? "System" : "Assistant");
+  if (viewerAccountId && user) {
+    if (message.workflowOrigin?.kind === "automation") author = "Workflow";
+    else if (message.author?.userId === viewerAccountId) author = "You";
+    else author = message.author?.displayName ?? "Unknown author";
+  }
   return (
     <View
-      className={message.role === "user" ? "ml-4 gap-2 rounded-xl bg-card p-3" : "gap-2 px-1 py-3"}
+      className={
+        user
+          ? viewerAccountId
+            ? "max-w-[92%] self-end gap-2 rounded-xl bg-card p-3"
+            : "ml-4 gap-2 rounded-xl bg-card p-3"
+          : "gap-2 px-1 py-3"
+      }
     >
       <View className="flex-row flex-wrap items-baseline gap-3">
-        <Text className="text-xs font-medium text-foreground">
-          {message.author?.displayName ??
-            (message.role === "user" ? "You" : message.role === "system" ? "System" : "Assistant")}
-        </Text>
+        <Text className="text-xs font-medium text-foreground">{author}</Text>
         <Text className="text-xs text-foreground-muted">
           {new Date(message.createdAt).toLocaleTimeString([], {
             hour: "2-digit",

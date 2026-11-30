@@ -108,6 +108,7 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import type {
   ActiveWorkflowRunPage,
   ActiveWorkflowRunPageQuery,
+  WorkflowAgentMessageQuery,
   WorkflowSavedResult,
   RepositoryWorkflow,
   RepositoryWorkflowJob,
@@ -210,6 +211,7 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
       readonly jobId: string;
+      readonly agentMessages?: WorkflowAgentMessageQuery;
     }) => Effect.Effect<RepositoryWorkflowJob, ManagedRelayClientError>;
     readonly getWorkflowJobResult: (input: {
       readonly clerkToken: string;
@@ -978,6 +980,7 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           .getJob({
             headers: bearerHeaders(input.clerkToken),
             params: { repositoryId: input.repositoryId, jobId: input.jobId },
+            query: input.agentMessages === undefined ? {} : { agentMessages: input.agentMessages },
           })
           .pipe(
             Effect.mapError(relayRequestError("getWorkflowJob")),

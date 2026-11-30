@@ -16,9 +16,9 @@ import type { RepositoryWorkflowJob, WorkflowSavedResult } from "@t3tools/contra
 import { ManagedRelay, ManagedRelayTenancy } from "@t3tools/client-runtime/relay";
 import {
   makeWorkflowSavedResultReader,
-  currentWorkflowSavedResult,
   isCurrentWorkflowReviewResult,
   savedWorkflowThreadState,
+  workflowSavedResultIndexKey,
   canDeleteSavedWorkflowThread,
   type SavedWorkflowResultRead,
 } from "@t3tools/client-runtime/relay/workflow-saved-results";
@@ -40,6 +40,7 @@ import { AppText as Text } from "../../components/AppText";
 import { ErrorBanner } from "../../components/ErrorBanner";
 import { SegmentedControl } from "../../components/SegmentedControl";
 import { SavedConversationMessage } from "../threads/SavedConversationMessage";
+import { savedWorkflowSelection, type SavedResultTab } from "./savedWorkflowSelection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { shareAttachmentBytes } from "../../lib/attachmentDownload";
 import { uuidv4 } from "../../lib/uuid";
@@ -65,7 +66,6 @@ type Call = <A>(
 ) => Promise<A>;
 const EMPTY: ReadonlyArray<string> = [];
 const SAVED_DIFF_VIEWPORT_HEIGHT = 420;
-type SavedResultView = "changes" | "conversation";
 type ReviewViewport = {
   scroll: RefObject<ScrollView | null>;
   check: RefObject<(() => void) | null>;
@@ -238,22 +238,20 @@ export function SavedWorkflowResults({
   call,
   refresh,
   canConfigure,
-  collapsed = false,
-  openReviewKey = null,
+  inspectReviewVisit,
   reviewViewport,
   focused,
-  onReviewTargetChange,
+  onCurrentTargetChange,
 }: {
   scope: WorkflowScope;
   job: RepositoryWorkflowJob;
   call: Call;
   refresh: () => Promise<void>;
   canConfigure: boolean;
-  collapsed?: boolean;
-  openReviewKey?: string | null;
+  inspectReviewVisit: string | null;
   reviewViewport: ReviewViewport;
   focused: boolean;
-  onReviewTargetChange?: (current: boolean) => void;
+  onCurrentTargetChange: (current: boolean) => void;
 }) {
   const [index, setIndex] = useState<{
     relayUrl: string;
@@ -261,20 +259,21 @@ export function SavedWorkflowResults({
     nextCursor: number | null;
     threadId: ThreadId;
     generation: number;
+    read: { readKey: string; retry: number };
   } | null>(null);
   const [selection, setSelection] = useState<{
     resultId: string | null;
     reviewKey: string | null;
   }>({ resultId: null, reviewKey: null });
-  const [browsingHistory, setBrowsingHistory] = useState(false);
   const selectedRef = useRef<string | null>(null);
-  selectedRef.current = selection.resultId;
-  const [tab, setTab] = useState<{ view: SavedResultView; reviewKey: string | null }>({
-    view: "changes",
-    reviewKey: null,
-  });
+  useLayoutEffect(() => {
+    selectedRef.current = selection.resultId;
+  }, [selection.resultId]);
+  const [tab, setTab] = useState<SavedResultTab | null>(null);
   const [loaded, setLoaded] = useState<SavedWorkflowResultRead | null>(null);
-  const [conversation, setConversation] = useState<{
+  const [savedConversation, setConversation] = useState<{
+    reader: ReturnType<typeof makeWorkflowSavedResultReader>;
+    retry: number;
     resultId: string;
     history: PortableThreadHistory;
     more: boolean;
@@ -282,14 +281,20 @@ export function SavedWorkflowResults({
   const [moreControlsOpen, setMoreControlsOpen] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const resultListRequest = useRef<AbortController | null>(null);
+  const attachmentRequest = useRef<AbortController | null>(null);
   const [retry, setRetry] = useState(0);
   const request = useRef(0);
   const deleteIntent = useRef<string | null>(null);
-  const [deletionRequested, setDeletionRequested] = useState(false);
+  const [deletion, setDeletion] = useState<"pending" | "failed" | "confirmed" | null>(null);
+  const deleting = deletion === "pending";
+  const busy = reading || deleting;
   const threadState = savedWorkflowThreadState(job);
-  const deleted = deletionRequested || threadState === "deleted";
+  const deleted = deletion === "confirmed" || threadState === "deleted";
   const waitingForThread = threadState === "not_started";
+  const beforeFirstAgent = waitingForThread && job.progress?.hasThread === false;
   const capabilities = useAtomValue(threadVmControls.capabilitiesAtom);
   const canDelete = canDeleteSavedWorkflowThread(job, canConfigure, capabilities);
   const latestDeletionAccess = useRef(canDelete);
@@ -318,9 +323,14 @@ export function SavedWorkflowResults({
     [scope.accountId, scope.organizationId, scope.repositoryId, job.jobId, index?.relayUrl],
   );
   useEffect(() => () => reader.clear(), [reader]);
+  const readKey = workflowSavedResultIndexKey(job);
+  const indexRead = useMemo(
+    () => ({ readKey, retry, reader, call, deleted, waitingForThread }),
+    [readKey, retry, reader, call, deleted, waitingForThread],
+  );
   useEffect(() => {
     if (deleted || waitingForThread) return;
-    let current = true;
+    const controller = new AbortController();
     void call((client, token) =>
       client
         .listSavedWorkflowResults({
@@ -331,9 +341,12 @@ export function SavedWorkflowResults({
         .pipe(Effect.map((data) => ({ ...data, relayUrl: client.relayUrl }))),
     )
       .then((data) => {
-        if (current) {
+        if (!controller.signal.aborted) {
+          resultListRequest.current = controller;
+          setLoadingOlder(false);
           setIndex((previous) => ({
             ...data,
+            read: indexRead,
             results:
               previous &&
               selectedRef.current &&
@@ -345,78 +358,83 @@ export function SavedWorkflowResults({
                 : data.results,
           }));
           setError(null);
-          setSelection((previous) =>
-            previous.resultId || !data.results[0]
-              ? previous
-              : { ...previous, resultId: data.results[0].resultId },
-          );
         }
       })
       .catch(() => {
-        if (current) {
+        if (!controller.signal.aborted) {
           reader.clear();
           setIndex(null);
+          setLoadingOlder(false);
           setLoaded(null);
           setConversation(null);
           setError("Could not read saved results. Refresh to retry.");
         }
       });
-    return () => {
-      current = false;
-    };
-  }, [
-    call,
-    scope.repositoryId,
-    job.jobId,
-    job.progress?.resultSaving?.publicationId,
-    job.progress?.resultSaving?.state,
-    job.progress?.checkpoint?.checkpointId,
-    reader,
-    retry,
-    deleted,
-    waitingForThread,
-  ]);
-  const currentResult = currentWorkflowSavedResult(job, index?.results ?? []);
-  // A new inspection starts on the exact diff, including when its index entry arrives later.
-  const followingReview = openReviewKey !== null && selection.reviewKey !== openReviewKey;
-  const result = followingReview
-    ? currentResult
-    : (index?.results.find((entry) => entry.resultId === selection.resultId) ?? null);
-  const view = openReviewKey !== null && tab.reviewKey !== openReviewKey ? "changes" : tab.view;
-  const reviewingCurrent = !!result && result.resultId === currentResult?.resultId;
+    return () => controller.abort();
+  }, [call, scope.repositoryId, job.jobId, indexRead, reader, deleted, waitingForThread]);
+  const { currentResult, followingReview, result, view, reviewingCurrent, currentTarget } =
+    savedWorkflowSelection(
+      job,
+      beforeFirstAgent ? [] : (index?.results ?? null),
+      selection,
+      tab,
+      inspectReviewVisit,
+    );
+  // Inspecting the current diff also returns the user to following the run on its next step.
+  if (followingReview && selection.resultId !== null)
+    setSelection({ resultId: null, reviewKey: null });
+  const freshResults = index?.read === indexRead;
+  const waitingForInputResults =
+    job.status === "awaiting_input" && !waitingForThread && !freshResults;
+  const canRespondHere = !deleted && (beforeFirstAgent || freshResults) && currentTarget;
   useLayoutEffect(() => {
-    onReviewTargetChange?.(reviewingCurrent);
-  }, [onReviewTargetChange, reviewingCurrent]);
+    onCurrentTargetChange(canRespondHere);
+  }, [onCurrentTargetChange, canRespondHere]);
   const selectResult = (resultId: string) => {
-    setBrowsingHistory(true);
-    setSelection({ resultId, reviewKey: openReviewKey });
+    setSelection({
+      resultId: !waitingForInputResults && resultId === currentResult?.resultId ? null : resultId,
+      reviewKey: inspectReviewVisit,
+    });
   };
   const returnToCurrent = () => {
-    setTab({ view: "changes", reviewKey: openReviewKey });
-    setBrowsingHistory(false);
-    if (currentResult) setSelection({ resultId: currentResult.resultId, reviewKey: null });
-    else {
-      if (openReviewKey !== null) setSelection((previous) => ({ ...previous, reviewKey: null }));
-      setRetry((n) => n + 1);
-    }
+    setTab({
+      view: job.status === "awaiting_review" ? "changes" : "conversation",
+      reviewKey: inspectReviewVisit,
+    });
+    setSelection({ resultId: null, reviewKey: null });
+    if (!currentResult) setRetry((n) => n + 1);
   };
   const resultLabel = reviewingCurrent
     ? job.status === "awaiting_review"
       ? "Current review result"
-      : "Latest result"
+      : waitingForInputResults
+        ? "Previously saved result"
+        : "Latest result"
     : "Earlier result";
   const stepTitle = (stepId: string) =>
     job.workflow?.definition.steps.find((step) => step.id === stepId)?.title ?? stepId;
+  const conversation =
+    savedConversation?.reader === reader &&
+    savedConversation.retry === retry &&
+    savedConversation.resultId === result?.resultId
+      ? savedConversation
+      : null;
+  const resultId = result?.resultId;
+  useLayoutEffect(() => {
+    if (!resultId || deleted) return;
+    const controller = new AbortController();
+    attachmentRequest.current = controller;
+    return () => controller.abort();
+  }, [reader, resultId, deleted]);
   useEffect(() => {
     const id = ++request.current;
     setLoaded(null);
-    setConversation(null);
-    if (!result) {
-      setBusy(false);
+    if (result) setError(null);
+    if (!result || view !== "changes") {
+      setReading(false);
       return;
     }
-    setBusy(true);
-    setError(null);
+    setReading(true);
     void reader
       .read(result, () =>
         call((client, token) =>
@@ -435,12 +453,12 @@ export function SavedWorkflowResults({
         if (request.current === id) setError("Could not read this saved result. Refresh to retry.");
       })
       .finally(() => {
-        if (request.current === id) setBusy(false);
+        if (request.current === id) setReading(false);
       });
     return () => {
       request.current++;
     };
-  }, [reader, result, call, scope.repositoryId, job.jobId, retry]);
+  }, [reader, result, view, call, scope.repositoryId, job.jobId, retry]);
   const recorded = useRef<string | null>(null);
   const visible = useCallback(() => {
     const checkpoint = workflowResultCheckpoint(job.progress?.checkpoint);
@@ -472,12 +490,12 @@ export function SavedWorkflowResults({
     async (more = false) => {
       if (!result || job.runtime?.kind !== "vm") return;
       const id = request.current;
-      setBusy(true);
+      setReading(true);
       setError(null);
       try {
         const next = await reader.history(
           ThreadId.make(job.runtime.threadId),
-          more && conversation?.resultId === result.resultId ? conversation.history : null,
+          more ? (conversation?.history ?? null) : null,
           (after) =>
             call((client, token) =>
               client.getSavedWorkflowHistory({
@@ -490,28 +508,23 @@ export function SavedWorkflowResults({
               }),
             ),
         );
-        if (request.current === id) setConversation({ resultId: result.resultId, ...next });
+        if (request.current === id)
+          setConversation({ resultId: result.resultId, reader, retry, ...next });
       } catch {
         if (request.current === id) setError("Could not read the saved conversation.");
       } finally {
-        if (request.current === id) setBusy(false);
+        if (request.current === id) setReading(false);
       }
     },
-    [reader, result, job.runtime, job.jobId, scope.repositoryId, conversation, call],
+    [reader, retry, result, job.runtime, job.jobId, scope.repositoryId, conversation, call],
   );
   useEffect(() => {
-    if (
-      view === "conversation" &&
-      result &&
-      conversation?.resultId !== result.resultId &&
-      !busy &&
-      !error
-    )
-      void history();
+    if (view === "conversation" && result && !conversation && !busy && !error) void history();
   }, [view, result, conversation, busy, error, history]);
   const download = async (file: ChatAttachment) => {
-    if (!result || (file.type !== "file" && file.type !== "image")) return;
-    const id = request.current;
+    const signal = attachmentRequest.current?.signal;
+    if (!result || !signal || signal.aborted || (file.type !== "file" && file.type !== "image"))
+      return;
     try {
       const bytes = await call((client, token) =>
         client.downloadSavedWorkflowAttachment({
@@ -522,16 +535,15 @@ export function SavedWorkflowResults({
           attachmentId: file.id,
         }),
       );
-      if (request.current === id)
-        await shareAttachmentBytes({ bytes, attachment: file, signal: abort.current.signal });
+      if (!signal.aborted) await shareAttachmentBytes({ bytes, attachment: file, signal });
     } catch {
-      if (request.current === id) setError("Could not download the saved attachment.");
+      if (!signal.aborted) setError("Could not download the saved attachment.");
     }
   };
   const moreResults = async () => {
-    if (!index?.nextCursor || busy) return;
-    const id = request.current;
-    setBusy(true);
+    const signal = resultListRequest.current?.signal;
+    if (!index?.nextCursor || loadingOlder || deleting || !signal || signal.aborted) return;
+    setLoadingOlder(true);
     try {
       const page = await call((client, token) =>
         client.listSavedWorkflowResults({
@@ -541,7 +553,7 @@ export function SavedWorkflowResults({
           before: index.nextCursor!,
         }),
       );
-      if (request.current === id)
+      if (!signal.aborted)
         setIndex((previous) =>
           previous
             ? {
@@ -556,13 +568,14 @@ export function SavedWorkflowResults({
             : null,
         );
     } catch {
-      if (request.current === id) setError("Could not load older Agent results.");
+      if (!signal.aborted) setError("Could not load older Agent results.");
     } finally {
-      if (request.current === id) setBusy(false);
+      if (!signal.aborted) setLoadingOlder(false);
     }
   };
   const deleteThread = async () => {
     if (!index || busy || !canDelete) return;
+    const signal = abort.current.signal;
     if (!deleteIntent.current) {
       const confirmed = await new Promise<boolean>((resolve) =>
         Alert.alert(
@@ -585,11 +598,10 @@ export function SavedWorkflowResults({
         canConfigure,
         appAtomRegistry.get(threadVmControls.capabilitiesAtom),
       ) ||
-      abort.current.signal.aborted
+      signal.aborted
     )
       return;
-    const id = request.current;
-    setBusy(true);
+    setDeletion("pending");
     try {
       await call((client, token) =>
         client.permanentlyDeleteThread({
@@ -602,27 +614,22 @@ export function SavedWorkflowResults({
           },
         }),
       );
-      if (request.current === id) {
+      if (!signal.aborted) {
         reader.clear();
         abort.current.abort();
+        resultListRequest.current?.abort();
+        attachmentRequest.current?.abort();
         request.current++;
         setIndex(null);
         setLoaded(null);
         setConversation(null);
-        setDeletionRequested(true);
-        setBusy(false);
+        setDeletion("confirmed");
         void refresh();
       }
     } catch {
-      if (request.current === id) {
-        setError(
-          "Could not confirm thread deletion. Retry deleting to reconcile the same request.",
-        );
-        setBusy(false);
-      }
+      if (!signal.aborted) setDeletion("failed");
     }
   };
-  if (collapsed) return null;
   if (deleted)
     return (
       <Text className="p-4 text-sm text-foreground-muted">
@@ -646,23 +653,24 @@ export function SavedWorkflowResults({
           </Text>
         </View>
       ) : null}
-      {job.status === "awaiting_review" && result && !reviewingCurrent ? (
+      {(job.status === "awaiting_review" || job.status === "awaiting_input") &&
+      !waitingForInputResults &&
+      result &&
+      !reviewingCurrent ? (
         <View className="gap-1">
           <Text className="font-t3-medium text-sm text-foreground">
-            {browsingHistory ? "Earlier result" : "A newer result needs review"}
+            {selection.resultId ? "Earlier result" : "A newer result is available"}
           </Text>
           <Text className="text-sm text-foreground-muted">
-            {browsingHistory
-              ? "This saved result is read-only. Decisions apply to the current review."
-              : "Your opened result has been kept in place. Open the current result before deciding."}
+            Return to the current result to respond to this step.
           </Text>
           <SettingsActionRow
             icon="arrow.uturn.backward"
             label={
               currentResult
-                ? browsingHistory
+                ? job.status === "awaiting_review"
                   ? "Return to current review"
-                  : "Review latest"
+                  : "Return to current result"
                 : "Refresh results"
             }
             onPress={returnToCurrent}
@@ -697,7 +705,8 @@ export function SavedWorkflowResults({
                 timeStyle: "short",
               })}{" "}
               / {entry.outcome}
-              {entry.resultId === currentResult?.resultId ? " / Current" : " / Earlier"}
+              {!waitingForInputResults &&
+                (entry.resultId === currentResult?.resultId ? " / Current" : " / Earlier")}
             </Text>
           </Pressable>
         ))}
@@ -706,7 +715,8 @@ export function SavedWorkflowResults({
         <SettingsActionRow
           icon="arrow.down"
           label="Load older results"
-          disabled={busy}
+          disabled={loadingOlder || deleting}
+          loading={loadingOlder}
           onPress={() => void moreResults()}
         />
       ) : null}
@@ -714,13 +724,13 @@ export function SavedWorkflowResults({
         size="compact"
         role="tab"
         options={[
-          { value: "changes", label: "Changes" },
           { value: "conversation", label: "Conversation" },
+          { value: "changes", label: "Changes" },
         ]}
         selected={view}
-        onSelect={(view) => setTab({ view, reviewKey: openReviewKey })}
+        onSelect={(view) => setTab({ view, reviewKey: inspectReviewVisit })}
       />
-      {!waitingForThread && (!index || busy) && !error ? (
+      {!waitingForThread && (!index || busy || (waitingForInputResults && !result)) && !error ? (
         <Text accessibilityRole="text" className="text-sm text-foreground-muted">
           Loading saved {view}…
         </Text>
@@ -736,7 +746,7 @@ export function SavedWorkflowResults({
             onPress={() => setRetry((n) => n + 1)}
           />
         </View>
-      ) : (waitingForThread || index) && !result ? (
+      ) : !waitingForInputResults && (waitingForThread || index) && !result ? (
         <Text className="text-sm text-foreground-muted">
           {job.status === "failed" || job.status === "cancelled"
             ? "No safely captured Agent result is available."
@@ -745,7 +755,11 @@ export function SavedWorkflowResults({
       ) : null}
       {view === "changes" && loaded && loaded.result.resultId === result?.resultId ? (
         <SavedChanges
-          key={JSON.stringify([openReviewKey, loaded.result.resultId, loaded.result.patch.sha256])}
+          key={JSON.stringify([
+            inspectReviewVisit,
+            loaded.result.resultId,
+            loaded.result.patch.sha256,
+          ])}
           read={loaded}
           viewport={reviewViewport}
           onVisible={
@@ -753,7 +767,7 @@ export function SavedWorkflowResults({
           }
         />
       ) : null}
-      {view === "conversation" && conversation && conversation.resultId === result?.resultId ? (
+      {view === "conversation" && conversation ? (
         <View>
           {!conversation.history.thread?.messages.length ? (
             <Text className="text-sm text-foreground-muted">
@@ -764,6 +778,7 @@ export function SavedWorkflowResults({
             <SavedConversationMessage
               key={message.id}
               message={message}
+              viewerAccountId={scope.accountId}
               expanded={expanded.has(message.id)}
               onToggle={(id) =>
                 setExpanded((previous) => {
@@ -789,6 +804,9 @@ export function SavedWorkflowResults({
       ) : null}
       {canDelete ? (
         <View>
+          {deletion === "failed" ? (
+            <ErrorBanner message="Could not confirm thread deletion. Retry deleting to reconcile the same request." />
+          ) : null}
           <Pressable
             accessibilityRole="button"
             accessibilityState={{ expanded: moreControlsOpen }}

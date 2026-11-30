@@ -35,6 +35,7 @@ import {
   currentWorkflowSavedResult,
   isCurrentWorkflowReviewResult,
   savedWorkflowThreadState,
+  workflowSavedResultIndexKey,
   canDeleteSavedWorkflowThread,
   type SavedWorkflowResultRead,
 } from "@t3tools/client-runtime/relay/workflow-saved-results";
@@ -56,6 +57,9 @@ import {
   ChevronDownIcon,
   CircleAlertIcon,
   Columns2Icon,
+  ChevronRightIcon,
+  GitCompareArrowsIcon,
+  MessagesSquareIcon,
   FileCheck2Icon,
   FileDiffIcon,
   ListTreeIcon,
@@ -70,7 +74,7 @@ import { useClientSettings, useUpdateClientSettings } from "../../hooks/useSetti
 import { useIsMobile } from "../../hooks/useMediaQuery";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { getRenderablePatch, resolveFileDiffPath } from "../../lib/diffRendering";
-import { cn, randomUUID } from "../../lib/utils";
+import { randomUUID } from "../../lib/utils";
 import { parseTimestampDate } from "../../timestampFormat";
 import { DiffFileTree } from "../diffs/DiffFileTree";
 import { diffFileTreeEntries, diffFileTreePathAliases } from "../diffs/diffFileTree.logic";
@@ -218,10 +222,13 @@ export function SavedWorkflowResults({
   refresh,
   canConfigure,
   onReviewTargetChange,
+  onCurrentInputTargetChange,
+  onLiveConversationVisibilityChange,
   onReviewRenderChange,
   onResultsAvailableChange,
   showCancellationDetail = true,
   reviewActions,
+  liveConversation,
   showSupersededReviewApproval,
   revealPartialResultRef,
   resultsRef,
@@ -231,10 +238,13 @@ export function SavedWorkflowResults({
   refresh: () => Promise<void>;
   canConfigure: boolean;
   onReviewTargetChange?: (current: boolean) => void;
+  onCurrentInputTargetChange?: (checkpointId: string | null) => void;
+  onLiveConversationVisibilityChange?: (visible: boolean) => void;
   onReviewRenderChange?: (checkpoint: WorkflowResultCheckpoint | null) => void;
   onResultsAvailableChange?: ((available: boolean) => void) | undefined;
   showCancellationDetail?: boolean;
-  reviewActions?: ReactNode;
+  reviewActions?: ReactNode | ((viewChanges: ReactNode) => ReactNode);
+  liveConversation?: ReactNode;
   showSupersededReviewApproval?: boolean;
   revealPartialResultRef?: RefObject<(() => void) | null>;
   resultsRef?: RefObject<HTMLElement | null>;
@@ -245,6 +255,7 @@ export function SavedWorkflowResults({
   const updateClientSettings = useUpdateClientSettings();
   const tabId = useId();
   const changesTab = useRef<HTMLButtonElement>(null);
+  const conversationTab = useRef<HTMLButtonElement>(null);
   const [fileListOpen, setFileListOpen] = useState(true);
   const [diffViewer, setDiffViewer] = useState<CodeViewHandle<undefined> | null>(null);
   const diffViewport = useRef<HTMLDivElement>(null);
@@ -262,6 +273,7 @@ export function SavedWorkflowResults({
     focusFrom?: Element | null;
   } | null>(null);
   const [index, setIndex] = useState<{
+    read: typeof indexRead;
     relayUrl: string;
     results: ReadonlyArray<WorkflowSavedResult>;
     nextCursor: number | null;
@@ -280,7 +292,7 @@ export function SavedWorkflowResults({
   useLayoutEffect(() => {
     selectedRef.current = selected;
   }, [selected]);
-  const [view, setView] = useState<"changes" | "conversation">("changes");
+  const [view, setView] = useState<"changes" | "conversation">("conversation");
   const [loaded, setLoaded] = useState<
     | (SavedWorkflowResultRead & {
         readId: number;
@@ -302,6 +314,7 @@ export function SavedWorkflowResults({
     focusMessageId: string | undefined;
   } | null>(null);
   const [indexError, setIndexError] = useState<string | null>(null);
+  const [liveAccessLost, setLiveAccessLost] = useState(false);
   const [changesError, setChangesError] = useState<string | null>(null);
   const [conversationError, setConversationError] = useState<{
     more: boolean;
@@ -365,6 +378,12 @@ export function SavedWorkflowResults({
     retryIntent &&
     (index ? index.relayUrl !== retryIntent.intent.relayUrl : retryIntent.relayChanged);
   const waitingForThread = threadState === "not_started";
+  const readKey = workflowSavedResultIndexKey(job);
+  // Returning to the same checkpoint or retrying its index requires a new successful read.
+  const indexRead = useMemo(
+    () => ({ readKey, retry, indexRetry, call, deleted, waitingForThread }),
+    [readKey, retry, indexRetry, call, deleted, waitingForThread],
+  );
   const resultsScope =
     index && !resultsUnavailable && !waitingForThread
       ? JSON.stringify([
@@ -436,7 +455,19 @@ export function SavedWorkflowResults({
     ],
   );
   useEffect(() => () => reader.clear(), [reader]);
+  const waitingForInput = job.status === "awaiting_input";
+  const latestResultId = index?.results[0]?.resultId;
   const result = index?.results.find((entry) => entry.resultId === selected) ?? null;
+  // Follow the Agent into its saved transcript. An open diff stays on the result being inspected.
+  if (
+    (job.status === "running" || waitingForInput || completed) &&
+    !browsingHistory &&
+    latestResultId &&
+    selected !== latestResultId
+  ) {
+    if (!waitingForInput && view === "changes" && result) setBrowsingHistory(true);
+    else setSelected(latestResultId);
+  }
   const relayUrl = index?.relayUrl;
   const threadId = index?.threadId;
   const contentRead = useMemo(
@@ -467,44 +498,48 @@ export function SavedWorkflowResults({
       pendingConversationFocus.current = null;
     };
   }, [contentRead]);
-  const clearSavedResults = useCallback(() => {
-    const section = savedResults.current;
-    const focused = section?.ownerDocument?.activeElement;
-    if (
-      section &&
-      focused &&
-      (focused === conversationPageButton.current ||
-        focused === conversationRetryButton.current ||
-        focused === firstLoadedMessage.current ||
-        focused === conversationEnd.current ||
-        focused.hasAttribute("data-saved-attachment-download")) &&
-      section.contains(focused)
-    )
-      section.focus({ preventScroll: true });
-    indexEpoch.current++;
-    inFlightHistory.current = null;
-    setHistoryRead(null);
-    reader.clear();
-    generation.current++;
-    latestContentRead.current = null;
-    conversationRequest.current = null;
-    pendingConversationFocus.current = null;
-    setLoaded(null);
-    setRenderedReview(null);
-    setConversation(null);
-    setChangesError(null);
-    setConversationError(null);
-    setAttachmentDownloads(noAttachmentDownloads);
-    setIndexError(null);
-    setIndex(null);
-    setSelected(null);
-    setBrowsingHistory(false);
-    setPreviousCurrentReview(null);
-    reviewRefreshRequested.current = false;
-    setReadingIndex(false);
-    setReadingChanges(false);
-    setReadingConversation(null);
-  }, [reader, savedResults]);
+  const clearSavedResults = useCallback(
+    (blockLiveContent = true) => {
+      if (blockLiveContent) setLiveAccessLost(true);
+      const section = savedResults.current;
+      const focused = section?.ownerDocument?.activeElement;
+      if (
+        section &&
+        focused &&
+        (focused === conversationPageButton.current ||
+          focused === conversationRetryButton.current ||
+          focused === firstLoadedMessage.current ||
+          focused === conversationEnd.current ||
+          focused.hasAttribute("data-saved-attachment-download")) &&
+        section.contains(focused)
+      )
+        section.focus({ preventScroll: true });
+      indexEpoch.current++;
+      inFlightHistory.current = null;
+      setHistoryRead(null);
+      reader.clear();
+      generation.current++;
+      latestContentRead.current = null;
+      conversationRequest.current = null;
+      pendingConversationFocus.current = null;
+      setLoaded(null);
+      setRenderedReview(null);
+      setConversation(null);
+      setChangesError(null);
+      setConversationError(null);
+      setAttachmentDownloads(noAttachmentDownloads);
+      setIndexError(null);
+      setIndex(null);
+      setSelected(null);
+      setBrowsingHistory(false);
+      setPreviousCurrentReview(null);
+      reviewRefreshRequested.current = false;
+      setReadingIndex(false);
+      setReadingChanges(false);
+      setReadingConversation(null);
+    },
+    [reader, savedResults],
+  );
   const recoverContentRead = useCallback(
     async (
       read: NonNullable<typeof contentRead>,
@@ -564,12 +599,23 @@ export function SavedWorkflowResults({
     ) => {
       // The explicit review refresh keeps the open read-only result when local sign-in
       // fails before the request is sent, while the same account still owns the view.
+      const sameAccount = appAtomRegistry.get(workflowDraftAtom).accountId === scope.accountId;
       const canKeepIndex =
-        appAtomRegistry.get(workflowDraftAtom).accountId === scope.accountId &&
+        sameAccount &&
         (requestedRelayUrl !== undefined
           ? requestedRelayUrl === index?.relayUrl
           : reviewRefreshRequested);
-      if (checkingDeletion || !canKeepIndex || workflowJobAccessLost(cause)) clearSavedResults();
+      const accessLost = workflowJobAccessLost(cause);
+      if (checkingDeletion || !canKeepIndex || accessLost) {
+        // Loading the first saved index can fail while the separately authorized live read still works.
+        clearSavedResults(
+          !sameAccount ||
+            checkingDeletion ||
+            accessLost ||
+            !!index ||
+            cause instanceof WorkflowRequestNotSentError,
+        );
+      }
       setIndexError(cause instanceof Error ? cause.message : "Could not read saved results.");
     },
   );
@@ -595,8 +641,9 @@ export function SavedWorkflowResults({
         })
         .pipe(Effect.map((data) => ({ ...data, relayUrl: client.relayUrl })));
     })
-      .then((data) => {
+      .then((page) => {
         if (!current || epoch !== indexEpoch.current) return;
+        const data = { ...page, read: indexRead };
         restoreReadFocus(indexRetryButton.current);
         setIndex((previous) => {
           if (
@@ -629,7 +676,7 @@ export function SavedWorkflowResults({
           const previousResult = previous.results.find(
             (entry) => entry.resultId === selectedRef.current,
           );
-          if (!previousResult) return data;
+          if (!previousResult || !data.results.length) return data;
           const freshResult = data.results.find(
             (entry) => entry.resultId === previousResult.resultId,
           );
@@ -646,6 +693,7 @@ export function SavedWorkflowResults({
             results: data.results.map((entry) => (entry === freshResult ? previousResult : entry)),
           };
         });
+        setLiveAccessLost(false);
         setIndexError(null);
         setSelected((id) => id ?? data.results[0]?.resultId ?? null);
         if (checkedIntent && deletionIndexCheck.current === checkedIntent) {
@@ -675,14 +723,8 @@ export function SavedWorkflowResults({
     call,
     scope.repositoryId,
     job.jobId,
-    // Completion can publish a result after the last index read.
     completed,
-    cancelled,
-    job.progress?.resultSaving?.publicationId,
-    job.progress?.resultSaving?.state,
-    job.progress?.checkpoint?.checkpointId,
-    retry,
-    indexRetry,
+    indexRead,
     deleted,
     waitingForThread,
     restoreReadFocus,
@@ -745,10 +787,30 @@ export function SavedWorkflowResults({
   useLayoutEffect(() => {
     onReviewTargetChange?.(reviewingCurrent);
   }, [onReviewTargetChange, reviewingCurrent]);
+  const viewingEarlier = !!result && !reviewingCurrent;
+  const inputCheckpoint = waitingForInput ? job.progress?.checkpoint : null;
+  const beforeFirstAgent = waitingForThread && job.progress?.hasThread === false;
+  const freshInputResults =
+    index?.read === indexRead &&
+    job.runtime?.kind === "vm" &&
+    index.threadId === job.runtime.threadId;
+  const currentInputTarget =
+    inputCheckpoint?.kind === "input" &&
+    !resultsUnavailable &&
+    (beforeFirstAgent || (freshInputResults && (reviewingCurrent || !index.results.length)))
+      ? inputCheckpoint.checkpointId
+      : null;
+  const waitingForInputResults = waitingForInput && !waitingForThread && !freshInputResults;
+  const waitingForFinalResults = completed && index?.read !== indexRead;
+  const resultListUnconfirmed = waitingForInputResults || waitingForFinalResults;
+  useLayoutEffect(() => {
+    onCurrentInputTargetChange?.(currentInputTarget);
+  }, [onCurrentInputTargetChange, currentInputTarget]);
   const recorded = useRef<string | null>(null);
   const selectResult = (id: string) => {
     if (id !== selected) setRenderedReview(null);
-    setBrowsingHistory(id !== currentResult?.resultId);
+    // Once the run ends, an explicit choice also pins the head of a still-refreshing index.
+    setBrowsingHistory(completed || id !== currentResult?.resultId);
     setSelected(id);
   };
   const returnToCurrent = () => {
@@ -778,11 +840,19 @@ export function SavedWorkflowResults({
   const resultLabel = isCurrentReview
     ? "Current review result"
     : reviewingCurrent
-      ? "Latest result"
+      ? resultListUnconfirmed
+        ? "Previously saved result"
+        : "Latest result"
       : "Earlier result";
   const stepTitle = (stepId: string) =>
     job.workflow?.definition.steps.find((step) => step.id === stepId)?.title ?? stepId;
+  // Opening a conversation should not transfer its patch. Keep an inspected diff across tab switches.
+  const [previousDiffRead, setPreviousDiffRead] = useState<typeof contentRead>(null);
+  const requestedDiffRead =
+    view === "changes" || contentRead === previousDiffRead ? contentRead : null;
+  if (requestedDiffRead !== previousDiffRead) setPreviousDiffRead(requestedDiffRead);
   useEffect(() => {
+    const contentRead = requestedDiffRead;
     const request = ++generation.current;
     setLoaded(null);
     if (!contentRead) {
@@ -832,7 +902,7 @@ export function SavedWorkflowResults({
     };
   }, [
     reader,
-    contentRead,
+    requestedDiffRead,
     changesRetry,
     scope.repositoryId,
     job.jobId,
@@ -1109,13 +1179,22 @@ export function SavedWorkflowResults({
   useEffect(() => {
     if (
       view === "conversation" &&
+      !partialResultHidden &&
       result &&
       conversation?.resultId !== result.resultId &&
       !readingConversation &&
       !conversationError
     )
       void readConversation();
-  }, [view, result, conversation, readingConversation, conversationError, readConversation]);
+  }, [
+    view,
+    partialResultHidden,
+    result,
+    conversation,
+    readingConversation,
+    conversationError,
+    readConversation,
+  ]);
   const download = async (file: ChatAttachment) => {
     if (!contentRead || contentRead !== latestContentRead.current) return;
     const requests = attachmentRequests.current;
@@ -1404,128 +1483,68 @@ export function SavedWorkflowResults({
     return showHeadings ? headings : null;
   }, [messages, savedAt, timeZone]);
   const currentReviewActions = reviewingCurrent ? reviewActions : null;
+  const liveThread =
+    liveConversation &&
+    job.runtime?.kind === "vm" &&
+    !liveAccessLost &&
+    (!index || index.threadId === job.runtime.threadId)
+      ? liveConversation
+      : null;
+  const showLiveConversation =
+    !!liveThread && (!result || (view === "conversation" && reviewingCurrent));
+  const liveConversationVisible =
+    showLiveConversation && !partialResultHidden && !resultsUnavailable;
+  useLayoutEffect(() => {
+    onLiveConversationVisibilityChange?.(liveConversationVisible);
+  }, [onLiveConversationVisibilityChange, liveConversationVisible]);
+  const openChanges = () => {
+    setView("changes");
+    changesTab.current?.focus();
+  };
+  const reviewChangesButton =
+    isCurrentReview &&
+    view === "conversation" &&
+    !verifiedCheckpoint &&
+    job.viewerControls?.canApprove ? (
+      <Button size="sm" onClick={openChanges}>
+        View changes
+      </Button>
+    ) : null;
+  const showTabs =
+    !!result ||
+    showLiveConversation ||
+    (job.runtime?.kind === "vm" &&
+      !waitingForThread &&
+      !liveAccessLost &&
+      (job.status === "running" || completed));
+  const selectedTab = result ? view : "conversation";
+  const showResultDetails =
+    resultListUnconfirmed ||
+    view === "changes" ||
+    !!pickerKey ||
+    viewingEarlier ||
+    result?.outcome !== "completed";
   const resultView = (
-    <div id={`${tabId}-saved-results`} className="space-y-3" hidden={partialResultHidden}>
-      <header
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-3",
-          currentReviewActions &&
-            "top-0 z-10 border-b bg-background py-2 sm:[@media(min-height:32rem)]:sticky",
-        )}
-      >
-        {result ? (
-          <div className={cn("min-w-0 space-y-1", currentReviewActions && "flex-1 basis-52")}>
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-              <h3 className="text-sm font-medium wrap-anywhere">{stepTitle(result.stepId)}</h3>
-              <Badge variant="secondary">
-                <LockIcon aria-hidden />
-                {isCurrentReview ? "Read-only" : "Read-only result"}
-              </Badge>
-            </div>
-            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span>{resultLabel}</span>
-              {savedAt ? (
-                <time dateTime={result.createdAt}>
-                  Saved{" "}
-                  {savedAt.toLocaleString(undefined, {
-                    dateStyle: "medium",
-                    timeStyle: "short",
-                    timeZone,
-                  })}
-                </time>
-              ) : (
-                <span>Save time unavailable</span>
-              )}
-              {result.outcome !== "completed" ? <span>{result.outcome}</span> : null}
-            </div>
-          </div>
-        ) : null}
-        {currentReviewActions}
-        {pickerKey && index ? (
-          <SavedWorkflowResultPicker
-            key={pickerKey}
-            results={index.results}
-            selected={result}
-            timeZone={timeZone}
-            currentReview={reviewAvailable ? currentResult : null}
-            stepTitle={stepTitle}
-            onSelect={selectResult}
-            canLoadOlder={historyKey !== null}
-            paging={paging}
-            onLoadOlder={() => void moreResults()}
-            onFocusBeforeRemoval={capturePickerFocus}
-          />
-        ) : null}
-      </header>
-      {indexError && !reviewIndexError && deletion?.state !== "checking" ? (
-        <WorkflowAlert
-          title={result ? "Couldn’t refresh the results list" : "Couldn’t load the results list"}
-          actions={
-            <Button
-              ref={indexRetryButton}
-              size="sm"
-              variant="outline"
-              aria-disabled={readingIndex || undefined}
-              onClick={() => {
-                if (!readingIndex) setIndexRetry((n) => n + 1);
-              }}
-            >
-              <RotateCwIcon aria-hidden />
-              {readingIndex ? "Loading results…" : "Retry loading results"}
-            </Button>
-          }
-        >
-          {indexError}
-        </WorkflowAlert>
-      ) : null}
-      {reviewAvailable && result && !reviewingCurrent && browsingHistory ? (
-        <WorkflowAlert
-          title="Earlier result"
-          variant="info"
-          actions={
-            <Button
-              ref={reviewResultAction}
-              size="sm"
-              variant="outline"
-              aria-disabled={reviewIndexPending || undefined}
-              aria-busy={reviewIndexPending || undefined}
-              onClick={returnToCurrent}
-            >
-              {currentResult ? "Return to current review" : refreshReviewLabel}
-            </Button>
-          }
-        >
-          <p>Decisions apply to the current review.</p>
-          {reviewIndexError ? <p>{reviewIndexError}</p> : null}
-        </WorkflowAlert>
-      ) : null}
-      {showFinalResultLink && result && !reviewingCurrent ? (
-        <WorkflowAlert
-          title="Earlier result"
-          variant="info"
-          actions={
-            <Button size="sm" variant="outline" onClick={returnToCurrent}>
-              Open result for final checks
-            </Button>
-          }
-        >
-          Open the saved result for this run before retrying completion.
-        </WorkflowAlert>
-      ) : null}
-      {result ? (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+    <div
+      id={`${tabId}-saved-results`}
+      className="flex min-w-0 flex-col"
+      hidden={partialResultHidden}
+    >
+      {showTabs ? (
+        <div className="flex flex-wrap items-center justify-between gap-x-3 border-b border-(--run-line) px-4 @[651px]/run-detail:px-6">
           <div
             role="tablist"
             aria-label="Saved result content"
-            className="flex gap-1"
+            className="flex items-stretch gap-6"
             onKeyDown={(event) => {
+              if (!result) return;
               if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
               const next =
                 event.key === "Home"
-                  ? "changes"
+                  ? "conversation"
                   : event.key === "End"
-                    ? "conversation"
+                    ? "changes"
                     : view === "changes"
                       ? "conversation"
                       : "changes";
@@ -1535,21 +1554,27 @@ export function SavedWorkflowResults({
                 ?.focus();
             }}
           >
-            {(["changes", "conversation"] as const).map((tab) => (
-              <Button
+            {(["conversation", "changes"] as const).map((tab) => (
+              <button
+                type="button"
                 key={tab}
-                ref={tab === "changes" ? changesTab : undefined}
+                ref={tab === "changes" ? changesTab : conversationTab}
                 id={`${tabId}-${tab}`}
                 role="tab"
-                size="sm"
-                variant={view === tab ? "secondary" : "ghost"}
-                aria-selected={view === tab}
+                className="flex cursor-pointer items-center gap-2 border-b-2 border-transparent py-3 text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-default disabled:opacity-50 aria-selected:border-(--run-accent) aria-selected:text-foreground pointer-coarse:min-h-11"
+                disabled={tab === "changes" && !result}
+                aria-selected={selectedTab === tab}
                 aria-controls={`${tabId}-panel`}
-                tabIndex={view === tab ? 0 : -1}
+                tabIndex={selectedTab === tab ? 0 : -1}
                 onClick={() => setView(tab)}
               >
+                {tab === "changes" ? (
+                  <GitCompareArrowsIcon aria-hidden className="size-4" />
+                ) : (
+                  <MessagesSquareIcon aria-hidden className="size-4" />
+                )}
                 {tab === "changes" ? "Changes" : "Conversation"}
-              </Button>
+              </button>
             ))}
           </div>
           {showDiffControls ? (
@@ -1595,19 +1620,144 @@ export function SavedWorkflowResults({
           ) : null}
         </div>
       ) : null}
+      <header
+        className={
+          showResultDetails && result
+            ? "flex flex-wrap items-center justify-between gap-3 px-4 pt-4 @[651px]/run-detail:px-6"
+            : "sr-only"
+        }
+      >
+        {result ? (
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <h3 className="text-sm font-medium wrap-anywhere">{stepTitle(result.stepId)}</h3>
+              {!isCurrentReview ? (
+                <Badge variant="secondary">
+                  <LockIcon aria-hidden />
+                  Read-only result
+                </Badge>
+              ) : null}
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span>{resultLabel}</span>
+              {savedAt ? (
+                <time dateTime={result.createdAt}>
+                  Saved{" "}
+                  {savedAt.toLocaleString(undefined, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                    timeZone,
+                  })}
+                </time>
+              ) : (
+                <span>Save time unavailable</span>
+              )}
+              {result.outcome !== "completed" ? <span>{result.outcome}</span> : null}
+            </div>
+          </div>
+        ) : null}
+        {pickerKey && index ? (
+          <SavedWorkflowResultPicker
+            key={pickerKey}
+            results={index.results}
+            selected={result}
+            timeZone={timeZone}
+            currentReview={reviewAvailable ? currentResult : null}
+            stepTitle={stepTitle}
+            onSelect={selectResult}
+            canLoadOlder={historyKey !== null}
+            paging={paging}
+            onLoadOlder={() => void moreResults()}
+            onFocusBeforeRemoval={capturePickerFocus}
+          />
+        ) : null}
+      </header>
+      {indexError && !reviewIndexError && deletion?.state !== "checking" ? (
+        <WorkflowAlert
+          title={result ? "Couldn’t refresh the results list" : "Couldn’t load the results list"}
+          actions={
+            <Button
+              ref={indexRetryButton}
+              size="sm"
+              variant="outline"
+              aria-disabled={readingIndex || undefined}
+              onClick={() => {
+                if (!readingIndex) setIndexRetry((n) => n + 1);
+              }}
+            >
+              <RotateCwIcon aria-hidden />
+              {readingIndex ? "Loading results…" : "Retry loading results"}
+            </Button>
+          }
+        >
+          {indexError}
+        </WorkflowAlert>
+      ) : null}
+      {(liveThread || waitingForInput) && viewingEarlier && currentResult ? (
+        <Button
+          size="sm"
+          variant="outline"
+          onClick={() => {
+            selectResult(currentResult.resultId);
+            setView("conversation");
+            conversationTab.current?.focus();
+          }}
+        >
+          {waitingForInput ? "Return to current input" : "Return to live conversation"}
+        </Button>
+      ) : null}
+      {reviewAvailable && result && !reviewingCurrent && browsingHistory ? (
+        <WorkflowAlert
+          title="Earlier result"
+          variant="info"
+          actions={
+            <Button
+              ref={reviewResultAction}
+              size="sm"
+              variant="outline"
+              aria-disabled={reviewIndexPending || undefined}
+              aria-busy={reviewIndexPending || undefined}
+              onClick={returnToCurrent}
+            >
+              {currentResult ? "Return to current review" : refreshReviewLabel}
+            </Button>
+          }
+        >
+          <p>Decisions apply to the current review.</p>
+          {reviewIndexError ? <p>{reviewIndexError}</p> : null}
+        </WorkflowAlert>
+      ) : null}
+      {showFinalResultLink && result && !reviewingCurrent ? (
+        <WorkflowAlert
+          title="Earlier result"
+          variant="info"
+          actions={
+            <Button size="sm" variant="outline" onClick={returnToCurrent}>
+              Open result for final checks
+            </Button>
+          }
+        >
+          Open the saved result for this run before retrying completion.
+        </WorkflowAlert>
+      ) : null}
       <div
         id={`${tabId}-panel`}
-        role={result ? "tabpanel" : undefined}
-        aria-labelledby={result ? `${tabId}-${view}` : undefined}
-        tabIndex={result ? 0 : undefined}
-        className="space-y-3"
+        role={showTabs ? "tabpanel" : undefined}
+        aria-labelledby={showTabs ? `${tabId}-${selectedTab}` : undefined}
+        tabIndex={showTabs ? 0 : undefined}
+        className="min-w-0 flex-1 space-y-4 px-4 py-4 empty:hidden @[651px]/run-detail:px-6 @[651px]/run-detail:py-5"
       >
-        {!waitingForThread && !index && !indexError ? (
+        {!showLiveConversation &&
+        !waitingForThread &&
+        (waitingForFinalResults || (!result && (!index || waitingForInputResults))) &&
+        !indexError ? (
           <p role="status" className="text-sm text-muted-foreground">
-            Loading saved results…
+            {waitingForFinalResults ? "Loading final results…" : "Loading saved results…"}
           </p>
         ) : null}
-        {(waitingForThread || index) &&
+        {!showLiveConversation &&
+        !resultListUnconfirmed &&
+        (waitingForThread || index) &&
         !result &&
         (!resultSavePending || job.status === "cancelling") ? (
           <p className="text-sm text-muted-foreground">
@@ -1744,7 +1894,7 @@ export function SavedWorkflowResults({
               </p>
             ) : null}
             {conversation?.resultId === result.resultId ? (
-              <div className="space-y-4 py-2">
+              <div className="space-y-5">
                 {!messages?.length && !conversation.more ? (
                   <p className="text-sm text-muted-foreground">
                     No saved messages for this Agent result.
@@ -1761,6 +1911,11 @@ export function SavedWorkflowResults({
                       ) : null}
                       <SavedConversationMessage
                         message={message}
+                        assistantLabel={
+                          conversation.history.thread?.modelSelection.instanceId === "codex"
+                            ? "Codex"
+                            : undefined
+                        }
                         viewerAccountId={scope.accountId}
                         issueInstruction={job.instruction}
                         linearIssue={
@@ -1782,6 +1937,24 @@ export function SavedWorkflowResults({
                     </Fragment>
                   );
                 })}
+                {!conversation.more && result.patch.sizeBytes > 0 ? (
+                  <button
+                    type="button"
+                    className="ms-9 flex w-fit max-w-[calc(100%-2.25rem)] cursor-pointer items-center gap-2 rounded-md border border-(--run-line) bg-(--run-aside) px-2.5 py-1.5 text-xs text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
+                    aria-label="Open saved changes"
+                    onClick={openChanges}
+                  >
+                    <FileDiffIcon aria-hidden className="size-3.5 shrink-0" />
+                    <span className="truncate font-mono">
+                      {changedFiles.size === 1
+                        ? changedFiles.keys().next().value
+                        : changedFiles.size > 1
+                          ? `${changedFiles.size} changed files`
+                          : "Saved changes"}
+                    </span>
+                    <ChevronRightIcon aria-hidden className="size-3 shrink-0" />
+                  </button>
+                ) : null}
                 {conversation.more || conversation.paged ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3 [overflow-anchor:none]">
                     <div
@@ -1851,7 +2024,16 @@ export function SavedWorkflowResults({
             ) : null}
           </>
         ) : null}
+        {showLiveConversation ? liveThread : null}
       </div>
+      {typeof currentReviewActions === "function" ? (
+        currentReviewActions(reviewChangesButton)
+      ) : currentReviewActions ? (
+        <div className="space-y-3 border-t border-(--run-line) bg-(--run-aside) px-4 py-4 @[651px]/run-detail:px-6">
+          {reviewChangesButton}
+          {currentReviewActions}
+        </div>
+      ) : null}
       {reviewAvailable && result && !reviewingCurrent && !browsingHistory ? (
         <WorkflowAlert
           title={
@@ -1892,12 +2074,10 @@ export function SavedWorkflowResults({
       ref={savedResults}
       tabIndex={-1}
       aria-label="Saved workflow results"
-      className={cn(
-        "space-y-3",
-        completedSavedResultsPane && "rounded-lg border bg-card p-4 text-card-foreground",
-      )}
+      data-run-result=""
+      className="space-y-3"
     >
-      {completedSavedResultsPane ? <h2 className="text-sm font-semibold">Saved results</h2> : null}
+      {completedSavedResultsPane ? <h2 className="sr-only">Saved results</h2> : null}
       {!resultsUnavailable && partialResult ? (
         <WorkflowOutcome
           title={hasPartialChanges ? "Partial changes saved" : "Partial result saved"}
@@ -1909,7 +2089,7 @@ export function SavedWorkflowResults({
               onClick={() => {
                 if (!partialResultOpen) {
                   setSelected(partialResult.resultId);
-                  setView("changes");
+                  setView(hasPartialChanges ? "changes" : "conversation");
                   setBrowsingHistory(false);
                 }
                 setPartialResultOpen(!partialResultOpen);

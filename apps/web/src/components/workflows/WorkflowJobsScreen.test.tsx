@@ -1,6 +1,7 @@
 import {
   act,
   createElement,
+  useLayoutEffect,
   type ComponentType,
   type PropsWithChildren,
   type ReactNode,
@@ -35,6 +36,7 @@ import type {
 const fixture = vi.hoisted(() => ({
   accountId: "account",
   focused: true,
+  currentTarget: true,
   appState: "active",
   appStateListeners: new Set<(state: string) => void>(),
   projectsAvailable: true,
@@ -77,7 +79,15 @@ vi.mock(
   async () => await vi.importActual("@effect/atom-react"),
 );
 vi.mock("../../../../mobile/src/features/settings/SavedWorkflowResults", () => ({
-  SavedWorkflowResults: () => null,
+  SavedWorkflowResults: ({
+    onCurrentTargetChange,
+  }: {
+    onCurrentTargetChange: (current: boolean) => void;
+  }) => {
+    const current = fixture.currentTarget;
+    useLayoutEffect(() => onCurrentTargetChange(current), [onCurrentTargetChange, current]);
+    return null;
+  },
 }));
 vi.mock("../../../../mobile/node_modules/react-native/index.js", () => ({
   View: host("view"),
@@ -153,6 +163,9 @@ vi.mock("../../../../mobile/src/components/SegmentedControl", () => ({
     ),
 }));
 vi.mock("../../../../mobile/src/lib/runtime", () => ({
+  get runtimeContextLayer() {
+    return testRelayLayer;
+  },
   runtime: {
     runPromiseExit: (effect: Request["effect"]) => {
       const delivery = new Promise<Exit.Exit<unknown, FixtureReadError>>((resolve) => {
@@ -220,6 +233,10 @@ const client = {
   respondToWorkflowJob: ({ payload }: { payload: typeof RespondToWorkflowJob.Type }) =>
     Effect.sync(() => fixture.respond(payload)),
 };
+const testRelayLayer = Layer.succeed(
+  ManagedRelayTenancy.ManagedRelayTenancyClient,
+  client as unknown as ManagedRelayTenancy.ManagedRelayTenancyClient["Service"],
+);
 type Params = { repositoryId?: string; jobId?: string };
 type Props = { route: { params: Params | undefined } };
 const { workflowJobsDestination } = await vi.importActual<{
@@ -294,6 +311,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.accountId = "account";
   fixture.focused = true;
+  fixture.currentTarget = true;
   fixture.appState = "active";
   fixture.appStateListeners.clear();
   fixture.projectsAvailable = true;
@@ -334,12 +352,8 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-effectIt.layer(
-  Layer.succeed(
-    ManagedRelayTenancy.ManagedRelayTenancyClient,
-    client as unknown as ManagedRelayTenancy.ManagedRelayTenancyClient["Service"],
-  ),
-)("native recent runs through repository and result-return routes", (it) => {
+const nativeSuite = effectIt.layer(testRelayLayer);
+nativeSuite("native recent runs through repository and result-return routes", (it) => {
   const screenTest = (name: string, body: () => Promise<void>) =>
     it.effect(name, () =>
       Effect.gen(function* () {
@@ -607,6 +621,40 @@ effectIt.layer(
     },
   );
 
+  screenTest("explains the pending checkpoint check on a Machine review", async () => {
+    const review = {
+      ...resultJob,
+      status: "awaiting_review",
+      progress: { ...resultJob.progress!, status: "awaiting_review" },
+    } satisfies RepositoryWorkflowJob;
+    fixture.job.mockReturnValue(review);
+    await mount({ repositoryId: "A", jobId: review.jobId });
+    await act(() => {
+      beginWorkflowReview(
+        appAtomRegistry,
+        {
+          accountId: fixture.accountId,
+          organizationId: "organization",
+          repositoryId: RelayRepositoryId.make(review.repositoryId),
+        },
+        review.jobId,
+        "review-visit",
+        { checkpointId: "checkpoint", turnId: "turn", checkpointTurnCount: 3 },
+      );
+    });
+    expect(content()).toContain("Checking the current review");
+    expect(renderer!.root.findAllByProps({ label: "Approve result" })[0]?.props.disabled).toBe(
+      true,
+    );
+
+    const before = deliveries.length;
+    await act(() => {
+      for (const notify of fixture.appStateListeners) notify("active");
+    });
+    await finishReadsSince(before);
+    expect(content()).not.toContain("Checking the current review");
+  });
+
   screenTest("shows a durable offline approval as pending on mobile", async () => {
     fixture.projectsAvailable = false;
     fixture.job.mockReturnValue({
@@ -842,6 +890,72 @@ effectIt.layer(
       expect(renderer!.root.findByType("input").props.value).toBe("Explain the migration");
     },
   );
+  screenTest(
+    "rejects a stale native Input press after changing results or losing permission",
+    async () => {
+      const job = {
+        ...vmReview,
+        status: "awaiting_input",
+        viewerControls: { ...vmReview.viewerControls, canRespond: true },
+        progress: {
+          ...vmReview.progress,
+          status: "awaiting_input",
+          checkpoint: {
+            kind: "input",
+            checkpointId: "confirm",
+            stepId: "input",
+            generation: 0,
+            role: "member",
+            question: "Where should we deploy?",
+          },
+        },
+      } satisfies RepositoryWorkflowJob;
+      const params = { repositoryId: "A", jobId: job.jobId };
+      fixture.job.mockReturnValue(job);
+      fixture.currentTarget = false;
+      await mount(params);
+      const answerFields = () =>
+        renderer!.root
+          .findAllByType("input")
+          .filter((node) => node.props.accessibilityLabel === "Checkpoint answer");
+      expect(answerFields()).toHaveLength(0);
+      const selectTarget = (current: boolean) =>
+        act(() => {
+          fixture.currentTarget = current;
+          renderer!.update(jobsRoute(params));
+        });
+      await selectTarget(true);
+      await act(() => answerFields()[0]!.props.onChangeText("Staging"));
+      const stalePress = renderer!.root.findAllByProps({ label: "Submit answer" })[0]!.props
+        .onPress;
+      await selectTarget(false);
+      expect(answerFields()).toHaveLength(0);
+      await act(async () => stalePress());
+      expect(fixture.respond).not.toHaveBeenCalled();
+
+      const readPermission = async (canRespond: boolean) => {
+        fixture.job.mockReturnValue({
+          ...job,
+          viewerControls: { ...job.viewerControls, canRespond },
+        });
+        const before = deliveries.length;
+        await act(() => fixture.appStateListeners.forEach((listener) => listener("active")));
+        await finishReadsSince(before);
+      };
+      await readPermission(false);
+      await selectTarget(true);
+      expect(answerFields()).toHaveLength(0);
+      await act(async () => stalePress());
+      expect(fixture.respond).not.toHaveBeenCalled();
+      await readPermission(true);
+      expect(answerFields()[0]!.props.value).toBe("Staging");
+      fixture.respond.mockReturnValue({ ...job, responsePending: true });
+      await press("Submit answer");
+      expect(fixture.respond).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ operation: "input", checkpointId: "confirm", text: "Staging" }),
+      );
+    },
+  );
   for (const operation of ["approve", "input", "request_changes"] as const) {
     screenTest(
       `keeps native controls blocked after a saved ${operation} until a refreshed acknowledgement`,
@@ -897,13 +1011,15 @@ effectIt.layer(
               .props.onChangeText("Keep this response"),
           );
         }
-        await press(
+        const submitLabel =
           operation === "approve"
             ? "Approve result"
             : operation === "input"
               ? "Submit answer"
-              : "Send changes",
-        );
+              : "Send feedback";
+        const firstSubmit = renderer!.root.findAll((node) => node.props.label === submitLabel)[0]!
+          .props.onPress;
+        await press(submitLabel);
         expect(fixture.respond).toHaveBeenCalledTimes(1);
         expect(fixture.respond.mock.calls[0]![0].operation).toBe(operation);
         expect(content()).toContain("Response pending; waiting for the environment.");
@@ -911,7 +1027,8 @@ effectIt.layer(
           (node) =>
             typeof node.props.onPress === "function" && node.props.label === "Response pending",
         );
-        expect(pendingActions.length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByType("input")).toHaveLength(0);
+        if (operation === "approve") expect(pendingActions.length).toBeGreaterThan(0);
         expect(pendingActions.every((node) => node.props.disabled)).toBe(true);
         await press("Run actions");
         expect(
@@ -925,7 +1042,7 @@ effectIt.layer(
             .find((node) => node.props.label === "Cancel run")!.props.disabled,
         ).toBe(false);
         await act(async () => {
-          pendingActions[0]!.props.onPress();
+          firstSubmit();
         });
         expect(fixture.respond).toHaveBeenCalledTimes(1);
         fixture.job.mockReturnValue({

@@ -775,6 +775,46 @@ function testLayer(fetchFn: typeof globalThis.fetch) {
   );
 }
 
+it.effect("requests live Agent messages only when opening or paging a run conversation", () => {
+  const queries: string[] = [];
+  const fetchFn: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    queries.push(new URL(request.url).search);
+    expect(request.headers.get("authorization")).toBe("Bearer reviewer");
+    return Response.json({
+      jobId: "job",
+      repositoryId: "repo",
+      workflowId: "workflow",
+      runtime: { kind: "vm", threadId: "thread" },
+      instruction: "Implement issue",
+      status: "running",
+      detail: null,
+      workflow: null,
+      progress: null,
+      createdAt: "2026-11-30T09:00:00Z",
+      updatedAt: "2026-11-30T09:00:00Z",
+    });
+  };
+  return Effect.gen(function* () {
+    const client = yield* ManagedRelayTenancyClient;
+    const run = {
+      clerkToken: "reviewer",
+      repositoryId: RelayRepositoryId.make("repo"),
+      jobId: "job",
+    };
+    yield* client.getWorkflowJob(run);
+    yield* client.getWorkflowJob({ ...run, agentMessages: "latest" });
+    yield* client.getWorkflowJob({ ...run, agentMessages: 42 });
+    yield* client.getWorkflowJob({ ...run, agentMessages: { after: 42 } });
+    expect(queries).toEqual([
+      "",
+      "?agentMessages=latest",
+      "?agentMessages=42",
+      "?agentMessages=after%3A42",
+    ]);
+  }).pipe(Effect.provide(testLayer(fetchFn)));
+});
+
 it.effect(
   "preserves the observed workflow revision when sending preparation and cancellation retries",
   () => {

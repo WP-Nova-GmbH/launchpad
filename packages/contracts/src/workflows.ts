@@ -1,5 +1,12 @@
 import * as Schema from "effect/Schema";
-import { EnvironmentId, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import * as SchemaTransformation from "effect/SchemaTransformation";
+import {
+  EnvironmentId,
+  PositiveInt,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import { WorkflowOrigin, WorkflowOriginSummary } from "./workflowOrigin.ts";
 import { OrganizationSkillSelection } from "./organizationSkill.ts";
 import { ModelSelection } from "./orchestration.ts";
@@ -16,6 +23,43 @@ export const WORKFLOW_VM_DEFAULT_CODEX_MODEL = "gpt-6.1-sol";
 export const WORKFLOW_VM_DEFAULT_CODEX_REASONING_EFFORT = "high";
 export const WORKFLOW_COMMIT_SUBJECT_LIMIT = 100;
 export const WORKFLOW_AGENT_ACTIVITY_MESSAGE_LIMIT = 500;
+export const WORKFLOW_AGENT_MESSAGE_PAGE_SIZE = 20;
+
+// The relay journal stores each thread's cursor in a PostgreSQL integer.
+const MessageCursor = PositiveInt.check(Schema.isLessThanOrEqualTo(2_147_483_647));
+const MessageCursorFromString = Schema.NumberFromString.pipe(Schema.decodeTo(MessageCursor));
+/** A bare cursor reads earlier replies. Use after:<cursor> to page forward. */
+export const WorkflowAgentMessageQuery = Schema.Union([
+  Schema.Literal("latest"),
+  MessageCursorFromString,
+  Schema.TemplateLiteralParser(["after:", MessageCursorFromString]).pipe(
+    Schema.decodeTo(
+      Schema.Struct({ after: MessageCursor }),
+      SchemaTransformation.transform({
+        decode: ([, after]) => ({ after }),
+        encode: ({ after }) => ["after:", after] as const,
+      }),
+    ),
+  ),
+]);
+export type WorkflowAgentMessageQuery = typeof WorkflowAgentMessageQuery.Type;
+
+export const WorkflowAgentMessagePage = Schema.Struct({
+  before: Schema.NullOr(MessageCursor),
+  nextBefore: Schema.NullOr(MessageCursor),
+  after: Schema.optionalKey(MessageCursor),
+  nextAfter: Schema.optionalKey(Schema.NullOr(MessageCursor)),
+  messages: Schema.Array(
+    Schema.Struct({
+      cursor: MessageCursor,
+      text: Schema.String,
+      truncated: Schema.Boolean,
+      createdAt: Schema.String,
+      updatedAt: Schema.String,
+    }),
+  ),
+});
+export type WorkflowAgentMessagePage = typeof WorkflowAgentMessagePage.Type;
 
 /** The first Agent prompt keeps its original ID even when an Input step precedes it. */
 export function workflowAgentPromptId(
@@ -693,6 +737,7 @@ export const RepositoryWorkflowJob = Schema.Struct({
       message: Schema.NullOr(Schema.String),
       tool: Schema.NullOr(Schema.String),
       updatedAt: Schema.NullOr(Schema.String),
+      messagePage: Schema.optionalKey(WorkflowAgentMessagePage),
     }),
   ),
   publicationOutcome: Schema.optionalKey(

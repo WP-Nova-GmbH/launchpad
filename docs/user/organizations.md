@@ -282,17 +282,23 @@ before explicitly starting another; it may create an additional job.
 Runs marked **Started by workflow** and their automatic prompts identify the workflow that
 started them. Human checkpoint responses still identify the person who responded.
 
-While an Agent is running in a VM, open the run details to see its latest message, current tool
-and last activity time. Choose **Open conversation** to follow the conversation read-only.
-Each Agent step starts a fresh preview, including when you request changes at Review.
+While an Agent is running in a VM, open the run details to see its current tool and last activity.
+On web and desktop, **Conversation** shows the Agent’s messages in order. You can reopen the run
+and read earlier updates from the same attempt. When an Input answer or review feedback starts
+the Agent, that response appears above its replies. Choose **Open conversation** for the full
+read-only thread.
 
 If Codex reports that the model is at capacity, the VM keeps the Agent’s work and retries the
 same step after 30 seconds, one minute, and two minutes. Run details shows the pending retry.
 If the third retry also hits capacity, the run pauses.
 
-For VM workflows, **Saved results** keeps each Agent's exact changes, conversation and captured
-attachments readable without connecting to the VM, including after its disk expires. Choose an
-Agent result to inspect an earlier version or load older results after rework. These results remain
+For VM workflows, run details open saved Agent results on **Conversation**. Switch to **Changes**
+to inspect the diff for that result. At Review, choose **Request changes** to write feedback.
+At Input, answer the workflow's question directly. Reply fields appear only for people allowed
+to respond to the current step.
+
+You can read earlier results and their captured attachments without connecting to the VM,
+even after its disk expires. Select the current result again to respond. Saved results remain
 with the thread until it is permanently deleted.
 
 A VM workflow waits for **Saving result** before advancing. If saving fails, maintainers and admins

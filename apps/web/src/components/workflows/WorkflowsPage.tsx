@@ -1634,6 +1634,7 @@ function WorkflowRepositoryView({
         )
       ) : view === "job" && jobId ? (
         <WorkflowJob
+          repositoryName={entry.repository.name}
           scope={scope}
           jobId={jobId}
           projects={projects}

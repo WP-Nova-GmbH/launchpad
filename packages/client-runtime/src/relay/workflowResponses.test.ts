@@ -6,6 +6,7 @@ import { RespondToWorkflowJob } from "@t3tools/contracts/workflows";
 import {
   clearAcknowledgedWorkflowDraft,
   workflowActionState,
+  workflowCanWriteCheckpoint,
   workflowManualControlState,
   workflowManualSubmission,
   workflowVmRecoveryDisplay,
@@ -193,6 +194,57 @@ const manualJob = (): RepositoryWorkflowJob => ({
   progress: { ...acknowledgement(), manualPauseSupported: true },
   createdAt: "now",
   updatedAt: "now",
+});
+describe("writing to a workflow checkpoint", () => {
+  const job = manualJob();
+  const input = {
+    ...job,
+    runtime: { kind: "vm", threadId: ThreadId.make("thread") },
+    status: "awaiting_input",
+    progress: {
+      ...job.progress!,
+      status: "awaiting_input",
+      checkpoint: {
+        kind: "input",
+        checkpointId: "scope",
+        stepId: "scope",
+        generation: 0,
+        question: "Which packages should be included?",
+        role: "maintainer",
+      },
+    },
+    viewerControls: { canApprove: false, canRespond: true, canCancel: false },
+  } satisfies RepositoryWorkflowJob;
+
+  it("accepts an answer to wake a saved VM and waits while recovery is underway", () => {
+    expect(workflowCanWriteCheckpoint({ ...input, vmRecovery: { state: "saved" } }, false)).toBe(
+      true,
+    );
+    expect(
+      workflowCanWriteCheckpoint({ ...input, vmRecovery: { state: "restoring" } }, false),
+    ).toBe(false);
+  });
+
+  it("requires write permission for the actual checkpoint and stops when control changes", () => {
+    for (const blocked of [
+      {
+        ...input,
+        viewerControls: { ...input.viewerControls, canApprove: true, canRespond: false },
+      },
+      { ...input, status: "running" },
+      { ...input, progress: { ...input.progress, status: "running" } },
+      { ...input, responsePending: true },
+      {
+        ...input,
+        status: "awaiting_review",
+        progress: { ...input.progress, status: "awaiting_review" },
+      },
+      { ...input, progress: { ...input.progress, manualPause: { state: "requested" } } },
+      { ...input, status: "done" },
+    ] satisfies RepositoryWorkflowJob[]) {
+      expect(workflowCanWriteCheckpoint(blocked, true)).toBe(false);
+    }
+  });
 });
 describe("pending workflow responses", () => {
   it("blocks conflicting controls until a refreshed acknowledgement, including legacy compatibility", () => {

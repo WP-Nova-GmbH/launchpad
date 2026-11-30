@@ -4,6 +4,10 @@ import {
   runningWorkflowVmAgent,
   workflowAgentPromptId,
   WORKFLOW_AGENT_ACTIVITY_MESSAGE_LIMIT,
+  WORKFLOW_AGENT_MESSAGE_PAGE_SIZE,
+  type WorkflowAgentMessagePage,
+  type RepositoryWorkflowJob,
+  type WorkflowAgentMessageQuery,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import type { WorkflowJobRecord } from "./Workflows.ts";
@@ -24,11 +28,68 @@ function workflowAgentActivityTool(itemType: string | null): string | null {
   return itemType && isToolLifecycleItemType(itemType) ? labels[itemType] : null;
 }
 
+type ActivityMessage = WorkflowAgentMessagePage["messages"][number] & { finalCursor: number };
+
+function readMessages(
+  sql: PgClient,
+  attempt: { threadId: string; environmentId: string; turnId: string; firstSequence: number },
+  direction: "earlier" | "newer" | "lastUpdated",
+  boundary: number | null,
+  count: number,
+) {
+  const limit = WORKFLOW_AGENT_ACTIVITY_MESSAGE_LIMIT;
+  const ascending = direction === "newer";
+  const position = direction === "lastUpdated" ? sql`final_cursor` : sql`cursor`;
+  const order = ascending ? sql`ASC` : sql`DESC`;
+  // The ordered candidate scan and lateral lookup preserve LIMIT's early stop even when
+  // blank completions must be skipped. Only candidates visited by the scan need their text.
+  return sql<ActivityMessage>`
+    WITH events AS NOT MATERIALIZED (
+      SELECT h.cursor, h.event_json->'payload' AS payload FROM relay_thread_history h
+      WHERE h.thread_id=${attempt.threadId} AND h.environment_id=${attempt.environmentId}
+        AND h.source_sequence>=${attempt.firstSequence} AND h.event_json->>'type'='thread.message-sent'
+        AND h.event_json#>>'{payload,role}'='assistant' AND h.event_json#>>'{payload,turnId}'=${attempt.turnId}
+    ), positions AS (
+      SELECT payload->>'messageId' AS id, min(cursor) AS cursor,
+        max(cursor) FILTER (WHERE payload->>'streaming'='false') AS final_cursor
+      FROM events GROUP BY payload->>'messageId'
+    )
+    SELECT c.cursor, c.final_cursor AS "finalCursor", excerpt.updated_at AS "updatedAt",
+      (SELECT origin.event_json#>>'{payload,createdAt}' FROM relay_thread_history origin
+        WHERE origin.thread_id=${attempt.threadId} AND origin.cursor=c.cursor) AS "createdAt",
+      regexp_replace(left(excerpt.text, ${limit}), '^[[:space:]]+|[[:space:]]+$', '', 'g') AS text,
+      length(excerpt.text)>${limit} AS truncated
+    FROM (
+      SELECT * FROM positions WHERE final_cursor IS NOT NULL
+        ${boundary === null ? sql`` : ascending ? sql`AND ${position}>${boundary}` : sql`AND ${position}<${boundary}`}
+      ORDER BY ${position} ${order} OFFSET 0
+    ) c
+    CROSS JOIN LATERAL (
+      SELECT f.event_json#>>'{payload,updatedAt}' AS updated_at,
+        CASE WHEN f.event_json#>>'{payload,text}'<>''
+          THEN left(f.event_json#>>'{payload,text}', ${limit + 1})
+          ELSE (SELECT left(string_agg(chunk.text, '' ORDER BY chunk.cursor), ${limit + 1}) FROM (
+            SELECT d.cursor, left(d.payload->>'text', ${limit + 1}) AS text FROM events d
+            WHERE d.cursor BETWEEN COALESCE((
+              SELECT max(p.cursor) FROM events p WHERE p.cursor BETWEEN c.cursor AND c.final_cursor
+                AND p.payload->>'messageId'=c.id AND p.payload->>'streaming'='false'
+                AND p.payload->>'text'<>''
+            ), c.cursor) AND c.final_cursor AND d.payload->>'messageId'=c.id AND d.payload->>'text'<>''
+            ORDER BY d.cursor LIMIT ${limit + 1}
+          ) chunk) END AS text
+      FROM relay_thread_history f WHERE f.thread_id=${attempt.threadId} AND f.cursor=c.final_cursor
+      OFFSET 0
+    ) excerpt
+    WHERE left(excerpt.text, ${limit}) ~ '[^[:space:]]'
+    ORDER BY c.${position} ${order} LIMIT ${count}`;
+}
+
 /** Read only the redacted journal already mirrored by the VM. */
 export const readWorkflowAgentActivity = Effect.fn("relay.workflow_agent_activity")(function* (
   sql: PgClient,
   row: WorkflowJobRecord,
   userId: string,
+  agentMessages?: WorkflowAgentMessageQuery,
 ) {
   const job = row.record;
   const step = runningWorkflowVmAgent(job);
@@ -52,11 +113,12 @@ export const readWorkflowAgentActivity = Effect.fn("relay.workflow_agent_activit
           Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)),
         );
         if (!vm) return undefined;
-        const limit = WORKFLOW_AGENT_ACTIVITY_MESSAGE_LIMIT;
         const [activity] = yield* sql<{
-          message: string | null;
+          turnId: string | null;
+          firstSequence: number | null;
           itemType: string | null;
-          updatedAt: string | null;
+          toolCursor: number | null;
+          toolUpdatedAt: string | null;
         }>`
       WITH queue AS (
         SELECT queue_json FROM relay_thread_current_queues WHERE thread_id=${threadId}
@@ -75,28 +137,6 @@ export const readWorkflowAgentActivity = Effect.fn("relay.workflow_agent_activit
           AND h.event_json#>>'{payload,turnId}'=q.queue_json->>'finalizedTurnId'
         WHERE q.queue_json->>'awaitingTurnId' IS NULL AND q.queue_json->>'finalizedTurnId' IS NOT NULL
         LIMIT 1
-      ), messages AS NOT MATERIALIZED (
-        SELECT h.cursor, h.event_json->'payload' AS payload
-        FROM attempt a JOIN relay_thread_history h
-          ON h.thread_id=${threadId} AND h.environment_id=${vm.environmentId}
-          AND h.source_sequence>=a.first_sequence
-        WHERE h.event_json->>'type'='thread.message-sent'
-          AND h.event_json#>>'{payload,role}'='assistant' AND h.event_json#>>'{payload,turnId}'=a.turn_id
-      ), completed AS (
-        SELECT f.cursor, f.payload->>'updatedAt' AS updated_at,
-          CASE WHEN f.payload->>'text'<>'' THEN left(f.payload->>'text', ${limit})
-            ELSE (
-              SELECT left(string_agg(chunk.text, '' ORDER BY chunk.cursor), ${limit}) FROM (
-                SELECT d.cursor, left(d.payload->>'text', ${limit}) AS text FROM messages d
-                WHERE d.cursor<f.cursor AND d.payload->>'messageId'=f.payload->>'messageId'
-                  AND d.payload->>'streaming'='true' AND d.payload->>'text'<>''
-                ORDER BY d.cursor LIMIT ${limit}
-              ) chunk
-            ) END AS message
-        FROM messages f WHERE f.payload->>'streaming'='false'
-      ), message AS (
-        SELECT cursor, updated_at, regexp_replace(message, '^[[:space:]]+|[[:space:]]+$', '', 'g') AS message
-        FROM completed WHERE message ~ '[^[:space:]]' ORDER BY cursor DESC LIMIT 1
       ), tools AS (
         SELECT h.cursor, activity->>'createdAt' AS updated_at,
           activity#>>'{payload,toolCallId}' AS call_id, activity#>>'{payload,itemType}' AS item_type,
@@ -114,20 +154,82 @@ export const readWorkflowAgentActivity = Effect.fn("relay.workflow_agent_activit
       ), calls AS (
         SELECT DISTINCT ON (call_id) * FROM tools ORDER BY call_id, finished DESC, cursor DESC
       )
-      SELECT (SELECT message FROM message) AS message,
+      SELECT (SELECT turn_id FROM attempt) AS "turnId", (SELECT first_sequence FROM attempt) AS "firstSequence",
         (SELECT item_type FROM calls WHERE NOT finished AND NOT (SELECT finalized FROM attempt)
           ORDER BY cursor DESC LIMIT 1) AS "itemType",
-        (SELECT updated_at FROM (
-          SELECT cursor, updated_at FROM message UNION ALL SELECT cursor, updated_at FROM calls
-        ) activity ORDER BY cursor DESC LIMIT 1) AS "updatedAt"
+        (SELECT cursor FROM calls ORDER BY cursor DESC LIMIT 1) AS "toolCursor",
+        (SELECT updated_at FROM calls ORDER BY cursor DESC LIMIT 1) AS "toolUpdatedAt"
       FROM relay_workflow_jobs WHERE job_id=${row.jobId} AND revision=${row.revision}`;
-        return (
-          activity && {
-            message: activity.message,
-            tool: workflowAgentActivityTool(activity.itemType),
-            updatedAt: activity.updatedAt,
-          }
-        );
+        if (!activity) return undefined;
+
+        const before = typeof agentMessages === "number" ? agentMessages : null;
+        const after = typeof agentMessages === "object" ? agentMessages.after : null;
+        const attempt =
+          activity.turnId === null || activity.firstSequence === null
+            ? null
+            : {
+                threadId,
+                environmentId: vm.environmentId,
+                turnId: activity.turnId,
+                firstSequence: activity.firstSequence,
+              };
+        const latest = attempt
+          ? (yield* readMessages(sql, attempt, "lastUpdated", null, 1))[0]
+          : undefined;
+        const summary: NonNullable<RepositoryWorkflowJob["agentActivity"]> = {
+          message: latest?.text ?? null,
+          tool: workflowAgentActivityTool(activity.itemType),
+          updatedAt:
+            latest && latest.finalCursor > (activity.toolCursor ?? 0)
+              ? latest.updatedAt
+              : activity.toolUpdatedAt,
+        };
+        if (agentMessages === undefined) return summary;
+        const pageSize = WORKFLOW_AGENT_MESSAGE_PAGE_SIZE;
+        const page = attempt
+          ? yield* readMessages(
+              sql,
+              attempt,
+              after === null ? "earlier" : "newer",
+              after ?? before,
+              pageSize + 1,
+            )
+          : [];
+        const visible = page.slice(0, pageSize);
+        if (after === null) visible.reverse();
+        const messages = visible.map(({ cursor, text, truncated, createdAt, updatedAt }) => ({
+          cursor,
+          text,
+          truncated,
+          createdAt,
+          updatedAt,
+        }));
+        const oldest = messages[0]?.cursor;
+        const newest = messages.at(-1)?.cursor;
+        const moreInDirection = page.length > pageSize;
+        const hasEarlier =
+          after === null
+            ? moreInDirection
+            : attempt &&
+              oldest !== undefined &&
+              (yield* readMessages(sql, attempt, "earlier", oldest, 1)).length > 0;
+        const hasNewer =
+          after !== null
+            ? moreInDirection
+            : before !== null &&
+              attempt &&
+              newest !== undefined &&
+              (yield* readMessages(sql, attempt, "newer", newest, 1)).length > 0;
+        return {
+          ...summary,
+          messagePage: {
+            messages,
+            before,
+            ...(after === null ? {} : { after }),
+            nextBefore: hasEarlier ? oldest! : null,
+            nextAfter: hasNewer ? newest! : null,
+          },
+        };
       }),
     )
     .pipe(

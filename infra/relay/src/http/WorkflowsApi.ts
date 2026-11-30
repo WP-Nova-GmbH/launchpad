@@ -886,7 +886,7 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
     .handle("run", ({ params, payload }) =>
       runRepositoryWorkflow(params.repositoryId, payload).pipe(errors),
     )
-    .handle("getJob", ({ params }) =>
+    .handle("getJob", ({ params, query }) =>
       Effect.gen(function* () {
         const membership = yield* authorizeWorkflowRepository(params.repositoryId);
         const row = yield* (yield* Workflows).getJob(params.jobId);
@@ -907,6 +907,7 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
           (yield* RelayDb).$client,
           latestRow,
           latestMembership.userId,
+          query.agentMessages,
         );
         return activity ? { ...selected, agentActivity: activity } : selected;
       }).pipe(errors),

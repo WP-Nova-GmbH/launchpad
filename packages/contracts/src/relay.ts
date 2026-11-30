@@ -40,6 +40,7 @@ import {
 import {
   RepositoryWorkflow,
   WorkflowCatalog,
+  WorkflowAgentMessageQuery,
   RepositoryWorkflowJob,
   RepositoryWorkflowJobSummary,
   WorkflowJobPageQuery,
@@ -4600,6 +4601,9 @@ const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
     HttpApiEndpoint.get("getJob", "/v1/repositories/:repositoryId/workflow-jobs/:jobId", {
       headers: RelayBearerRequestHeaders,
       params: Schema.Struct({ repositoryId: RelayRepositoryId, jobId: TrimmedNonEmptyString }),
+      query: Schema.Struct({
+        agentMessages: Schema.optionalKey(WorkflowAgentMessageQuery),
+      }),
       success: RepositoryWorkflowJob,
       error: WorkflowErrors,
     }),

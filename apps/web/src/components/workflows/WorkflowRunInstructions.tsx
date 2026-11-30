@@ -1,11 +1,11 @@
-import { ChevronDownIcon } from "lucide-react";
+import { ChevronDownIcon, WorkflowIcon } from "lucide-react";
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 
 const previewCharacterLimit = 240;
-const instructionTextClass = "text-sm wrap-anywhere whitespace-pre-wrap text-muted-foreground";
+const instructionTextClass = "text-sm leading-relaxed wrap-anywhere whitespace-pre-wrap";
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 function preparePreview(instruction: string) {
@@ -48,7 +48,13 @@ function fitPreview(excerpt: string, fits: (text: string) => boolean) {
   return fitted;
 }
 
-export function WorkflowRunInstructions({ instruction }: { instruction: string }) {
+export function WorkflowRunInstructions({
+  instruction,
+  label = "Run instructions",
+}: {
+  instruction: string;
+  label?: string;
+}) {
   const headingId = useId();
   const instructionId = useId();
   const [expanded, setExpanded] = useState(false);
@@ -124,10 +130,14 @@ export function WorkflowRunInstructions({ instruction }: { instruction: string }
   }, [showDisclosure]);
 
   return (
-    <section aria-labelledby={headingId} className="min-w-0 space-y-1.5">
+    <section
+      aria-labelledby={headingId}
+      className="ms-auto w-fit min-w-0 max-w-[93%] space-y-1 rounded-xl rounded-ee-sm bg-(--run-layer) px-3.5 py-2.5 @[651px]/run-detail:max-w-[84%]"
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <h2 ref={heading} id={headingId} tabIndex={-1} className="text-sm font-medium">
-          Run instructions
+        <WorkflowIcon aria-hidden className="size-3.5 shrink-0" />
+        <h2 ref={heading} id={headingId} tabIndex={-1} className="text-sm font-semibold">
+          {label}
         </h2>
         {showDisclosure ? (
           <Button

@@ -74,8 +74,10 @@ import {
   workflowVmPreparationLayer,
 } from "../jobs/WorkflowVmPreparation.ts";
 import {
+  WORKFLOW_AGENT_MESSAGE_PAGE_SIZE,
   WORKFLOW_VM_PUBLISHING_PROTOCOL,
   type RepositoryWorkflowJob,
+  type WorkflowAgentMessageQuery,
   type WorkflowResultSaving,
   type WorkflowSavedResult,
   type WorkflowVmDispatchBinding,
@@ -597,7 +599,8 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
         yield* sql`INSERT INTO relay_organization_members VALUES(${organizationId},${ownerUserId},'member','2026','2026')`;
         yield* sql`INSERT INTO relay_repository_access(repository_id,organization_id,user_id,role,created_at,updated_at)
           VALUES(${repositoryId},${organizationId},${ownerUserId},'developer','2026','2026')`;
-        const read = (row = running) => readWorkflowAgentActivity(sql, row, ownerUserId);
+        const read = (row = running, page?: WorkflowAgentMessageQuery) =>
+          readWorkflowAgentActivity(sql, row, ownerUserId, page);
         const waiting = { message: null, tool: null, updatedAt: null };
         expect(yield* read()).toEqual(waiting);
 
@@ -661,6 +664,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
         yield* message(firstPrompt, "private workflow instructions", false, "user");
         yield* admit(firstPrompt, "first");
         yield* message("finished", "[redacted] ", true);
+        const startedAt = time();
         yield* message("finished", "x".repeat(800), true);
         yield* message("finished", "", false);
         const excerpt = "[redacted] " + "x".repeat(489);
@@ -673,6 +677,13 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
         yield* message("unfinished", "partial", true);
         yield* tool("tool.started", "child", "file_change", "parent");
         expect(yield* read()).toEqual({ message: excerpt, tool: null, updatedAt: finishedAt });
+        expect((yield* read(running, "latest"))?.messagePage).toMatchObject({
+          before: null,
+          nextBefore: null,
+          messages: [
+            { text: excerpt, truncated: true, createdAt: startedAt, updatedAt: finishedAt },
+          ],
+        });
         yield* tool("tool.started", "exec", "command_execution");
         yield* tool("tool.started", "edit", "file_change");
         expect((yield* read())?.tool).toBe("Editing files");
@@ -743,10 +754,11 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
           yield* Deferred.succeed(proceed, undefined);
         }
         expect(yield* Fiber.join(reader)).toEqual(beforeAppend);
+        const committedAt = time();
         expect(yield* read(rework)).toEqual({
           message: "Committed.",
           tool: null,
-          updatedAt: time(),
+          updatedAt: committedAt,
         });
         const unavailable = yield* read(rework).pipe(
           Effect.provideService(CurrentTransformer, (statement) =>
@@ -758,13 +770,83 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
           ),
         );
         expect(unavailable).toBeUndefined();
+        yield* message("new-update", "Pushed the change.", false, "assistant", "second");
+        yield* message("new-update", "", false, "assistant", "second");
+        const replies = Array.from(
+          { length: WORKFLOW_AGENT_MESSAGE_PAGE_SIZE },
+          (_, i) => `Reply ${i}`,
+        );
+        for (const text of replies) yield* message(text, text, false, "assistant", "second");
+        const newestPage = (yield* read(rework, "latest"))!.messagePage!;
+        expect(newestPage.messages.map((item) => item.text)).toEqual(replies);
+        expect(newestPage.nextBefore).toBe(newestPage.messages[0]!.cursor);
+        const earlierPage = (yield* read(rework, newestPage.nextBefore!))!.messagePage!;
+        expect(earlierPage.before).toBe(newestPage.nextBefore);
+        expect(earlierPage.nextBefore).toBeNull();
+        expect(earlierPage.messages.map((item) => item.text)).toEqual([
+          "Updated tests.",
+          "Pushed the change.",
+        ]);
+        const previous = earlierPage.messages.at(-1)!.cursor;
+        yield* message("new-update", "Clarified the push.", false, "assistant", "second");
+        const clarifiedAt = time();
+        const firstStream = yield* message(
+          "early-stream",
+          "A streamed reply.",
+          true,
+          "assistant",
+          "second",
+        );
+        const laterReply = yield* message(
+          "later-reply",
+          "Another reply.",
+          false,
+          "assistant",
+          "second",
+        );
+        yield* message("early-stream", "", false, "assistant", "second");
+        const updatedEarlierPage = (yield* read(rework, newestPage.nextBefore!))!.messagePage!;
+        expect(updatedEarlierPage.messages.at(-1)).toMatchObject({
+          cursor: previous,
+          text: "Clarified the push.",
+          createdAt: committedAt,
+          updatedAt: clarifiedAt,
+        });
+        const forward = (yield* read(rework, { after: previous }))!.messagePage!;
+        expect(forward.before).toBeNull();
+        expect(forward.after).toBe(previous);
+        expect(forward.messages.map((item) => item.text)).toEqual(replies);
+        expect(forward.nextBefore).toBe(forward.messages[0]!.cursor);
+        expect(forward.nextAfter).toBe(forward.messages.at(-1)!.cursor);
+        const tail = (yield* read(rework, { after: forward.nextAfter! }))!.messagePage!;
+        expect(tail.messages.map(({ cursor, text }) => ({ cursor, text }))).toEqual([
+          { cursor: firstStream, text: "A streamed reply." },
+          { cursor: laterReply, text: "Another reply." },
+        ]);
+        expect(tail.nextAfter).toBeNull();
+
+        // Empty completions can fill an entire candidate batch between two visible replies.
+        for (let i = 0; i <= WORKFLOW_AGENT_MESSAGE_PAGE_SIZE; i++) {
+          yield* message(`blank ${i}`, "\n ", false, "assistant", "second");
+        }
+        yield* message("after-blanks", "Still visible.", false, "assistant", "second");
+        const acrossBlanks = (yield* read(rework, { after: laterReply }))!.messagePage!;
+        expect(acrossBlanks.messages.map((item) => item.text)).toEqual(["Still visible."]);
+        expect(acrossBlanks.nextAfter).toBeNull();
+        const prior = (yield* read(rework, acrossBlanks.nextBefore!))!.messagePage!;
+        expect(prior.messages).toHaveLength(WORKFLOW_AGENT_MESSAGE_PAGE_SIZE);
+        expect(prior.messages.at(-1)?.cursor).toBe(laterReply);
         yield* sql`UPDATE relay_thread_vm_allocations SET state='paused' WHERE allocation_id=${f.allocationId}`;
         expect(yield* read(rework)).toBeUndefined();
+        expect(yield* read(rework, "latest")).toBeUndefined();
         expect(
           yield* sql`SELECT 1 FROM relay_thread_vm_resumes WHERE allocation_id=${f.allocationId}`,
         ).toHaveLength(0);
         yield* sql`DELETE FROM relay_repository_access WHERE repository_id=${repositoryId} AND user_id=${ownerUserId}`;
         expect((yield* Effect.flip(read(rework)))._tag).toBe("RelayTenancyNotFoundError");
+        expect((yield* Effect.flip(read(rework, newestPage.nextBefore!)))._tag).toBe(
+          "RelayTenancyNotFoundError",
+        );
       }).pipe(Effect.provide(workflows)),
     );
     it.effect(

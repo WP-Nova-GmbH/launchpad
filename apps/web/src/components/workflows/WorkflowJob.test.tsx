@@ -3,6 +3,7 @@ import {
   cloneElement,
   createContext,
   useContext,
+  useLayoutEffect,
   useState,
   type PropsWithChildren,
   type ReactElement,
@@ -32,7 +33,10 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import type { RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
+import type {
+  RepositoryWorkflowJob,
+  WorkflowAgentMessageQuery,
+} from "@t3tools/contracts/workflows";
 import {
   workflowResultCheckpoint,
   type WorkflowResultCheckpoint,
@@ -66,6 +70,7 @@ const fixture = vi.hoisted(() => ({
   panel: vi.fn(),
   locationHash: "",
   locationKey: "workflow-run",
+  confirmCurrentInput: true,
   workflowMachineReviewVisitId: undefined as string | undefined,
   workflowReviewReturn: undefined as WorkflowResultCheckpoint | undefined,
   workflowRunsReturn: undefined as WorkflowRunsReturn | undefined,
@@ -140,21 +145,37 @@ vi.mock("./SavedWorkflowResults", () => ({
     resultsRef,
     showCancellationDetail = true,
     reviewActions,
+    liveConversation,
+    onCurrentInputTargetChange,
   }: {
     job: RepositoryWorkflowJob;
     resultsRef?: Ref<HTMLElement>;
     showCancellationDetail?: boolean;
-    reviewActions?: PropsWithChildren["children"];
-  }) =>
-    createElement(
+    reviewActions?:
+      | PropsWithChildren["children"]
+      | ((viewChanges: PropsWithChildren["children"]) => PropsWithChildren["children"]);
+    liveConversation?: PropsWithChildren["children"];
+    onCurrentInputTargetChange?: (id: string | null) => void;
+  }) => {
+    const inputId =
+      fixture.confirmCurrentInput && job.progress?.checkpoint?.kind === "input"
+        ? job.progress.checkpoint.checkpointId
+        : null;
+    useLayoutEffect(
+      () => onCurrentInputTargetChange?.(inputId),
+      [onCurrentInputTargetChange, inputId],
+    );
+    return createElement(
       "section",
       { ref: resultsRef, "aria-label": "Saved workflow results" },
       "Saved results",
-      reviewActions,
+      liveConversation,
+      typeof reviewActions === "function" ? reviewActions(null) : reviewActions,
       showCancellationDetail && job.status === "cancelled"
         ? (job.detail ?? job.progress?.detail)
         : null,
-    ),
+    );
+  },
 }));
 vi.mock("../ui/tooltip", () => ({
   Tooltip: ({ children }: PropsWithChildren) => children,
@@ -371,6 +392,7 @@ beforeEach(() => {
   fixture.panel.mockReset();
   fixture.locationHash = "";
   fixture.locationKey = "workflow-run";
+  fixture.confirmCurrentInput = true;
   fixture.workflowMachineReviewVisitId = undefined;
   fixture.workflowReviewReturn = undefined;
   fixture.workflowRunsReturn = undefined;
@@ -754,7 +776,9 @@ describe("successful run outcome", () => {
 
     expect(findButton("Open saved results")).toBeUndefined();
     await reportAvailability(true);
-    expect(outcome().findAllByType("button")).toContain(findButton("Open saved results"));
+    expect(renderer!.root.findByType("footer").findAllByType("button")).toContain(
+      findButton("Open saved results"),
+    );
     await press("Open saved results");
     expect(results.scrollIntoView).toHaveBeenCalledWith({ block: "start" });
     expect(results.focus).toHaveBeenCalledWith({ preventScroll: true });
@@ -1098,7 +1122,7 @@ describe("workflow result location navigation", () => {
 
     expect(task()).toContain("Workspace saved");
     expect(task()).not.toContain("Response queued");
-    expect(findButton("Request changes").props.disabled).toBe(false);
+    expect(findButton("Request changes").props.disabled).toBeFalsy();
     await press("Request changes");
     await act(() =>
       renderer!.root.findByType("textarea").props.onChange({ target: { value: feedback } }),
@@ -2352,6 +2376,46 @@ describe("workflow run presentation", () => {
       currentTask().findByType("form").props.onSubmit({ preventDefault: vi.fn() });
     });
 
+  it("only accepts answers for a confirmed current VM Input and keeps its draft while reading history", async () => {
+    fixture.confirmCurrentInput = false;
+    fixture.call.mockResolvedValue({
+      ...inputCheckpoint,
+      runtime: { kind: "vm", threadId: ThreadId.make("workflow-vm") },
+    } satisfies RepositoryWorkflowJob);
+    await mount();
+    const results = renderer!.root.findByType(SavedWorkflowResults);
+    const checkpointId = inputCheckpoint.progress.checkpoint.checkpointId;
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    await act(() => results.props.onCurrentInputTargetChange("previous-checkpoint"));
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    await act(() => results.props.onCurrentInputTargetChange(checkpointId));
+    const editor = renderer!.root.findByType("textarea");
+    await act(() => editor.props.onChange({ target: { value: "Use staging." } }));
+    const submitBeforeHistory = renderer!.root.findByType("form").props.onSubmit;
+    await act(() => results.props.onCurrentInputTargetChange(null));
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    const calls = fixture.call.mock.calls.length;
+    await act(async () => submitBeforeHistory({ preventDefault: vi.fn() }));
+    expect(fixture.call).toHaveBeenCalledTimes(calls);
+    await act(() => results.props.onCurrentInputTargetChange(checkpointId));
+    expect(renderer!.root.findByType("textarea").props.value).toBe("Use staging.");
+  });
+
+  it("hides a stale input after a failed read and keeps the answer through recovery", async () => {
+    fixture.call.mockResolvedValue(inputCheckpoint);
+    await mount();
+    const draft = "Use staging.";
+    await act(() =>
+      renderer!.root.findByType("textarea").props.onChange({ target: { value: draft } }),
+    );
+    fixture.call.mockRejectedValueOnce(new Error("Relay unavailable"));
+    await pollRun();
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    expect(findButton("Submit answer")).toBeUndefined();
+    await pollRun();
+    expect(renderer!.root.findByType("textarea").props.value).toBe(draft);
+  });
+
   it("shows the Input question and maintainer requirement without a response form for a member", async () => {
     fixture.call.mockResolvedValue({
       ...maintainerInput,
@@ -2674,10 +2738,9 @@ describe("workflow run presentation", () => {
     fixture.call.mockResolvedValue(paused);
     await pollRun();
 
-    const draft = renderer!.root
-      .findAllByType("details")
-      .find((disclosure) => text(disclosure).includes("Feedback draft"));
-    expect(draft?.findByType("textarea").props.value).toBe("Add a regression test");
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    expect(findButton("Copy draft")).toBeDefined();
+    expect(text(renderer!.toJSON())).toContain("Add a regression test");
     expect(text(renderer!.toJSON())).toContain("Saved results");
     expect(findButton("Back to review")).toBeUndefined();
     expect(findButton("Send feedback")).toBeUndefined();
@@ -2699,7 +2762,7 @@ describe("workflow run presentation", () => {
     ).toBe(false);
   });
 
-  it("reopens a retained draft for a new checkpoint instead of inheriting the previous Back choice", async () => {
+  it("offers retained review drafts only after Request changes on the selected checkpoint", async () => {
     const key = workflowSessionKey(scope, job.jobId);
     updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
       ...state,
@@ -2707,6 +2770,9 @@ describe("workflow run presentation", () => {
     }));
     fixture.call.mockResolvedValue(review);
     await mount();
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    await press("Request changes");
+    expect(renderer!.root.findByType("textarea").props.value).toBe("First draft");
     await press("Back to review");
     fixture.call.mockResolvedValue({
       ...review,
@@ -2717,6 +2783,8 @@ describe("workflow run presentation", () => {
       },
     });
     await press("Refresh run");
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+    await press("Request changes");
     expect(
       renderer!.root
         .findAllByType("textarea")
@@ -2908,8 +2976,10 @@ describe("workflow run presentation", () => {
     await pollRun();
 
     expect(findButton("Undo")).toBeDefined();
-    expect(renderer!.root.findByType("textarea").props.value).toBe(nextDraft);
+    expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
     expect(ownerDocument.activeElement).toBe(heading);
+    await press("Request changes");
+    expect(renderer!.root.findByType("textarea").props.value).toBe(nextDraft);
   });
 
   it("shows capture progress and preserves focus when an automatic VM start is refused", async () => {
@@ -3121,6 +3191,382 @@ describe("workflow run outcomes", () => {
     } satisfies RepositoryWorkflowJob;
     const activity = () => renderer!.root.findByProps({ "aria-label": "Agent activity" });
 
+    it.each([
+      { target: "agent", reworkStepId: undefined },
+      { target: "plan", reworkStepId: "plan" },
+    ])(
+      "puts accepted feedback before the Agent reply on rework of $target",
+      async ({ target, reworkStepId }) => {
+        const agent = {
+          id: "agent",
+          kind: "agent",
+          title: "Implement",
+          instruction: "Implement the request.",
+          modelSelection: null,
+        } as const;
+        const response = {
+          stepId: "review",
+          operation: "request_changes",
+          userId: scope.accountId,
+          createdAt: job.updatedAt,
+        } as const;
+        const rework = {
+          ...active,
+          workflow: {
+            ...active.workflow,
+            definition: {
+              ...active.workflow.definition,
+              steps: [
+                { ...agent, id: "plan", title: "Plan" },
+                agent,
+                {
+                  id: "review",
+                  title: "Review",
+                  kind: "review",
+                  role: "member",
+                  ...(reworkStepId ? { reworkStepId } : {}),
+                },
+              ],
+            },
+          },
+          progress: {
+            ...active.progress,
+            stepId: target,
+            generation: 2,
+            responses: [
+              { ...response, checkpointId: "old-review", generation: 0, text: "Earlier request" },
+              {
+                ...response,
+                checkpointId: "current-review",
+                generation: 1,
+                text: "Add a regression test",
+              },
+            ],
+          },
+        } satisfies RepositoryWorkflowJob;
+        fixture.call.mockResolvedValue(rework);
+        await mount(false);
+        const conversation = text(activity());
+        expect(conversation).toMatch(
+          /You.*Requested changes.*Add a regression test.*I found the deployment check/,
+        );
+        expect(conversation).not.toContain("Earlier request");
+        fixture.call.mockResolvedValue({
+          ...rework,
+          progress: { ...rework.progress, stepId: target === "agent" ? "plan" : "agent" },
+        });
+        await pollRun();
+        expect(text(activity())).not.toContain("Add a regression test");
+      },
+    );
+
+    it("opens the live conversation with the new input for this Agent, once", async () => {
+      const agent = {
+        id: "agent",
+        kind: "agent",
+        title: "Implement",
+        instruction: "Implement the request.",
+        modelSelection: null,
+      } as const;
+      const input = {
+        id: "scope",
+        kind: "input",
+        title: "Scope",
+        question: "Which scope?",
+        role: "member",
+      } as const;
+      const response = {
+        operation: "input",
+        userId: scope.accountId,
+        createdAt: job.updatedAt,
+      } as const;
+      fixture.call.mockResolvedValue({
+        ...active,
+        workflow: {
+          ...active.workflow,
+          definition: {
+            ...active.workflow.definition,
+            steps: [{ ...input, id: "requirements" }, { ...agent, id: "plan" }, input, agent],
+          },
+        },
+        progress: {
+          ...active.progress,
+          generation: 1,
+          responses: [
+            {
+              ...response,
+              stepId: "scope",
+              checkpointId: "old-scope",
+              generation: 0,
+              text: "Superseded answer",
+            },
+            {
+              ...response,
+              stepId: "requirements",
+              checkpointId: "requirements",
+              generation: 1,
+              text: "Already in the prior Agent turn",
+            },
+            {
+              ...response,
+              stepId: "scope",
+              checkpointId: "current-scope",
+              generation: 1,
+              text: "Only the relay",
+            },
+          ],
+        },
+      } satisfies RepositoryWorkflowJob);
+      await mount(false);
+      await pollRun();
+      const conversation = text(activity());
+      expect(conversation).toMatch(
+        /You.*Which scope\?.*Only the relay.*I found the deployment check/,
+      );
+      expect(conversation.match(/Only the relay/g)).toHaveLength(1);
+      expect(conversation).not.toMatch(/Superseded answer|Already in the prior Agent turn/);
+    });
+
+    it("reads a live conversation in order when replies arrive during paging", async () => {
+      const reply = (cursor: number) => ({
+        cursor,
+        text: `Agent reply ${cursor}`,
+        createdAt: "2026-11-27T09:15:00.000Z",
+        updatedAt: active.agentActivity.updatedAt,
+        truncated: false,
+      });
+      const all = Array.from({ length: 39 }, (_, i) => reply(i + 1));
+      const getWorkflowJob = vi.fn(
+        ({ agentMessages }: { agentMessages: WorkflowAgentMessageQuery }) => {
+          const before = typeof agentMessages === "number" ? agentMessages : null;
+          const after = typeof agentMessages === "object" ? agentMessages.after : undefined;
+          const messages =
+            after !== undefined
+              ? all.filter((item) => item.cursor > after).slice(0, 20)
+              : all.filter((item) => before === null || item.cursor < before).slice(-20);
+          const first = messages[0]!.cursor;
+          const last = messages.at(-1)!.cursor;
+          return {
+            ...active,
+            agentActivity: {
+              ...active.agentActivity,
+              message: all.at(-1)!.text,
+              messagePage: {
+                before,
+                after,
+                nextBefore: first > 1 ? first : null,
+                nextAfter: last < all.length ? last : null,
+                messages,
+              },
+            },
+          };
+        },
+      );
+      fixture.call.mockImplementation((operation) => operation({ getWorkflowJob }, "token"));
+      const transcript = () =>
+        activity()
+          .findAllByType("p")
+          .map(text)
+          .filter((line) => line.startsWith("Agent reply "));
+      await mount(false);
+      expect(transcript()).toEqual(all.slice(-20).map((entry) => entry.text));
+      all.push(reply(40));
+      await pollRun();
+      expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
+      expect(activity().findAllByType("time")[0]!.props.dateTime).toBe(all[20]!.createdAt);
+      expect(activity().findAllByType("time").at(-1)!.props.dateTime).toBe(
+        active.agentActivity.updatedAt,
+      );
+
+      await act(() => renderer!.unmount());
+      let focused = "Back to runs";
+      await mount(false, {
+        createNodeMock({ props }) {
+          const node = props as { role?: string; "aria-label"?: string; tabIndex?: number };
+          if (
+            node.role === "group" &&
+            node["aria-label"] === "Agent messages" &&
+            node.tabIndex === -1
+          )
+            return {
+              focus: () => {
+                focused = "Agent messages";
+              },
+            };
+          return null;
+        },
+      });
+      const pressPage = async (label: string) => {
+        focused = label;
+        await press(label);
+        expect(focused).toBe("Agent messages");
+      };
+      const messageGroup = () =>
+        activity().findByProps({ role: "group", "aria-label": "Agent messages" });
+      const originalGroup = messageGroup();
+      expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
+      const delayedPage = deferred();
+      fixture.call.mockImplementationOnce(async (operation) => {
+        const page = operation({ getWorkflowJob }, "token");
+        await delayedPage.promise;
+        return page;
+      });
+      await pressPage("Earlier messages");
+      expect(text(activity())).toContain("Loading messages…");
+      expect(messageGroup()).toBe(originalGroup);
+      focused = "Back to runs";
+      await act(() => delayedPage.resolve(undefined));
+      expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
+      expect(messageGroup()).toBe(originalGroup);
+      expect(focused).toBe("Back to runs");
+      all.push(reply(41));
+      await pollRun();
+      expect(focused).toBe("Back to runs");
+      expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
+      await pressPage("Newer messages");
+      expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
+      await press("Newer messages");
+      expect(transcript()).toEqual(["Agent reply 41"]);
+      await press("Earlier messages");
+      expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
+      await pressPage("Back to live");
+      expect(transcript()).toEqual(all.slice(-20).map((entry) => entry.text));
+
+      const boundary = all.at(-20)!.cursor;
+      getWorkflowJob.mockImplementationOnce(() => ({
+        ...active,
+        agentActivity: {
+          ...active.agentActivity,
+          message: all.at(-1)!.text,
+          messagePage: {
+            before: boundary,
+            after: undefined,
+            nextBefore: null,
+            nextAfter: null,
+            messages: [],
+          },
+        },
+      }));
+      await press("Earlier messages");
+      expect(transcript()).toEqual([]);
+      expect(text(activity())).toContain("No messages on this page.");
+      await press("Back to live");
+      expect(transcript()).toEqual(all.slice(-20).map((entry) => entry.text));
+    });
+
+    it("keeps polling run status off the live thread and restores its page during a pending poll", async () => {
+      const pageJob = (query: WorkflowAgentMessageQuery): RepositoryWorkflowJob => ({
+        ...active,
+        agentActivity: {
+          ...active.agentActivity,
+          messagePage: {
+            before: query === "latest" ? null : 2,
+            nextBefore: query === "latest" ? 2 : null,
+            messages: [
+              {
+                cursor: query === "latest" ? 2 : 1,
+                text: query === "latest" ? "Latest reply" : "Earlier reply",
+                createdAt: active.createdAt,
+                updatedAt: active.updatedAt,
+                truncated: false,
+              },
+            ],
+          },
+        },
+      });
+      const getWorkflowJob = vi.fn(
+        async ({ agentMessages }: { agentMessages?: WorkflowAgentMessageQuery }) =>
+          agentMessages === undefined ? active : pageJob(agentMessages),
+      );
+      fixture.call.mockImplementation((operation) => operation({ getWorkflowJob }, "token"));
+      await mount(false);
+      await press("Earlier messages");
+      expect(text(activity())).toContain("Earlier reply");
+      getWorkflowJob.mockClear();
+      const visibility = (visible: boolean) =>
+        act(() =>
+          renderer!.root
+            .findByType(SavedWorkflowResults)
+            .props.onLiveConversationVisibilityChange(visible),
+        );
+      await visibility(false);
+      expect(getWorkflowJob).not.toHaveBeenCalled();
+      await pollRun();
+      expect(getWorkflowJob).toHaveBeenCalledTimes(1);
+      expect(getWorkflowJob.mock.calls[0]![0]).not.toHaveProperty("agentMessages");
+      const pending = deferred();
+      getWorkflowJob.mockImplementationOnce(async () => {
+        await pending.promise;
+        return active;
+      });
+      await pollRun();
+      expect(getWorkflowJob).toHaveBeenCalledTimes(2);
+      expect(getWorkflowJob.mock.calls[1]![0]).not.toHaveProperty("agentMessages");
+      await visibility(true);
+      expect(getWorkflowJob).toHaveBeenCalledTimes(3);
+      expect(getWorkflowJob.mock.calls[2]![0].agentMessages).toBe(2);
+      expect(text(activity())).toContain("Earlier reply");
+      await act(async () => pending.resolve(undefined));
+      await visibility(true);
+      expect(getWorkflowJob).toHaveBeenCalledTimes(3);
+      expect(text(activity())).toContain("Earlier reply");
+    });
+
+    it("waits for the next poll when an older page is unavailable and resets on Agent retry", async () => {
+      const latest = {
+        ...active,
+        agentActivity: {
+          ...active.agentActivity,
+          messagePage: { before: null, nextBefore: 2, messages: [] },
+        },
+      };
+      const older = {
+        ...active,
+        agentActivity: {
+          ...active.agentActivity,
+          messagePage: {
+            before: 2,
+            nextBefore: null,
+            nextAfter: 1,
+            messages: [
+              {
+                cursor: 1,
+                text: "First reply",
+                createdAt: active.createdAt,
+                updatedAt: active.updatedAt,
+                truncated: false,
+              },
+            ],
+          },
+        },
+      };
+      const getWorkflowJob = vi.fn(
+        ({ agentMessages }: { agentMessages: WorkflowAgentMessageQuery }): RepositoryWorkflowJob =>
+          agentMessages === "latest" ? latest : older,
+      );
+      fixture.call.mockImplementation((operation) => operation({ getWorkflowJob }, "token"));
+      await mount(false);
+      await press("Earlier messages");
+      expect(text(activity())).toContain("First reply");
+      const { agentActivity: _missing, ...unavailable } = older;
+      getWorkflowJob.mockImplementationOnce(() => unavailable);
+      getWorkflowJob.mockClear();
+      await pollRun();
+      expect(getWorkflowJob).toHaveBeenCalledTimes(1);
+      expect(text(activity())).toContain("Couldn’t load these messages.");
+      await pollRun();
+      expect(getWorkflowJob.mock.calls.at(-1)?.[0].agentMessages).toBe(2);
+      expect(text(activity())).toContain("First reply");
+
+      getWorkflowJob.mockImplementation(({ agentMessages }) => ({
+        ...(agentMessages === "latest" ? latest : older),
+        progress: { ...active.progress, agentRetryAttempt: 1 },
+      }));
+      await pollRun();
+      expect(getWorkflowJob.mock.calls.at(-1)?.[0].agentMessages).toBe("latest");
+      expect(text(activity())).not.toContain("First reply");
+    });
+
     it("updates the current Agent preview and opens its read-only conversation on demand", async () => {
       fixture.call.mockResolvedValue(active);
       await mount(false);
@@ -3205,9 +3651,13 @@ describe("workflow run outcomes", () => {
       fixture.call.mockRejectedValueOnce(new Error("Could not refresh the run."));
       await pollRun();
       expect(findButton("Open conversation").props.disabled).toBe(true);
+      expect(text(activity())).not.toContain("Live");
+      expect(text(activity())).toContain(active.agentActivity.message);
+      expect(activity().findByType("time").props.dateTime).toBe(active.agentActivity.updatedAt);
 
       await pollRun();
       expect(conversationOpeningIsBlocked()).toBe(false);
+      expect(text(activity())).toContain("Live");
       await act(async () => {
         opening.resolve({
           _tag: "Success",
@@ -3384,10 +3834,10 @@ describe("workflow run outcomes", () => {
       else await pollRun();
 
       const progress = renderer!.root.findByProps({ "aria-label": "Run progress" });
-      const summary = text(progress.findByType("summary")).replace(/\s+/g, " ");
       const count = `${completed} of ${runWorkflow.definition.steps.length} steps complete`;
-      expect(summary).toContain(count);
-      expect(summary).toContain(phase.summary);
+      expect(text(progress.findByType("header"))).toContain(
+        `${completed + 1} of ${runWorkflow.definition.steps.length}`,
+      );
       const currentAnnouncement = progress.parent!.findByProps({ role: "status" });
       expect(currentAnnouncement.parent).toBe(progress.parent);
       liveProgress ??= currentAnnouncement;
@@ -3425,7 +3875,7 @@ describe("workflow run outcomes", () => {
     await mount();
 
     const progress = renderer!.root.findByProps({ "aria-label": "Run progress" });
-    expect(text(progress.findByType("summary"))).not.toMatch(/steps complete/);
+    expect(text(progress.findByType("header"))).not.toMatch(/steps complete/);
     expect(progress.findAllByProps({ "aria-current": "step" })).toHaveLength(0);
   });
 
@@ -3541,7 +3991,7 @@ describe("workflow run outcomes", () => {
     fixture.call.mockResolvedValue(preparationFailure);
     await mount();
 
-    const runStatus = () => renderer!.root.findByType("header").findByProps({ role: "status" });
+    const runStatus = headerStatus;
     const statusRegion = runStatus();
     expect(text(statusRegion)).toContain("Couldn’t prepare the workspace");
     expect(text(currentRunTask())).toContain(preparationFailure.progress.detail);
@@ -3692,9 +4142,7 @@ describe("workflow run outcomes", () => {
     fixture.call.mockResolvedValue(failed);
     await pollRun();
     expect(text(currentRunTask())).toContain(preparationFailure.progress.detail);
-    expect(text(renderer!.root.findByType("header").findByProps({ role: "status" }))).toContain(
-      "Couldn’t save run state",
-    );
+    expect(text(headerStatus())).toContain("Couldn’t save run state");
     expect(findButton("Retry preparation").props.disabled).not.toBe(true);
     expect(findButton("Retry saving")).toBeDefined();
 
@@ -3740,7 +4188,7 @@ describe("workflow run outcomes", () => {
     await mount();
 
     const progressPanel = () => renderer!.root.findByProps({ "aria-label": "Run progress" });
-    const progressSummary = () => text(progressPanel().findByType("summary"));
+    const progressSummary = () => text(progressPanel().findByType("header"));
     expect(progressSummary()).toContain("No steps started");
     expect(progressPanel().findAllByProps({ "aria-current": "step" })).toHaveLength(0);
 
@@ -3787,7 +4235,7 @@ describe("workflow run outcomes", () => {
     } satisfies RepositoryWorkflowJob);
     await pollRun();
     expect(text(currentRunTask())).toContain("Preparing the workspace");
-    expect(progressSummary()).toContain("1 of 2 steps complete");
+    expect(progressSummary()).toContain("2 of 2");
 
     const laterAgent = {
       id: "verify",
@@ -3817,7 +4265,7 @@ describe("workflow run outcomes", () => {
     } satisfies RepositoryWorkflowJob);
     await pollRun();
     expect(text(currentRunTask())).toContain(`Preparing “${laterAgent.title}”`);
-    expect(progressSummary()).toContain("1 of 2 steps complete");
+    expect(progressSummary()).toContain("2 of 2");
     expect(progressSummary()).not.toContain("No steps started");
 
     fixture.call.mockResolvedValue({
@@ -4131,7 +4579,7 @@ describe("workflow run outcomes", () => {
       await mount();
 
       const progress = renderer!.root.findByProps({ "aria-label": "Run progress" });
-      const summary = text(progress.findByType("summary"));
+      const summary = text(progress.parent!.findByProps({ role: "status" }));
       expect(summary).toContain(label);
       expect(summary).not.toContain("needs a decision");
       if (activeStep) {
@@ -4200,8 +4648,8 @@ describe("workflow run outcomes", () => {
     await mount();
 
     const progress = renderer!.root.findByProps({ "aria-label": "Run progress" });
-    expect(text(progress.findByType("summary"))).toContain("Canceled");
-    expect(text(progress.findByType("summary"))).not.toContain("Canceled at");
+    expect(text(progress.findByType("header"))).toContain("Canceled");
+    expect(text(progress.findByType("header"))).not.toContain("Canceled at");
     expect(text(progress.findAllByType("li")[1]!)).toContain("Not reached");
   });
 
@@ -4888,8 +5336,8 @@ it("resumes a paused input checkpoint with its answer draft intact", async () =>
   fixture.call.mockResolvedValue(paused);
   await pollRun();
 
-  expect(answer()).toBe(draftEditor);
-  expect(text(renderer!.toJSON())).toContain("Answer draft");
+  expect(renderer!.root.findAllByType("textarea")).toHaveLength(0);
+  expect(text(renderer!.toJSON())).toContain("Staging first.");
   expect(renderer!.root.findAllByProps({ type: "submit" })).toHaveLength(0);
 
   const resume = vi.fn().mockResolvedValue(resumed);
@@ -4907,7 +5355,6 @@ it("resumes a paused input checkpoint with its answer draft intact", async () =>
       }),
     }),
   );
-  expect(answer()).toBe(draftEditor);
   expect(answer().props.value).toBe("Staging first.");
   expect(submit().props.disabled).toBe(false);
 });

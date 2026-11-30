@@ -5,6 +5,7 @@ import {
   WorkflowDefinition,
   WorkflowCatalog,
   WorkflowControl,
+  WorkflowAgentMessageQuery,
   WorkflowInvalidError,
   WorkflowJobPageQuery,
   WorkflowRuntime,
@@ -240,6 +241,20 @@ it("validates bounded page sizes and supported list views at the wire boundary",
     { view: "active", cursor: "x".repeat(2049) },
   ]) {
     expect(() => decode(value)).toThrow();
+  }
+});
+
+it("distinguishes older and newer Agent message cursors at the relay boundary", () => {
+  const decode = Schema.decodeUnknownSync(WorkflowAgentMessageQuery);
+  expect(decode("latest")).toBe("latest");
+  expect(decode("21")).toBe(21);
+  expect(decode("after:21")).toEqual({ after: 21 });
+  expect(decode("2147483647")).toBe(2_147_483_647);
+  expect(decode("after:2147483647")).toEqual({ after: 2_147_483_647 });
+  expect(() => decode("after:")).toThrow();
+  for (const cursor of ["0", "-1", "1.5", "2147483648"]) {
+    expect(() => decode(cursor)).toThrow();
+    expect(() => decode(`after:${cursor}`)).toThrow();
   }
 });
 
