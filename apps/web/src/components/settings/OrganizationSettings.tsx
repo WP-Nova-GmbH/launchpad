@@ -989,7 +989,7 @@ function SkillsSection({ state }: { state: OrganizationAdminState }) {
         ))
       )}
       {isAdmin ? (
-        <div className="flex flex-wrap items-center gap-2 px-3 pb-3 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2 px-3 py-3 sm:px-4">
           <input
             ref={(node) => {
               folderInputRef.current = node;
