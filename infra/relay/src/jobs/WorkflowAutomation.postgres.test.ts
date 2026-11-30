@@ -6,6 +6,7 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { EnvironmentId, type WorkflowOrigin } from "@t3tools/contracts";
 import { RelayCloudDispatchJobRequest } from "@t3tools/contracts/relay";
+import { LAUNCHPAD_JOB_BRANCH_PREFIX } from "@t3tools/shared/workflowStorage";
 import {
   Crypto,
   Effect,
@@ -54,7 +55,10 @@ import { ProjectionProjectRepository } from "../../../../apps/server/src/persist
 import { ProjectionSnapshotQuery } from "../../../../apps/server/src/orchestration/Services/ProjectionSnapshotQuery.ts";
 import { RepositoryIdentityResolver } from "../../../../apps/server/src/project/RepositoryIdentityResolver.ts";
 import { WorkflowActions } from "../../../../apps/server/src/jobs/WorkflowActions.ts";
-import { harness as publishingHarness } from "../../../../apps/server/src/jobs/WorkflowActions.test-fixture.ts";
+import {
+  baseCommit,
+  harness as publishingHarness,
+} from "../../../../apps/server/src/jobs/WorkflowActions.test-fixture.ts";
 import { WorkflowRunStore } from "../../../../apps/server/src/jobs/WorkflowRunStore.ts";
 import {
   harness,
@@ -182,14 +186,21 @@ describe.skipIf(!url)("automatic workflow production handoff", () => {
               },
               true,
             );
-            const publishing = yield* publishingHarness("none", {
-              jobId: "job-1",
-              base: "base-sha",
-              tree: "prepared-tree",
-              remoteName: "origin",
-              access,
-              onHead: (sha) => Ref.set(h.head, sha),
-            });
+            yield* Ref.set(h.remoteBase, baseCommit);
+            yield* Ref.set(h.head, baseCommit);
+            const publishing = yield* publishingHarness(
+              "none",
+              {
+                jobId: "job-1",
+                base: baseCommit,
+                tree: "prepared-tree",
+                remoteName: "origin",
+                access,
+                onHead: (sha) => Ref.set(h.head, sha),
+              },
+              undefined,
+              LAUNCHPAD_JOB_BRANCH_PREFIX,
+            );
             const publishedWorkflow = {
               ...workflow,
               definition: {
@@ -436,7 +447,14 @@ describe.skipIf(!url)("automatic workflow production handoff", () => {
               },
             });
             yield* refresh;
-            yield* h.awaitRun((run) => run.progress.status === "done");
+            const finished = yield* h.awaitRun(
+              ({ progress }) =>
+                progress.status === "done" ||
+                progress.status === "paused" ||
+                progress.status === "failed" ||
+                progress.status === "cancelled",
+            );
+            expect(finished.progress.status, finished.progress.detail ?? undefined).toBe("done");
             const done = yield* refresh;
             expect(done?.status).toBe("done");
             expect(publishing.counts()).toEqual({ commits: 1, pushes: 1 });
