@@ -1,5 +1,5 @@
 import { assertWorkflowThreadReleased } from "../persistence/WorkflowThreadOwnership.ts";
-import { configureThreadVmMoveRepository } from "./ThreadVmRepositoryBinding.ts";
+import { configureThreadVmRepository } from "./ThreadVmRepositoryBinding.ts";
 import { makeThreadMoveProgress } from "./ThreadMoveProgress.ts";
 import { prepareThreadVmMoveWorkspace } from "./ThreadVmMoveWorkspace.ts";
 import * as NodeCrypto from "node:crypto";
@@ -149,7 +149,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     transferIntents = makeThreadMoveTransferIntent(sql);
   const attempts = makeThreadMoveAttemptJournal(sql);
   const context = yield* Effect.context<
-    | Effect.Services<ReturnType<typeof configureThreadVmMoveRepository>>
+    | Effect.Services<ReturnType<typeof configureThreadVmRepository>>
     | Effect.Services<ReturnType<typeof prepareThreadVmMoveWorkspace>>
     | Effect.Services<ReturnType<typeof archive.exportSource>>
     | Effect.Services<ReturnType<typeof stageThreadTransferArchive>>
@@ -1398,7 +1398,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
                 owner.threadId,
                 "The completed move is missing its checkout claim.",
               );
-            yield* configureThreadVmMoveRepository(owner, claim.checkoutPath).pipe(
+            yield* configureThreadVmRepository(owner, claim.checkoutPath).pipe(
               Effect.provideContext(context),
             );
           }
@@ -1664,7 +1664,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           ...(tracked ? {} : { useLocalCodexAccount: true }),
         }).pipe(Effect.provideContext(context));
         if (freshCheckoutRoot)
-          yield* configureThreadVmMoveRepository(owner, freshCheckoutRoot).pipe(
+          yield* configureThreadVmRepository(owner, freshCheckoutRoot).pipe(
             Effect.provideContext(context),
           );
       }

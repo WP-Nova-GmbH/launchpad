@@ -169,7 +169,7 @@ export const stopWorkflowPublishingWorkload = Effect.fnUntraced(function* (workl
   yield* decodePublishingStop(receipt);
 }, Effect.mapError(signalError));
 
-export const signalWorkflowVmWorkload = Effect.fn("VmWorkload.signalWorkflow")(function* (
+const signalWorkflowVmWorkload = Effect.fn("VmWorkload.signalWorkflow")(function* (
   raw: ChildProcessSpawner.ChildProcessSpawner["Service"],
   workloadId: string,
   pid: number,

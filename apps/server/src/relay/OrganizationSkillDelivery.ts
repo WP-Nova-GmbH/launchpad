@@ -234,7 +234,7 @@ export function authorizeStagedSkillPaths(
 }
 
 const vmDirectory = "/var/lib/launchpad/organization-skills";
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const secrets = yield* ServerSecretStore;
   const environment = yield* ServerEnvironment;

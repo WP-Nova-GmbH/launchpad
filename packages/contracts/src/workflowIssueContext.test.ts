@@ -20,12 +20,12 @@ const snapshot = {
 const decodeJob = Schema.decodeUnknownSync(RepositoryWorkflowJob);
 const decodeSnapshot = Schema.decodeUnknownSync(WorkflowIssueSnapshot);
 describe("workflow issue context contracts", () => {
-  it("retains old manual records without requiring a snapshot or queue reason", () => {
+  it("decodes migrated manual records without requiring a snapshot or queue reason", () => {
     const job = decodeJob({
       jobId: "job",
       repositoryId: "repo",
       workflowId: "flow",
-      environmentId: "environment",
+      runtime: null,
       instruction: "Work",
       status: "queued",
       detail: null,

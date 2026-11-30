@@ -5614,7 +5614,6 @@ export {
   RelayThreadPlacement,
   type RelayAssignedThreadPlacement,
   isPrivateThreadPlacement,
-  isAssignedThreadPlacement,
   RelayThreadHistoryPage,
   RelayPortableThreadSummary,
   RelayPortableThreadPage,

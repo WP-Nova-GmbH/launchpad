@@ -5,7 +5,7 @@ import {
 import * as Schema from "effect/Schema";
 
 export const THREAD_TRANSFER_PACKED_OBJECT_MAX_BYTES = 8 * 1024 * 1024;
-export const THREAD_TRANSFER_LEGACY_OBJECT_MAX_BYTES = 64 * 1024 * 1024;
+const THREAD_TRANSFER_LEGACY_OBJECT_MAX_BYTES = 64 * 1024 * 1024;
 export const THREAD_TRANSFER_MANIFEST_MAX_BYTES = 32 * 1024 * 1024;
 export const THREAD_TRANSFER_MAX_FILES = 100_000;
 export const THREAD_TRANSFER_MAX_OBJECTS = 100_000;
@@ -29,7 +29,7 @@ const decodeManifest = Schema.decodeUnknownSync(ThreadTransferArtifactManifest);
 const isManifestError = Schema.is(ThreadTransferManifestError);
 const emptyHash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-export const threadTransferArtifactKind = (path: string): ThreadTransferArtifactKind | null => {
+const threadTransferArtifactKind = (path: string): ThreadTransferArtifactKind | null => {
   if (path === "manifest.json") return "manifest";
   if (path.startsWith("history/")) return "history";
   if (path.startsWith("workspace/")) return "workspace";

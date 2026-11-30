@@ -5,7 +5,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 export const legacyWorkflowOffset = 16;
 export const combinedReaderMarker = "OrchestrationEvents_WorkflowPortableReaderV1";
 export const executionBindingReaderMarker = "OrchestrationEvents_WorkflowExecutionBindingReaderV1";
-export const workflowNames = [
+const workflowNames = [
   "RepositoryWorkflowJobs",
   "WorkflowCancellationFences",
   "SetupProcessOwnership",

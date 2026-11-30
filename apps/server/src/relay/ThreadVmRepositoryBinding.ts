@@ -278,6 +278,3 @@ export const configureThreadVmRepository = Effect.fn("ThreadVmRepositoryBinding.
     ),
   ),
 );
-
-/** Existing move call sites use the exact frozen-import path. */
-export const configureThreadVmMoveRepository = configureThreadVmRepository;
