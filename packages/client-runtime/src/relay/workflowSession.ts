@@ -22,6 +22,7 @@ import {
   workflowDefinitionError,
   workflowPublishingPrerequisites,
 } from "@t3tools/contracts/workflows";
+import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 import * as Exit from "effect/Exit";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
@@ -850,7 +851,10 @@ export function workflowAgentActivityView(job: RepositoryWorkflowJob | null | un
   };
 }
 
-export function workflowActivityTimeLabel(updatedAt: string, now = Date.now()): string {
+export function workflowActivityTimeLabel(
+  updatedAt: string,
+  now = DateTime.toEpochMillis(DateTime.nowUnsafe()),
+): string {
   const seconds = Math.max(0, Math.floor((now - Date.parse(updatedAt)) / 1000));
   if (!Number.isFinite(seconds)) return "Last activity time unavailable";
   if (seconds < 5) return "Last activity just now";

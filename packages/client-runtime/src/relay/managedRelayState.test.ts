@@ -10,10 +10,13 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { afterEach, vi } from "vite-plus/test";
 
 import { DPOP_UNKNOWN_HINT } from "./errorPresentation.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import type { NetworkStatus } from "../connection/model.ts";
 import { EnvironmentRegistry } from "../connection/registry.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
 import * as ManagedRelay from "./managedRelay.ts";
@@ -130,7 +133,12 @@ it.effect("uses the exact authorized placement for an enrolled thread’s VM eli
     const projectId = ProjectId.make("project-1");
     const runtime = Atom.runtime(
       Layer.merge(
-        Layer.mock(EnvironmentRegistry)({}),
+        Layer.mock(EnvironmentRegistry)({
+          entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+            new Map(),
+          ),
+          networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
+        }),
         ManagedRelayTenancy.layer({ relayUrl }).pipe(
           Layer.provide(
             remoteHttpClientLayer(async (input, init) => {

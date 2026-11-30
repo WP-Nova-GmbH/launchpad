@@ -5,6 +5,7 @@ import {
   type ThreadPromptQueue,
 } from "@t3tools/contracts";
 import type { RelayThreadActiveMove, RelayThreadCommandReceipt } from "@t3tools/contracts/relay";
+import * as DateTime from "effect/DateTime";
 import type { CancelThreadMoveInput } from "../operations/commands.ts";
 import { squashAtomCommandFailure, type AtomCommandResult } from "../state/runtime.ts";
 import type {
@@ -246,7 +247,7 @@ export function createSavedMoveActions(randomUUID: () => string, changed: () => 
         messageId: entry.messageId,
         expectedRevision: entry.revision,
         commandId: CommandId.make(randomUUID()),
-        createdAt: new Date().toISOString(),
+        createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
       }));
       if (!command) return;
       error = null;

@@ -605,7 +605,8 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
         expect(yield* read()).toEqual(waiting);
 
         let sequence = 0;
-        const time = (at = sequence) => new Date(Date.UTC(2026, 0, 1, 0, 0, at)).toISOString();
+        const start = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
+        const time = (at = sequence) => DateTime.formatIso(DateTime.add(start, { seconds: at }));
         const append = (type: string, payload: Record<string, unknown>) => {
           sequence++;
           return makeThreadJournalStore(sql).append({
@@ -4442,7 +4443,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                           operation: "pause",
                           message: "The response was lost",
                         });
-                      if (pauseReply === "restart") yield* Effect.never;
+                      if (pauseReply === "restart") return yield* Effect.never;
                     }),
                 },
                 {

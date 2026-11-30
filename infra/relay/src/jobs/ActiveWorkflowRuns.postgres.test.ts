@@ -7,6 +7,7 @@ import { databaseUrl, withDatabase } from "../workflowSources/test-fixture.ts";
 import { pageActiveWorkflowRuns } from "./ActiveWorkflowRuns.ts";
 import { make as makeWorkflows } from "./Workflows.ts";
 
+const encodePage = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const isRunPage = Schema.is(ActiveWorkflowRunPage);
 
 describe.skipIf(!databaseUrl)("organization active workflow runs (PostgreSQL)", () => {
@@ -145,8 +146,8 @@ describe.skipIf(!databaseUrl)("organization active workflow runs (PostgreSQL)", 
           ]);
         }
         expect(active.jobs[0]?.queueReason).toEqual({ code: "vm_waiting_capacity" });
-        expect(JSON.stringify(active)).not.toContain("private");
-        expect(JSON.stringify(repository)).not.toContain("private control");
+        expect(encodePage(active)).not.toContain("private");
+        expect(encodePage(repository)).not.toContain("private control");
       }),
     ),
   );
@@ -170,7 +171,7 @@ describe.skipIf(!databaseUrl)("organization active workflow runs (PostgreSQL)", 
           const attention = yield* store.pageJobs("repo", { view: "attention" });
           for (const page of [shelf, attention]) {
             expect(page.jobs).toMatchObject([{ jobId: "cleanup", cancellationState }]);
-            expect(JSON.stringify(page)).not.toContain("private-user");
+            expect(encodePage(page)).not.toContain("private-user");
           }
         }
         yield* sql`UPDATE relay_workflow_jobs SET status='cancelled' WHERE job_id='cleanup'`;
@@ -219,7 +220,7 @@ describe.skipIf(!databaseUrl)("organization active workflow runs (PostgreSQL)", 
             ["i", false, "completion_blocked"],
           ]);
           for (const row of page.jobs) expect(Object.keys(row)).not.toContain("finalChecks");
-          expect(JSON.stringify(page)).not.toContain("private diagnostic");
+          expect(encodePage(page)).not.toContain("private diagnostic");
         }),
       ),
   );

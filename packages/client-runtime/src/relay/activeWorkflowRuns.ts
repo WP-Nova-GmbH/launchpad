@@ -3,7 +3,9 @@ import type {
   ActiveWorkflowRunPage,
   ActiveWorkflowRunPageQuery,
 } from "@t3tools/contracts/workflows";
+import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
+import * as Schedule from "effect/Schedule";
 
 const pageSize = 20;
 
@@ -133,10 +135,10 @@ export function createActiveWorkflowRuns(
       wanted = expanded ? Math.max(pageSize, state.jobs.length) : 0;
       if (!expanded) publish({ ...state, jobs: [], nextCursor: null });
       else if (!state.jobs.length && state.total) publish({ ...state, pending: true });
-      void refresh();
-      const timer = setInterval(refresh, 5_000);
+      Effect.runFork(Effect.sync(refresh).pipe(Effect.repeat(Schedule.spaced("5 seconds"))), {
+        signal: lifetime.signal,
+      });
       return () => {
-        clearInterval(timer);
         lifetime.abort();
         active = null;
         request = null;

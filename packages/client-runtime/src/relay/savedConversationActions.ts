@@ -9,6 +9,7 @@ import type {
   RelayThreadCommandReceipt,
   RelayThreadCurrentQueue,
 } from "@t3tools/contracts/relay";
+import * as DateTime from "effect/DateTime";
 import { squashAtomCommandFailure, type AtomCommandResult } from "../state/runtime.ts";
 import { refreshSavedConversation } from "./portableThreadLibrary.ts";
 import type {
@@ -113,7 +114,7 @@ export function createSavedConversationQueue(queue: {
         const metadata = {
           commandId: CommandId.make(queue.randomUUID()),
           threadId,
-          createdAt: new Date().toISOString(),
+          createdAt: DateTime.formatIso(DateTime.nowUnsafe()),
         };
         return enabled
           ? { ...metadata, type: "thread.queue.resume", expectedRevision: current.revision }

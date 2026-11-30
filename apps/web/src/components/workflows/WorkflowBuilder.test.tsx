@@ -24,7 +24,10 @@ const triggerSources = vi.hoisted(() => ({ current: null as TriggerSourceFixture
 vi.mock("../../cloud/workflowSources", () => ({
   useWorkflowSources: (
     _accountId: string,
-    read: (client: TriggerSourceClient, token: string) => Effect.Effect<unknown, unknown>,
+    read: (
+      client: TriggerSourceClient,
+      token: string,
+    ) => Effect.Effect<unknown, WorkflowSourceError | ManagedRelay.ManagedRelayClientError>,
   ) => {
     const [snapshot, setSnapshot] = useState<unknown>(null);
     useEffect(() => {
@@ -69,6 +72,7 @@ import {
   RelayRepositoryId,
   type RelayOrganizationProject,
   type WorkflowRepositorySources,
+  type WorkflowSourceError,
   type WorkflowSourceSelection,
 } from "@t3tools/contracts/relay";
 import { WorkflowConflictError, type RepositoryWorkflow } from "@t3tools/contracts/workflows";

@@ -146,7 +146,7 @@ export function makeWorkflowVmPolicyController(dependencies: {
         });
       } catch (error) {
         if (request !== epoch) return;
-        const relayFailure = error instanceof ManagedRelayRequestFailedError;
+        const relayFailure = Schema.is(ManagedRelayRequestFailedError)(error);
         const relayError = relayFailure ? error.relayError : undefined;
         const httpAccessDenied =
           relayFailure &&
@@ -162,7 +162,7 @@ export function makeWorkflowVmPolicyController(dependencies: {
               : message(error, retryHint);
         const lostAccess =
           httpAccessDenied ||
-          error instanceof WorkflowVmPolicyScopeError ||
+          Schema.is(WorkflowVmPolicyScopeError)(error) ||
           relayError?._tag === "RelayAuthInvalidError" ||
           relayError?._tag === "RelayTenancyForbiddenError" ||
           relayError?._tag === "RelayTenancyNotFoundError";
