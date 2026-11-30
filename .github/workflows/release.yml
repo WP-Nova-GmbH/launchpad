@@ -238,9 +238,6 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-    env:
-      WORKFLOW_SOURCES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports[5432] }}/postgres
-      WORKFLOW_PAGES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports[5432] }}/postgres
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -269,6 +266,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
 
       - name: Test
+        env:
+          WORKFLOW_SOURCES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/postgres
+          WORKFLOW_PAGES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/postgres
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' test
 
   test_server:
