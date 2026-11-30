@@ -114,6 +114,7 @@ import Migration0091 from "./Migrations/091_ThreadMoveHistoryRecovery.ts";
 import Migration0092 from "./Migrations/092_WorkflowCheckpointPins.ts";
 import Migration0093 from "./Migrations/093_WorkflowCheckpointIgnoreRules.ts";
 import Migration0094 from "./Migrations/094_WorkflowResults.ts";
+import Migration0095 from "./Migrations/095_RepairModelSelectionOptions.ts";
 /**
  * Migration loader with all migrations defined inline.
  *
@@ -219,6 +220,7 @@ const migrationEntries = [
   [92, "WorkflowCheckpointPins", Migration0092],
   [93, "WorkflowCheckpointIgnoreRules", Migration0093],
   [94, "WorkflowResults", Migration0094],
+  [95, "RepairModelSelectionOptions", Migration0095],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

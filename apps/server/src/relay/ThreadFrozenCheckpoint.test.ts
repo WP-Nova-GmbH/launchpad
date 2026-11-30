@@ -1,7 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import { runMigrations } from "../persistence/Migrations.ts";
+import { combinedReaderMarker, runMigrations } from "../persistence/Migrations.ts";
 import { threadCheckpointId } from "./ThreadNativeCheckpoint.ts";
 import { verifyThreadAttachmentCheckpointArchive } from "./ThreadAttachmentCheckpoint.ts";
 import {
@@ -181,7 +181,7 @@ it.effect(
         yield* f.sql`INSERT INTO thread_execution_fences(thread_id,relay_url,environment_id,project_id,generation,operation_id,phase)
       VALUES ('other-thread','https://relay.invalid','source','other-project',1,'enroll','active')`;
         expect(yield* f.sql`SELECT name FROM effect_sql_migrations WHERE migration_id=1`).toEqual([
-          { name: "OrchestrationEvents_FrozenCheckpointReaderV1" },
+          { name: combinedReaderMarker },
         ]);
         expect(yield* runMigrations()).toEqual([]);
         yield* f.sql`DELETE FROM effect_sql_migrations WHERE migration_id=69`;

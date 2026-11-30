@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Layer from "effect/Layer";
@@ -4834,7 +4835,21 @@ effectIt.effect(
           setupCleanup: { attemptId, state: "done", detail: null },
         },
       });
+      const verified = yield* Deferred.make<WorkflowRunStore.WorkflowRun>();
       const runner = yield* WorkflowRunner.make.pipe(
+        Effect.provideService(WorkflowRunStore.WorkflowRunStore, {
+          ...store,
+          save: (run, captured) =>
+            store
+              .save(run, captured)
+              .pipe(
+                Effect.tap((saved) =>
+                  saved.jobId === "recovered" && !saved.progress.approvalPending
+                    ? Deferred.succeed(verified, saved)
+                    : Effect.void,
+                ),
+              ),
+        }),
         Effect.provideService(SetupProcessJournal.SetupProcessJournal, journal),
         Effect.provide(
           Layer.mergeAll(
@@ -4867,14 +4882,15 @@ effectIt.effect(
           ),
         ),
       );
-      const response = yield* runner.handle({
+      yield* runner.handle({
         jobId: "recovered",
         userId: "first-maintainer",
         instruction: "Work",
         repositoryCanonicalKey: "github.com/acme/repo",
         control: { operation: "status", organizationId: "org", repositoryId: "repo", projectId },
       });
-      expect(response.progress?.status).toBe("done");
+      const completed = yield* Deferred.await(verified);
+      expect(completed.progress.status, completed.progress.detail ?? undefined).toBe("done");
       const settled = Option.getOrThrow(yield* query.getThreadDetailById(threadId)).promptQueue!
         .preparation!;
       expect(settled.state).toBe("failed");

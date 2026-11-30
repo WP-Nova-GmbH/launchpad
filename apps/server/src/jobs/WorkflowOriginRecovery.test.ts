@@ -64,6 +64,9 @@ const automated = <T extends WorkflowRequest>(input: T) => {
   return { ...rest, origin };
 };
 const decodeResponse = Schema.decodeUnknownSync(RelayEnvironmentDispatchJobResponse);
+const decodeWireResponse = Schema.decodeUnknownSync(
+  Schema.fromJsonString(RelayEnvironmentDispatchJobResponse),
+);
 const decodeProof = Schema.decodeUnknownSync(RelayEnvironmentDispatchJobResponseProofPayload);
 const issuer = "https://relay.example.test";
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
@@ -152,7 +155,8 @@ const signedHarness = (publishing = false) =>
           nowEpochSeconds: now,
         });
         assert.isNotNull(signed);
-        assert.deepEqual(signed?.workflowResult, response.workflowResult);
+        const wireResponse = decodeWireResponse(encodeJson(response));
+        assert.deepEqual(decodeProof(signed).workflowResult, wireResponse.workflowResult);
         assert.equal(signed?.requestId, requestId);
         assert.equal(signed?.jobId, input.jobId);
         return { proof, response, signed };

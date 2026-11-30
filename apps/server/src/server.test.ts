@@ -26,6 +26,7 @@ import {
   type DeviceServiceState,
   AuthAccessTokenType,
   AuthStandardClientScopes,
+  AuthWorkflowVmFollowUpScope,
   AuthEnvironmentBootstrapTokenType,
   AuthTokenExchangeGrantType,
   CommandId,
@@ -9380,7 +9381,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             const preview = yield* Effect.flip(
               client[WS_METHODS.reviewGetDiffPreview]({ cwd: "/tmp/repo" }),
             );
-            assert.match(preview.message, /scoped to run results/);
+            assertTrue(preview._tag === "EnvironmentAuthorizationError");
+            assert.equal(preview.requiredScope, AuthWorkflowVmFollowUpScope);
 
             const file = yield* Effect.flip(
               client[WS_METHODS.reviewGetDiffFileContents]({
@@ -9393,7 +9395,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
                 newPath: ".env",
               }),
             );
-            assert.match(file.message, /scoped to run results/);
+            assertTrue(file._tag === "EnvironmentAuthorizationError");
+            assert.equal(file.requiredScope, AuthWorkflowVmFollowUpScope);
           }),
         ),
       );
@@ -9584,7 +9587,8 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
               const denied = yield* Effect.result(request);
               assertTrue(denied._tag === "Failure");
               assert.equal(denied.failure._tag, "EnvironmentAuthorizationError");
-              assert.match(denied.failure.message, /scoped to run results/);
+              assertTrue("requiredScope" in denied.failure);
+              assert.equal(denied.failure.requiredScope, AuthWorkflowVmFollowUpScope);
             }
           }),
         ),
@@ -13961,14 +13965,21 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
 
   it.effect("drains deletion cleanup before accepting a re-created thread", () =>
     Effect.gen(function* () {
-      // A draft retry reuses the thread id its failed bootstrap deleted. The
+      // A draft retry reuses the thread id its failed bootstrap deleted.
       // Both creation paths must finish captured cleanup before accepting the
       // replacement. Bootstrap also fences resource-owning work after creation.
       const trace: Array<string> = [];
       const drainRequested = yield* Deferred.make<void>();
       const cleanupDone = yield* Deferred.make<void>();
+      const { projects } = makeDefaultOrchestrationReadModel();
       yield* buildAppUnderTest({
         layers: {
+          projectionSnapshotQuery: {
+            getProjectShellById: (projectId) =>
+              Effect.succeed(
+                Option.fromNullishOr(projects.find((project) => project.id === projectId)),
+              ),
+          },
           threadDeletionReactor: {
             drainThrough: (sequence) =>
               Effect.gen(function* () {

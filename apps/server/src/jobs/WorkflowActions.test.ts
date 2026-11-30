@@ -12,7 +12,7 @@ import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
 import { GitManager } from "../git/GitManager.ts";
 import { SetupProcessAdapter } from "../terminal/SetupProcessAdapter.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
-import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
+import { VmCoordinatorProcess, WorkflowVmGuest } from "../vmWorkloadCommand.ts";
 
 import * as ServerConfig from "../config.ts";
 import {
@@ -753,6 +753,19 @@ it.effect(
     Effect.gen(function* () {
       const { base, cwd, fs, driver, git } = yield* makeRealGit();
       const root = yield* fs.makeTempDirectoryScoped({ prefix: "workflow-vm-publish-" });
+      const parentEnv = globalThis.process.env;
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const previous = parentEnv.GIT_CONFIG_VALUE_99;
+          parentEnv.GIT_CONFIG_VALUE_99 = "inherited-config-value";
+          return previous;
+        }),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous === undefined) delete parentEnv.GIT_CONFIG_VALUE_99;
+            else parentEnv.GIT_CONFIG_VALUE_99 = previous;
+          }),
+      );
       const protectedDir = `${root}/review.git`;
       const restoredDir = `${root}/restored.git`;
       const repeatedPushDir = `${root}/repeat-restored.git`;
@@ -820,7 +833,7 @@ it.effect(
       const hook = `${cwd}/.git/hooks/pre-commit`;
       yield* fs.writeFileString(
         hook,
-        '#!/bin/sh\ntest -z "${GIT_CONFIG_VALUE_0:-}${GH_TOKEN:-}" || exit 73\nprintf called >> .git/hook-calls\n',
+        '#!/bin/sh\ntest -z "${GIT_CONFIG_VALUE_0:-}${GIT_CONFIG_VALUE_99:-}${GH_TOKEN:-}" || exit 73\nprintf called >> .git/hook-calls\n',
       );
       yield* fs.chmod(hook, 0o755);
       const messageHook = `${cwd}/.git/hooks/commit-msg`;
@@ -1136,7 +1149,10 @@ it.effect(
       const execute = (actionId: string, directory = protectedDir) =>
         actions
           .execute(actionId, io)
-          .pipe(Effect.provideService(WorkflowReviewGitDirectory, directory));
+          .pipe(
+            Effect.provideService(WorkflowReviewGitDirectory, directory),
+            Effect.provideService(WorkflowVmGuest, true),
+          );
       const beforeCancellation = state;
       yield* fs.writeFileString(reviewedObjectPath, "");
       const damaged = yield* Effect.flip(execute(id));

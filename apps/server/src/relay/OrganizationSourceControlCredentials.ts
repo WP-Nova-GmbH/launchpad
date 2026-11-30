@@ -20,11 +20,9 @@ import {
   ThreadVmRepositoryCredentialError,
 } from "./ThreadVmRepositoryCredentials.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
-import * as Redacted from "effect/Redacted";
 import { RelayApi } from "@t3tools/contracts/relay";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -41,28 +39,15 @@ import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { readManagedExecutorRelayConfig } from "../cloud/machineEnrollment.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 
-export interface OrganizationGithubCredential {
-  readonly token: string;
-  readonly expiresAt: DateTime.Utc;
-  readonly accountLogin: string;
-}
-
-export class OrganizationSourceControlCredentials extends Context.Service<
+import {
   OrganizationSourceControlCredentials,
-  {
-    /**
-     * A usable installation token, or null when this environment is not an
-     * enrolled agent executor, its organization has not connected GitHub, or
-     * the relay could not be reached. Null means "behave as before": the
-     * caller keeps whatever ambient credentials the machine has.
-     */
-    readonly github: Effect.Effect<OrganizationGithubCredential | null>;
-    /** Present in an enrolled private thread VM; takes precedence over every broad credential. */
-    readonly threadVm: {
-      readonly github: Effect.Effect<Redacted.Redacted<string>, ThreadVmRepositoryCredentialError>;
-    } | null;
-  }
->()("t3/relay/OrganizationSourceControlCredentials") {}
+  type OrganizationGithubCredential,
+} from "./OrganizationSourceControlCredentialService.ts";
+
+export {
+  layerNone,
+  OrganizationSourceControlCredentials,
+} from "./OrganizationSourceControlCredentialService.ts";
 
 // Refresh well before expiry so a clone that starts near the boundary still
 // finishes on a valid token.
@@ -192,10 +177,4 @@ export const make = Effect.gen(function* () {
 
 export const layer = Layer.effect(OrganizationSourceControlCredentials, make).pipe(
   Layer.provide(FetchHttpClient.layer),
-);
-
-/** No organization behind this process: tests, and tooling that never runs as an executor. */
-export const layerNone = Layer.succeed(
-  OrganizationSourceControlCredentials,
-  OrganizationSourceControlCredentials.of({ github: Effect.succeed(null), threadVm: null }),
 );

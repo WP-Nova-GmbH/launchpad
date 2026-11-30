@@ -25,11 +25,71 @@ it.effect("keeps a legacy workflow baseline without inventing frozen ignore rule
        turn_count, checkpoint_ref, commit_id, tree_id, baseline_commit_id)
       VALUES ('job','thread','allocation','operation','environment',1,'',0,
               'refs/t3/base','commit','tree','commit')`;
-    assert.deepStrictEqual(yield* runMigrations(), [[93, "WorkflowCheckpointIgnoreRules"]]);
+    assert.deepStrictEqual(
+      yield* runMigrations(),
+      migrationManifest.filter(([id]) => id > 92),
+    );
     assert.deepStrictEqual(
       yield* sql`SELECT commit_id, workflow_ignore_rules FROM workflow_vm_checkpoint_pins`,
       [{ commit_id: "commit", workflow_ignore_rules: null }],
     );
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+);
+
+it.effect("repairs model option arrays stored as JSON strings by migration 026", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* runMigrations({ toMigrationInclusive: 94 });
+
+    const options = '[{"id":"effort","value":"high"},{"id":"fastMode","value":false}]';
+    yield* sql`INSERT INTO projection_projects
+      (project_id, title, workspace_root, default_model_selection_json, scripts_json, created_at, updated_at)
+      VALUES ('project', 'Project', '/project',
+        json_object('provider', 'codex', 'model', 'gpt-5.4', 'options', ${options}), '[]', 'now', 'now')`;
+    yield* sql`INSERT INTO projection_threads
+      (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode, created_at, updated_at)
+      VALUES
+        ('thread', 'project', 'Thread',
+         json_object('provider', 'codex', 'model', 'gpt-5.4', 'options', ${options}), 'full-access', 'default', 'now', 'now'),
+        ('other', 'project', 'Other',
+         json_object('provider', 'codex', 'model', 'gpt-5.4', 'options', 'invalid-json'), 'full-access', 'default', 'now', 'now')`;
+    yield* sql`INSERT INTO orchestration_events
+      (event_id, aggregate_kind, stream_id, stream_version, event_type, occurred_at, actor_kind, payload_json, metadata_json)
+      VALUES
+        ('project-event', 'project', 'project', 1, 'project.meta-updated', 'now', 'system',
+         json_object('defaultModelSelection', json_object('options', ${options})), '{}'),
+        ('thread-event', 'thread', 'thread', 1, 'thread.created', 'now', 'system',
+         json_object('modelSelection', json_object('options', ${options})), '{}'),
+        ('unrelated-event', 'thread', 'thread', 2, 'thread.activity-appended', 'now', 'system',
+         json_object('modelSelection', json_object('options', ${options})), '{}')`;
+
+    yield* runMigrations();
+
+    assert.deepStrictEqual(
+      yield* sql`SELECT json_type(default_model_selection_json, '$.options') AS kind,
+        json_extract(default_model_selection_json, '$.options') AS options FROM projection_projects`,
+      [{ kind: "array", options }],
+    );
+    assert.deepStrictEqual(
+      yield* sql`SELECT thread_id, json_type(model_selection_json, '$.options') AS kind,
+        json_extract(model_selection_json, '$.options') AS options FROM projection_threads ORDER BY thread_id`,
+      [
+        { thread_id: "other", kind: "text", options: "invalid-json" },
+        { thread_id: "thread", kind: "array", options },
+      ],
+    );
+    assert.deepStrictEqual(
+      yield* sql`SELECT event_id,
+        coalesce(json_type(payload_json, '$.defaultModelSelection.options'), json_type(payload_json, '$.modelSelection.options')) AS kind,
+        coalesce(json_extract(payload_json, '$.defaultModelSelection.options'), json_extract(payload_json, '$.modelSelection.options')) AS options
+        FROM orchestration_events ORDER BY event_id`,
+      [
+        { event_id: "project-event", kind: "array", options },
+        { event_id: "thread-event", kind: "array", options },
+        { event_id: "unrelated-event", kind: "text", options },
+      ],
+    );
+    assert.deepStrictEqual(yield* runMigrations(), []);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );
 
@@ -325,25 +385,10 @@ it.effect("upgrades workflow ownership without changing accepted jobs", () =>
       yield* sql`SELECT name FROM effect_sql_migrations WHERE migration_id = 1`,
       [{ name: "OrchestrationEvents_WorkflowReaderV1" }],
     );
-    assert.deepStrictEqual(yield* runMigrations(), [
-      [77, "WorkflowCancellationFences"],
-      [78, "SetupProcessOwnership"],
-      [79, "SetupCleanupEvidence"],
-      [80, "SetupLifecycleCleanup"],
-      [81, "WorkflowSteps"],
-      [82, "WorkflowManualPause"],
-      [83, "WorkflowOrigin"],
-      [84, "WorkflowPortableReader"],
-      [85, "ThreadTransferProbeReceipt"],
-      [86, "ThreadMoveTransferIntents"],
-      [87, "ThreadMoveAttempts"],
-      [88, "CheckoutOperationBoot"],
-      [89, "WorkflowExecutionBinding"],
-      [90, "ThreadMoveSourceReopens"],
-      [91, "ThreadMoveHistoryRecovery"],
-      [92, "WorkflowCheckpointPins"],
-      [93, "WorkflowCheckpointIgnoreRules"],
-    ]);
+    assert.deepStrictEqual(
+      yield* runMigrations(),
+      migrationManifest.filter(([id]) => id > 76),
+    );
     assert.deepStrictEqual(yield* sql`SELECT * FROM repository_workflow_jobs`, [
       {
         job_id: "retained-job",
@@ -403,23 +448,10 @@ it.effect(
         '{"approvalAttempt":{"approvedBy":"first","commandId":"approve-cid","checkpointId":"saved","setupCleanup":{"attemptId":"setup","state":"done","detail":null}},"cancellationAttempt":{"commandId":"cancel-cid","setupCleanup":{"attemptId":"setup","state":"done","detail":null}}}';
       yield* sql`INSERT INTO repository_workflow_jobs VALUES ('active', 'thread', 'awaiting_review', 0, ${active})`;
       yield* sql`INSERT INTO repository_workflow_jobs VALUES ('terminal', 'history', 'done', 0, ${active})`;
-      assert.deepStrictEqual(yield* runMigrations(), [
-        [79, "SetupCleanupEvidence"],
-        [80, "SetupLifecycleCleanup"],
-        [81, "WorkflowSteps"],
-        [82, "WorkflowManualPause"],
-        [83, "WorkflowOrigin"],
-        [84, "WorkflowPortableReader"],
-        [85, "ThreadTransferProbeReceipt"],
-        [86, "ThreadMoveTransferIntents"],
-        [87, "ThreadMoveAttempts"],
-        [88, "CheckoutOperationBoot"],
-        [89, "WorkflowExecutionBinding"],
-        [90, "ThreadMoveSourceReopens"],
-        [91, "ThreadMoveHistoryRecovery"],
-        [92, "WorkflowCheckpointPins"],
-        [93, "WorkflowCheckpointIgnoreRules"],
-      ]);
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id > 78),
+      );
       const rows = yield* sql<{
         state: string;
         approver: string;
@@ -462,22 +494,10 @@ it.effect("V4 upgrade preserves cleanup proof and blocks old PID-only fence read
     yield* sql`INSERT INTO setup_processes VALUES ('thread', 'setup', ${record})`;
     yield* sql`INSERT INTO thread_cleanup_fences VALUES ('thread', 1, '[123]')`;
     yield* sql`INSERT INTO repository_workflow_jobs VALUES ('terminal', 'thread', 'done', 0, '{"history":"retained"}')`;
-    assert.deepStrictEqual(yield* runMigrations(), [
-      [80, "SetupLifecycleCleanup"],
-      [81, "WorkflowSteps"],
-      [82, "WorkflowManualPause"],
-      [83, "WorkflowOrigin"],
-      [84, "WorkflowPortableReader"],
-      [85, "ThreadTransferProbeReceipt"],
-      [86, "ThreadMoveTransferIntents"],
-      [87, "ThreadMoveAttempts"],
-      [88, "CheckoutOperationBoot"],
-      [89, "WorkflowExecutionBinding"],
-      [90, "ThreadMoveSourceReopens"],
-      [91, "ThreadMoveHistoryRecovery"],
-      [92, "WorkflowCheckpointPins"],
-      [93, "WorkflowCheckpointIgnoreRules"],
-    ]);
+    assert.deepStrictEqual(
+      yield* runMigrations(),
+      migrationManifest.filter(([id]) => id > 79),
+    );
     assert.deepStrictEqual(yield* sql`SELECT record_json FROM setup_processes`, [
       { record_json: record },
     ]);
@@ -502,20 +522,10 @@ it.effect(
       yield* runMigrations({ toMigrationInclusive: 81 });
       const record = '{"manualPause":{"state":"paused","promptId":null}}';
       yield* sql`INSERT INTO repository_workflow_jobs VALUES ('paused-job', 'thread', 'waiting_capacity', 0, ${record})`;
-      assert.deepStrictEqual(yield* runMigrations(), [
-        [82, "WorkflowManualPause"],
-        [83, "WorkflowOrigin"],
-        [84, "WorkflowPortableReader"],
-        [85, "ThreadTransferProbeReceipt"],
-        [86, "ThreadMoveTransferIntents"],
-        [87, "ThreadMoveAttempts"],
-        [88, "CheckoutOperationBoot"],
-        [89, "WorkflowExecutionBinding"],
-        [90, "ThreadMoveSourceReopens"],
-        [91, "ThreadMoveHistoryRecovery"],
-        [92, "WorkflowCheckpointPins"],
-        [93, "WorkflowCheckpointIgnoreRules"],
-      ]);
+      assert.deepStrictEqual(
+        yield* runMigrations(),
+        migrationManifest.filter(([id]) => id > 81),
+      );
       assert.deepStrictEqual(yield* sql`SELECT record_json FROM repository_workflow_jobs`, [
         { record_json: record },
       ]);

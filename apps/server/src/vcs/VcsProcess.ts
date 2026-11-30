@@ -24,7 +24,7 @@ import {
   VcsProcessTimeoutError,
 } from "@t3tools/contracts";
 import * as ProcessRunner from "../processRunner.ts";
-import * as OrganizationSourceControlCredentials from "../relay/OrganizationSourceControlCredentials.ts";
+import * as OrganizationSourceControlCredentials from "../relay/OrganizationSourceControlCredentialService.ts";
 import {
   VmCoordinatorProcess,
   WorkflowVmGuest,
