@@ -1,4 +1,7 @@
-import { RelayTenancyNotFoundError } from "@t3tools/contracts/relay";
+import {
+  RELAY_WORKFLOW_SECRET_MIN_LENGTH,
+  RelayTenancyNotFoundError,
+} from "@t3tools/contracts/relay";
 import type { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import type { ThreadPromptHandoff, ThreadPromptQueue } from "@t3tools/contracts";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
@@ -19,9 +22,16 @@ export interface WorkflowVmAttemptEnvironment {
   readonly authorizeInference?: Effect.Effect<boolean>;
 }
 
+/** Each secret value and each of its lines, minus fragments too short to match safely. */
+export function workflowSecretFragments(values: ReadonlyArray<string>) {
+  return [...new Set(values.flatMap((value) => [value, ...value.split(/\r\n|\r|\n/u)]))].filter(
+    (fragment) => fragment.length >= RELAY_WORKFLOW_SECRET_MIN_LENGTH,
+  );
+}
+
 export function workflowReviewSecretMatcher(values: ReadonlyArray<string>) {
-  const lines = [...new Set(values.flatMap((value) => value.split(/\r\n|\r|\n/u)).filter(Boolean))];
-  return (text: string) => lines.some((line) => text.includes(line));
+  const fragments = workflowSecretFragments(values);
+  return (text: string) => fragments.some((fragment) => text.includes(fragment));
 }
 
 export function canContinueWorkflowVmInference(

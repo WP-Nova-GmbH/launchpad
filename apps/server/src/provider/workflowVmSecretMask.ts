@@ -1,16 +1,17 @@
 import type { ProviderRuntimeEvent } from "@t3tools/contracts";
-import type { WorkflowVmAttemptEnvironment } from "../relay/WorkflowVmAttempts.ts";
+import {
+  type WorkflowVmAttemptEnvironment,
+  workflowSecretFragments,
+} from "../relay/WorkflowVmAttempts.ts";
 import {
   classifyApprovalRequest,
   MASKED_UNSAFE_WORKFLOW_APPROVAL,
 } from "../jobs/approvalClassification.ts";
 
 export function workflowVmSecretMask(input: WorkflowVmAttemptEnvironment) {
-  const secrets = input.secretNames.flatMap((name) => {
-    const value = input.environment[name];
-    return value ? [value, ...value.split(/\r\n|\r|\n/u).filter(Boolean)] : [];
-  });
-  const alternatives = [...new Set(secrets)]
+  const alternatives = workflowSecretFragments(
+    input.secretNames.flatMap((name) => input.environment[name] ?? []),
+  )
     .sort((left, right) => right.length - left.length)
     .map((value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&"));
   const pattern = alternatives.length ? new RegExp(alternatives.join("|"), "gu") : null;

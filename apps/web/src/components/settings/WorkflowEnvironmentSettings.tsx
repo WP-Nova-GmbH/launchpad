@@ -3,6 +3,7 @@ import { useAuth } from "@clerk/react";
 import { ManagedRelayTenancy } from "@t3tools/client-runtime/relay";
 import {
   RELAY_WORKFLOW_ENV_NAME_MAX_LENGTH,
+  RELAY_WORKFLOW_SECRET_MIN_LENGTH,
   type RelayOrganizationId,
   type RelayRepositoryId,
   type RelayRepositoryWorkflowConfiguration,
@@ -309,6 +310,11 @@ function WorkflowEnvironmentEditor({ request }: { readonly request: Request }) {
   const existing = draft && record?.entries.find((entry) => entry.name === draft.name);
   const kindConflict = draft && draft.mode !== "delete" && existing && existing.kind !== draft.kind;
   const validName = draft !== null && /^[A-Za-z_][A-Za-z0-9_]*$/u.test(draft.name);
+  const shortSecret =
+    draft !== null &&
+    draft.mode !== "delete" &&
+    draft.kind === "secret" &&
+    draft.value.length < RELAY_WORKFLOW_SECRET_MIN_LENGTH;
   const submit = (mutation: RelayUpdateRepositoryWorkflowConfiguration["mutation"]) => {
     if (record && !disabled) void run({ expectedRevision: record.revision, mutation });
   };
@@ -421,12 +427,27 @@ function WorkflowEnvironmentEditor({ request }: { readonly request: Request }) {
                 {draft.kind === "secret" ? "Secret value" : "Variable value"}
               </Label>
               {draft.kind === "secret" ? (
-                <SecretDraft
-                  id={`${fieldId}-value`}
-                  value={draft.value}
-                  disabled={pending !== null}
-                  onChange={(value) => setDraft({ ...draft, value })}
-                />
+                <>
+                  <SecretDraft
+                    id={`${fieldId}-value`}
+                    describedBy={`${fieldId}-value-hint`}
+                    invalid={shortSecret && draft.value.length > 0}
+                    value={draft.value}
+                    disabled={pending !== null}
+                    onChange={(value) => setDraft({ ...draft, value })}
+                  />
+                  <p
+                    id={`${fieldId}-value-hint`}
+                    className={
+                      shortSecret && draft.value.length > 0
+                        ? "text-xs text-destructive"
+                        : "text-xs text-muted-foreground"
+                    }
+                  >
+                    Use at least {RELAY_WORKFLOW_SECRET_MIN_LENGTH} characters. Save shorter values
+                    as variables.
+                  </p>
+                </>
               ) : (
                 <Textarea
                   id={`${fieldId}-value`}
@@ -473,12 +494,7 @@ function WorkflowEnvironmentEditor({ request }: { readonly request: Request }) {
               type="button"
               size="sm"
               variant={draft.mode === "delete" ? "destructive" : "default"}
-              disabled={
-                disabled ||
-                !!kindConflict ||
-                !validName ||
-                (draft.mode !== "delete" && draft.kind === "secret" && draft.value.length === 0)
-              }
+              disabled={disabled || !!kindConflict || !validName || shortSecret}
               onClick={() =>
                 submit(
                   draft.mode === "delete"
@@ -658,11 +674,15 @@ function WorkflowEnvironmentEditor({ request }: { readonly request: Request }) {
 
 function SecretDraft({
   id,
+  describedBy,
+  invalid,
   value,
   disabled,
   onChange,
 }: {
   readonly id: string;
+  readonly describedBy: string;
+  readonly invalid: boolean;
   readonly value: string;
   readonly disabled: boolean;
   readonly onChange: (value: string) => void;
@@ -676,6 +696,8 @@ function SecretDraft({
         size="sm"
         type="password"
         autoComplete="new-password"
+        aria-describedby={describedBy}
+        aria-invalid={invalid || undefined}
         disabled={disabled}
         readOnly={multiline}
         value={multiline ? "••••••••" : value}

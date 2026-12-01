@@ -1547,6 +1547,11 @@ export const RELAY_WORKFLOW_ENV_NAME_MAX_LENGTH = 128;
 export const RELAY_WORKFLOW_ENV_VALUE_MAX_BYTES = 4 * 1024;
 export const RELAY_WORKFLOW_ENV_MAX_ENTRIES = 64;
 export const RELAY_WORKFLOW_ENV_TOTAL_MAX_BYTES = 32 * 1024;
+/**
+ * Output masking and review checks match secret text verbatim. Shorter values and
+ * lines collide with ordinary output, so saves reject them and matching skips them.
+ */
+export const RELAY_WORKFLOW_SECRET_MIN_LENGTH = 8;
 
 // Workloads inherit these boundaries from the VM runtime, credential helper, and provider.
 const reservedWorkflowEnvironmentNames = new Set([

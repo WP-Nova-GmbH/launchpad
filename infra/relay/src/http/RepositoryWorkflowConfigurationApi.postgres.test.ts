@@ -353,6 +353,7 @@ describe.skipIf(!databaseUrl)("repository workflow environment HTTP (Postgres)",
             { ...variable, value: "🧪".repeat(1025) },
             { ...variable, kind: "setSecret" as const },
             { kind: "setSecret" as const, name: "TOKEN", value: "" },
+            { kind: "setSecret" as const, name: "TOKEN", value: "1234567" },
           ]) {
             const reply = yield* call(http, repo, maintainer, { expectedRevision: 1, mutation });
             expect(reply.status).toBe(422);

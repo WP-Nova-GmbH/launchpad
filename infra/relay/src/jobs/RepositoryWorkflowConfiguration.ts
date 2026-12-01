@@ -3,6 +3,7 @@ import {
   RELAY_WORKFLOW_ENV_MAX_ENTRIES,
   RELAY_WORKFLOW_ENV_TOTAL_MAX_BYTES,
   RELAY_WORKFLOW_ENV_VALUE_MAX_BYTES,
+  RELAY_WORKFLOW_SECRET_MIN_LENGTH,
   isAllowedWorkflowEnvironmentName,
   RelayOrganizationId,
   RelayRepositoryId,
@@ -142,7 +143,7 @@ export const updateRepositoryWorkflowConfiguration = Effect.fnUntraced(function*
         replace !== !!previous ||
         (previous && previous.kind !== kind) ||
         !validValue(value) ||
-        (kind === "secret" && value.length === 0)
+        (kind === "secret" && value.length < RELAY_WORKFLOW_SECRET_MIN_LENGTH)
       )
         return yield* failure("invalid");
       const bytes = utf8.encode(value).byteLength;

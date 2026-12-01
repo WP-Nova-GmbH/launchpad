@@ -356,8 +356,7 @@ Use **Import .env** to paste several entries and review their types before savin
 **Replace**, which keeps the saved type. Import saves the selected entries together.
 
 A VM run keeps the settings it had when preparation began. If a run needs a new credential
-after rotation, update the repository setting and start a fresh run. These values are used
-once VM workflow execution is available.
+after rotation, update the repository setting and start a fresh run.
 
 ## Machines
 

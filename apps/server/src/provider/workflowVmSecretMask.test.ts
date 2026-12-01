@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 import { classifyApprovalRequest } from "../jobs/approvalClassification.ts";
+import { workflowReviewSecretMatcher } from "../relay/WorkflowVmAttempts.ts";
 import { workflowVmSecretMask } from "./workflowVmSecretMask.ts";
 
 describe("workflow VM output masking", () => {
@@ -74,7 +75,7 @@ describe("workflow VM output masking", () => {
       },
     });
     const secretInForbiddenCommand = workflowVmSecretMask({
-      environment: { SECRET: "push" },
+      environment: { SECRET: "git push" },
       hasSecrets: true,
       secretNames: ["SECRET"],
     })({
@@ -87,7 +88,7 @@ describe("workflow VM output masking", () => {
     });
     expect(secretInForbiddenCommand?.type).toBe("request.opened");
     if (secretInForbiddenCommand?.type === "request.opened") {
-      expect(secretInForbiddenCommand.payload.detail).not.toContain("push");
+      expect(secretInForbiddenCommand.payload.detail).not.toContain("git push");
       expect(
         classifyApprovalRequest({
           requestType: secretInForbiddenCommand.payload.requestType,
@@ -95,5 +96,34 @@ describe("workflow VM output masking", () => {
         }),
       ).toMatchObject({ kind: "deny" });
     }
+  });
+
+  it("leaves fragments shorter than the secret minimum visible", () => {
+    const mask = workflowVmSecretMask({
+      environment: { LEGACY: "1", KEY: "long-secret-body\nQ==" },
+      hasSecrets: true,
+      secretNames: ["LEGACY", "KEY"],
+    });
+    const masked = mask({
+      eventId: EventId.make("short-event"),
+      threadId: ThreadId.make("workflow"),
+      provider: ProviderDriverKind.make("codex"),
+      createdAt: "2026-01-01T00:00:00.000Z",
+      type: "item.completed",
+      payload: { itemType: "assistant_message", detail: "step 1: long-secret-body Q==" },
+    });
+    expect(masked?.payload).toEqual({
+      itemType: "assistant_message",
+      detail: "step 1: [redacted] Q==",
+    });
+  });
+});
+
+describe("workflow review secret matching", () => {
+  it("matches long secret lines and ignores short fragments", () => {
+    const contains = workflowReviewSecretMatcher(["1", "-----BEGIN-----\nlong-secret-body\nQ=="]);
+    expect(contains("const retries = 1;")).toBe(false);
+    expect(contains("padding Q==")).toBe(false);
+    expect(contains("+long-secret-body")).toBe(true);
   });
 });

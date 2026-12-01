@@ -1,6 +1,7 @@
 import {
   RELAY_WORKFLOW_ENV_MAX_ENTRIES,
   RELAY_WORKFLOW_ENV_TOTAL_MAX_BYTES,
+  RELAY_WORKFLOW_SECRET_MIN_LENGTH,
   type RelayRepositoryWorkflowConfiguration,
   type RelayUpdateRepositoryWorkflowConfiguration,
 } from "@t3tools/contracts/relay";
@@ -105,7 +106,9 @@ export function WorkflowEnvironmentImport({
   const limitExceeded =
     record.entries.length + selected.filter((row) => !row.existing).length >
       RELAY_WORKFLOW_ENV_MAX_ENTRIES || knownBytes > RELAY_WORKFLOW_ENV_TOTAL_MAX_BYTES;
-  const emptySecret = selected.some((row) => row.kind === "secret" && row.value.length === 0);
+  const shortSecret = selected.some(
+    (row) => row.kind === "secret" && row.value.length < RELAY_WORKFLOW_SECRET_MIN_LENGTH,
+  );
   const secretCount = selected.filter((row) => row.kind === "secret").length;
   const addsFirstSecret =
     secretCount > 0 && !record.entries.some((entry) => entry.kind === "secret");
@@ -184,10 +187,16 @@ export function WorkflowEnvironmentImport({
                   </select>
                 </div>
                 {row.kind === "secret" &&
-                row.value.length === 0 &&
+                row.value.length < RELAY_WORKFLOW_SECRET_MIN_LENGTH &&
                 (!row.existing || row.replace) ? (
                   <p className="text-xs text-destructive">
-                    Enter a value in the .env text to save this secret.
+                    {row.value.length === 0
+                      ? "Enter a value in the .env text to save this secret."
+                      : `Secrets need at least ${RELAY_WORKFLOW_SECRET_MIN_LENGTH} characters. ${
+                          row.existing
+                            ? "Edit the pasted text or skip it."
+                            : "Choose Variable instead."
+                        }`}
                   </p>
                 ) : null}
               </li>
@@ -228,7 +237,7 @@ export function WorkflowEnvironmentImport({
           disabled={
             disabled ||
             (preview && !stale
-              ? selected.length === 0 || emptySecret || limitExceeded
+              ? selected.length === 0 || shortSecret || limitExceeded
               : input.trim().length === 0)
           }
           onClick={() => {
