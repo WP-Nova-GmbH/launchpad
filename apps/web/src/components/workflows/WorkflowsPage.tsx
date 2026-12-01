@@ -1558,7 +1558,16 @@ function WorkflowRepositoryView({
       {!(view === "job" && jobId && loaded) ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {!catalogPage ? (
+            {catalogPage ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                render={<Link to="/workflows" activeOptions={{ exact: true }} />}
+              >
+                <ArrowLeftIcon aria-hidden />
+                Repositories
+              </Button>
+            ) : (
               <Button variant="ghost" onClick={back}>
                 {view === "job" ? (
                   "← Back to runs"
@@ -1569,7 +1578,7 @@ function WorkflowRepositoryView({
                   </>
                 )}
               </Button>
-            ) : null}
+            )}
             <div className={catalogPage ? "w-fit min-w-0 max-w-full" : "w-72 max-w-full"}>
               <WorkflowRepositorySwitcher
                 current={entry}

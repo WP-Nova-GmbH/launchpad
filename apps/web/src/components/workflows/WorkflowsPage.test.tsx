@@ -194,7 +194,11 @@ vi.mock("../../hooks/useSettings", () => ({
 vi.mock("../../state/entities", () => ({ useProject: () => null }));
 vi.mock("../chat/ProviderModelPicker", () => ({ ProviderModelPicker: () => null }));
 vi.mock("../ui/button", () => ({
-  Button: (props: Record<string, unknown>) => createElement("button", props),
+  Button: ({
+    render,
+    ...props
+  }: { render?: ReactElement<Record<string, unknown>> } & Record<string, unknown>) =>
+    render ? cloneElement(render, props) : createElement("button", props),
 }));
 vi.mock("../ui/input", () => ({
   Input: (props: Record<string, unknown>) => createElement("input", props),
@@ -807,13 +811,19 @@ const serve = Effect.gen(function* () {
 
 function enableWorkflowRouter() {
   fixture.realRouter = true;
-  vi.stubGlobal("document", { activeElement: null, addEventListener() {} });
+  vi.stubGlobal("document", {
+    activeElement: null,
+    addEventListener() {},
+    removeEventListener() {},
+  });
   vi.stubGlobal("HTMLElement", function FixtureElement() {});
   vi.stubGlobal("window", {
     origin: "http://localhost",
     matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
     addEventListener() {},
     removeEventListener() {},
+    setInterval,
+    clearInterval,
     scrollTo() {},
   });
   vi.stubGlobal("self", {});
@@ -821,6 +831,62 @@ function enableWorkflowRouter() {
   vi.stubGlobal("addEventListener", () => {});
   vi.stubGlobal("scrollTo", () => {});
 }
+
+it.effect.each(["workflows", "runs"])(
+  "returns to the repository chooser from a direct %s link",
+  (tab) =>
+    Effect.gen(function* () {
+      yield* serve;
+      yield* Effect.promise(async () => {
+        enableWorkflowRouter();
+        fixture.tab = tab;
+        fixture.definitions.mockResolvedValue([]);
+        fixture.page.mockResolvedValue({ jobs: [], nextCursor: null });
+        const root = createRootRoute({ component: Outlet });
+        const chooser = createRoute({
+          getParentRoute: () => root,
+          path: "/workflows",
+          component: WorkflowsPage,
+        });
+        const repo = createRoute({
+          getParentRoute: () => root,
+          path: "/workflows/$repositoryId",
+          component: WorkflowsPage,
+        });
+        const router = createRouter({
+          isServer: false,
+          routeTree: root.addChildren([chooser, repo]),
+          history: createMemoryHistory({ initialEntries: [`/workflows/repository?tab=${tab}`] }),
+        });
+        await router.load();
+        await act(() => {
+          renderer = create(
+            <AppAtomRegistryProvider>
+              <RouterProvider router={router} />
+            </AppAtomRegistryProvider>,
+          );
+        });
+        await act(async () => {
+          await Promise.all(deliveries);
+        });
+        expect(content()).not.toContain("Choose a repository");
+
+        const back = renderer!.root
+          .findAllByType("a")
+          .find((link) => link.children.includes("Repositories"))!;
+        expect(back.props["aria-current"]).toBeUndefined();
+        await act(() => {
+          back.props.onClick({
+            button: 0,
+            currentTarget: { getAttribute: () => null },
+            preventDefault() {},
+          });
+        });
+        expect(router.history.location.pathname).toBe("/workflows");
+        expect(content()).toContain("Choose a repository");
+      });
+    }),
+);
 
 it.effect.each(["first", "second"])(
   "opens the %s run after access is granted to the current unavailable repository",
