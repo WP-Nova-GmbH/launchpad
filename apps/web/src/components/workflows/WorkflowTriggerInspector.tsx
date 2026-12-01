@@ -121,6 +121,7 @@ export function WorkflowTriggerInspector({
   const removalPending = !trigger && !!savedAutomation?.trigger;
   const turnOffPending = complete && savedRunsOn && !value.enabled;
   const turnOffDescriptionId = useId();
+  const automaticRunsDescriptionId = useId();
   const [connectionsOpen, setConnectionsOpen] = useState<"connect" | "access" | null>(null);
   const [reconnectKey, setReconnectKey] = useState<string | null>(null);
   const read = useCallback(
@@ -886,16 +887,22 @@ export function WorkflowTriggerInspector({
           <footer className={styles["workflow-trigger-section"]}>
             {trigger && !sourceBlocked ? (
               <label className="flex min-h-7 cursor-pointer items-center justify-between gap-3 text-sm font-medium pointer-coarse:min-h-11">
-                Automatic runs on save
+                Enable automatic runs
                 <Switch
                   size="sm"
-                  aria-label="Automatic runs on save"
+                  aria-label="Enable automatic runs"
+                  aria-describedby={automaticRunsDescriptionId}
                   checked={value.enabled}
                   disabled={disabled || (!value.enabled && !canEnable)}
                   ref={(node) => registerField?.("trigger:enabled", node)}
                   onCheckedChange={(enabled) => onChange({ ...value, enabled })}
                 />
               </label>
+            ) : null}
+            {trigger && !sourceBlocked ? (
+              <p id={automaticRunsDescriptionId} className="text-xs text-muted-foreground">
+                Once enabled and saved, this workflow starts when a Linear event matches the rule.
+              </p>
             ) : null}
             {vmTarget && trigger && !sourceBlocked ? (
               <p className="text-xs text-muted-foreground">

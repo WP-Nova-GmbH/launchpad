@@ -2500,11 +2500,14 @@ describe("Automatic trigger settings", () => {
         const enable = footer().findByProps({ role: "switch" });
         expect(enable.props.checked).toBe(false);
         expect(enable.props.disabled).toBe(false);
+        expect(text(footer())).toContain(
+          "Once enabled and saved, this workflow starts when a Linear event matches the rule.",
+        );
         const savedAnnouncement = savedState();
         await act(() => enable.props.onClick());
         await drain();
 
-        expect(enable.props["aria-label"]).toBe("Automatic runs on save");
+        expect(enable.props["aria-label"]).toBe("Enable automatic runs");
         expect(savedState()).toBe(savedAnnouncement);
         expect(text(savedAnnouncement)).toBe("Saved rule off");
         expect(text(footer())).toContain("Turns on when saved");
