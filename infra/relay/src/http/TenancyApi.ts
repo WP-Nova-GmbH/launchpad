@@ -18,6 +18,7 @@ import {
   type RelayOrgRole,
   type RelayOrganization,
   type RelayOrganizationMembership,
+  type RelayRegisterRepositoryRequest,
   type RelayRepository,
   type RelayRepositorySummary,
   type RelayRepositoryRole,
@@ -132,6 +133,47 @@ export const lookupRegisteredRepository = Effect.fn("relay.api.repositories.look
     });
     if (membership.role !== "admin" && role === null) return { match: null };
     return { match: toApiRepositorySummary(match, role) };
+  },
+);
+
+export const registerOrganizationRepository = Effect.fn("relay.api.repositories.register")(
+  function* (input: RelayRegisterRepositoryRequest & { readonly userId: string }) {
+    const organizations = yield* Organizations.Organizations;
+    const repositories = yield* Repositories.Repositories;
+    const transactions = yield* RelayDb.RelayTransactions;
+    const crypto = yield* Crypto.Crypto;
+    return yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          const membership = yield* organizations.getMembershipForUser({
+            userId: input.userId,
+            lockForWrite: true,
+          });
+          if (membership?.organization.organizationId !== input.expectedOrganizationId) {
+            return yield* tenancyConflict("organization_changed");
+          }
+          if (membership.role !== "admin") {
+            return yield* tenancyForbidden("not_an_admin");
+          }
+          const repositoryId = yield* crypto.randomUUIDv4.pipe(
+            Effect.catch(() => relayInternalErrorResponse("internal_error")),
+          );
+          const registered = yield* repositories.register({
+            repositoryId,
+            organizationId: membership.organization.organizationId,
+            name: input.name,
+            canonicalKey: input.canonicalKey,
+            createdByUserId: membership.userId,
+          });
+          return toApiRepository(registered);
+        }),
+      )
+      .pipe(
+        Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
+        Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
+          tenancyConflict("canonical_key_taken"),
+        ),
+      );
   },
 );
 
@@ -1011,11 +1053,6 @@ export const repositoriesApi = HttpApiBuilder.group(
     const githubApp = yield* GithubApp.GithubApp;
     const githubInstallations = yield* GithubInstallations.GithubInstallations;
     const transactions = yield* RelayDb.RelayTransactions;
-    const crypto = yield* Crypto.Crypto;
-
-    const newId = crypto.randomUUIDv4.pipe(
-      Effect.catch(() => relayInternalErrorResponse("internal_error")),
-    );
 
     /** Keep repository writes and their authority checks in one transaction. */
     const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1074,22 +1111,9 @@ export const repositoriesApi = HttpApiBuilder.group(
       )
       .handle(
         "registerRepository",
-        Effect.fn("relay.api.repositories.register")(function* (args) {
-          const membership = yield* requireCallerIsAdmin();
-          const registered = yield* atomically(
-            repositories.register({
-              repositoryId: yield* newId,
-              organizationId: membership.organization.organizationId,
-              name: args.payload.name,
-              canonicalKey: args.payload.canonicalKey,
-              createdByUserId: membership.userId,
-            }),
-          ).pipe(
-            Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
-              tenancyConflict("canonical_key_taken"),
-            ),
-          );
-          return toApiRepository(registered);
+        Effect.fnUntraced(function* ({ payload }) {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* registerOrganizationRepository({ ...payload, userId });
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(

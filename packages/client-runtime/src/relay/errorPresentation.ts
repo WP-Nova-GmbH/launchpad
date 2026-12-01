@@ -83,6 +83,8 @@ export function relayProtectedErrorMessage(error: RelayProtectedError): string {
         return "This thread is unavailable or you no longer have access.";
       return `Relay could not find the organization record (${error.reason}).`;
     case "RelayTenancyConflictError":
+      if (error.reason === "organization_changed")
+        return "Your organization changed. Reload Organization settings before registering the repository.";
       if (error.reason === "thread_deletion_conflict")
         return "Deletion cannot start while another VM operation is being confirmed. Wait for it to finish or cancel it, then retry.";
       if (error.reason === "thread_placement_changed")

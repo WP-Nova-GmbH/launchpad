@@ -105,6 +105,8 @@ export class Organizations extends Context.Service<
     }) => Effect.Effect<OrganizationMembershipRecord, OrganizationPersistenceError>;
     readonly getMembershipForUser: (input: {
       readonly userId: string;
+      /** Keep this membership stable through the caller's transaction. */
+      readonly lockForWrite?: boolean;
     }) => Effect.Effect<OrganizationMembershipRecord | null, OrganizationPersistenceError>;
     readonly listMembers: (input: {
       readonly organizationId: string;
@@ -145,8 +147,9 @@ export const make = Effect.gen(function* () {
 
   const loadMembership = Effect.fn("relay.organizations.load_membership")(function* (input: {
     readonly userId: string;
+    readonly lockForWrite?: boolean;
   }) {
-    const rows = yield* db
+    const membership = db
       .select(membershipColumns)
       .from(relayOrganizationMembers)
       .innerJoin(
@@ -154,17 +157,19 @@ export const make = Effect.gen(function* () {
         eq(relayOrganizations.organizationId, relayOrganizationMembers.organizationId),
       )
       .where(eq(relayOrganizationMembers.userId, input.userId))
-      .limit(1)
-      .pipe(
-        Effect.mapError(
-          (cause) =>
-            new OrganizationPersistenceError({
-              operation: "load-membership",
-              userId: input.userId,
-              cause,
-            }),
-        ),
-      );
+      .limit(1);
+    const rows = yield* (
+      input.lockForWrite ? membership.for("share", { of: relayOrganizationMembers }) : membership
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OrganizationPersistenceError({
+            operation: "load-membership",
+            userId: input.userId,
+            cause,
+          }),
+      ),
+    );
     const row = rows[0];
     return row ? toMembership(row) : null;
   });

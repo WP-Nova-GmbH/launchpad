@@ -1,5 +1,6 @@
 import { createClerkClient } from "@clerk/backend";
 import { describe, expect, it } from "@effect/vitest";
+import { RelayOrganizationId } from "@t3tools/contracts/relay";
 import { vi } from "vite-plus/test";
 import * as Crypto from "effect/Crypto";
 import * as Deferred from "effect/Deferred";
@@ -18,6 +19,7 @@ import {
   joinPendingInvitationAutomatically,
   lookupRegisteredRepository,
   readOrganizationMembership,
+  registerOrganizationRepository,
   requireAdmin,
   requireMaintainableRepository,
   requireVisibleRepository,
@@ -152,6 +154,70 @@ const transactionsLayer = Layer.succeed(
       effect) as RelayDb.RelayTransactions["Service"]["withTransaction"],
   }),
 );
+
+describe("repository registration organization scope", () => {
+  const input = {
+    userId: "user-1",
+    expectedOrganizationId: RelayOrganizationId.make(repository.organizationId),
+    name: repository.name,
+    canonicalKey: "github.com/acme/app",
+  };
+  const admin = membership({
+    userId: input.userId,
+    organizationId: input.expectedOrganizationId,
+    role: "admin",
+  });
+
+  it.effect("registers for the organization the caller still administers", () => {
+    const register = vi.fn(() => Effect.succeed(repository));
+    return Effect.gen(function* () {
+      expect(yield* registerOrganizationRepository(input)).toMatchObject({
+        organizationId: input.expectedOrganizationId,
+        canonicalKeys: [input.canonicalKey],
+      });
+      expect(register).toHaveBeenCalledWith({
+        organizationId: input.expectedOrganizationId,
+        repositoryId: expect.any(String),
+        createdByUserId: input.userId,
+        name: input.name,
+        canonicalKey: input.canonicalKey,
+      });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          organizationsLayer({ getMembershipForUser: () => Effect.succeed(admin) }),
+          repositoriesLayer({ register }),
+          transactionsLayer,
+          cryptoLayer,
+        ),
+      ),
+    );
+  });
+
+  it.effect.each([
+    [
+      "changed organizations",
+      membership({ ...admin, organizationId: "organization-2" }),
+      "organization_changed",
+    ],
+    ["lost membership", null, "organization_changed"],
+    ["lost admin rights", { ...admin, role: "member" }, "not_an_admin"],
+  ] as const)("does not write or provision after the caller %s", ([, current, reason]) =>
+    Effect.gen(function* () {
+      const error = yield* registerOrganizationRepository(input).pipe(Effect.flip);
+      expect(error).toMatchObject({ reason });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          organizationsLayer({ getMembershipForUser: () => Effect.succeed(current) }),
+          repositoriesLayer({}),
+          transactionsLayer,
+          cryptoLayer,
+        ),
+      ),
+    ),
+  );
+});
 
 describe("organization membership resolution", () => {
   it.effect("creates an organization the first time a subject is seen", () => {

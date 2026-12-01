@@ -70,7 +70,8 @@ export interface CheckoutLike {
 }
 
 /**
- * Checkouts whose canonical key no repository owns yet.
+ * Checkouts whose canonical key no repository owns yet, plus the key whose
+ * registration is still being confirmed to the user.
  *
  * Only meaningful for an administrator: a member sees just the repositories
  * they hold a role on, so for them "absent from the list" would not mean
@@ -80,10 +81,12 @@ export interface CheckoutLike {
 export function unregisteredCheckouts(
   projects: ReadonlyArray<CheckoutLike>,
   repositories: ReadonlyArray<RelayRepositorySummary>,
+  keepCanonicalKey?: string,
 ): ReadonlyArray<UnregisteredCheckout> {
   const registered = new Set(
     repositories.flatMap((entry) => entry.repository.canonicalKeys as ReadonlyArray<string>),
   );
+  if (keepCanonicalKey !== undefined) registered.delete(keepCanonicalKey);
   const byKey = new Map<string, string>();
   for (const project of projects) {
     const identity = project.repositoryIdentity;

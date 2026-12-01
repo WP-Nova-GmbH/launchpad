@@ -49,6 +49,7 @@ import {
   useOrganizationAdmin,
   type IssuedMachineEnrollment,
   type OrganizationAdminState,
+  type RepositoryRegistration,
 } from "../../cloud/organizationAdmin";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { T3ConnectSignInButton } from "../clerk/T3ConnectSignInButton";
@@ -421,7 +422,7 @@ function RepositoryRow({
   state: OrganizationAdminState;
   isAdmin: boolean;
   members: ReadonlyArray<RelayOrganizationMember>;
-  access: ReadonlyArray<RelayRepositoryAccessEntry>;
+  access: ReadonlyArray<RelayRepositoryAccessEntry> | undefined;
 }) {
   const canConfigure = isAdmin || entry.role === "maintainer";
   const [alias, setAlias] = useState("");
@@ -494,7 +495,11 @@ function RepositoryRow({
           <p className="text-xs font-medium text-muted-foreground">
             Who can work in this repository
           </p>
-          {access.length === 0 ? (
+          {access === undefined ? (
+            <p className="text-xs text-muted-foreground">
+              {state.loading ? "Loading access details…" : "Access details couldn’t be loaded."}
+            </p>
+          ) : access.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               Nobody yet. Admins reach every repository regardless.
             </p>
@@ -621,9 +626,15 @@ function RepositoryRow({
   );
 }
 
-function useUnregisteredCheckouts(repositories: ReadonlyArray<RelayRepositorySummary>) {
+function useUnregisteredCheckouts(
+  repositories: ReadonlyArray<RelayRepositorySummary>,
+  keepCanonicalKey?: string,
+) {
   const projects = useProjects();
-  return useMemo(() => unregisteredCheckouts(projects, repositories), [projects, repositories]);
+  return useMemo(
+    () => unregisteredCheckouts(projects, repositories, keepCanonicalKey),
+    [projects, repositories, keepCanonicalKey],
+  );
 }
 
 /**
@@ -1253,14 +1264,74 @@ function GithubInstallationPicker({
   );
 }
 
+function RepositoryRegistrationButton({
+  registration,
+  checkOnly,
+  repositoryLabel,
+  disabled,
+  onClick,
+  size = "sm",
+  variant = "outline",
+}: {
+  registration: RepositoryRegistration | null;
+  checkOnly: boolean;
+  repositoryLabel?: string;
+  disabled: boolean;
+  onClick: () => void;
+  size?: "xs" | "sm";
+  variant?: "default" | "outline";
+}) {
+  const pending = registration?.status === "pending";
+  const label = pending
+    ? registration.checking
+      ? "Checking…"
+      : "Registering…"
+    : checkOnly
+      ? "Check registration"
+      : registration?.status === "failed"
+        ? "Retry"
+        : "Register";
+  return (
+    <Button
+      size={size}
+      variant={variant}
+      disabled={disabled || pending}
+      aria-label={repositoryLabel ? `${label} ${repositoryLabel}` : undefined}
+      onClick={onClick}
+    >
+      {pending ? <Spinner aria-hidden /> : null}
+      {label}
+    </Button>
+  );
+}
+
+function repositoryRegistrationFeedback(
+  registration: RepositoryRegistration | null,
+  checkOnly: boolean,
+) {
+  if (registration?.status === "failed" || registration?.status === "unconfirmed") {
+    return (
+      <p role="alert" className="wrap-anywhere text-xs text-destructive">
+        {registration.message}
+      </p>
+    );
+  }
+  return checkOnly && registration?.status !== "pending" ? (
+    <p className="text-xs text-muted-foreground">Registration hasn’t been confirmed.</p>
+  ) : null;
+}
+
 function GithubSection({ state }: { state: OrganizationAdminState }) {
   const snapshot = state.snapshot;
   const isAdmin = snapshot?.membership.role === "admin";
   const connection = snapshot?.github.connection ?? null;
   const installUrl = snapshot?.github.installUrl ?? null;
   const disabled = state.busy || state.loading;
-  const unverified = Boolean(state.githubReadError);
+  const unverified =
+    Boolean(state.githubReadError) || (state.githubRecheckRequired && !state.loading);
   const refresh = state.refresh;
+  const registration =
+    state.repositoryRegistration?.source === "github" ? state.repositoryRegistration : null;
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -1353,36 +1424,53 @@ function GithubSection({ state }: { state: OrganizationAdminState }) {
           <h3 className="text-xs font-medium text-muted-foreground">Available repositories</h3>
           {snapshot.githubRepositories.length > 0 ? (
             <ul className="divide-y divide-border/50">
-              {snapshot.githubRepositories.map((repository) => (
-                <li
-                  key={repository.fullName}
-                  className="flex min-h-10 items-center justify-between gap-3 py-1.5 sm:min-h-9"
-                >
-                  <span className="min-w-0 wrap-anywhere font-mono text-xs">
-                    {repository.fullName}
-                  </span>
-                  {repository.registered ? (
-                    <Badge variant="secondary">Registered</Badge>
-                  ) : isAdmin ? (
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      disabled={disabled || unverified}
-                      aria-label={`Register ${repository.fullName}`}
-                      onClick={() =>
-                        void state.registerRepository({
-                          name: repository.name,
-                          canonicalKey: repository.canonicalKey,
-                        })
-                      }
-                    >
-                      Register
-                    </Button>
-                  ) : (
-                    <Badge variant="outline">Unregistered</Badge>
-                  )}
-                </li>
-              ))}
+              {snapshot.githubRepositories.map((repository) => {
+                const attempt =
+                  registration?.canonicalKey === repository.canonicalKey ? registration : null;
+                const checkOnly = state.unconfirmedRepositoryKeys.has(repository.canonicalKey);
+                return (
+                  <li key={repository.fullName} className="py-1.5">
+                    <div className="flex min-h-7 items-center justify-between gap-3 sm:min-h-6">
+                      <span className="min-w-0 wrap-anywhere font-mono text-xs">
+                        {repository.fullName}
+                      </span>
+                      <div className="flex min-w-28 shrink-0 justify-end">
+                        {repository.registered ? (
+                          <Badge variant="secondary">Registered</Badge>
+                        ) : isAdmin ? (
+                          <RepositoryRegistrationButton
+                            size="xs"
+                            registration={attempt}
+                            checkOnly={checkOnly}
+                            repositoryLabel={repository.fullName}
+                            disabled={
+                              state.busy ||
+                              (!checkOnly &&
+                                (state.githubRecheckRequired ||
+                                  unverified ||
+                                  !state.githubConnectionVerified))
+                            }
+                            onClick={() =>
+                              void state.registerRepository(
+                                {
+                                  name: repository.name,
+                                  canonicalKey: repository.canonicalKey,
+                                },
+                                "github",
+                              )
+                            }
+                          />
+                        ) : (
+                          <Badge variant="outline">Unregistered</Badge>
+                        )}
+                      </div>
+                    </div>
+                    {repository.registered
+                      ? null
+                      : repositoryRegistrationFeedback(attempt, checkOnly)}
+                  </li>
+                );
+              })}
             </ul>
           ) : (
             <p className="text-xs text-muted-foreground">
@@ -1399,10 +1487,24 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
   const snapshot = state.snapshot;
   const [name, setName] = useState("");
   const [canonicalKey, setCanonicalKey] = useState("");
-  const unregistered = useUnregisteredCheckouts(snapshot?.repositories ?? []);
+  const registration = state.repositoryRegistration;
+  const confirmedCheckoutKey =
+    registration?.source === "checkout" && registration.status === "registered"
+      ? registration.canonicalKey
+      : undefined;
+  const checkouts = useUnregisteredCheckouts(snapshot?.repositories ?? [], confirmedCheckoutKey);
 
   if (!snapshot) return null;
   const isAdmin = snapshot.membership.role === "admin";
+  const manual = registration?.source === "manual" ? registration : null;
+  const manualInput = { name: name.trim(), canonicalKey: canonicalKey.trim().toLowerCase() };
+  const manualCheckOnly = state.unconfirmedRepositoryKeys.has(manualInput.canonicalKey);
+  const manualConfirmed =
+    manual?.status === "registered" && manual.canonicalKey === manualInput.canonicalKey;
+  const manualAttempt =
+    manual?.canonicalKey === manualInput.canonicalKey && manual.name === manualInput.name
+      ? manual
+      : null;
 
   return (
     <SettingsSection
@@ -1437,33 +1539,54 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
             state={state}
             isAdmin={isAdmin}
             members={snapshot.members}
-            access={snapshot.access.get(entry.repository.repositoryId) ?? []}
+            access={snapshot.access.get(entry.repository.repositoryId)}
           />
         ))
       )}
       {isAdmin
-        ? unregistered.map((checkout) => (
-            <SettingsRow
-              key={checkout.canonicalKey}
-              title={<span className="font-mono text-xs">{checkout.canonicalKey}</span>}
-              description="Checked out on a machine you can see, but not part of this organization."
-              control={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={state.busy}
-                  onClick={() =>
-                    void state.registerRepository({
-                      name: checkout.suggestedName,
-                      canonicalKey: checkout.canonicalKey,
-                    })
-                  }
-                >
-                  Register
-                </Button>
-              }
-            />
-          ))
+        ? checkouts.map((checkout) => {
+            const attempt =
+              registration?.source === "checkout" &&
+              registration.canonicalKey === checkout.canonicalKey
+                ? registration
+                : null;
+            const registered = checkout.canonicalKey === confirmedCheckoutKey;
+            const checkOnly = state.unconfirmedRepositoryKeys.has(checkout.canonicalKey);
+            return (
+              <SettingsRow
+                key={checkout.canonicalKey}
+                title={<span className="font-mono text-xs">{checkout.canonicalKey}</span>}
+                description={
+                  registered
+                    ? "Checked out on a machine you can see."
+                    : "Checked out on a machine you can see, but not part of this organization."
+                }
+                control={
+                  registered ? (
+                    <Badge variant="secondary">Registered</Badge>
+                  ) : (
+                    <RepositoryRegistrationButton
+                      registration={attempt}
+                      checkOnly={checkOnly}
+                      repositoryLabel={checkout.canonicalKey}
+                      disabled={state.busy}
+                      onClick={() =>
+                        void state.registerRepository(
+                          {
+                            name: checkout.suggestedName,
+                            canonicalKey: checkout.canonicalKey,
+                          },
+                          "checkout",
+                        )
+                      }
+                    />
+                  )
+                }
+              >
+                {registered ? null : repositoryRegistrationFeedback(attempt, checkOnly)}
+              </SettingsRow>
+            );
+          })
         : null}
       {isAdmin ? (
         <SettingsRow
@@ -1475,6 +1598,7 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 size="sm"
                 nativeInput
                 value={name}
+                disabled={manualAttempt?.status === "pending"}
                 placeholder="Name"
                 aria-label="Repository name"
                 onChange={(event) => setName(event.currentTarget.value)}
@@ -1484,35 +1608,44 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 size="sm"
                 nativeInput
                 value={canonicalKey}
+                disabled={manualAttempt?.status === "pending"}
                 placeholder="github.com/acme/app"
                 aria-label="Canonical key"
                 onChange={(event) => setCanonicalKey(event.currentTarget.value)}
                 className="w-full sm:w-64"
               />
-              <Button
-                size="sm"
-                disabled={
-                  state.busy || name.trim().length === 0 || canonicalKey.trim().length === 0
-                }
-                onClick={() => {
-                  void state
-                    .registerRepository({
-                      name: name.trim(),
-                      canonicalKey: canonicalKey.trim().toLowerCase(),
-                    })
-                    .then((ok) => {
+              {manualConfirmed ? (
+                <Badge variant="secondary">Registered</Badge>
+              ) : (
+                <RepositoryRegistrationButton
+                  registration={manualAttempt}
+                  checkOnly={manualCheckOnly}
+                  variant="default"
+                  disabled={
+                    state.busy ||
+                    !manualInput.canonicalKey ||
+                    (!manualCheckOnly && !manualInput.name)
+                  }
+                  onClick={() => {
+                    void state.registerRepository(manualInput, "manual").then((ok) => {
                       if (ok) {
                         setName("");
                         setCanonicalKey("");
                       }
                     });
-                }}
-              >
-                Register
-              </Button>
+                  }}
+                />
+              )}
             </div>
           }
-        />
+        >
+          {repositoryRegistrationFeedback(manualAttempt, manualCheckOnly) ??
+            (manual?.status === "registered" && !name && !canonicalKey ? (
+              <p className="wrap-anywhere text-xs text-muted-foreground">
+                Registered {manual.name}.
+              </p>
+            ) : null)}
+        </SettingsRow>
       ) : null}
     </SettingsSection>
   );
@@ -1790,14 +1923,15 @@ function OrganizationSettingsSession() {
   const { userId } = useAuth();
   const state = useOrganizationAdmin();
   // Bring the result into view when the action was lower on the page.
-  const error = state.error;
+  const { actionError, loadError, error } = state;
   const joined = state.joinedOrganizationName ? `Joined ${state.joinedOrganizationName}` : null;
+  const registration = state.repositoryRegistration;
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const joinedRef = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {
-    const message = error ? errorRef.current : joined ? joinedRef.current : null;
+    const message = actionError ? errorRef.current : joined ? joinedRef.current : null;
     message?.scrollIntoView({ block: "nearest" });
-  }, [error, joined]);
+  }, [actionError, joined]);
 
   if (!state.isSignedIn) {
     return (
@@ -1834,6 +1968,15 @@ function OrganizationSettingsSession() {
 
   return (
     <SettingsPageContainer>
+      <p role="status" className="sr-only">
+        {registration?.status === "pending"
+          ? registration.checking
+            ? `Checking registration for ${registration.name || registration.canonicalKey}…`
+            : `Registering ${registration.name}…`
+          : registration?.status === "registered"
+            ? `Registered ${registration.name}.`
+            : null}
+      </p>
       {joined ? (
         <p ref={joinedRef} role="status" className="px-3 text-sm sm:px-4">
           {joined}
@@ -1848,9 +1991,18 @@ function OrganizationSettingsSession() {
       ) : null}
       {error ? (
         <div className="flex items-center justify-between gap-3 px-3 sm:px-4">
-          <p ref={errorRef} role="alert" className="text-sm text-destructive">
-            {error}
-          </p>
+          <div className="space-y-1">
+            {actionError ? (
+              <p ref={errorRef} role="alert" className="text-sm text-destructive">
+                {actionError}
+              </p>
+            ) : null}
+            {loadError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {loadError}
+              </p>
+            ) : null}
+          </div>
           {joined ? retrySettings : null}
         </div>
       ) : null}

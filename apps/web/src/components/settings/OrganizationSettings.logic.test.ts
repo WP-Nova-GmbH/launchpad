@@ -64,6 +64,21 @@ describe("unregisteredCheckouts", () => {
     ).toEqual([]);
   });
 
+  it("keeps the most recently registered checkout in its original position", () => {
+    const newKey = "github.com/acme/app";
+    const otherRegisteredKey = "github.com/acme/other";
+    const projects = [
+      checkout("first", "github.com/acme/first"),
+      checkout("app", newKey),
+      checkout("other", otherRegisteredKey),
+      checkout("last", "github.com/acme/last"),
+    ];
+    const repositories = [repository("app", [newKey]), repository("other", [otherRegisteredKey])];
+    expect(
+      unregisteredCheckouts(projects, repositories, newKey).map(({ canonicalKey }) => canonicalKey),
+    ).toEqual(["github.com/acme/first", newKey, "github.com/acme/last"]);
+  });
+
   it("reports an unregistered checkout once, however many times it is cloned", () => {
     expect(
       unregisteredCheckouts(

@@ -799,6 +799,7 @@ export type RelayTenancyNotFoundReason = typeof RelayTenancyNotFoundReason.Type;
 
 export const RelayTenancyConflictReason = Schema.Literals([
   "canonical_key_taken",
+  "organization_changed",
   "last_alias",
   "github_installation_claimed",
   "already_a_member",
@@ -1824,6 +1825,7 @@ export type RelayExecutorOrganizationSkillsResponse =
   typeof RelayExecutorOrganizationSkillsResponse.Type;
 
 export const RelayRegisterRepositoryRequest = Schema.Struct({
+  expectedOrganizationId: RelayOrganizationId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(RELAY_ORGANIZATION_NAME_MAX_LENGTH)),
   canonicalKey: RelayRepositoryCanonicalKey,
 });
@@ -4970,7 +4972,9 @@ const RelayRepositoriesGroup = HttpApiGroup.make("repositories")
       payload: RelayRegisterRepositoryRequest,
       success: RelayRepository,
       error: RelayTenancyErrors,
-    }).annotate(OpenApi.Summary, "Register a repository from a checkout"),
+    })
+      .annotate(OpenApi.Summary, "Register a repository from a checkout")
+      .annotate(OpenApi.Description, "The caller must still administer the expected organization."),
     // A POST for a read: a canonical key contains slashes, and this stack has
     // no query-parameter declaration, so the key travels in the body rather
     // than being escaped into a path segment.

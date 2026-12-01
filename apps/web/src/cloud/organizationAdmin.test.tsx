@@ -13,7 +13,9 @@ import {
 import {
   RelayOrganizationId,
   RelayRepositoryId,
+  RelayTenancyConflictError,
   type RelayGithubConnection,
+  type RelayGithubRepository,
   type RelayGithubInstallationCandidate,
   type RelayOrganizationMembership,
   type RelayRepositorySummary,
@@ -79,6 +81,14 @@ const repository: RelayRepositorySummary = {
   },
   role: "maintainer",
 };
+const githubRepository: RelayGithubRepository = {
+  fullName: "acme/repository",
+  name: "repository",
+  defaultBranch: "main",
+  isPrivate: true,
+  canonicalKey: "github.com/acme/repository",
+  registered: false,
+};
 let remoteRepositories: ReadonlyArray<RelayRepositorySummary>;
 let admin: ReturnType<typeof useOrganizationAdmin>;
 let catalog: ReturnType<typeof useManagedRelayOrganizationCatalog>;
@@ -116,7 +126,14 @@ beforeEach(() => {
     registerRepository: () =>
       Effect.sync(() => {
         remoteRepositories = [repository];
-        return repository;
+        return repository.repository;
+      }),
+    lookupRepository: ({ canonicalKey }: { canonicalKey: string }) =>
+      Effect.succeed({
+        match:
+          remoteRepositories.find((entry) =>
+            entry.repository.canonicalKeys.includes(canonicalKey),
+          ) ?? null,
       }),
     deleteRepository: () =>
       Effect.sync(() => {
@@ -159,11 +176,57 @@ const runRelayRequests = Effect.gen(function* () {
 });
 
 it.effect(
-  "updates an already-mounted repository catalog after registration and removal in Settings",
+  "confirms registration and refreshes the repository catalog before settings finish reloading",
   () =>
     Effect.gen(function* () {
       yield* runRelayRequests;
       yield* Effect.promise(async () => {
+        const saveStarted = deferred<void>();
+        const releaseSave = deferred<void>();
+        const refreshStarted = deferred<void>();
+        const releaseRefresh = deferred<void>();
+        const connection: RelayGithubConnection = {
+          installationId: "installation",
+          accountLogin: "acme",
+          accountType: "Organization",
+          connectedByUserId: "account",
+          connectedAt: "2026-10-20",
+        };
+        const githubResponse = {
+          connection,
+          installUrl: null,
+          appSlug: null,
+          setupCallbackUrl: null,
+        };
+        const refreshError = new ManagedRelay.ManagedRelayRequestFailedError({
+          action: "read relay GitHub connection",
+          cause: "Connection check failed",
+        });
+        const renameError = new ManagedRelay.ManagedRelayRequestFailedError({
+          action: "rename relay organization",
+          cause: "Rename failed",
+        });
+        const register = fixture.client.registerRepository;
+        let holdRefresh = false;
+        fixture.client = {
+          ...fixture.client,
+          renameOrganization: () => Effect.fail(renameError),
+          registerRepository: vi.fn((input) =>
+            Effect.promise(() => {
+              saveStarted.resolve();
+              return releaseSave.promise;
+            }).pipe(Effect.andThen(register(input))),
+          ),
+          getGithubConnection: () =>
+            holdRefresh
+              ? Effect.promise(() => {
+                  refreshStarted.resolve();
+                  return releaseRefresh.promise;
+                }).pipe(Effect.andThen(Effect.fail(refreshError)))
+              : Effect.succeed(githubResponse),
+          listGithubRepositories: () =>
+            Effect.succeed([{ ...githubRepository, registered: remoteRepositories.length > 0 }]),
+        };
         await act(async () => {
           renderer = create(
             <AppAtomRegistryProvider>
@@ -175,22 +238,65 @@ it.effect(
         expect(admin.snapshot?.repositories).toEqual([]);
         expect(catalog.data?.repositories).toEqual([]);
 
+        const input = {
+          name: repository.repository.name,
+          canonicalKey: githubRepository.canonicalKey,
+        };
+        let registration!: Promise<boolean>;
+        holdRefresh = true;
         await act(async () => {
-          expect(
-            await admin.registerRepository({
-              name: repository.repository.name,
-              canonicalKey: repository.repository.canonicalKeys[0]!,
-            }),
-          ).toBe(true);
+          registration = admin.registerRepository(input, "github");
+          expect(await admin.registerRepository(input, "checkout")).toBe(false);
+          await saveStarted.promise;
         });
+        expect(fixture.client.registerRepository).toHaveBeenCalledTimes(1);
+        expect(fixture.client.registerRepository).toHaveBeenCalledWith({
+          clerkToken: "token",
+          payload: { ...input, expectedOrganizationId: membership.organization.organizationId },
+        });
+        expect(admin.repositoryRegistration).toMatchObject({
+          ...input,
+          source: "github",
+          status: "pending",
+        });
+        expect(admin.snapshot?.githubRepositories).toEqual([githubRepository]);
+
+        await act(async () => {
+          releaseSave.resolve();
+          await refreshStarted.promise;
+          expect(await registration).toBe(true);
+        });
+        expect(admin.loading).toBe(true);
+        expect(admin.githubRecheckRequired).toBe(false);
+        expect(admin.busy).toBe(false);
+        expect(admin.repositoryRegistration?.status).toBe("registered");
+        expect(admin.snapshot?.githubRepositories).toEqual([
+          { ...githubRepository, registered: true },
+        ]);
         expect(admin.snapshot?.repositories).toEqual([repository]);
         expect(catalog.data?.repositories).toEqual([repository]);
 
+        await act(async () => {
+          expect(await admin.renameOrganization("New name")).toBe(false);
+        });
+        expect(admin.error).toBe(renameError.message);
+        await act(async () => {
+          releaseRefresh.resolve();
+        });
+        expect(admin.error).toBe(renameError.message);
+        expect(admin.actionError).toBe(renameError.message);
+        expect(admin.loadError).toBe(refreshError.message);
+        expect(admin.githubReadError).toBe(refreshError.message);
+        expect(admin.repositoryRegistration?.status).toBe("registered");
+        expect(admin.snapshot?.githubRepositories[0]?.registered).toBe(true);
+
+        holdRefresh = false;
         await act(async () => {
           expect(await admin.deleteRepository(repository.repository.repositoryId)).toBe(true);
         });
         expect(admin.snapshot?.repositories).toEqual([]);
         expect(catalog.data?.repositories).toEqual([]);
+        expect(admin.repositoryRegistration).toBeNull();
       });
     }),
 );
@@ -213,6 +319,333 @@ function deferred<A>() {
   });
   return { promise, resolve };
 }
+
+it.effect("blocks stale GitHub writes until a foreground recheck succeeds", () =>
+  Effect.gen(function* () {
+    yield* runRelayRequests;
+    yield* Effect.promise(async () => {
+      const readStarted = deferred<void>();
+      const releaseRead = deferred<void>();
+      const readError = new ManagedRelay.ManagedRelayRequestFailedError({
+        action: "list relay organization members",
+        cause: "Members request failed",
+      });
+      const register = vi.fn(fixture.client.registerRepository);
+      let holdRead = false;
+      fixture.client = {
+        ...fixture.client,
+        registerRepository: register,
+        listMembers: () =>
+          holdRead
+            ? Effect.promise(() => {
+                readStarted.resolve();
+                return releaseRead.promise;
+              }).pipe(Effect.andThen(Effect.fail(readError)))
+            : Effect.succeed([]),
+      };
+      await mountAdmin();
+      const registerFromPreviousRender = admin.registerRepository;
+      const input = { name: githubRepository.name, canonicalKey: githubRepository.canonicalKey };
+      holdRead = true;
+      let recheck!: Promise<void>;
+      await act(async () => {
+        recheck = admin.refresh();
+        await readStarted.promise;
+        expect(await registerFromPreviousRender(input, "github")).toBe(false);
+      });
+      expect(admin.githubRecheckRequired).toBe(true);
+      await act(async () => {
+        releaseRead.resolve();
+        await recheck;
+        expect(await admin.registerRepository(input, "github")).toBe(false);
+      });
+      expect(admin.loading).toBe(false);
+      expect(admin.githubRecheckRequired).toBe(true);
+      expect(register).not.toHaveBeenCalled();
+
+      holdRead = false;
+      await act(async () => admin.refresh());
+      expect(admin.githubRecheckRequired).toBe(false);
+      await act(async () => {
+        expect(await admin.registerRepository(input, "github")).toBe(true);
+      });
+      expect(register).toHaveBeenCalledTimes(1);
+    });
+  }),
+);
+
+it.effect.each(["before lookup finishes", "after lookup finishes", "before the attempt"] as const)(
+  "uses authoritative registration confirmation when settings refreshed %s",
+  (ordering) =>
+    Effect.gen(function* () {
+      yield* runRelayRequests;
+      yield* Effect.promise(async () => {
+        const lookupStarted = deferred<void>();
+        const releaseLookup = deferred<void>();
+        const timeout = new ManagedRelay.ManagedRelayRequestTimeoutError({
+          activity: "Relay repository registration",
+          timeoutMs: 15_000,
+          traceId: null,
+        });
+        if (ordering === "before the attempt") remoteRepositories = [repository];
+        const register = vi.fn(() =>
+          Effect.sync(() => {
+            remoteRepositories = ordering === "before the attempt" ? [] : [repository];
+          }).pipe(Effect.andThen(Effect.fail(timeout))),
+        );
+        fixture.client = {
+          ...fixture.client,
+          registerRepository: register,
+          lookupRepository: vi.fn(() =>
+            Effect.promise(() => {
+              lookupStarted.resolve();
+              return releaseLookup.promise;
+            }).pipe(Effect.andThen(Effect.fail(timeout))),
+          ),
+        };
+        await mountAdmin();
+        const input = { name: githubRepository.name, canonicalKey: githubRepository.canonicalKey };
+        let registration!: Promise<boolean>;
+        await act(async () => {
+          registration = admin.registerRepository(input, "manual");
+          await lookupStarted.promise;
+        });
+        expect(admin.repositoryRegistration).toMatchObject({
+          status: "pending",
+          checking: true,
+        });
+        if (ordering === "before lookup finishes") {
+          await act(async () => admin.refresh());
+        }
+        await act(async () => {
+          releaseLookup.resolve();
+          expect(await registration).toBe(ordering === "before lookup finishes");
+        });
+        if (ordering === "after lookup finishes") {
+          expect(admin.unconfirmedRepositoryKeys.has(input.canonicalKey)).toBe(true);
+          const checkFromPreviousRender = admin.registerRepository;
+          await act(async () => admin.refresh());
+          await act(async () => {
+            expect(await checkFromPreviousRender(input, "manual")).toBe(false);
+          });
+          expect(fixture.client.lookupRepository).toHaveBeenCalledTimes(1);
+        }
+        if (ordering === "before the attempt") {
+          expect(admin.unconfirmedRepositoryKeys.has(input.canonicalKey)).toBe(true);
+          expect(admin.repositoryRegistration?.status).toBe("unconfirmed");
+        } else {
+          expect(admin.unconfirmedRepositoryKeys.size).toBe(0);
+          expect(admin.repositoryRegistration).toMatchObject({
+            status: "registered",
+            repositoryId: repository.repository.repositoryId,
+          });
+        }
+        if (ordering === "after lookup finishes") {
+          remoteRepositories = [
+            {
+              ...repository,
+              repository: { ...repository.repository, canonicalKeys: ["github.com/acme/new-key"] },
+            },
+          ];
+          await act(async () => admin.refresh());
+          expect(admin.repositoryRegistration).toBeNull();
+          expect(admin.unconfirmedRepositoryKeys.size).toBe(0);
+        }
+        expect(register).toHaveBeenCalledTimes(1);
+      });
+    }),
+);
+
+it.effect("ignores registration from controls for the previously displayed organization", () =>
+  Effect.gen(function* () {
+    yield* runRelayRequests;
+    yield* Effect.promise(async () => {
+      let currentMembership = membership;
+      const register = vi.fn(fixture.client.registerRepository);
+      fixture.client = {
+        ...fixture.client,
+        getOrganization: () => Effect.sync(() => currentMembership),
+        registerRepository: register,
+      };
+      await mountAdmin();
+      const registerFromPreviousPage = admin.registerRepository;
+      currentMembership = {
+        ...membership,
+        organization: {
+          ...membership.organization,
+          organizationId: RelayOrganizationId.make("different-organization"),
+        },
+      };
+      await act(async () => admin.refresh());
+      await act(async () => {
+        expect(
+          await registerFromPreviousPage(
+            {
+              name: githubRepository.name,
+              canonicalKey: githubRepository.canonicalKey,
+            },
+            "github",
+          ),
+        ).toBe(false);
+      });
+      expect(register).not.toHaveBeenCalled();
+    });
+  }),
+);
+
+it.effect.each(["timeout", "duplicate", "unreachable lookup"] as const)(
+  "confirms a registered repository by its canonical key after %s",
+  (scenario) =>
+    Effect.gen(function* () {
+      yield* runRelayRequests;
+      yield* Effect.promise(async () => {
+        const timeout = new ManagedRelay.ManagedRelayRequestTimeoutError({
+          activity: "Relay repository registration",
+          timeoutMs: 15_000,
+          traceId: null,
+        });
+        const existing = { ...repository, role: "developer" } as const;
+        const access = [
+          {
+            userId: "account",
+            role: "developer",
+            grantedAt: "2026-10-19",
+            identity: null,
+          },
+        ] as const;
+        const accessStarted = deferred<void>();
+        const releaseAccess = deferred<typeof access>();
+        const oldGithubRepository = {
+          ...githubRepository,
+          fullName: "acme/another-key",
+          name: "another-key",
+          canonicalKey: "github.com/acme/another-key",
+        };
+        let holdAccess = false;
+        if (scenario === "duplicate") {
+          remoteRepositories = [
+            {
+              ...existing,
+              repository: {
+                ...existing.repository,
+                canonicalKeys: [oldGithubRepository.canonicalKey],
+              },
+            },
+          ];
+        }
+        const failure =
+          scenario === "duplicate"
+            ? new ManagedRelay.ManagedRelayRequestFailedError({
+                action: "register relay repository",
+                cause: "Duplicate key",
+                relayError: new RelayTenancyConflictError({
+                  code: "tenancy_conflict",
+                  reason: "canonical_key_taken",
+                  traceId: "test-registration",
+                }),
+              })
+            : timeout;
+        const register = vi.fn(() =>
+          Effect.sync(() => {
+            remoteRepositories = [existing];
+          }).pipe(Effect.andThen(Effect.fail(failure))),
+        );
+        const lookup =
+          vi.fn<ManagedRelayTenancy.ManagedRelayTenancyClient["Service"]["lookupRepository"]>();
+        if (scenario === "unreachable lookup") {
+          lookup.mockReturnValueOnce(Effect.fail(timeout));
+        }
+        lookup.mockReturnValue(Effect.succeed({ match: existing }));
+        fixture.client = {
+          ...fixture.client,
+          registerRepository: register,
+          lookupRepository: lookup,
+          getGithubConnection: () =>
+            Effect.succeed({
+              connection: {
+                installationId: "installation",
+                accountLogin: "acme",
+                accountType: "Organization",
+                connectedByUserId: "account",
+                connectedAt: "2026-10-20",
+              },
+              installUrl: null,
+              appSlug: null,
+              setupCallbackUrl: null,
+            }),
+          listGithubRepositories: () =>
+            Effect.succeed(
+              [oldGithubRepository, githubRepository].map((candidate) => ({
+                ...candidate,
+                registered: remoteRepositories.some(({ repository }) =>
+                  repository.canonicalKeys.includes(candidate.canonicalKey),
+                ),
+              })),
+            ),
+          listAccess: () =>
+            holdAccess
+              ? Effect.promise(() => {
+                  accessStarted.resolve();
+                  return releaseAccess.promise;
+                })
+              : Effect.succeed(access),
+        };
+        await mountAdmin();
+        if (scenario === "duplicate") {
+          expect(admin.snapshot?.githubRepositories[0]?.registered).toBe(true);
+        }
+        holdAccess = true;
+        const input = { name: "Proposed name", canonicalKey: githubRepository.canonicalKey };
+        await act(async () => {
+          expect(await admin.registerRepository(input, "manual")).toBe(
+            scenario !== "unreachable lookup",
+          );
+        });
+        if (scenario === "unreachable lookup") {
+          expect(admin.repositoryRegistration?.status).toBe("unconfirmed");
+          expect(admin.unconfirmedRepositoryKeys).toEqual(new Set([input.canonicalKey]));
+          await act(async () => {
+            expect(
+              await admin.registerRepository({ ...input, canonicalKey: "acme/typo" }, "manual"),
+            ).toBe(false);
+          });
+          expect(admin.repositoryRegistration).toMatchObject({
+            status: "failed",
+            canonicalKey: "acme/typo",
+            message: expect.stringContaining("host/owner/repo"),
+          });
+          expect(admin.unconfirmedRepositoryKeys).toEqual(new Set([input.canonicalKey]));
+          await act(async () => {
+            expect(await admin.registerRepository({ ...input, name: "" }, "manual")).toBe(true);
+          });
+        }
+        expect(register).toHaveBeenCalledTimes(1);
+        expect(lookup).toHaveBeenLastCalledWith({
+          clerkToken: "token",
+          canonicalKey: input.canonicalKey,
+        });
+        expect(admin.repositoryRegistration).toMatchObject({
+          status: "registered",
+          name: existing.repository.name,
+        });
+        expect(admin.unconfirmedRepositoryKeys.size).toBe(0);
+        expect(admin.snapshot?.githubRepositories).toEqual([
+          oldGithubRepository,
+          { ...githubRepository, registered: true },
+        ]);
+        expect(admin.snapshot?.repositories).toEqual([existing]);
+        expect(admin.snapshot?.access.get(existing.repository.repositoryId)).toEqual(
+          scenario === "duplicate" ? access : undefined,
+        );
+        await act(async () => {
+          await accessStarted.promise;
+          releaseAccess.resolve(access);
+          await admin.refresh();
+        });
+        expect(admin.snapshot?.access.get(existing.repository.repositoryId)).toEqual(access);
+      });
+    }),
+);
 
 it.effect("confirms the join before reloading the new organization", () =>
   Effect.gen(function* () {
@@ -442,12 +875,24 @@ it.effect("retains GitHub data as unverified until its own reads recover", () =>
       expect(admin.githubReadError).toBeNull();
 
       await act(async () => {
-        await admin.registerRepository({
-          name: "Repository",
-          canonicalKey: "github.com/acme/repository",
-        });
+        expect(
+          await admin.registerRepository(
+            {
+              name: "Repository",
+              canonicalKey: "github.com/acme/repository",
+            },
+            "github",
+          ),
+        ).toBe(false);
       });
-      expect(admin.error).toBe(mutationError.message);
+      expect(admin.error).toBeNull();
+      expect(admin.repositoryRegistration).toEqual({
+        source: "github",
+        name: "Repository",
+        canonicalKey: "github.com/acme/repository",
+        status: "failed",
+        message: mutationError.message,
+      });
       expect(admin.githubReadError).toBeNull();
 
       readFailure = "connection";
