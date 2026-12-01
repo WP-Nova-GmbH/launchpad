@@ -1942,7 +1942,8 @@ async function mountTrigger(
   });
   await drain();
 }
-const enableControl = () => renderer.root.findByProps({ role: "switch" });
+const enableControl = () =>
+  renderer.root.findByProps({ role: "switch", "aria-label": "Enable automatic runs" });
 const openTriggerActions = () => act(() => button("Trigger actions").props.onClick());
 const teamPicker = () =>
   renderer.root
@@ -2646,7 +2647,7 @@ it.effect.each([false, true])(
       yield* Effect.promise(async () => {
         await mountTrigger();
         if (enablePending) {
-          await click("Automatic runs on save");
+          await act(() => enableControl().props.onClick());
           await drain();
         }
         const reads = [...fixture.metadataReads];
