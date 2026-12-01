@@ -1642,6 +1642,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const composerImages = attachmentDraft.images;
   const composerFiles = attachmentDraft.files;
+  const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   // A question answer has no chips: its files live in the question draft and show in the
   // strip. Only the thread prompt's references decide which files leave the strip.
   const inlineFileIdSet = useMemo(() => {
@@ -1660,6 +1661,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerFiles,
     environmentId,
     inlineFileIdSet,
+    uploadsByImageId,
   );
   const composerTerminalContexts = composerDraft.terminalContexts;
   const composerPreviewAnnotations = composerDraft.previewAnnotations;
@@ -1684,7 +1686,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return composerImages.filter((image) => !previewAnnotationIds.has(image.id));
   }, [composerImages, composerPreviewAnnotations]);
   const nonPersistedComposerImageIds = attachmentDraft.nonPersistedImageIds;
-  const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   const openPrLink = useOpenPrLink(routeThreadRef);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
@@ -1837,11 +1838,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     const uploadableAttachments = [...composerImages, ...uploadableFiles];
     for (const attachment of uploadableAttachments) {
       // A needs-reattach file has no bytes to upload and no upload to verify.
-      if (
-        attachment.type === "file" &&
-        composerFileNeedsReattach(attachment) &&
-        !attachment.recoveryUpload
-      ) {
+      if (attachment.type === "file" && composerFileNeedsReattach(attachment)) {
         continue;
       }
       startAttachmentUpload({
@@ -6867,7 +6864,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           />
                           <button
                             type="button"
-                            disabled={needsReattach}
+                            disabled={file.file === null && file.uploadedAttachmentId === undefined}
                             className="min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
                             onClick={() => setPreviewFileId(file.id)}
                           >

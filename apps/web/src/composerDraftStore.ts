@@ -163,30 +163,39 @@ export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previe
  * attach the file again or remove it before sending.
  */
 export function composerFileNeedsReattach(file: ComposerFileAttachment): boolean {
-  return file.file === null && file.uploadedAttachmentId === undefined;
+  return (
+    file.file === null &&
+    file.uploadedAttachmentId === undefined &&
+    file.recoveryUpload === undefined
+  );
 }
 
-function clearStaleFileUploadMetadata(
-  draft: ComposerThreadDraftState,
+function retargetDraftFileUploads(
+  drafts: ComposerDraftStoreState["draftsByThreadKey"],
+  draftKey: string,
   environmentId: EnvironmentId,
-): ComposerThreadDraftState {
+): ComposerDraftStoreState["draftsByThreadKey"] {
+  const draft = drafts[draftKey];
+  if (!draft) return drafts;
   let changed = false;
   const files = draft.files.map((file) => {
-    if (
-      (file.uploadedAttachmentId === undefined && file.uploadEnvironmentId === undefined) ||
-      file.uploadEnvironmentId === environmentId
-    ) {
+    const { uploadedAttachmentId, uploadEnvironmentId, recoveryUpload, ...rest } = file;
+    if (uploadEnvironmentId === environmentId) return file;
+    const source =
+      uploadedAttachmentId && uploadEnvironmentId
+        ? { attachmentId: uploadedAttachmentId, environmentId: uploadEnvironmentId }
+        : recoveryUpload;
+    if (source?.environmentId !== environmentId && !uploadedAttachmentId && !uploadEnvironmentId) {
       return file;
     }
 
     changed = true;
-    const nextFile = { ...file };
-    delete nextFile.uploadedAttachmentId;
-    delete nextFile.uploadEnvironmentId;
-    return nextFile;
+    return source?.environmentId === environmentId
+      ? { ...rest, uploadedAttachmentId: source.attachmentId, uploadEnvironmentId: environmentId }
+      : { ...rest, ...(source ? { recoveryUpload: source } : {}) };
   });
 
-  return changed ? { ...draft, files } : draft;
+  return changed ? { ...drafts, [draftKey]: { ...draft, files } } : drafts;
 }
 
 export const PersistedComposerFileAttachment = Schema.Struct({
@@ -2688,24 +2697,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...state.draftThreadsByThreadKey,
               [draftId]: nextDraftThread,
             };
-            const existingDraft = state.draftsByThreadKey[draftId];
-            let nextDraftsByThreadKey = state.draftsByThreadKey;
-            if (
-              existingThread &&
-              existingThread.environmentId !== projectRef.environmentId &&
-              existingDraft !== undefined
-            ) {
-              const nextDraft = clearStaleFileUploadMetadata(
-                existingDraft,
-                projectRef.environmentId,
-              );
-              if (nextDraft !== existingDraft) {
-                nextDraftsByThreadKey = {
-                  ...state.draftsByThreadKey,
-                  [draftId]: nextDraft,
-                };
-              }
-            }
+            let nextDraftsByThreadKey =
+              existingThread && existingThread.environmentId !== projectRef.environmentId
+                ? retargetDraftFileUploads(
+                    state.draftsByThreadKey,
+                    draftId,
+                    projectRef.environmentId,
+                  )
+                : state.draftsByThreadKey;
             const previousDraftThread =
               previousThreadKeyForLogicalProject === undefined
                 ? undefined
@@ -2839,6 +2838,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             return {
+              draftsByThreadKey:
+                existing.environmentId !== nextProjectRef.environmentId
+                  ? retargetDraftFileUploads(
+                      state.draftsByThreadKey,
+                      threadKey,
+                      nextProjectRef.environmentId,
+                    )
+                  : state.draftsByThreadKey,
               draftThreadsByThreadKey: {
                 ...state.draftThreadsByThreadKey,
                 [threadKey]: nextDraftThread,

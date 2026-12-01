@@ -1,5 +1,9 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  scopeProjectRef,
+  scopeThreadRef,
+  scopedThreadKey,
+} from "@t3tools/client-runtime/environment";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Atom, AsyncResult } from "effect/unstable/reactivity";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -144,6 +148,16 @@ class TestXmlHttpRequest {
     this.status = status;
     this.listeners.get("load")?.();
   }
+}
+
+function nextUploadRequest(): Promise<TestXmlHttpRequest> {
+  return new Promise((resolve) => {
+    vi.spyOn(TestXmlHttpRequest.prototype, "send").mockImplementationOnce(function (
+      this: TestXmlHttpRequest,
+    ) {
+      resolve(this);
+    });
+  });
 }
 
 const firstEnvironment = EnvironmentId.make("environment-1");
@@ -599,10 +613,15 @@ describe("attachmentUploadQueue", () => {
     });
   });
 
-  it("keeps moved-file recovery through a failed save, explicit retry, and reload", async () => {
+  it.each(["move", "retarget"] as const)("preserves file recovery after %s", async (flow) => {
     vi.useFakeTimers();
     const source = scopeThreadRef(firstEnvironment, ThreadId.make("moved-save-source"));
     const destination = scopeThreadRef(secondEnvironment, ThreadId.make("moved-save-target"));
+    const draftId = DraftId.make("retargeted-file-draft");
+    const projectId = ProjectId.make("file-project");
+    const sourceTarget = flow === "move" ? source : draftId;
+    const destinationTarget = flow === "move" ? destination : draftId;
+    const destinationKey = flow === "move" ? scopedThreadKey(destination) : draftId;
     const file: ComposerFileAttachment = {
       ...makeFile("moved-save"),
       file: null,
@@ -611,19 +630,11 @@ describe("attachmentUploadQueue", () => {
     };
     const recoveryUpload = { attachmentId: "source-upload", environmentId: firstEnvironment };
     const currentFile = () =>
-      useComposerDraftStore.getState().getComposerDraft(destination)!.files[0]!;
+      useComposerDraftStore.getState().getComposerDraft(destinationTarget)!.files[0]!;
     const savedFile = () =>
       JSON.parse(mocks.readDraft(COMPOSER_DRAFT_STORAGE_KEY)!).state.draftsByThreadKey[
-        scopedThreadKey(destination)
+        destinationKey
       ].files[0];
-    const nextRequest = () =>
-      new Promise<TestXmlHttpRequest>((resolve) => {
-        vi.spyOn(TestXmlHttpRequest.prototype, "send").mockImplementationOnce(function (
-          this: TestXmlHttpRequest,
-        ) {
-          resolve(this);
-        });
-      });
     let uploadCount = 0;
     mocks.runAtomCommand.mockImplementation(async (_registry: unknown, command: unknown) =>
       command === mocks.createUploadUrl
@@ -645,24 +656,36 @@ describe("attachmentUploadQueue", () => {
       "fetch",
       vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))),
     );
-    useComposerDraftStore.getState().addFiles(source, [file]);
+    const store = useComposerDraftStore.getState();
+    if (flow === "retarget") {
+      store.setProjectDraftThreadId(scopeProjectRef(firstEnvironment, projectId), draftId);
+    }
+    store.addFiles(sourceTarget, [file]);
 
     try {
-      await handoffMovedThreadDraft({
-        source,
-        destination,
-        stillCurrent: () => true,
-        recoverFile: async () => null,
-      });
+      if (flow === "move") {
+        await handoffMovedThreadDraft({
+          source,
+          destination,
+          stillCurrent: () => true,
+          recoverFile: async () => null,
+        });
+      } else {
+        store.setProjectDraftThreadId(scopeProjectRef(secondEnvironment, projectId), draftId);
+      }
       expect(currentFile()).toMatchObject({ file: null, recoveryUpload });
 
-      const firstStarted = nextRequest();
+      const firstStarted = nextUploadRequest();
       startAttachmentUpload({
         environmentId: secondEnvironment,
         image: currentFile(),
-        draftTarget: destination,
+        draftTarget: destinationTarget,
       });
       const firstRequest = await firstStarted;
+      expect(mocks.createAssetUrl).toHaveBeenCalledWith({
+        environmentId: firstEnvironment,
+        input: { resource: { _tag: "attachment", attachmentId: "source-upload" } },
+      });
       mocks.writeDraft.mockImplementationOnce(() => {
         throw new Error("Storage quota exceeded");
       });
@@ -679,11 +702,11 @@ describe("attachmentUploadQueue", () => {
       expect(savedFile()).toMatchObject({ recoveryUpload });
       expect(savedFile().attachmentId).toBeUndefined();
 
-      const retryStarted = nextRequest();
+      const retryStarted = nextUploadRequest();
       retryAttachmentUpload({
         environmentId: secondEnvironment,
         image: currentFile(),
-        draftTarget: destination,
+        draftTarget: destinationTarget,
       });
       const retryRequest = await retryStarted;
       expect(mocks.runAtomCommand).toHaveBeenCalledWith(
@@ -721,7 +744,7 @@ describe("attachmentUploadQueue", () => {
       startAttachmentUpload({
         environmentId: secondEnvironment,
         image: restored,
-        draftTarget: destination,
+        draftTarget: destinationTarget,
       });
       await awaitAttachmentUploads([file.id]);
       expect(readAttachmentUpload(file.id)).toMatchObject({
@@ -730,9 +753,70 @@ describe("attachmentUploadQueue", () => {
       });
       expect(TestXmlHttpRequest.requests).toHaveLength(2);
     } finally {
-      useComposerDraftStore.getState().clearComposerContent(source);
-      useComposerDraftStore.getState().clearComposerContent(destination);
+      useComposerDraftStore.getState().clearComposerContent(sourceTarget);
+      useComposerDraftStore.getState().clearComposerContent(destinationTarget);
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps the original upload when a draft moves again before the replacement is adopted", async () => {
+    const thirdEnvironment = EnvironmentId.make("environment-3");
+    const projectId = ProjectId.make("file-project");
+    const draftId = DraftId.make("retargeted-again-file-draft");
+    const store = useComposerDraftStore.getState();
+    const file = {
+      ...makeFile("retargeted-again"),
+      file: null,
+      uploadedAttachmentId: "source-upload",
+      uploadEnvironmentId: firstEnvironment,
+    };
+    const recoveryUpload = { attachmentId: "source-upload", environmentId: firstEnvironment };
+    const ready = { ...recoveryUpload, status: "ready" as const };
+    store.setProjectDraftThreadId(scopeProjectRef(firstEnvironment, projectId), draftId);
+    store.addFiles(draftId, [file]);
+    useAttachmentUploadStore.setState({ uploadsByImageId: { [file.id]: ready } });
+    mocks.executeAtomQuery.mockResolvedValue({
+      _tag: "Success",
+      value: { relativeUrl: "/source-upload" },
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(new Uint8Array([1, 2, 3]))),
+    );
+
+    try {
+      store.setProjectDraftThreadId(scopeProjectRef(secondEnvironment, projectId), draftId);
+      const started = nextUploadRequest();
+      startAttachmentUpload({
+        environmentId: secondEnvironment,
+        image: store.getComposerDraft(draftId)!.files[0]!,
+        draftTarget: draftId,
+      });
+      const request = await started;
+      store.setProjectDraftThreadId(scopeProjectRef(thirdEnvironment, projectId), draftId);
+      const settled = awaitAttachmentUploads([file.id]);
+      request.complete();
+      await settled;
+
+      expect(store.getComposerDraft(draftId)?.files[0]).toMatchObject({ recoveryUpload });
+      expect(readAttachmentUpload(file.id)).toEqual(ready);
+      expect(mocks.runAtomCommand).toHaveBeenCalledWith(
+        expect.anything(),
+        mocks.removeUpload,
+        {
+          environmentId: secondEnvironment,
+          input: { attachmentId: `pending-${secondEnvironment}-${file.name}` },
+        },
+        expect.anything(),
+      );
+      expect(mocks.runAtomCommand).not.toHaveBeenCalledWith(
+        expect.anything(),
+        mocks.removeUpload,
+        { environmentId: firstEnvironment, input: { attachmentId: "source-upload" } },
+        expect.anything(),
+      );
+    } finally {
+      store.clearDraftThread(draftId);
     }
   });
 

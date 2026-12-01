@@ -128,14 +128,15 @@ function resolveCurrentFileDraftTarget(job: UploadJob): ComposerThreadTarget | u
  * not depend on a mounted composer to survive. `setFileUpload` no-ops when
  * the draft row is gone or already carries these ids.
  */
-function stampDraftFileUpload(job: UploadJob, attachmentId: string): void {
+function stampDraftFileUpload(job: UploadJob, attachmentId: string): boolean {
   const draftTarget = resolveCurrentFileDraftTarget(job);
   if (draftTarget === undefined) {
-    return;
+    return false;
   }
   useComposerDraftStore
     .getState()
     .setFileUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
+  return true;
 }
 
 function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string): void {
@@ -259,7 +260,7 @@ async function runUpload(job: UploadJob): Promise<void> {
     setUploadState(job.image.id, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Original file is no longer available",
+      reason: "Could not retrieve the original file. Retry when its machine is available.",
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -316,7 +317,18 @@ async function runUpload(job: UploadJob): Promise<void> {
     return;
   }
   if (result.status === "uploaded") {
-    stampDraftFileUpload(job, result.attachmentId);
+    if (
+      job.image.type === "file" &&
+      job.draftTarget !== undefined &&
+      !stampDraftFileUpload(job, result.attachmentId)
+    ) {
+      // The draft moved again while this upload was running. Keep the source
+      // it still references and discard only this unused replacement.
+      deletePendingUpload(job.environmentId, result.attachmentId);
+      if (job.previous) setUploadState(job.image.id, job.previous);
+      else clearUploadState(job.image.id);
+      return;
+    }
     setUploadState(job.image.id, {
       status: "ready",
       environmentId: job.environmentId,

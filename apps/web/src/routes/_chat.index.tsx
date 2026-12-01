@@ -7,7 +7,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isLocalEnvironmentDisabled } from "../localEnvironment";
 import { isElectron } from "../env";
 import { NoProjectsHero } from "../components/NoProjectsHero";
-import { sortScopedProjectsForSidebar } from "../components/Sidebar.logic";
 import { Button } from "../components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "../components/ui/empty";
 import { SidebarInset } from "../components/ui/sidebar";
@@ -16,6 +15,7 @@ import { useNewThreadHandler } from "../hooks/useHandleNewThread";
 import {
   useAllEnvironmentShellsBootstrapped,
   useProjects,
+  useServerConfigs,
   useThreadShells,
 } from "../state/entities";
 import { useEnvironments } from "../state/environments";
@@ -24,7 +24,7 @@ import { useManagedRelayOrganizationCatalog } from "~/cloud/managedRelayState";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { cn } from "~/lib/utils";
 import { openCommandPalette } from "../commandPaletteBus";
-import { resolveStartRouteMode } from "./_chat.index.logic";
+import { resolveStartRouteMode, selectHomeDraftProject } from "./_chat.index.logic";
 
 function ChatIndexRouteView() {
   const { authGateState } = Route.useRouteContext();
@@ -54,8 +54,8 @@ function ChatIndexRouteView() {
 
 /**
  * Landing on the index route drops straight into a draft thread for the most
- * recently active project, so the first screen is a prompt instead of a dead
- * end. Falls back to an add-project hero when no project exists yet.
+ * recently active project that can start a thread. Falls back to an add-project
+ * hero when there are no eligible projects.
  */
 function IndexDraftLanding({
   organizationCatalog,
@@ -63,47 +63,39 @@ function IndexDraftLanding({
   readonly organizationCatalog: ReturnType<typeof useManagedRelayOrganizationCatalog>;
 }) {
   const projects = useProjects();
+  const configs = useServerConfigs();
   const threads = useThreadShells();
   const bootstrapped = useAllEnvironmentShellsBootstrapped();
   const handleNewThread = useNewThreadHandler();
   const startingRef = useRef(false);
-  const [startState, setStartState] = useState({ failed: false, retryRequest: 0 });
+  const [startFailed, setStartFailed] = useState(false);
 
   const mostRecentProject = useMemo(
-    () =>
-      bootstrapped
-        ? (sortScopedProjectsForSidebar(projects, threads, "updated_at")[0] ?? null)
-        : null,
-    [bootstrapped, projects, threads],
+    () => (bootstrapped ? selectHomeDraftProject(projects, threads, configs) : null),
+    [bootstrapped, projects, threads, configs],
   );
 
   useEffect(() => {
-    if (mostRecentProject === null || startingRef.current) {
+    if (mostRecentProject === null || startingRef.current || startFailed) {
       return;
     }
     startingRef.current = true;
+    const failStart = () => {
+      startingRef.current = false;
+      setStartFailed(true);
+    };
     void handleNewThread(scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id), {
       replace: true,
-    }).catch(() => {
-      startingRef.current = false;
-      setStartState((state) => ({ ...state, failed: true }));
-    });
-  }, [handleNewThread, mostRecentProject, startState.retryRequest]);
+    }).then((draft) => {
+      if (draft === null) failStart();
+    }, failStart);
+  }, [handleNewThread, mostRecentProject, startFailed]);
 
   if (!bootstrapped) {
     return null;
   }
   if (mostRecentProject !== null) {
-    return startState.failed ? (
-      <DraftStartError
-        onRetry={() => {
-          setStartState((state) => ({
-            failed: false,
-            retryRequest: state.retryRequest + 1,
-          }));
-        }}
-      />
-    ) : null;
+    return startFailed ? <DraftStartError onRetry={() => setStartFailed(false)} /> : null;
   }
   // First-run routing to the welcome wizard happens in FirstRunGate at the
   // root, before this route ever renders.

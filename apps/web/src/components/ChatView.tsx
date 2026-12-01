@@ -290,7 +290,10 @@ import {
   preventRepeatedTerminalCloseShortcut,
   preventTerminalCloseShortcut,
 } from "../lib/terminalCloseShortcut";
-import { resolveNewDraftStartFromOrigin } from "../lib/chatThreadActions";
+import {
+  canCreateThreadForProject,
+  resolveNewDraftStartFromOrigin,
+} from "../lib/chatThreadActions";
 import {
   derivePhysicalProjectKey,
   deriveLogicalProjectKeyFromSettings,
@@ -1605,21 +1608,6 @@ export default function ChatView(props: ChatViewProps) {
     [environments],
   );
   const workflowOrigin = useLocation({ select: (location) => location.state.workflowOrigin });
-  const { workflowVmResultReader, canReadCheckoutGit: canUseLiveWorkspace } =
-    workflowResultGitAccess({
-      capabilities: environmentById.get(environmentId)?.serverConfig?.environment.capabilities,
-      origin: workflowOrigin,
-      threadId,
-    });
-  const canUseChatAndTerminal = canUseLiveWorkspace || workflowFollowUp;
-  const attachmentDisabledReason = workflowFollowUp
-    ? "Workflow VM follow-ups can’t include attachments."
-    : null;
-  const canUseChatAndTerminalRef = useRef(canUseChatAndTerminal);
-  canUseChatAndTerminalRef.current = canUseChatAndTerminal;
-  const showThreadHeader = !hasWorkflowConversationHeader || canUseLiveWorkspace;
-  const canUseLiveWorkspaceRef = useRef(canUseLiveWorkspace);
-  canUseLiveWorkspaceRef.current = canUseLiveWorkspace;
   const composerDraftTarget: ScopedThreadRef | DraftId =
     routeKind === "server" ? routeThreadRef : props.draftId;
   const draftThread = useComposerDraftStore((store) =>
@@ -1639,6 +1627,29 @@ export default function ChatView(props: ChatViewProps) {
     [routeServerThreadShell, threadDetailLoading],
   );
   const activeServerThread = serverThread ?? loadingServerThread;
+  const draftNeedsNewProject =
+    draftId !== null &&
+    draftThread !== null &&
+    activeServerThread === null &&
+    !canCreateThreadForProject(
+      draftThread.projectId,
+      environmentById.get(draftThread.environmentId)?.serverConfig,
+    );
+  const { workflowVmResultReader, canReadCheckoutGit } = workflowResultGitAccess({
+    capabilities: environmentById.get(environmentId)?.serverConfig?.environment.capabilities,
+    origin: workflowOrigin,
+    threadId,
+  });
+  const canUseLiveWorkspace = canReadCheckoutGit && !draftNeedsNewProject;
+  const canUseChatAndTerminal = canUseLiveWorkspace || workflowFollowUp;
+  const attachmentDisabledReason = workflowFollowUp
+    ? "Workflow VM follow-ups can’t include attachments."
+    : null;
+  const canUseChatAndTerminalRef = useRef(canUseChatAndTerminal);
+  canUseChatAndTerminalRef.current = canUseChatAndTerminal;
+  const showThreadHeader = !hasWorkflowConversationHeader || canUseLiveWorkspace;
+  const canUseLiveWorkspaceRef = useRef(canUseLiveWorkspace);
+  canUseLiveWorkspaceRef.current = canUseLiveWorkspace;
   // Pagination window state for the routed server thread: drives the
   // "load earlier turns" header when the loaded window has older history.
   const routeThreadState = useEnvironmentThread(
@@ -2536,9 +2547,10 @@ export default function ChatView(props: ChatViewProps) {
     const envs: EnvironmentOption[] = [];
     for (const p of memberProjects) {
       if (seen.has(p.environmentId)) continue;
+      const environment = environmentById.get(p.environmentId) ?? null;
+      if (!canCreateThreadForProject(p.id, environment?.serverConfig)) continue;
       seen.add(p.environmentId);
       const isPrimary = p.environmentId === primaryEnvironmentId;
-      const environment = environmentById.get(p.environmentId) ?? null;
       envs.push({
         environmentId: p.environmentId,
         projectId: p.id,
@@ -2735,6 +2747,7 @@ export default function ChatView(props: ChatViewProps) {
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
+    !draftNeedsNewProject &&
     !envLocked &&
     hasMultipleEnvironments &&
     loadBalancingSettings.loadBalancingEnabled &&
@@ -10059,6 +10072,18 @@ export default function ChatView(props: ChatViewProps) {
   // Empty state: no active thread
   if (!activeThread) {
     return <NoActiveThreadState />;
+  }
+  if (draftNeedsNewProject) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center justify-center bg-background px-6">
+        <div className="space-y-3 text-center">
+          <p className="text-sm text-muted-foreground" role="status">
+            Choose another project to continue this draft.
+          </p>
+          <DraftHeroHeadline draftId={draftId} activeProjectRef={null} activeProjectTitle={null} />
+        </div>
+      </div>
+    );
   }
 
   const panelToggleControls = (

@@ -1,11 +1,14 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { canCreateThreadInEnvironment } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import type {
   EnvironmentId,
   ModelSelection,
   ProjectId,
   ScopedProjectRef,
+  ServerConfig,
 } from "@t3tools/contracts";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";
+import { canUseLiveProjectWorkspace } from "./workflowResultGitAccess";
 
 type ComposerModelSelectionState = Pick<
   ComposerThreadDraftState,
@@ -36,6 +39,16 @@ export interface ChatThreadActionContext {
   readonly defaultProjectRef: ScopedProjectRef | null;
   readonly handleNewThread: NewThreadHandler;
   readonly canCreateThreadInProject?: (ref: ScopedProjectRef) => boolean;
+}
+
+export function canCreateThreadForProject(
+  projectId: string,
+  config: ServerConfig | null | undefined,
+): boolean {
+  return (
+    canCreateThreadInEnvironment(config) &&
+    canUseLiveProjectWorkspace({ projectId, capabilities: config?.environment.capabilities })
+  );
 }
 
 export function resolveNewDraftStartFromOrigin(input: {

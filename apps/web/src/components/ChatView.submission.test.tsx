@@ -1,4 +1,14 @@
-import { act, createElement, isValidElement, type ComponentProps, type ReactNode } from "react";
+import {
+  act,
+  createContext,
+  createElement,
+  isValidElement,
+  useContext,
+  useState,
+  type ComponentProps,
+  type PropsWithChildren,
+  type ReactNode,
+} from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { beforeEach, afterEach, afterAll, describe, expect, it, vi } from "vite-plus/test";
 import {
@@ -10,9 +20,10 @@ import {
   ThreadId,
   TurnId,
   CheckpointRef,
+  type ScopedProjectRef,
   type ServerConfig,
 } from "@t3tools/contracts";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -24,6 +35,10 @@ const mocks = vi.hoisted(() => ({
   thread: null as Thread | null,
   project: null as Project | null,
   environment: null as import("../state/environments").EnvironmentPresentation | null,
+  additionalProjects: [] as Project[],
+  additionalEnvironments: [] as import("../state/environments").EnvironmentPresentation[],
+  separateProjects: false,
+  showProjectMenu: false,
   composer: null as { current: ChatComposerHandle } | null,
   navigate: vi.fn(),
   locationState: {} as {
@@ -58,7 +73,11 @@ vi.mock("../hooks/useSettings", async (original) => ({
   ...(await original<typeof import("../hooks/useSettings")>()),
   useEnvironmentSettings: () => ({ ...DEFAULT_UNIFIED_SETTINGS, planModeEnabled: true }),
   useClientSettings: (select?: (settings: typeof DEFAULT_CLIENT_SETTINGS) => unknown) => {
-    const settings = { ...DEFAULT_CLIENT_SETTINGS, planModeEnabled: true };
+    const settings = {
+      ...DEFAULT_CLIENT_SETTINGS,
+      planModeEnabled: true,
+      ...(mocks.separateProjects ? { sidebarProjectGroupingMode: "separate" as const } : {}),
+    };
     return select ? select(settings) : settings;
   },
   useClientSettingsHydrated: () => true,
@@ -76,12 +95,62 @@ vi.mock("./ui/tooltip", () => {
   const TooltipTrigger = ({ children, render }: { children: ReactNode; render?: ReactNode }) => (
     <>
       {isValidElement<{ "aria-label"?: string }>(render) &&
-      render.props["aria-label"] === "Copy file path"
+      (render.props["aria-label"] === "Copy file path" || render.props["aria-label"] === "Run on")
         ? render
         : children}
     </>
   );
   return { Tooltip, TooltipTrigger, TooltipPopup: () => null };
+});
+vi.mock("./ui/select", async (original) => {
+  const actual = await original<typeof import("./ui/select")>();
+  const SelectOpen = createContext<readonly [boolean, (open: boolean) => void]>([false, () => {}]);
+  return {
+    ...actual,
+    Select: ({ children }: PropsWithChildren) => {
+      const state = useState(false);
+      return <SelectOpen.Provider value={state}>{children}</SelectOpen.Provider>;
+    },
+    SelectTrigger: ({ "aria-label": label }: { "aria-label": string }) => {
+      const [open, setOpen] = useContext(SelectOpen);
+      return <button type="button" aria-label={label} onClick={() => setOpen(!open)} />;
+    },
+    SelectPopup: ({ children }: PropsWithChildren) => (useContext(SelectOpen)[0] ? children : null),
+    SelectGroup: ({ children }: PropsWithChildren) => children,
+    SelectGroupLabel: ({ children }: PropsWithChildren) => children,
+    SelectItem: ({ children }: PropsWithChildren) => <div role="option">{children}</div>,
+    SelectValue: () => null,
+  };
+});
+vi.mock("./ui/menu", async (original) => {
+  const actual = await original<typeof import("./ui/menu")>();
+  const Change =
+    createContext<ComponentProps<typeof actual.MenuRadioGroup>["onValueChange"]>(undefined);
+  return {
+    ...actual,
+    MenuPopup: (props: ComponentProps<typeof actual.MenuPopup>) =>
+      mocks.showProjectMenu ? props.children : <actual.MenuPopup {...props} />,
+    MenuRadioGroup: (props: ComponentProps<typeof actual.MenuRadioGroup>) =>
+      mocks.showProjectMenu ? (
+        <Change.Provider value={props.onValueChange}>{props.children}</Change.Provider>
+      ) : (
+        <actual.MenuRadioGroup {...props} />
+      ),
+    MenuRadioItem: (props: ComponentProps<typeof actual.MenuRadioItem>) => {
+      const choose = useContext(Change);
+      return mocks.showProjectMenu ? (
+        <button
+          type="button"
+          role="menuitemradio"
+          onClick={() => choose?.(props.value, {} as never)}
+        >
+          {props.children}
+        </button>
+      ) : (
+        <actual.MenuRadioItem {...props} />
+      );
+    },
+  };
 });
 vi.mock("../hooks/useHandleNewThread", () => ({ useNewThreadHandler: () => vi.fn() }));
 vi.mock("../hooks/useThreadActions", () => ({
@@ -96,8 +165,11 @@ vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useThread: () => mocks.thread,
   useThreadShell: () => mocks.thread,
-  useProject: () => mocks.project,
-  useProjects: () => [mocks.project],
+  useProject: (ref: ScopedProjectRef | null) =>
+    [mocks.project, ...mocks.additionalProjects].find(
+      (project) => project?.environmentId === ref?.environmentId && project?.id === ref?.projectId,
+    ) ?? null,
+  useProjects: () => [mocks.project, ...mocks.additionalProjects],
   useThreadRefs: () => [],
 }));
 vi.mock("../state/server", async (original) => {
@@ -111,7 +183,7 @@ vi.mock("../state/server", async (original) => {
   };
 });
 vi.mock("../state/environments", () => ({
-  useEnvironments: () => ({ environments: [mocks.environment] }),
+  useEnvironments: () => ({ environments: [mocks.environment, ...mocks.additionalEnvironments] }),
   usePrimaryEnvironment: () => mocks.environment,
   usePrimaryEnvironmentId: () => mocks.environment?.environmentId,
 }));
@@ -196,10 +268,10 @@ import ChatView from "./ChatView";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
-import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { PrimaryConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
 import { portableThreadCommands, threadEnvironment } from "../state/threads";
 import { makeSubmissionRuntime, preparationBarrier } from "./chat/submissionTestUtils";
-import { useComposerDraftStore } from "../composerDraftStore";
+import { DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { useQueuedMessageStore } from "../queuedMessageStore";
 import { useRightPanelStore } from "../rightPanelStore";
 import { serverEnvironment } from "../state/server";
@@ -218,6 +290,10 @@ beforeEach(() => {
   appAtomRegistry.set(testServerConfig, null);
   mocks.locationState = {};
   mocks.checkpointDiff = null;
+  mocks.additionalProjects = [];
+  mocks.additionalEnvironments = [];
+  mocks.separateProjects = false;
+  mocks.showProjectMenu = false;
   useQueuedMessageStore.setState({ queuesByThreadKey: {}, drainGeneration: 0 });
   useRightPanelStore.setState({ byThreadKey: {} });
   useComposerDraftStore.setState({ draftsByThreadKey: {} });
@@ -388,6 +464,65 @@ async function render(id = threadId, workflowFollowUp = false) {
   });
 }
 
+function DraftChatView({ draftId }: { draftId: DraftId }) {
+  const draft = useComposerDraftStore((store) => store.getDraftSession(draftId));
+  if (!draft) return null;
+  return (
+    <ChatView
+      routeKind="draft"
+      draftId={draftId}
+      environmentId={draft.environmentId}
+      threadId={draft.threadId}
+    />
+  );
+}
+
+async function renderDraft(draftId: DraftId) {
+  await act(async () => {
+    renderer = create(
+      <AppAtomRegistryProvider>
+        <DraftChatView draftId={draftId} />
+      </AppAtomRegistryProvider>,
+    );
+  });
+}
+
+function workflowVmProject() {
+  const local = mocks.environment!;
+  const config = local.serverConfig!;
+  const vmEnvironmentId = EnvironmentId.make("workflow-environment");
+  const vmThreadId = ThreadId.make("workflow:previous-run");
+  const vmProjectId = ProjectId.make(`vm:${vmThreadId}`);
+  mocks.additionalProjects.push({
+    ...mocks.project!,
+    environmentId: vmEnvironmentId,
+    id: vmProjectId,
+    title: "Workflow checkout",
+  });
+  mocks.additionalEnvironments.push({
+    ...local,
+    environmentId: vmEnvironmentId,
+    label: "Implement Linear Issue",
+    relayManaged: true,
+    entry: {
+      ...local.entry,
+      target: new RelayConnectionTarget({
+        environmentId: vmEnvironmentId,
+        label: "Implement Linear Issue",
+      }),
+    },
+    serverConfig: {
+      ...config,
+      environment: {
+        ...config.environment,
+        threadVm: { threadId: vmThreadId },
+        capabilities: { ...config.environment.capabilities, workflowVmResultReader: true },
+      },
+    },
+  });
+  return scopeProjectRef(vmEnvironmentId, vmProjectId);
+}
+
 function selectPrivateVmSkill() {
   const config = mocks.environment!.serverConfig!;
   const vmConfig = {
@@ -450,6 +585,121 @@ afterEach(async () => {
   appAtomRegistry.set(managedRelaySessionAtom, null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("offers only machines that can start a new thread in Run on", async ({ onTestFinished }) => {
+  const project = {
+    ...mocks.project!,
+    repositoryIdentity: {
+      canonicalKey: "github.com/example/project",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/example/project.git",
+      },
+    },
+  };
+  mocks.project = project;
+  mocks.thread = null;
+  const local = mocks.environment!;
+  const config = local.serverConfig!;
+  const workflowThreadId = ThreadId.make("workflow:earlier-run");
+  const targets = [
+    { id: "remote", project: "remote-project", label: "Shared machine", config },
+    {
+      id: "workflow-vm",
+      project: `vm:${workflowThreadId}`,
+      label: "Implement Linear Issue",
+      config: {
+        ...config,
+        environment: { ...config.environment, threadVm: { threadId: workflowThreadId } },
+      },
+    },
+    {
+      id: "reconnecting-workflow-vm",
+      project: "vm:workflow:another-run",
+      label: "Implement Linear Issue",
+      config: null,
+    },
+  ];
+  for (const target of targets) {
+    const id = EnvironmentId.make(target.id);
+    mocks.additionalProjects.push({
+      ...project,
+      environmentId: id,
+      id: ProjectId.make(target.project),
+    });
+    mocks.additionalEnvironments.push({
+      ...local,
+      environmentId: id,
+      label: target.label,
+      relayManaged: true,
+      entry: {
+        ...local.entry,
+        target: new RelayConnectionTarget({ environmentId: id, label: target.label }),
+      },
+      serverConfig: target.config,
+    });
+  }
+  const draftId = DraftId.make("run-on-test-draft");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, { threadId });
+  onTestFinished(() => store.clearDraftThread(draftId));
+
+  await renderDraft(draftId);
+  const picker = renderer!.root
+    .findAllByType("button")
+    .find((button) => button.props["aria-label"] === "Run on")!;
+  await act(() => picker.props.onClick());
+
+  expect(renderedText()).toContain("Local");
+  expect(renderedText()).toContain("Shared machine");
+  expect(renderedText()).not.toContain("Implement Linear Issue");
+});
+
+it("keeps workflow VM checkouts out of the draft project picker", async ({ onTestFinished }) => {
+  mocks.separateProjects = true;
+  mocks.showProjectMenu = true;
+  mocks.thread = null;
+  workflowVmProject();
+  const draftId = DraftId.make("project-picker-test-draft");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, { threadId });
+  onTestFinished(() => store.clearDraftThread(draftId));
+
+  await renderDraft(draftId);
+
+  const headline = renderer!.root.findByType("h1");
+  expect(headline.findAllByProps({ role: "menuitemradio" })).toHaveLength(1);
+  expect(renderedText()).toContain("Project");
+  expect(renderedText()).not.toContain("Workflow checkout");
+});
+
+it("recovers a draft saved on a workflow VM without losing its text", async ({
+  onTestFinished,
+}) => {
+  mocks.showProjectMenu = true;
+  mocks.thread = null;
+  const vmProjectRef = workflowVmProject();
+  const draftId = DraftId.make("workflow-vm-test-draft");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(vmProjectRef, draftId, { threadId });
+  store.setPrompt(draftId, "Keep these instructions for the new thread");
+  onTestFinished(() => store.clearDraftThread(draftId));
+
+  await renderDraft(draftId);
+
+  expect(renderedText()).toContain("Choose another project to continue this draft.");
+  expect(renderer!.root.findAllByProps({ "data-submission-composer": true })).toHaveLength(0);
+  const choices = renderer!.root.findByType("h1").findAllByProps({ role: "menuitemradio" });
+  expect(choices).toHaveLength(1);
+  await act(() => choices[0]!.props.onClick());
+
+  expect(store.getDraftSession(draftId)).toMatchObject({ environmentId, projectId, threadId });
+  expect(store.getComposerDraft(draftId)?.prompt).toBe(
+    "Keep these instructions for the new thread",
+  );
+  expect(composerProps().activeThreadEnvironmentId).toBe(environmentId);
 });
 
 it.each(["workflow-link", "direct"] as const)(
