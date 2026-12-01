@@ -43,6 +43,7 @@ export const WorkflowSource = Schema.Struct({
   workspaceId: Id,
   workspaceName: Schema.String,
   viewerName: Schema.String,
+  canUpdateIssueStatus: Schema.optionalKey(Schema.Boolean),
   authorizationEpoch: Revision,
   status: Schema.Literals(["connected", "reconnect_required", "disconnected"]),
   health: WorkflowSourceHealth,
@@ -61,6 +62,7 @@ export type WorkflowSourceGrant = typeof WorkflowSourceGrant.Type;
 export const WorkflowSourceAttempt = Schema.Struct({
   attemptId: Id,
   connectionId: Schema.NullOr(Id),
+  enableStatusUpdates: Schema.optionalKey(Schema.Boolean),
   expiresAt: Schema.Number,
   status: Schema.Literals(["pending", "exchanging", "connected", "cancelled", "failed"]),
   canResume: Schema.Boolean,
@@ -107,6 +109,7 @@ export const BeginWorkflowSource = Schema.Struct({
   attemptId: Id,
   expectedVersion: Revision,
   connectionId: Schema.NullOr(Id),
+  enableStatusUpdates: Schema.optionalKey(Schema.Boolean),
 });
 export const WorkflowSourceAuthorization = Schema.Struct({
   authorization: Schema.NullOr(
@@ -159,6 +162,9 @@ export const WorkflowSourceSelectionQuery = Schema.Struct({
   teamId: Id,
   stateId: Schema.optional(Id),
   labelIds: Schema.Array(Id).check(Schema.isMaxLength(100)),
+  statusUpdates: Schema.optionalKey(
+    Schema.Struct({ inProgressStateId: Id, readyForReviewStateId: Id }),
+  ),
 });
 export type WorkflowSourceSelectionQuery = typeof WorkflowSourceSelectionQuery.Type;
 const SelectedItem = Schema.Struct({ id: Id, name: Schema.String });
@@ -166,10 +172,16 @@ export const WorkflowSourceSelection = Schema.Struct({
   authorizationEpoch: Revision,
   team: Schema.NullOr(SelectedItem),
   state: Schema.NullOr(SelectedItem),
+  statusUpdates: Schema.optionalKey(
+    Schema.Struct({
+      inProgress: Schema.NullOr(SelectedItem),
+      readyForReview: Schema.NullOr(SelectedItem),
+    }),
+  ),
   labels: Schema.Array(Schema.Struct({ ...SelectedItem.fields, teamId: Schema.NullOr(Id) })),
   issues: Schema.Array(
     Schema.Struct({
-      field: Schema.Literals(["team", "state", "labels"]),
+      field: Schema.Literals(["team", "state", "labels", "statusUpdates"]),
       message: Schema.String,
     }),
   ),

@@ -510,6 +510,7 @@ export const normalizeWorkflowAutomation = (
   trigger: value?.trigger
     ? { ...value.trigger, labelIds: [...new Set(value.trigger.labelIds)].sort() }
     : null,
+  ...(value?.statusUpdates ? { statusUpdates: value.statusUpdates } : {}),
 });
 export const workflowDraftAutomationResolved = (
   draft: Pick<WorkflowEditorDraft, "automationResolved" | "baseline">,

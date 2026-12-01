@@ -77,6 +77,7 @@ import {
   persistence,
   harness,
   test,
+  workflowAccess,
 } from "./RepositoryWorkflowRunner.test-fixture.ts";
 const recoverDelivery = Effect.fn(function* (h: Effect.Success<typeof harness>) {
   yield* h.complete;
@@ -4773,6 +4774,87 @@ const automated = <T extends WorkflowRequest>(input: T) => {
   const { userId: _userId, ...rest } = input;
   return { ...rest, origin: automationOrigin };
 };
+const linearStatusAutomation = {
+  enabled: true,
+  trigger: {
+    provider: "linear",
+    event: "entered_status",
+    connectionId: automationOrigin.source.connectionId,
+    grantId: automationOrigin.source.grantId,
+    teamId: "team",
+    labelIds: [],
+    stateId: "todo",
+  },
+  statusUpdates: { inProgressStateId: "started", readyForReviewStateId: "reviewing" },
+} satisfies NonNullable<RepositoryWorkflow["automation"]>;
+
+it.effect("reports Linear progress only when the Agent is admitted and Review is ready", () =>
+  test(
+    Effect.gen(function* () {
+      const h = yield* harness;
+      const scope = yield* Scope.make();
+      const { access } = yield* workflowAccess(h);
+      const runner = yield* h.newRunner.pipe(
+        Effect.provideService(RepositoryAccess, access),
+        Effect.provideService(Scope.Scope, scope),
+      );
+      const start = request();
+      const status = automated(control("status"));
+      const launched = yield* runner.handle(
+        automated({
+          ...start,
+          control: {
+            ...start.control,
+            workflow: { ...workflow, automation: linearStatusAutomation },
+          },
+        }),
+      );
+      assert.equal(launched.outcome, "accepted");
+      assert.isUndefined(launched.progress?.linearStatus);
+      yield* h.awaitPrompt;
+      const admitCurrent = Effect.gen(function* () {
+        const messageId = (yield* h.starts).at(-1)!.message.messageId;
+        yield* Ref.update(h.currentThread, (current) => ({
+          ...current!,
+          promptQueue: {
+            ...current!.promptQueue!,
+            admissions: completed(current!, messageId).promptQueue!.admissions,
+          },
+        }));
+        return (yield* runner.handle(status)).progress!;
+      });
+      assert.isUndefined((yield* runner.handle(status)).progress?.linearStatus);
+      const working = yield* admitCurrent;
+      assert.equal(working.linearStatus?.phase, "in_progress");
+      yield* h.completeCurrent;
+      const review = (yield* runner.handle(status)).progress!;
+      assert.equal(review.linearStatus?.phase, "ready_for_review");
+      assert.isAbove(review.linearStatus!.revision, working.linearStatus!.revision);
+
+      const waitingForRework = yield* runner.handle({
+        ...automated(checkpointResponse(review, "request_changes", "Revise this result")),
+        requestedBy: "bob",
+      });
+      assert.equal(waitingForRework.outcome, "accepted");
+      assert.deepEqual(waitingForRework.progress?.linearStatus, review.linearStatus);
+      yield* h.awaitPrompt;
+      const reworking = yield* admitCurrent;
+      assert.equal(reworking.linearStatus?.phase, "in_progress");
+      assert.isAbove(reworking.linearStatus!.revision, review.linearStatus!.revision);
+      yield* h.completeCurrent;
+      const newReview = (yield* runner.handle(status)).progress!;
+      assert.equal(newReview.linearStatus?.phase, "ready_for_review");
+      assert.isAbove(newReview.linearStatus!.revision, reworking.linearStatus!.revision);
+      yield* Scope.close(scope, Exit.void);
+      const restarted = yield* h.newRunner.pipe(Effect.provideService(RepositoryAccess, access));
+      assert.deepEqual(
+        (yield* restarted.handle(status)).progress?.linearStatus,
+        newReview.linearStatus,
+      );
+    }),
+  ),
+);
+
 it.effect("keeps a manual starter when legacy proofs come from another reviewer", () =>
   test(
     Effect.gen(function* () {
@@ -5333,22 +5415,25 @@ it.effect(
         const runner = yield* h.newRunner;
         const first = workflow.definition.steps[0]!;
         const reviewStep = workflow.definition.steps[1]!;
-        yield* runner.handle({
-          ...start,
-          control: {
-            ...start.control,
-            operation: "start",
-            runtime: { kind: "vm", threadId: binding.threadId },
-            workflow: {
-              ...workflow,
-              definition: {
-                ...workflow.definition,
-                target: { kind: "vm", baseBranch: null },
-                steps: [first, { ...first, id: "agent-2" }, reviewStep],
+        yield* runner.handle(
+          automated({
+            ...start,
+            control: {
+              ...start.control,
+              operation: "start",
+              runtime: { kind: "vm", threadId: binding.threadId },
+              workflow: {
+                ...workflow,
+                automation: linearStatusAutomation,
+                definition: {
+                  ...workflow.definition,
+                  target: { kind: "vm", baseBranch: null },
+                  steps: [first, { ...first, id: "agent-2" }, reviewStep],
+                },
               },
             },
-          },
-        });
+          }),
+        );
         yield* h.awaitPrompt;
         const store = yield* Store.WorkflowRunStore;
         const sql = yield* SqlClient.SqlClient;
@@ -5366,7 +5451,7 @@ it.effect(
           undefined,
           new Uint8Array(),
         );
-        const status = { ...control("status"), workflowVm };
+        const status = automated({ ...control("status"), workflowVm });
         for (let n = 1; n <= 2; n++) {
           yield* h.completeCurrent;
           const point = (yield* Ref.get(h.currentThread))!.checkpoints.at(-1)!;
@@ -5378,6 +5463,7 @@ it.effect(
           });
           const saving = yield* runner.handle(status);
           assert.equal(saving.progress?.resultSaving?.state, "saving");
+          assert.equal(saving.progress?.linearStatus?.phase, "in_progress");
           assert.lengthOf(yield* h.starts, n);
           const queued = yield* store.getSaveResult(binding.jobId, point.turnId);
           assert.isNotNull(queued);
@@ -5386,6 +5472,7 @@ it.effect(
           }>`SELECT record_json AS "recordJson" FROM workflow_result_outbox WHERE publication_id=${queued!.publicationId}`;
           const recovery = yield* decodeRecovery(intent!.recordJson);
           assert.equal(recovery.run.jobId, binding.jobId);
+          assert.deepEqual(recovery.run.progress.linearStatus, saving.progress?.linearStatus);
           assert.equal(recovery.frozenConfiguration.jobId, binding.jobId);
           assert.equal(recovery.workflowIgnoreRulesBase64, "");
           assert.deepEqual(
@@ -5402,9 +5489,13 @@ it.effect(
           } else {
             assert.equal(next.progress?.status, "awaiting_review");
             assert.equal(next.progress?.checkpoint?.stepId, reviewStep.id);
+            assert.equal(next.progress?.linearStatus?.phase, "ready_for_review");
           }
         }
-        const cancelled = yield* runner.handle({ ...control("cancel"), workflowVm });
+        const cancelled = yield* runner.handle({
+          ...automated({ ...control("cancel"), workflowVm }),
+          requestedBy: "bob",
+        });
         assert.oneOf(cancelled.progress?.status, ["cancelled", "cancelling"]);
         assert.lengthOf(yield* h.starts, 2);
       }),

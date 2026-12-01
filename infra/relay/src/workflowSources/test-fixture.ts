@@ -113,6 +113,7 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               "20261019163246_workflow_automatic_starts",
               "20261102170843_workflow_execution_foundation",
               "20261111101500_workflow_organization_linear",
+              "20261130174506_workflow_linear_issue_status",
             ].map(
               (name) =>
                 new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)

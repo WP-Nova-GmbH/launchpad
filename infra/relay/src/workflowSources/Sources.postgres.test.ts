@@ -30,6 +30,76 @@ const allow = (
 ) => Store.allow(repo, actor, { grantId: id, connectionId, previousGrantId }, "native-app");
 describe.skipIf(!databaseUrl)("native workflow sources (PostgreSQL)", () => {
   it.effect(
+    "upgrades the original Linear app and retains its permission across refresh and reconnect",
+    () =>
+      withDatabase(
+        Effect.gen(function* () {
+          const original = yield* createConnection();
+          yield* allow();
+          expect((yield* Sources.owner("org", "admin")).connections[0]?.canUpdateIssueStatus).toBe(
+            false,
+          );
+          expect(
+            yield* Sources.begin("org", "maintainer", {
+              attemptId: "forbidden",
+              expectedVersion: 0,
+              connectionId: original.connection_id,
+              enableStatusUpdates: true,
+            }).pipe(Effect.flip),
+          ).toMatchObject({ code: "forbidden" });
+          expect(
+            yield* Sources.writeIssueStatus(original, "issue", "team", "review").pipe(Effect.flip),
+          ).toMatchObject({ code: "forbidden" });
+          const upgrade = yield* Sources.begin("org", "admin", {
+            attemptId: "upgrade",
+            expectedVersion: 0,
+            connectionId: original.connection_id,
+            enableStatusUpdates: true,
+          });
+          expect(upgrade.owner.attempt?.enableStatusUpdates).toBe(true);
+          const url = new URL(upgrade.authorization!.url);
+          expect(url.searchParams.get("scope")).toBe("read,write");
+
+          let tokenExchanges = 0;
+          const upgradedTransport = transport((request) => {
+            if (request.url.endsWith("/oauth/token")) {
+              tokenExchanges += 1;
+              return Response.json({ ...tokenReply, scope: "read,write" });
+            }
+            return Response.json(identityReply);
+          });
+          expect(
+            yield* Sources.callback(url.searchParams.get("state")!, "code").pipe(
+              Effect.provide(upgradedTransport),
+            ),
+          ).toBe(original.connection_id);
+          const current = (yield* Store.connection(original.connection_id))!;
+          expect(current.viewer_id).toBe(identityReply.data.viewer.id);
+          expect((yield* Store.repositorySnapshot("repo", "maintainer")).sources[0]).toMatchObject({
+            source: { canUpdateIssueStatus: true },
+            grant: { grantId: "grant" },
+          });
+          const refreshed = yield* Sources.credentials(current, true).pipe(
+            Effect.provide(upgradedTransport),
+          );
+          expect(tokenExchanges).toBe(2);
+          expect(refreshed.connection.can_update_issue_status).toBe(true);
+          expect(refreshed.connection.viewer_id).toBe(current.viewer_id);
+
+          const version = (yield* Sources.owner("org", "admin")).version;
+          const reconnect = yield* Sources.begin("org", "admin", {
+            attemptId: "reconnect",
+            expectedVersion: version,
+            connectionId: current.connection_id,
+          });
+          expect(new URL(reconnect.authorization!.url).searchParams.get("scope")).toBe(
+            "read,write",
+          );
+          expect(reconnect.owner.attempt?.enableStatusUpdates).toBe(true);
+        }),
+      ),
+  );
+  it.effect(
     "stores organization credentials, enforces admin consent and supplies bounded reader health",
     () =>
       withDatabase(

@@ -173,6 +173,10 @@ A group within a Linear workspace that owns issues and their workflow. It is dis
 Launchpad organization or repository.
 _Avoid_: Team when referring to Linear without qualification
 
+**Ready for Review**:
+The Linear status for work ready for human review. For a workflow, it starts at the Review
+checkpoint in Launchpad and carries through to review of the pull request.
+
 **Linear automation installation**:
 Launchpad's app identity installed in a Linear workspace for organization-managed workflow automation.
 It uses the access granted to the app rather than the installing administrator's personal Linear access.

@@ -511,6 +511,12 @@ export type WorkflowTrigger = typeof WorkflowTrigger.Type;
 export const WorkflowAutomation = Schema.Struct({
   enabled: Schema.Boolean,
   trigger: Schema.NullOr(WorkflowTrigger),
+  statusUpdates: Schema.optional(
+    Schema.Struct({
+      inProgressStateId: TriggerId,
+      readyForReviewStateId: TriggerId,
+    }).check(Schema.makeFilter((value) => value.inProgressStateId !== value.readyForReviewStateId)),
+  ),
 });
 export type WorkflowAutomation = typeof WorkflowAutomation.Type;
 export const WorkflowEventFacts = Schema.Struct({
@@ -675,6 +681,12 @@ export const WorkflowActionProgress = Schema.Struct({
 export const WorkflowJobProgress = Schema.Struct({
   skillPreparationFailed: Schema.optional(Schema.Literal(true)),
   agentRetryAttempt: Schema.optional(Revision),
+  linearStatus: Schema.optional(
+    Schema.Struct({
+      phase: Schema.Literals(["in_progress", "ready_for_review"]),
+      revision: Revision,
+    }),
+  ),
   resultSaving: Schema.optional(WorkflowResultSaving),
   executionReleased: Schema.optional(Schema.Boolean),
   /** Set by relay deletion admission, independently of whether an Agent ever started. */
@@ -787,6 +799,8 @@ export const RepositoryWorkflowJob = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
   /** Null until a definition is offered. An uncertain offer remains pinned. */
   workflow: Schema.NullOr(RepositoryWorkflow),
+  linearStatusWarning: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+  linearStatusUpdatePending: Schema.optional(Schema.Boolean),
   progress: Schema.NullOr(WorkflowJobProgress),
   /** Relay response awaiting executor acknowledgement; derived from the durable pending control. */
   responsePending: Schema.optional(Schema.Boolean),

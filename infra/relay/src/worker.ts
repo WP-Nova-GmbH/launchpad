@@ -100,6 +100,7 @@ import * as Jobs from "./jobs/Jobs.ts";
 import * as Workflows from "./jobs/Workflows.ts";
 import { workflowsApi } from "./http/WorkflowsApi.ts";
 import { deliverPendingWorkflowJobs } from "./jobs/WorkflowDispatcher.ts";
+import { deliverLinearIssueStatuses } from "./workflowEvents/IssueStatus.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as RelayDb from "./db.ts";
@@ -610,6 +611,8 @@ export const ApiLive = Api.make(
 
     yield* Cloudflare.Workers.cron("* * * * *", () =>
       deliverPendingWorkflowJobs().pipe(
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(deliverLinearIssueStatuses()),
         Effect.ignoreCause({ log: true }),
         Effect.provide(runtimeLayer),
       ),

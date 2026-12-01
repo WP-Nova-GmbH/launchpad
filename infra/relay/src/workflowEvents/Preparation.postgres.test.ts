@@ -151,6 +151,64 @@ describe("automation enable preparation (PostgreSQL)", () => {
       }),
     ),
   );
+  it.live(
+    "requires permission and validates both status destinations even with automatic runs off",
+    () =>
+      testDb(
+        Effect.gen(function* () {
+          yield* seed;
+          const statusUpdates = {
+            inProgressStateId: "working",
+            readyForReviewStateId: "review",
+          };
+          const mapped = { ...input, automation: { enabled: false, trigger, statusUpdates } };
+          const unavailable = yield* prepare("org", "repo", "maintainer", mapped, null).pipe(
+            Effect.flip,
+          );
+          expect(unavailable.message).toContain("admin to enable Linear status updates");
+
+          const sql = (yield* RelayDb).$client;
+          yield* sql`UPDATE relay_workflow_connections SET
+          can_update_issue_status=true,viewer_id='launchpad-viewer'`;
+          const destinations = {
+            ...selection.data,
+            inProgress: {
+              id: "working",
+              name: "In Progress",
+              archivedAt: null,
+              team: { id: "team" },
+            },
+            readyForReview: {
+              id: "review",
+              name: "Ready for Review",
+              archivedAt: null,
+              team: { id: "team" },
+            },
+          };
+          const wrongTeam = yield* prepare("org", "repo", "maintainer", mapped, null).pipe(
+            Effect.provide(
+              transport(() =>
+                Response.json({
+                  data: {
+                    ...destinations,
+                    readyForReview: { ...destinations.readyForReview, team: { id: "other" } },
+                  },
+                }),
+              ),
+            ),
+            Effect.flip,
+          );
+          expect(wrongTeam.message).toContain("statuses available in this Linear team");
+
+          const context = yield* prepare("org", "repo", "maintainer", mapped, null).pipe(
+            Effect.provide(transport(() => Response.json({ data: destinations }))),
+          );
+          const store = yield* Workflows.make;
+          const saved = yield* store.save("org", "repo", mapped, context);
+          expect(saved.automation).toEqual(mapped.automation);
+        }),
+      ),
+  );
   it.live.each([8, 9] as const)(
     "requires protocol 9 and each selected publishing action (protocol %s)",
     (protocol) =>

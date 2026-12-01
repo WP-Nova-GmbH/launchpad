@@ -1,4 +1,5 @@
 import { AutomaticOffers } from "../workflowEvents/AutomaticOffer.ts";
+import { deliverLinearIssueStatuses } from "../workflowEvents/IssueStatus.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -21,12 +22,18 @@ export const layer = Layer.effect(
   Effect.gen(function* () {
     const serverScope = yield* Scope.Scope;
     const context = yield* Effect.context<
-      Effect.Services<ReturnType<typeof deliverPendingWorkflowJobs>> | AutomaticOffers
+      | Effect.Services<ReturnType<typeof deliverPendingWorkflowJobs>>
+      | Effect.Services<ReturnType<typeof deliverLinearIssueStatuses>>
+      | AutomaticOffers
     >();
     return WorkflowWake.of({
       wake: Effect.fn("WorkflowWake.wake")(function* (scope) {
         const task = deliverPendingWorkflowJobs(scope).pipe(
           Effect.timeout("25 seconds"),
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(
+            scope?.occurrenceId ? deliverLinearIssueStatuses(scope.occurrenceId) : Effect.void,
+          ),
           Effect.ignoreCause({ log: true }),
           Effect.provide(context),
         );

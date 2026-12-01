@@ -27,6 +27,8 @@ export interface Connection {
   workspace_id: string;
   workspace_name: string;
   viewer_name: string;
+  viewer_id: string | null;
+  can_update_issue_status: boolean;
   status: WorkflowSource["status"];
   authorization_epoch: number;
   activated_at: string;
@@ -49,6 +51,7 @@ export interface Attempt {
   started_at: string | null;
   connection_id: string | null;
   expected_epoch: number | null;
+  enable_status_updates: boolean;
   state_hash: string | null;
   pending_sealed: string | null;
   expires_at: string | null;
@@ -75,6 +78,12 @@ const source = (
   workspaceId: c.workspace_id,
   workspaceName: c.workspace_name,
   viewerName: c.viewer_name,
+  canUpdateIssueStatus:
+    !exchanging &&
+    c.status === "connected" &&
+    c.application_id === app &&
+    c.can_update_issue_status &&
+    !!c.viewer_id,
   status: c.status,
   authorizationEpoch: c.authorization_epoch,
   health:
@@ -372,6 +381,7 @@ export const ownerSnapshot = Effect.fn("workflowSources.ownerSnapshot")(function
             ? {
                 attemptId: a.attempt_id,
                 connectionId: a.connection_id,
+                ...(a.enable_status_updates ? { enableStatusUpdates: true } : {}),
                 expiresAt: Date.parse(a.expires_at),
                 status:
                   (a.status === "pending" || a.status === "exchanging") &&

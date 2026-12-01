@@ -124,7 +124,11 @@ export const begin = Effect.fn("workflowSources.begin")(function* (
         );
       if (a.exchange_lease_until) return yield* Store.exchangeInProgress(a.exchange_lease_until);
       if (a.attempt_id === input.attemptId) {
-        if (a.initiating_user_id !== user || a.connection_id !== input.connectionId)
+        if (
+          a.initiating_user_id !== user ||
+          a.connection_id !== input.connectionId ||
+          (input.enableStatusUpdates === true && !a.enable_status_updates)
+        )
           return yield* Store.fail(
             "conflict",
             "This authorization attempt belongs to another request.",
@@ -142,6 +146,8 @@ export const begin = Effect.fn("workflowSources.begin")(function* (
           "conflict",
           "Reconnect the organization's existing Linear workspace.",
         );
+      if (input.enableStatusUpdates && !c)
+        return yield* Store.fail("invalid_input", "Connect Linear before enabling status updates.");
       const sealed = yield* box.seal(
         Store.json({ state, verifier, reconnect: !!c || a.error === "reconnect_required" }),
       );
@@ -149,6 +155,7 @@ export const begin = Effect.fn("workflowSources.begin")(function* (
       const [updated] =
         yield* sql<Store.Attempt>`UPDATE relay_workflow_authorizations SET started_at=NULL,version=version+1,
       attempt_id=${input.attemptId},initiating_user_id=${user},connection_id=${input.connectionId},expected_epoch=${c?.authorization_epoch ?? null},
+      enable_status_updates=${input.enableStatusUpdates === true || c?.can_update_issue_status === true},
       state_hash=${stateHash},pending_sealed=${sealed},expires_at=${Store.iso(time + 600_000)},status='pending',error=NULL
       WHERE organization_id=${org} AND application_id=${config.clientId} RETURNING *`;
       return updated!;
@@ -162,9 +169,12 @@ export const begin = Effect.fn("workflowSources.begin")(function* (
       ? {
           applicationId: saved.application_id,
           attemptId: saved.attempt_id,
-          url: yield* box
-            .open(saved.pending_sealed)
-            .pipe(Effect.flatMap(decodePending), Effect.flatMap(Linear.authorizationUrl)),
+          url: yield* box.open(saved.pending_sealed).pipe(
+            Effect.flatMap(decodePending),
+            Effect.flatMap((pending) =>
+              Linear.authorizationUrl(pending, saved.enable_status_updates),
+            ),
+          ),
         }
       : null;
   return { authorization, owner: yield* Store.ownerSnapshot(org, user) };
@@ -290,9 +300,16 @@ export const callback = Effect.fn("workflowSources.callback")(function* (
       .pipe(Effect.flatMap(decodePending));
     mayHaveRotated = true;
     let grantIssued = false;
-    const tokens = yield* Linear.exchange({ code, verifier: pending.verifier }, () => {
-      grantIssued = true;
-    }).pipe(
+    const tokens = yield* Linear.exchange(
+      {
+        code,
+        verifier: pending.verifier,
+        enableStatusUpdates: claimed.attempt.enable_status_updates,
+      },
+      () => {
+        grantIssued = true;
+      },
+    ).pipe(
       Effect.tapError((error) =>
         Effect.sync(() => {
           // These explicit rejections occur before the provider issues credentials.
@@ -356,11 +373,13 @@ export const callback = Effect.fn("workflowSources.callback")(function* (
         const stamp = yield* EventFence.timestamp;
         if (target) {
           yield* sql`UPDATE relay_workflow_connections SET delivery_evidence=NULL,authorization_started_at=${current.started_at},payload_sealed=${sealed},status='connected',
-          workspace_name=${identity.organization.name},viewer_name=${identity.viewer.name},authorization_epoch=authorization_epoch+1,credential_version=credential_version+1,
+          workspace_name=${identity.organization.name},viewer_name=${identity.viewer.name},
+          viewer_id=${identity.viewer.id},can_update_issue_status=${current.enable_status_updates},
+          authorization_epoch=authorization_epoch+1,credential_version=credential_version+1,
           activated_at=${stamp},health=${Store.json(Store.healthy)}::jsonb,lease_id=NULL,lease_until=NULL,refresh_started_at=NULL WHERE connection_id=${id}`;
         } else {
-          yield* sql`INSERT INTO relay_workflow_connections (authorization_started_at,connection_id,organization_id,application_id,workspace_id,workspace_name,viewer_name,status,activated_at,payload_sealed,health)
-          VALUES (${current.started_at},${id},${org},${app},${identity.organization.id},${identity.organization.name},${identity.viewer.name},'connected',${stamp},${sealed},${Store.json(Store.healthy)}::jsonb)`;
+          yield* sql`INSERT INTO relay_workflow_connections (authorization_started_at,connection_id,organization_id,application_id,workspace_id,workspace_name,viewer_name,viewer_id,status,activated_at,payload_sealed,health)
+          VALUES (${current.started_at},${id},${org},${app},${identity.organization.id},${identity.organization.name},${identity.viewer.name},${identity.viewer.id},'connected',${stamp},${sealed},${Store.json(Store.healthy)}::jsonb)`;
         }
         yield* sql`UPDATE relay_workflow_authorizations SET status='connected',version=version+1,connection_id=${id},exchange_lease_until=NULL,pending_sealed=NULL,error=NULL
         WHERE organization_id=${org} AND application_id=${app}`;
@@ -516,7 +535,10 @@ export const credentials = Effect.fn("workflowSources.credentials")(function* (
         "reconnect_required",
         "Credential recovery expired. An organization admin must reconnect Linear.",
       );
-    const tokens = yield* Linear.exchange({ refreshToken: payload.refreshToken });
+    const tokens = yield* Linear.exchange({
+      refreshToken: payload.refreshToken,
+      enableStatusUpdates: claimed.can_update_issue_status,
+    });
     const sealed = yield* box.seal(Store.json(tokens));
     const [saved] =
       yield* sql<Store.Connection>`UPDATE relay_workflow_connections SET payload_sealed=${sealed},credential_version=credential_version+1,health=CASE
@@ -562,6 +584,30 @@ export const read = Effect.fn("workflowSources.read")(function* <A, R>(
   );
   return result;
 });
+export const readIssueStatus = (connection: Store.Connection, issueId: string) =>
+  read(connection, (token, current) => Linear.issueStatus(token, current.workspace_id, issueId));
+
+export const writeIssueStatus = Effect.fn("workflowSources.writeIssueStatus")(function* <
+  E = never,
+  R = never,
+>(
+  connection: Store.Connection,
+  issueId: string,
+  teamId: string,
+  stateId: string,
+  beforeWrite?: (current: Store.Connection) => Effect.Effect<void, E, R>,
+) {
+  const current = yield* credentials(connection);
+  if (!current.connection.can_update_issue_status || !current.connection.viewer_id)
+    return yield* Store.fail(
+      "forbidden",
+      "An organization admin must enable Linear issue status updates.",
+    );
+  if (beforeWrite) yield* beforeWrite(current.connection);
+  // The sender reconciles ambiguous outcomes with a read before making another write.
+  return yield* Linear.updateIssueStatus(current.credentials.accessToken, issueId, teamId, stateId);
+});
+
 export const refresh = Effect.fn("workflowSources.refresh")(function* (c: Store.Connection) {
   const identity = yield* read(c, Linear.identity);
   if (identity.organization.id !== c.workspace_id)
@@ -671,16 +717,18 @@ const SelectionNode = Schema.Struct({
   name: Schema.optional(Schema.String),
   archivedAt: Schema.NullOr(Schema.String),
 });
+const SelectionState = Schema.Struct({
+  ...SelectionNode.fields,
+  team: Schema.Struct({ id: Schema.String }),
+});
 const decodeSelection = Schema.decodeUnknownEffect(
   Schema.Struct({
     data: Schema.Struct({
       organization: Schema.Struct({ id: Schema.String }),
       team: Schema.NullOr(SelectionNode),
-      state: Schema.optional(
-        Schema.NullOr(
-          Schema.Struct({ ...SelectionNode.fields, team: Schema.Struct({ id: Schema.String }) }),
-        ),
-      ),
+      state: Schema.optional(Schema.NullOr(SelectionState)),
+      inProgress: Schema.optional(Schema.NullOr(SelectionState)),
+      readyForReview: Schema.optional(Schema.NullOr(SelectionState)),
       labels: Schema.optional(
         Schema.Struct({
           nodes: Schema.Array(
@@ -703,14 +751,27 @@ const readSelection = Effect.fn("workflowSources.readSelection")(function* (
 ) {
   const state = !!input.stateId;
   const labels = input.labelIds.length > 0;
+  const statusUpdates = input.statusUpdates;
+  const stateFields = "{id name archivedAt team{id}}";
   const result = yield* read(connection, (token) =>
     Linear.graphql(
       token,
-      `query WorkflowTriggerSelection($team:String!${labels ? ",$labels:[ID!]!" : ""}${state ? ",$state:String!" : ""}) {organization{id} team(id:$team){id name archivedAt} ${state ? "state:workflowState(id:$state){id name archivedAt team{id}}" : ""} ${labels ? "labels:issueLabels(first:100,filter:{id:{in:$labels}}){nodes{id name archivedAt isGroup team{id}} pageInfo{hasNextPage}}" : ""}}`,
+      `query WorkflowTriggerSelection($team:String!${labels ? ",$labels:[ID!]!" : ""}${state ? ",$state:String!" : ""}${statusUpdates ? ",$inProgress:String!,$readyForReview:String!" : ""}) {
+        organization{id} team(id:$team){id name archivedAt}
+        ${state ? `state:workflowState(id:$state)${stateFields}` : ""}
+        ${statusUpdates ? `inProgress:workflowState(id:$inProgress)${stateFields} readyForReview:workflowState(id:$readyForReview)${stateFields}` : ""}
+        ${labels ? "labels:issueLabels(first:100,filter:{id:{in:$labels}}){nodes{id name archivedAt isGroup team{id}} pageInfo{hasNextPage}}" : ""}
+      }`,
       {
         team: input.teamId,
         ...(labels ? { labels: input.labelIds } : {}),
         ...(state ? { state: input.stateId } : {}),
+        ...(statusUpdates
+          ? {
+              inProgress: statusUpdates.inProgressStateId,
+              readyForReview: statusUpdates.readyForReviewStateId,
+            }
+          : {}),
       },
       decodeSelection,
     ),
@@ -718,12 +779,20 @@ const readSelection = Effect.fn("workflowSources.readSelection")(function* (
   if (result.organization.id !== connection.workspace_id)
     return yield* Store.fail("workspace_mismatch", "Linear returned a different workspace.");
   const team = result.team?.id === input.teamId && !result.team.archivedAt ? result.team : null;
-  const selectedState =
-    result.state?.id === input.stateId &&
-    result.state?.team.id === input.teamId &&
-    !result.state.archivedAt
-      ? result.state
+  const selectedStatus = (
+    state: typeof SelectionState.Type | null | undefined,
+    id: string | undefined,
+  ) =>
+    state && state.id === id && state.team.id === input.teamId && !state.archivedAt
+      ? { id: state.id, name: state.name ?? state.id }
       : null;
+  const selectedState = selectedStatus(result.state, input.stateId);
+  const selectedUpdates = statusUpdates
+    ? {
+        inProgress: selectedStatus(result.inProgress, statusUpdates.inProgressStateId),
+        readyForReview: selectedStatus(result.readyForReview, statusUpdates.readyForReviewStateId),
+      }
+    : null;
   const selectedLabels = (
     result.labels?.pageInfo.hasNextPage ? [] : (result.labels?.nodes ?? [])
   ).filter(
@@ -737,14 +806,23 @@ const readSelection = Effect.fn("workflowSources.readSelection")(function* (
   if (!team) issues.push({ field: "team", message: "The selected Linear team is unavailable." });
   if (state && !selectedState)
     issues.push({ field: "state", message: "The selected status is unavailable in this team." });
+  if (
+    selectedUpdates &&
+    (!selectedUpdates.inProgress ||
+      !selectedUpdates.readyForReview ||
+      selectedUpdates.inProgress.id === selectedUpdates.readyForReview.id)
+  )
+    issues.push({
+      field: "statusUpdates",
+      message: "Choose two different statuses available in this Linear team.",
+    });
   if (input.labelIds.some((id) => !selectedLabels.some((label) => label.id === id)))
     issues.push({ field: "labels", message: "Some selected labels are unavailable in this team." });
   return {
     authorizationEpoch: connection.authorization_epoch,
     team: team ? { id: team.id, name: team.name ?? team.id } : null,
-    state: selectedState
-      ? { id: selectedState.id, name: selectedState.name ?? selectedState.id }
-      : null,
+    state: selectedState,
+    ...(selectedUpdates ? { statusUpdates: selectedUpdates } : {}),
     labels: selectedLabels.map((label) => ({
       id: label.id,
       name: label.name ?? label.id,
@@ -776,16 +854,21 @@ export const selection = Effect.fn("workflowSources.selection")(function* (
 export const validateTrigger = Effect.fn("workflowSources.validateTrigger")(function* (
   connection: Store.Connection,
   trigger: WorkflowTrigger,
+  statusUpdates?: WorkflowSourceSelectionQuery["statusUpdates"],
 ) {
   const result = yield* readSelection(connection, {
     grantId: trigger.grantId,
     teamId: trigger.teamId,
     labelIds: trigger.labelIds,
     ...(trigger.event === "entered_status" ? { stateId: trigger.stateId } : {}),
+    ...(statusUpdates ? { statusUpdates } : {}),
   });
-  if (result.issues.length)
+  const issue = result.issues[0];
+  if (issue)
     return yield* Store.fail(
       "invalid_input",
-      "The selected Linear team, state or labels are unavailable.",
+      issue.field === "statusUpdates"
+        ? issue.message
+        : "The selected Linear team, state or labels are unavailable.",
     );
 });

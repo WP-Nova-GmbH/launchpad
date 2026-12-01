@@ -19,7 +19,11 @@ site-installed app deployment. Organization management does not turn that Jira g
 identity; another administrator reconnects by authorizing access again. Personal prompt
 connections are not automatically shared with workflows.
 
-The first version receives issue events and reads issue details only. Run progress is shown in
-Launchpad, and GitHub publishing uses explicit workflow actions. Posting comments and changing
-issue statuses are outside this version, keeping issue-tracker authorization and remote side
-effects limited to what starting a workflow requires.
+The automation connection receives issue events and reads issue details. To let workflows move
+Linear issues, an organization admin can grant write access to the existing installation.
+Repository maintainers choose when to use status updates and select the destinations from the
+trigger's Linear team.
+
+The relay updates the triggering issue at Agent and Review milestones so workflow agents can
+operate without Linear write credentials. Launchpad remains the source of run progress. The
+relay retries Linear failures independently of the workflow and gives manual issue moves priority.

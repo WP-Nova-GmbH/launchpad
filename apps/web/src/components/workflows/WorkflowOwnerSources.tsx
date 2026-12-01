@@ -107,13 +107,17 @@ export function OwnerSources({
     current.attempt.canResume;
   const activeAuthorization =
     !authorizationBlocked && snapshot && matches(authorization, snapshot) ? authorization : null;
-  const connect = async (connectionId: string | null, resumeId?: string) => {
+  const connect = async (
+    connectionId: string | null,
+    options?: { attemptId?: string; enableStatusUpdates?: boolean | undefined },
+  ) => {
     if (!snapshot) return;
     const result = await state.mutate((client, token) =>
       client.begin(token, organizationId, {
-        attemptId: resumeId ?? randomUUID(),
+        attemptId: options?.attemptId ?? randomUUID(),
         expectedVersion: snapshot.version,
         connectionId,
+        ...(options?.enableStatusUpdates ? { enableStatusUpdates: true } : {}),
       }),
     );
     if (!result) return;
@@ -242,7 +246,10 @@ export function OwnerSources({
               variant="outline"
               disabled={authorizationBlocked}
               onClick={() =>
-                void connect(snapshot.attempt!.connectionId, snapshot.attempt!.attemptId)
+                void connect(snapshot.attempt!.connectionId, {
+                  attemptId: snapshot.attempt!.attemptId,
+                  enableStatusUpdates: snapshot.attempt!.enableStatusUpdates,
+                })
               }
             >
               Continue authorization
@@ -262,6 +269,7 @@ export function OwnerSources({
                       ? void state.refresh()
                       : void connect(
                           retryFirstAuthorization ? null : snapshot.attempt!.connectionId,
+                          { enableStatusUpdates: snapshot.attempt!.enableStatusUpdates },
                         )
                   }
                 >
@@ -332,6 +340,9 @@ export function OwnerSources({
                 repositoryListStale={state.readFailed}
                 disabled={disabled}
                 reconnect={() => void connect(source.connectionId)}
+                enableStatusUpdates={() =>
+                  void connect(source.connectionId, { enableStatusUpdates: true })
+                }
                 mutate={state.mutate}
                 settings={
                   SettingsRow
@@ -361,6 +372,7 @@ function OwnerSourceRow({
   repositoryListStale,
   disabled,
   reconnect,
+  enableStatusUpdates,
   mutate,
   settings,
 }: {
@@ -372,6 +384,7 @@ function OwnerSourceRow({
   repositoryListStale: boolean;
   disabled: boolean;
   reconnect: () => void;
+  enableStatusUpdates: () => void;
   mutate: OwnerState["mutate"];
   settings:
     | {
@@ -425,6 +438,17 @@ function OwnerSourceRow({
   const grants = snapshot.withdrawableGrants.filter((g) => g.connectionId === source.connectionId);
   const connectedToCurrentApp =
     !needsReconnect && snapshot.configured && source.applicationId === snapshot.applicationId;
+  const allowStatusUpdates =
+    connectedToCurrentApp && canReconnect && !source.canUpdateIssueStatus ? (
+      <Button
+        size="sm"
+        variant="outline"
+        disabled={authorizationBlocked || snapshot.attempt?.status === "pending"}
+        onClick={enableStatusUpdates}
+      >
+        Allow status updates
+      </Button>
+    ) : null;
   const showCheckInline = source.health.code !== "healthy";
   const check = () => void mutate((c, t) => c.refreshOwner(t, organizationId, source.connectionId));
   const checkConnection = connectedToCurrentApp ? (
@@ -479,6 +503,7 @@ function OwnerSourceRow({
                   ? `Connected to Linear as ${source.viewerName}. `
                   : "Linear workspace. "}
                 {WorkflowSources.sourceDeliveryLabel(source)}
+                {source.canUpdateIssueStatus ? " Status updates allowed." : null}
               </>
             ) : (
               "Linear workspace"
@@ -500,6 +525,7 @@ function OwnerSourceRow({
                 </Badge>
               </span>
               {recovery}
+              {allowStatusUpdates}
               {hasMenuActions || canDisconnect ? (
                 <Menu>
                   <MenuTrigger
@@ -553,7 +579,11 @@ function OwnerSourceRow({
         <div className="space-y-3">
           <SourceIdentity source={source} />
           <SourceFacts source={source} showDelivery />
+          {source.canUpdateIssueStatus ? (
+            <p className="text-sm text-muted-foreground">Status updates allowed.</p>
+          ) : null}
           {recovery}
+          {allowStatusUpdates}
           {canDisconnect ? (
             <details>
               <summary className="cursor-pointer py-1 text-sm text-muted-foreground">

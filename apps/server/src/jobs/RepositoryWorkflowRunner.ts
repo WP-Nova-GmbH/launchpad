@@ -163,6 +163,20 @@ function canReconcileWorkflowTurn(run: WorkflowRun) {
   return status === "preparing" || status === "running" || canRecoverPausedWorkflowTurn(run);
 }
 
+function recordLinearStatus(
+  run: WorkflowRun,
+  phase: NonNullable<WorkflowRun["progress"]["linearStatus"]>["phase"],
+): WorkflowRun {
+  if (
+    run.origin?.kind !== "automation" ||
+    !run.workflow.automation?.statusUpdates ||
+    run.progress.linearStatus?.phase === phase
+  )
+    return run;
+  const revision = run.progress.revision + 1;
+  return { ...run, progress: { ...run.progress, revision, linearStatus: { phase, revision } } };
+}
+
 function canSuperviseWorkflowTurn(run: WorkflowRun, thread: OrchestrationThread | null) {
   if (run.progress.status === "preparing" || run.progress.status === "running") return true;
   if (run.runtime.kind !== "vm" || !canRecoverPausedWorkflowTurn(run)) return false;
@@ -234,6 +248,15 @@ export function reconcileWorkflowRun(
     return { ...run, worktreePath };
   const promptId = workflowPromptId(run);
   const turnId = currentWorkflowTurnId(thread, promptId);
+  if (
+    turnId &&
+    activeWorkflowStep(run)?.kind === "agent" &&
+    canReconcileWorkflowTurn(run) &&
+    !thread.promptQueue?.admissions.some(
+      (admission) => admission.messageId === promptId && admission.evidence === "local-command",
+    )
+  )
+    run = recordLinearStatus(run, "in_progress");
   const queueResolved = turnId !== null && thread.promptQueue?.finalizedTurnId === turnId;
   const finalization =
     queueResolved && thread.promptQueue?.finalization?.turnId === turnId
@@ -1934,6 +1957,18 @@ export const make = Effect.gen(function* () {
           },
         });
     }
+    const review = next.progress.checkpoint;
+    if (
+      next.progress.status === "awaiting_review" &&
+      activeWorkflowStep(next)?.kind === "review" &&
+      review?.kind === "review" &&
+      review.stepId === next.progress.stepId &&
+      review.generation === next.progress.generation &&
+      !next.manualPause &&
+      !next.progress.approvalPending &&
+      !next.progress.resultSaving
+    )
+      next = recordLinearStatus(next, "ready_for_review");
     if (
       next.sequence?.cursor !== run.sequence?.cursor ||
       next.sequence?.generation !== run.sequence?.generation

@@ -67,6 +67,7 @@ export const hash = (value: string) =>
   );
 export const authorizationUrl = Effect.fn("workflowSources.linear.authorizationUrl")(function* (
   pending: typeof Pending.Type,
+  enableStatusUpdates = false,
 ) {
   const config = yield* configuration;
   const challenge = yield* sha256(pending.verifier).pipe(
@@ -82,7 +83,7 @@ export const authorizationUrl = Effect.fn("workflowSources.linear.authorizationU
     client_id: config.clientId,
     redirect_uri: config.callbackUrl,
     response_type: "code",
-    scope: "read",
+    scope: enableStatusUpdates ? "read,write" : "read",
     actor: "app",
     ...(pending.reconnect ? { update_scopes_on_existing_token: "true" } : {}),
     prompt: "consent",
@@ -95,7 +96,7 @@ export const authorizationUrl = Effect.fn("workflowSources.linear.authorizationU
 export const request = Effect.fn("workflowSources.linear.request")(
   function* (
     req: HttpClientRequest.HttpClientRequest,
-    stage: "code" | "refresh" | "read" | "issue",
+    stage: "code" | "refresh" | "read" | "issue" | "write",
   ) {
     const http = yield* HttpClient.HttpClient;
     const response = yield* http
@@ -164,7 +165,7 @@ export const request = Effect.fn("workflowSources.linear.request")(
         Math.min(time + 86_400_000, Math.max(time + 1000, ...candidates)),
       );
     }
-    if ((stage === "read" || stage === "issue") && response.status === 401)
+    if ((stage === "read" || stage === "issue" || stage === "write") && response.status === 401)
       return yield* fail("reconnect_required", "Linear access needs refreshing.");
     if (response.status === 403)
       return yield* fail("forbidden", "This Linear resource is not accessible.");
@@ -200,7 +201,9 @@ export const request = Effect.fn("workflowSources.linear.request")(
     ),
 );
 export const exchange = Effect.fn("workflowSources.linear.exchange")(function* (
-  input: { code: string; verifier: string } | { refreshToken: string },
+  input: ({ code: string; verifier: string } | { refreshToken: string }) & {
+    enableStatusUpdates?: boolean;
+  },
   onGrant?: () => void,
 ) {
   const config = yield* configuration;
@@ -227,16 +230,17 @@ export const exchange = Effect.fn("workflowSources.linear.exchange")(function* (
   const tokens = yield* decodeTokens(result).pipe(
     Effect.mapError(() => fail("unavailable", "Linear returned invalid credentials.")),
   );
+  const scopes = new Set(tokens.scope.split(/[ ,]+/).filter(Boolean));
   if (
-    tokens.scope
-      .split(/[ ,]+/)
-      .filter(Boolean)
-      .some((s) => s !== "read") ||
-    !tokens.scope.split(/[ ,]+/).includes("read")
+    !scopes.has("read") ||
+    scopes.size !== (input.enableStatusUpdates ? 2 : 1) ||
+    (input.enableStatusUpdates && !scopes.has("write"))
   )
     return yield* fail(
-      "service_configuration",
-      "Linear authorization did not have the requested read-only scope.",
+      refresh && input.enableStatusUpdates ? "reconnect_required" : "service_configuration",
+      input.enableStatusUpdates
+        ? "Linear did not grant issue status update access. An organization admin must reconnect Linear."
+        : "Linear authorization did not have the requested read-only scope.",
     );
   return {
     accessToken: tokens.access_token,
@@ -249,7 +253,7 @@ export const graphql = Effect.fn("workflowSources.linear.graphql")(function* <A>
   query: string,
   variables: Record<string, unknown>,
   decode: (value: unknown) => Effect.Effect<{ readonly data: A }, Schema.SchemaError>,
-  stage: "read" | "issue" = "read",
+  stage: "read" | "issue" | "write" = "read",
 ) {
   const req = yield* HttpClientRequest.bodyJson(
     HttpClientRequest.post("https://api.linear.app/graphql").pipe(
@@ -272,6 +276,87 @@ export const identity = (token: string) =>
     {},
     decodeIdentity,
   );
+
+const StatusIssue = Schema.Struct({
+  id: Text,
+  team: Schema.Struct({ id: Text }),
+  state: Schema.Struct({ id: Text }),
+  updatedAt: Schema.String.check(
+    Schema.makeFilter((value) => Number.isFinite(Date.parse(value)) || "Invalid issue timestamp"),
+  ),
+  archivedAt: Schema.NullOr(Text),
+});
+const statusIssueFields = "id team{id} state{id} updatedAt archivedAt";
+const decodeStatusIssue = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Struct({
+      organization: Schema.Struct({ id: Text }),
+      issue: Schema.NullOr(StatusIssue),
+    }),
+  }),
+);
+const decodeUpdatedStatus = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    data: Schema.Struct({
+      issueUpdate: Schema.Struct({ success: Schema.Boolean, issue: Schema.NullOr(StatusIssue) }),
+    }),
+  }),
+);
+
+const statusReceipt = (issue: typeof StatusIssue.Type) => ({
+  id: issue.id,
+  teamId: issue.team.id,
+  stateId: issue.state.id,
+  updatedAt: issue.updatedAt,
+});
+
+export const issueStatus = Effect.fn("workflowSources.linear.issueStatus")(function* (
+  token: string,
+  workspaceId: string,
+  issueId: string,
+) {
+  const result = yield* graphql(
+    token,
+    `query WorkflowIssueStatus($id:String!) { organization{id} issue(id:$id){${statusIssueFields}} }`,
+    { id: issueId },
+    decodeStatusIssue,
+    "issue",
+  );
+  if (result.organization.id !== workspaceId)
+    return yield* fail("workspace_mismatch", "Linear returned a different workspace.");
+  if (!result.issue || result.issue.id !== issueId || result.issue.archivedAt)
+    return yield* fail("invalid_input", "This Linear issue is unavailable for status updates.");
+  return statusReceipt(result.issue);
+});
+
+export const updateIssueStatus = Effect.fn("workflowSources.linear.updateIssueStatus")(function* (
+  token: string,
+  issueId: string,
+  teamId: string,
+  stateId: string,
+) {
+  const { issueUpdate } = yield* graphql(
+    token,
+    `mutation WorkflowUpdateIssueStatus($id:String!, $stateId:String!) {
+      issueUpdate(id:$id, input:{stateId:$stateId}) { success issue{${statusIssueFields}} }
+    }`,
+    { id: issueId, stateId },
+    decodeUpdatedStatus,
+    "write",
+  );
+  if (!issueUpdate.success)
+    return yield* fail("invalid_input", "Linear declined the issue status update.");
+  const issue = issueUpdate.issue;
+  if (
+    !issue ||
+    issue.id !== issueId ||
+    issue.team.id !== teamId ||
+    issue.state.id !== stateId ||
+    issue.archivedAt
+  )
+    return yield* fail("unavailable", "Could not confirm the Linear issue status update.");
+  return statusReceipt(issue);
+});
 const Page = Schema.Struct({
   nodes: Schema.Array(
     Schema.Struct({ id: Text, name: Text, archivedAt: Schema.NullOr(Schema.String) }),

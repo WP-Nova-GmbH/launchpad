@@ -789,7 +789,13 @@ export function WorkflowJob({
   useEffect(() => {
     if (read.mutation) return;
     void refresh();
-    if (terminal && saving?.state !== "saving" && !selectedJob?.resultSaveRetryPending) return;
+    if (
+      terminal &&
+      saving?.state !== "saving" &&
+      !selectedJob?.resultSaveRetryPending &&
+      !selectedJob?.linearStatusUpdatePending
+    )
+      return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") void refresh();
     }, 5000);
@@ -810,6 +816,7 @@ export function WorkflowJob({
     terminal,
     saving?.state,
     selectedJob?.resultSaveRetryPending,
+    selectedJob?.linearStatusUpdatePending,
     read.mutation,
     scope,
     jobId,
@@ -2334,6 +2341,11 @@ export function WorkflowJob({
             }
           >
             {read.error} Showing the last acknowledged state.
+          </WorkflowAlert>
+        ) : null}
+        {selectedJob.linearStatusWarning ? (
+          <WorkflowAlert title="Linear status update needs attention" variant="warning">
+            {selectedJob.linearStatusWarning}
           </WorkflowAlert>
         ) : null}
         <div className={layout["workflow-run-grid"]}>

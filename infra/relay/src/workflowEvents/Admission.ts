@@ -54,10 +54,12 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           return yield* new WebhookError({ status: 401, code: "stale_event" });
         const stamp = yield* Fence.timestamp;
         const occurrenceId = `linear:${event.eventKey}`;
-        const storeOccurrence = sql`INSERT INTO relay_workflow_occurrences (occurrence_id,application_id,workspace_id,event_key,event_type,occurred_at,received_at,facts)
-      VALUES (${occurrenceId},${applicationId},${event.workspaceId},${event.eventKey},${event.kind},${event.occurredAt},${stamp},${sql.json(event.kind === "issue" ? event.facts : {})})`;
+        const storeOccurrence = (
+          facts: object,
+        ) => sql`INSERT INTO relay_workflow_occurrences (occurrence_id,application_id,workspace_id,event_key,event_type,occurred_at,received_at,facts)
+      VALUES (${occurrenceId},${applicationId},${event.workspaceId},${event.eventKey},${event.kind},${event.occurredAt},${stamp},${sql.json(facts)})`;
         if (event.kind === "revocation") {
-          yield* storeOccurrence;
+          yield* storeOccurrence({});
           // Begin, disconnect and callback all take the attempt before its connection.
           const attempt = yield* Sources.attempt(organizationId, applicationId, true);
           const [connection] =
@@ -124,8 +126,17 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           !connection.payload_sealed
         )
           return { duplicate: false, jobs: 0 };
-        yield* storeOccurrence;
-        if (!event.eligible || occurrenceTime <= Date.parse(connection.activated_at))
+        const launchpadStatusWrite =
+          event.entered && !!event.actorId && event.actorId === connection.viewer_id;
+        yield* storeOccurrence({
+          ...event.facts,
+          ...(event.entered ? { launchpadStatusWrite } : {}),
+        });
+        if (
+          launchpadStatusWrite ||
+          !event.eligible ||
+          occurrenceTime <= Date.parse(connection.activated_at)
+        )
           return { duplicate: false, jobs: 0 };
         const grants = grantIds.length
           ? yield* sql<

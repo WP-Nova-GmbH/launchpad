@@ -2793,6 +2793,8 @@ export const relayWorkflowConnections = pgTable(
     workspaceId: text("workspace_id").notNull(),
     workspaceName: text("workspace_name").notNull(),
     viewerName: text("viewer_name").notNull(),
+    viewerId: text("viewer_id"),
+    canUpdateIssueStatus: boolean("can_update_issue_status").notNull().default(false),
     status: text("status").notNull(),
     authorizationEpoch: integer("authorization_epoch").notNull().default(1),
     activatedAt: text("activated_at").notNull(),
@@ -2822,6 +2824,7 @@ export const relayWorkflowAuthorizations = pgTable(
     startedAt: text("started_at"),
     connectionId: text("connection_id"),
     expectedEpoch: integer("expected_epoch"),
+    enableStatusUpdates: boolean("enable_status_updates").notNull().default(false),
     stateHash: text("state_hash"),
     pendingSealed: text("pending_sealed"),
     expiresAt: text("expires_at"),
@@ -2887,8 +2890,24 @@ export const relayWorkflowOccurrences = pgTable(
       t.eventType,
       t.occurredAt,
     ),
+    index("workflow_linear_status_occurrence")
+      .on(t.applicationId, t.workspaceId, sql`(${t.facts}->>'issueId')`, t.occurredAt)
+      .where(sql`${t.facts} ? 'launchpadStatusWrite'`),
   ],
 );
+export const relayWorkflowLinearStatus = pgTable("relay_workflow_linear_status", {
+  jobId: varchar("job_id", { length: 64 })
+    .primaryKey()
+    .references(() => relayWorkflowJobs.jobId, { onDelete: "cascade" }),
+  settledRevision: integer("settled_revision").notNull().default(-1),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+  lease: text("lease"),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  warning: text("warning"),
+  record: jsonb("record")
+    .notNull()
+    .default(sql`'{}'::jsonb`),
+});
 export const relayWorkflowAdmissions = pgTable(
   "relay_workflow_admissions",
   {

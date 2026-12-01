@@ -125,6 +125,7 @@ import * as Workflows from "../src/jobs/Workflows.ts";
 import { workflowsApi } from "../src/http/WorkflowsApi.ts";
 import { workflowVmPreparationLayer } from "../src/jobs/WorkflowVmPreparation.ts";
 import { deliverPendingWorkflowJobs } from "../src/jobs/WorkflowDispatcher.ts";
+import { deliverLinearIssueStatuses } from "../src/workflowEvents/IssueStatus.ts";
 import * as AgentActivityPublisher from "../src/agentActivity/AgentActivityPublisher.ts";
 import * as AgentActivityRows from "../src/agentActivity/AgentActivityRows.ts";
 import * as ApnsClient from "../src/agentActivity/ApnsClient.ts";
@@ -714,6 +715,13 @@ const main = Effect.gen(function* () {
       ),
       Layer.effectDiscard(
         deliverPendingWorkflowJobs().pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.repeat(Schedule.spaced("10 seconds")),
+          Effect.forkScoped,
+        ),
+      ),
+      Layer.effectDiscard(
+        deliverLinearIssueStatuses().pipe(
           Effect.ignoreCause({ log: true }),
           Effect.repeat(Schedule.spaced("10 seconds")),
           Effect.forkScoped,

@@ -22,8 +22,19 @@ export const automation = (value: RepositoryWorkflow["automation"] | null | unde
   trigger: value?.trigger
     ? { ...value.trigger, labelIds: [...new Set(value.trigger.labelIds)].sort() }
     : null,
+  ...(value?.statusUpdates ? { statusUpdates: value.statusUpdates } : {}),
 });
 export const triggerKey = (trigger: WorkflowTrigger | null) => stableStringify(trigger);
+export const statusUpdatesKey = (value: RepositoryWorkflow["automation"] | null | undefined) => {
+  if (!value?.statusUpdates) return undefined;
+  const { trigger, statusUpdates } = value;
+  return stableStringify({
+    connectionId: trigger?.connectionId,
+    grantId: trigger?.grantId,
+    teamId: trigger?.teamId,
+    statusUpdates,
+  });
+};
 const sameDefinition = Schema.toEquivalence(WorkflowDefinition);
 const sameTarget = Schema.toEquivalence(WorkflowDefinition.fields.target);
 export function isAutomationOffOnly(
@@ -36,7 +47,8 @@ export function isAutomationOffOnly(
     input.archived === previous.archived &&
     sameDefinition(input.definition, previous.definition) &&
     triggerKey(automation(input.automation).trigger) ===
-      triggerKey(automation(previous.automation).trigger)
+      triggerKey(automation(previous.automation).trigger) &&
+    statusUpdatesKey(input.automation) === statusUpdatesKey(previous.automation)
   );
 }
 export const targetKey = (definition: RepositoryWorkflow["definition"]) =>
@@ -53,6 +65,7 @@ export const EnableProof = Schema.Struct({
   connectionId: Schema.String,
   generation: Schema.String,
   triggerKey: Schema.String,
+  statusUpdatesKey: Schema.optionalKey(Schema.String),
   targetKey: Schema.String,
   canonicalKey: Schema.String,
 });
@@ -60,6 +73,7 @@ export type EnableProof = typeof EnableProof.Type;
 export interface SaveContext {
   readonly userId: string;
   readonly proof?: EnableProof;
+  readonly statusUpdatesProof?: { readonly epoch: number; readonly key: string };
 }
 export interface RoutingRow {
   workflow_id: string;
@@ -92,8 +106,13 @@ export const save = Effect.fn("workflowEvents.saveRouting")(function* (
   if (!context) return yield* invalid("An authenticated repository maintainer is required.");
   const config = yield* Fence.configuration;
   const next = automation(record.automation);
+  const statusKey = statusUpdatesKey(next);
+  const changedStatusUpdates =
+    statusKey !== undefined && statusKey !== statusUpdatesKey(previous?.automation);
   const target = record.definition.target;
   if (record.archived) next.enabled = false;
+  if (statusKey && !next.trigger)
+    return yield* invalid("Choose a Linear trigger before configuring status updates.");
   if (
     next.enabled &&
     target.kind === "vm" &&
@@ -128,7 +147,7 @@ export const save = Effect.fn("workflowEvents.saveRouting")(function* (
       Effect.gen(function* () {
         for (const [app, workspace] of unique) yield* Fence.lock(app, workspace);
         let bound: Effect.Success<ReturnType<typeof Sources.authority>> | null = null;
-        if (next.enabled && next.trigger)
+        if ((next.enabled || changedStatusUpdates) && next.trigger)
           bound = yield* Sources.authority(
             record.repositoryId,
             next.trigger.grantId,
@@ -156,6 +175,25 @@ export const save = Effect.fn("workflowEvents.saveRouting")(function* (
           return yield* invalid("The source grant does not belong to this repository.");
         const proof = context.proof;
         if (
+          statusKey &&
+          bound &&
+          (!bound.connection.can_update_issue_status ||
+            !bound.connection.viewer_id ||
+            bound.connection.connection_id !== next.trigger?.connectionId ||
+            bound.connection.organization_id !== record.organizationId)
+        )
+          return yield* invalid(
+            "Ask an organization admin to enable Linear status updates for this connection.",
+          );
+        if (
+          changedStatusUpdates &&
+          !next.enabled &&
+          (!bound ||
+            context.statusUpdatesProof?.epoch !== bound.connection.authorization_epoch ||
+            context.statusUpdatesProof.key !== statusKey)
+        )
+          return yield* invalid("Linear status validation changed. Refresh before saving.");
+        if (
           next.enabled &&
           bound &&
           (!config ||
@@ -167,6 +205,7 @@ export const save = Effect.fn("workflowEvents.saveRouting")(function* (
             proof.connectionId !== bound.connection.connection_id ||
             proof.generation !== config.generation ||
             proof.triggerKey !== triggerKey(next.trigger) ||
+            proof.statusUpdatesKey !== statusKey ||
             proof.targetKey !== targetKey(record.definition))
         )
           return yield* invalid(

@@ -23,6 +23,7 @@ const Envelope = Schema.Struct({
   createdAt: Time,
   webhookTimestamp: Schema.Int.check(Schema.isGreaterThan(0)),
   oauthClientId: Schema.optional(Id),
+  actor: Schema.optional(Schema.NullOr(Schema.Struct({ id: Id }))),
   data: Schema.optional(Schema.Unknown),
   updatedFrom: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))),
 });
@@ -124,6 +125,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
     ...base,
     kind: "issue" as const,
     action: e.action as "create" | "update",
+    actorId: e.actor?.id,
     eventKey,
     facts,
     eligible,

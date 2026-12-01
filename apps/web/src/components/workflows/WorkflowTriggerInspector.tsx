@@ -50,9 +50,22 @@ import styles from "./workflowEditor.module.css";
 
 type RegisterField = (field: string, node: HTMLElement | null) => void;
 const isWorkflowAutomation = Schema.is(WorkflowAutomation);
+const statusUpdateFields = [
+  {
+    key: "inProgressStateId",
+    selection: "inProgress",
+    label: "When the agent starts working",
+  },
+  {
+    key: "readyForReviewStateId",
+    selection: "readyForReview",
+    label: "When Launchpad waits for approval",
+  },
+] as const;
 
 type TriggerSelectionSnapshot = {
   trigger: WorkflowTrigger | null;
+  statusUpdates: WorkflowAutomation["statusUpdates"];
   grantKey: string;
   sourceKey: string;
   criteria: WorkflowSourceSelection | null;
@@ -63,7 +76,10 @@ const mergeTriggerSelection = (
   previous: TriggerSelectionSnapshot | null,
   next: TriggerSelectionSnapshot,
 ): TriggerSelectionSnapshot =>
-  !next.criteria && previous?.trigger === next.trigger && previous.grantKey === next.grantKey
+  !next.criteria &&
+  previous?.trigger === next.trigger &&
+  previous.statusUpdates === next.statusUpdates &&
+  previous.grantKey === next.grantKey
     ? { ...next, lastKnownCriteria: previous.criteria ?? previous.lastKnownCriteria ?? null }
     : next;
 
@@ -114,9 +130,20 @@ export function WorkflowTriggerInspector({
   const value = automation ?? normalizeWorkflowAutomation();
   const vmTriggerUnavailable = vmTarget && !vmAutomationAvailable;
   const trigger = value.trigger;
+  const statusUpdates = value.statusUpdates;
   const validAutomation = isWorkflowAutomation(value);
   const complete = !!trigger && validAutomation;
+  const triggerComplete = !!trigger && isWorkflowAutomation({ enabled: value.enabled, trigger });
   const triggerDirty = !sameWorkflowAutomation(value, savedAutomation);
+  const validateStatusUpdates =
+    !!statusUpdates &&
+    (value.enabled ||
+      statusUpdates.inProgressStateId !== savedAutomation?.statusUpdates?.inProgressStateId ||
+      statusUpdates.readyForReviewStateId !==
+        savedAutomation?.statusUpdates?.readyForReviewStateId ||
+      trigger?.connectionId !== savedAutomation?.trigger?.connectionId ||
+      trigger?.grantId !== savedAutomation?.trigger?.grantId ||
+      trigger?.teamId !== savedAutomation?.trigger?.teamId);
   const savedRunsOn = savedAutomation?.enabled === true;
   const removalPending = !trigger && !!savedAutomation?.trigger;
   const turnOffPending = complete && savedRunsOn && !value.enabled;
@@ -159,6 +186,7 @@ export function WorkflowTriggerInspector({
   const sourceBlocked = !!trigger && sourceVerified && !connected;
   const canAllow = sources.snapshot?.canAllow === true;
   const canManage = sources.snapshot?.canManage === true;
+  const canUpdateIssueStatus = source?.source.canUpdateIssueStatus === true;
   const canCheckConnection = canManage && sources.snapshot?.configured === true;
   const connectionSheet =
     (connectionsOpen === "connect" && !canAllow) || (connectionsOpen === "access" && !canManage)
@@ -179,12 +207,17 @@ export function WorkflowTriggerInspector({
               ...(trigger.event === "entered_status" && trigger.stateId
                 ? { stateId: trigger.stateId }
                 : {}),
+              ...(complete && statusUpdates ? { statusUpdates } : {}),
             })
-            .pipe(Effect.map((criteria) => ({ trigger, grantKey, sourceKey, criteria })))
-        : Effect.succeed({ trigger, grantKey, sourceKey, criteria: null }),
+            .pipe(
+              Effect.map((criteria) => ({ trigger, statusUpdates, grantKey, sourceKey, criteria })),
+            )
+        : Effect.succeed({ trigger, statusUpdates, grantKey, sourceKey, criteria: null }),
     [
       scope.repositoryId,
       trigger,
+      complete,
+      statusUpdates,
       connected,
       vmTriggerUnavailable,
       supported,
@@ -201,6 +234,7 @@ export function WorkflowTriggerInspector({
     source &&
     !source.grant.revoked &&
     selected.snapshot?.trigger === trigger &&
+    selected.snapshot.statusUpdates === statusUpdates &&
     selected.snapshot?.grantKey === grantKey
       ? selected.snapshot
       : null;
@@ -211,8 +245,10 @@ export function WorkflowTriggerInspector({
     (reconnectRequired && source?.source.health.code !== "service_configuration"
       ? (selection?.criteria ?? selection?.lastKnownCriteria)
       : null);
+  const triggerIssues = criteria?.issues.filter((issue) => issue.field !== "statusUpdates") ?? [];
   const canEnable =
     complete &&
+    (!statusUpdates || canUpdateIssueStatus) &&
     connected &&
     !connectionUnknown &&
     !selected.loading &&
@@ -221,7 +257,26 @@ export function WorkflowTriggerInspector({
     criteria?.authorizationEpoch === source?.source.authorizationEpoch &&
     criteria?.issues.length === 0 &&
     criteria.deliveryReady;
-  const update = (next: WorkflowTrigger) => onChange({ ...value, trigger: next });
+  const update = (next: WorkflowTrigger) =>
+    onChange({
+      enabled: value.enabled,
+      trigger: next,
+      ...(statusUpdates &&
+      trigger?.teamId === next.teamId &&
+      trigger.grantId === next.grantId &&
+      trigger.connectionId === next.connectionId
+        ? { statusUpdates }
+        : {}),
+    });
+  const statusUpdatesIssue = statusUpdates
+    ? !canUpdateIssueStatus
+      ? "Ask an organization admin to allow Linear status updates."
+      : !statusUpdates.inProgressStateId || !statusUpdates.readyForReviewStateId
+        ? "Choose both destination statuses."
+        : statusUpdates.inProgressStateId === statusUpdates.readyForReviewStateId
+          ? "Choose two different statuses."
+          : criteria?.issues.find((issue) => issue.field === "statusUpdates")?.message
+    : undefined;
   const teamName = criteria?.team?.name;
   const statusName = criteria?.state?.name;
   const labelNames = trigger?.labelIds.map(
@@ -268,7 +323,7 @@ export function WorkflowTriggerInspector({
       : "The saved rule can still start runs until you save the removal."
     : "Save the workflow to remove the saved rule.";
   const incompleteRuleHint =
-    trigger && !complete && editableRule
+    trigger && !triggerComplete && editableRule
       ? trigger.event === "entered_status"
         ? "Choose a team and status."
         : "Choose a team."
@@ -684,21 +739,21 @@ export function WorkflowTriggerInspector({
           !connectionUnknown &&
           trigger?.teamId &&
           (selected.error ||
-            criteria?.issues.length ||
+            triggerIssues.length ||
             (!selected.loading && criteria && !criteria.deliveryReady)) ? (
             <div className={styles["workflow-trigger-section"]}>
               {selected.error ? (
                 <WorkflowAlert title="Could not verify trigger selections" actions={retrySelection}>
                   {selected.error} Saved selections are retained.
                 </WorkflowAlert>
-              ) : criteria?.issues.length ? (
+              ) : triggerIssues.length ? (
                 <WorkflowAlert
                   title="Check trigger selections"
                   variant="warning"
                   actions={retrySelection}
                 >
                   <ul className="list-inside list-disc space-y-1">
-                    {criteria.issues.map((issue) => (
+                    {triggerIssues.map((issue) => (
                       <li key={issue.field}>{issue.message}</li>
                     ))}
                   </ul>
@@ -884,6 +939,81 @@ export function WorkflowTriggerInspector({
               </dl>
             </section>
           ) : null}
+          {editableRule && trigger?.teamId ? (
+            <fieldset
+              disabled={disabled || connectionUnknown}
+              className={styles["workflow-trigger-section"]}
+            >
+              <label className="flex min-h-7 cursor-pointer items-center justify-between gap-3 text-sm font-medium pointer-coarse:min-h-11">
+                Update Linear issue status
+                <Switch
+                  size="sm"
+                  aria-label="Update Linear issue status"
+                  checked={!!statusUpdates}
+                  disabled={disabled || (!statusUpdates && !canUpdateIssueStatus)}
+                  onCheckedChange={(enabled) =>
+                    onChange({
+                      enabled: value.enabled,
+                      trigger,
+                      ...(enabled
+                        ? { statusUpdates: { inProgressStateId: "", readyForReviewStateId: "" } }
+                        : {}),
+                    })
+                  }
+                />
+              </label>
+              {!canUpdateIssueStatus ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    Ask an organization admin to allow status updates for this Linear workspace.
+                  </p>
+                  {canAllow ? (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={disabled}
+                      onClick={() => openConnections("connect")}
+                    >
+                      Manage Linear connection
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {statusUpdates
+                ? statusUpdateFields.map(({ key, selection, label }) => (
+                    <MetadataPicker
+                      key={`${sourceKey}:${trigger.teamId}:${key}`}
+                      scope={scope}
+                      grantId={trigger.grantId}
+                      teamId={trigger.teamId}
+                      kind="states"
+                      label={label}
+                      placeholder="Choose status"
+                      field={`trigger:${key}`}
+                      value={statusUpdates[key]}
+                      selectedName={criteria?.statusUpdates?.[selection]?.name}
+                      onChoose={(id) =>
+                        onChange({
+                          ...value,
+                          statusUpdates: { ...statusUpdates, [key]: id },
+                        })
+                      }
+                      disabled={disabled || !canUpdateIssueStatus}
+                      checkingAccess={sources.loading}
+                      refreshSource={refreshSource}
+                      onReconnectRequired={requireReconnect}
+                      registerField={registerField}
+                    />
+                  ))
+                : null}
+              {canUpdateIssueStatus && statusUpdatesIssue ? (
+                <p role="status" className="text-xs text-muted-foreground">
+                  {statusUpdatesIssue}
+                </p>
+              ) : null}
+            </fieldset>
+          ) : null}
           <footer className={styles["workflow-trigger-section"]}>
             {trigger && !sourceBlocked ? (
               <label className="flex min-h-7 cursor-pointer items-center justify-between gap-3 text-sm font-medium pointer-coarse:min-h-11">
@@ -937,6 +1067,7 @@ export function WorkflowTriggerInspector({
                       disabled={
                         disabled ||
                         !validAutomation ||
+                        (validateStatusUpdates && !!statusUpdatesIssue) ||
                         (value.enabled && triggerDirty && !canEnable)
                       }
                       onClick={onSave}
@@ -1028,6 +1159,8 @@ function MetadataPicker({
   teamId,
   kind,
   label,
+  placeholder,
+  field,
   value,
   addedIds,
   selectedName,
@@ -1043,6 +1176,8 @@ function MetadataPicker({
   teamId?: string;
   kind: WorkflowSourceMetadataQuery["kind"];
   label: string;
+  placeholder?: string;
+  field?: string;
   value: string;
   addedIds?: ReadonlyArray<string>;
   selectedName?: string | undefined;
@@ -1133,7 +1268,7 @@ function MetadataPicker({
             )
           }
           aria-label={label}
-          ref={(node) => registerField?.(`trigger:${kind}`, node)}
+          ref={(node) => registerField?.(field ?? `trigger:${kind}`, node)}
         >
           {addingLabels ? (
             <>
@@ -1143,7 +1278,7 @@ function MetadataPicker({
           ) : (
             <>
               <span className="min-w-0 flex-1 truncate text-left">
-                {name ?? (value ? savedOption : `Choose ${label.toLowerCase()}`)}
+                {name ?? (value ? savedOption : (placeholder ?? `Choose ${label.toLowerCase()}`))}
               </span>
               <ChevronDownIcon aria-hidden />
             </>

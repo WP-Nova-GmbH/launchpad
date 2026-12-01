@@ -1536,6 +1536,15 @@ it("treats automation edits as dirty, compares labels as a set and discards only
   expect(workflowEditorDirty({ ...draft, automation: { ...automation, enabled: false } })).toBe(
     true,
   );
+  expect(
+    workflowEditorDirty({
+      ...draft,
+      automation: {
+        ...automation,
+        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
+      },
+    }),
+  ).toBe(true);
   const registry = setup();
   startNewWorkflowDraft(registry, scope, () => ({ ...draft, baseline: null }));
   updateWorkflowDrafts(registry, scope.accountId, (state) => ({

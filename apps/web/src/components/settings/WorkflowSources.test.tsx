@@ -442,6 +442,7 @@ beforeEach(() => {
         attempt: {
           attemptId: body.attemptId,
           connectionId: body.connectionId,
+          ...(body.enableStatusUpdates ? { enableStatusUpdates: true } : {}),
           expiresAt: 600000,
           status: "pending",
           canResume: true,
@@ -1913,13 +1914,14 @@ async function mountTrigger(
   initial = triggerInitial,
   vmTarget = false,
   vmAutomationAvailable = false,
+  linearSource = source,
 ) {
   fixture.repo = {
     ...fixture.repo,
     eligible: [],
     sources: [
       {
-        source,
+        source: linearSource,
         grant: {
           grantId: "grant",
           connectionId: "connection",
@@ -1949,6 +1951,102 @@ const teamPicker = () =>
   renderer.root
     .findAllByProps({ "data-picker": true })
     .find((node) => node.props.value === "saved-team");
+
+it.effect("requests write access on the existing workspace only when an admin asks for it", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      fixture.owner = { ...fixture.owner, connections: [source] };
+      await act(() => {
+        renderer = create(ownerSettings());
+      });
+      await drain();
+      expect(fixture.begins).toEqual([]);
+      await click("Allow status updates");
+      expect(fixture.begins).toEqual([
+        {
+          attemptId: expect.any(String),
+          expectedVersion: 0,
+          connectionId: source.connectionId,
+          enableStatusUpdates: true,
+        },
+      ]);
+    });
+  }),
+);
+
+it.effect("saves two distinct team statuses and resets the mapping when the team changes", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      fixture.metadataReply = (kind) =>
+        Response.json({
+          items:
+            kind === "states"
+              ? [
+                  { id: "working", name: "In Progress" },
+                  { id: "review", name: "Ready for Review" },
+                ]
+              : [{ id: "new-team", name: "Another team" }],
+          nextCursor: null,
+        });
+      await mountTrigger(triggerInitial, false, false, {
+        ...source,
+        canUpdateIssueStatus: true,
+      });
+      const toggle = renderer.root.findByProps({
+        role: "switch",
+        "aria-label": "Update Linear issue status",
+      });
+      expect(toggle.props.checked).toBe(false);
+      await act(() => toggle.props.onClick());
+      await drain();
+      expect(button("Save workflow").props.disabled).toBe(true);
+      const destination = (index: number) =>
+        renderer.root.findAllByProps({ "data-picker": true }).slice(-2)[index]!;
+      await act(() => destination(0).props.onValueChange("working"));
+      await act(() => destination(1).props.onValueChange("working"));
+      await drain();
+      expect(words()).toContain("Choose two different statuses.");
+      expect(button("Save workflow").props.disabled).toBe(true);
+      await act(() => destination(1).props.onValueChange("review"));
+      await drain();
+      expect(button("Save workflow").props.disabled).toBe(false);
+      await click("Save workflow");
+      expect(saveTrigger).toHaveBeenLastCalledWith({
+        ...triggerInitial,
+        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
+      });
+      await act(() => teamPicker()!.props.onValueChange("new-team"));
+      await drain();
+      expect(toggle.props.checked).toBe(false);
+      expect(
+        decodeAutomation(renderer.root.findByType("output").children.join("")),
+      ).not.toHaveProperty("statusUpdates");
+    });
+  }),
+);
+
+it.effect("can turn off automatic runs after losing Linear status write access", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      const saved = {
+        ...triggerInitial,
+        enabled: true,
+        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
+      };
+      await mountTrigger(saved);
+      expect(button("Save workflow").props.disabled).toBe(true);
+
+      await act(() => enableControl().props.onClick());
+      await drain();
+      expect(button("Save workflow").props.disabled).toBe(false);
+      await click("Save workflow");
+      expect(saveTrigger).toHaveBeenLastCalledWith({ ...saved, enabled: false });
+    });
+  }),
+);
 
 it.effect("directs a maintainer without a grant to an organization admin", () =>
   Effect.gen(function* () {

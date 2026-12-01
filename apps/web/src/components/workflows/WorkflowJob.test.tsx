@@ -516,6 +516,24 @@ describe("successful run outcome", () => {
     expect(findButton("Open conversation")).toBeDefined();
   });
 
+  it("keeps polling a completed run until the final Linear status update settles", async () => {
+    fixture.call.mockResolvedValue({
+      ...job,
+      linearStatusUpdatePending: true,
+      linearStatusWarning: "Linear is temporarily unavailable.",
+    } satisfies RepositoryWorkflowJob);
+    await mount();
+
+    expect(text(outcome().findByType("h2"))).toBe("Workflow completed");
+    expect(text(renderer!.toJSON())).toContain("Linear is temporarily unavailable.");
+    vi.mocked(window.clearInterval).mockClear();
+    fixture.call.mockResolvedValue(job);
+    await pollRun();
+
+    expect(text(renderer!.toJSON())).not.toContain("Linear is temporarily unavailable.");
+    expect(window.clearInterval).toHaveBeenCalled();
+  });
+
   it.each([
     { hasDiff: true, action: "Inspect result" },
     { hasDiff: false, action: "Open conversation" },

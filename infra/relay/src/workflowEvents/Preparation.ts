@@ -30,16 +30,24 @@ export const prepare = Effect.fn("workflowEvents.prepareSave")(function* (
   const next = Routing.automation(
     input.automation === undefined ? previous?.automation : input.automation,
   );
-  if (!next.enabled || input.archived) return { userId: user };
+  const enabled = next.enabled && !input.archived;
+  const statusKey = Routing.statusUpdatesKey(next);
+  const changedStatusUpdates =
+    statusKey !== undefined && statusKey !== Routing.statusUpdatesKey(previous?.automation);
+  if (!enabled && !changedStatusUpdates) return { userId: user };
   const target = input.definition.target;
-  if (target.kind === "vm" && !(yield* vmAutomationAvailable(org)))
+  if (enabled && target.kind === "vm" && !(yield* vmAutomationAvailable(org)))
     return yield* vmWorkflowAutomationUnavailable();
   const config = yield* Fence.configuration;
-  if (!config?.admissionEnabled || config.organizationId !== org || !next.trigger)
+  if (enabled && (!config?.admissionEnabled || config.organizationId !== org))
     return yield* new WorkflowInvalidError({
       message: "Automatic event admission is not enabled on this relay.",
     });
   const trigger = next.trigger;
+  if (!trigger)
+    return yield* new WorkflowInvalidError({
+      message: "Choose a Linear trigger before configuring automatic runs or status updates.",
+    });
   const sql = (yield* RelayDb).$client;
   const bound = yield* sql
     .withTransaction(Store.authority(repo, trigger.grantId, user))
@@ -52,10 +60,32 @@ export const prepare = Effect.fn("workflowEvents.prepareSave")(function* (
   if (
     bound.connection.connection_id !== trigger.connectionId ||
     bound.connection.organization_id !== org ||
-    bound.connection.application_id !== config.applicationId
+    (enabled && bound.connection.application_id !== config?.applicationId)
   )
     return yield* new WorkflowInvalidError({
       message: "The selected Linear connection is unavailable for automatic runs.",
+    });
+  if (statusKey && (!bound.connection.can_update_issue_status || !bound.connection.viewer_id))
+    return yield* new WorkflowInvalidError({
+      message: "Ask an organization admin to enable Linear status updates for this connection.",
+    });
+  const validateSelection = () =>
+    Sources.validateTrigger(bound.connection, trigger, next.statusUpdates).pipe(
+      Effect.catchIf(
+        isSourceError,
+        (error) => new WorkflowInvalidError({ message: error.message }),
+      ),
+    );
+  if (!enabled && statusKey) {
+    yield* validateSelection();
+    return {
+      userId: user,
+      statusUpdatesProof: { epoch: bound.connection.authorization_epoch, key: statusKey },
+    };
+  }
+  if (!config?.admissionEnabled)
+    return yield* new WorkflowInvalidError({
+      message: "Automatic event admission is not enabled on this relay.",
     });
   const canonicalKey =
     target.kind === "vm"
@@ -71,6 +101,7 @@ export const prepare = Effect.fn("workflowEvents.prepareSave")(function* (
     connectionId: trigger.connectionId,
     generation: config.generation,
     triggerKey: Routing.triggerKey(trigger),
+    ...(statusKey ? { statusUpdatesKey: statusKey } : {}),
     targetKey: Routing.targetKey(input.definition),
     canonicalKey,
   };
@@ -86,14 +117,9 @@ export const prepare = Effect.fn("workflowEvents.prepareSave")(function* (
     cached.value.epoch === proof.epoch &&
     cached.value.connectionId === proof.connectionId &&
     cached.value.generation === proof.generation &&
-    cached.value.triggerKey === proof.triggerKey;
-  if (!sameActiveSelection)
-    yield* Sources.validateTrigger(bound.connection, trigger).pipe(
-      Effect.catchIf(
-        isSourceError,
-        (error) => new WorkflowInvalidError({ message: error.message }),
-      ),
-    );
+    cached.value.triggerKey === proof.triggerKey &&
+    cached.value.statusUpdatesKey === proof.statusUpdatesKey;
+  if (!sameActiveSelection) yield* validateSelection();
   if (target.kind === "vm" || sameTarget) return { userId: user, proof };
   const connector = yield* EnvironmentConnector;
   const probeId = yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(

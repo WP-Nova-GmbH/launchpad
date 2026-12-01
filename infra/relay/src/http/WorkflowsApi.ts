@@ -34,6 +34,7 @@ import { prepare as prepareAutomationSave } from "../workflowEvents/Preparation.
 import { wakeWorkflows } from "../jobs/WorkflowWake.ts";
 import { Workflows, WorkflowPersistenceError, type WorkflowJobRecord } from "../jobs/Workflows.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
+import { desiredLinearStatus } from "../workflowEvents/IssueStatus.ts";
 import { pageActiveWorkflowRuns } from "../jobs/ActiveWorkflowRuns.ts";
 import { readWorkflowAgentActivity } from "../jobs/WorkflowAgentActivity.ts";
 import {
@@ -118,6 +119,24 @@ const jobForClient = (row: WorkflowJobRecord): RepositoryWorkflowJob => {
       : {}),
   };
 };
+
+const withLinearStatusWarning = Effect.fnUntraced(function* (job: RepositoryWorkflowJob) {
+  if (job.origin?.kind !== "automation" || !job.workflow?.automation?.statusUpdates) return job;
+  const sql = (yield* RelayDb).$client;
+  const [sync] = yield* sql<{ warning: string | null; revision: number; overridden: boolean }>`
+    SELECT warning, settled_revision AS revision, COALESCE(record->>'overridden'='true',false) AS overridden
+    FROM relay_workflow_linear_status WHERE job_id=${job.jobId}`.pipe(
+    Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })),
+  );
+  const desired = desiredLinearStatus(job);
+  return {
+    ...job,
+    ...(sync?.warning ? { linearStatusWarning: sync.warning } : {}),
+    ...(desired && !sync?.overridden && desired.revision > (sync?.revision ?? -1)
+      ? { linearStatusUpdatePending: true }
+      : {}),
+  };
+});
 
 const hasFrozenVmSecrets = Effect.fnUntraced(function* (jobId: string) {
   const db = yield* Effect.serviceOption(RelayDb);
@@ -897,12 +916,14 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
         )
           return yield* tenancyNotFound("repository_not_found");
         const job = (yield* refreshWorkflowJobForClient(params.jobId)) ?? jobForClient(row);
-        if (!job.vmAdmission) return job;
+        if (!job.vmAdmission) return yield* withLinearStatusWarning(job);
         const latestMembership = yield* authorizeWorkflowRepository(params.repositoryId);
         const latestRow = (yield* (yield* Workflows).getJob(params.jobId)) ?? row;
         if (latestRow.organizationId !== latestMembership.organization.organizationId)
           return yield* tenancyNotFound("repository_not_found");
-        const selected = yield* withViewerControls(latestRow, latestMembership);
+        const selected = yield* withViewerControls(latestRow, latestMembership).pipe(
+          Effect.flatMap(withLinearStatusWarning),
+        );
         const activity = yield* readWorkflowAgentActivity(
           (yield* RelayDb).$client,
           latestRow,

@@ -44,6 +44,83 @@ describe("native Linear workflow adapter", () => {
       ]),
     ),
   );
+  it.effect(
+    "requests and verifies the allowed write scope only on an opted-in app connection",
+    () =>
+      Effect.gen(function* () {
+        const url = new URL(
+          yield* Linear.authorizationUrl(
+            { state: "csrf-state", verifier: "private-verifier", reconnect: true },
+            true,
+          ),
+        );
+        expect(url.searchParams.get("scope")).toBe("read,write");
+        expect(url.searchParams.get("update_scopes_on_existing_token")).toBe("true");
+        expect(
+          yield* Linear.exchange({ code: "code", verifier: "verifier" }).pipe(Effect.flip),
+        ).toMatchObject({ code: "service_configuration" });
+        expect(
+          yield* Linear.exchange({ code: "code", verifier: "verifier", enableStatusUpdates: true }),
+        ).toMatchObject({ accessToken: "new-access" });
+        expect(
+          yield* Linear.exchange({ refreshToken: "refresh", enableStatusUpdates: true }),
+        ).toMatchObject({ accessToken: "new-access" });
+      }).pipe(
+        Effect.provide([
+          configLayer,
+          transport(() => Response.json({ ...tokenReply, scope: "read write" })),
+        ]),
+      ),
+  );
+  it.effect("reports when a refresh no longer grants status updates", () =>
+    Effect.gen(function* () {
+      const result = yield* Linear.exchange({
+        refreshToken: "refresh",
+        enableStatusUpdates: true,
+      }).pipe(Effect.flip);
+      expect(result).toMatchObject({ code: "reconnect_required" });
+    }).pipe(Effect.provide([configLayer, transport(() => Response.json(tokenReply))])),
+  );
+  it.effect("updates only the status and confirms the exact issue, team, and new status", () =>
+    Effect.gen(function* () {
+      expect(yield* Linear.updateIssueStatus("access", "issue", "team", "progress")).toEqual({
+        id: "issue",
+        teamId: "team",
+        stateId: "progress",
+        updatedAt: "2026-11-30T12:00:00.000Z",
+      });
+      expect(
+        yield* Linear.updateIssueStatus("access", "issue", "different-team", "progress").pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({ code: "unavailable" });
+    }).pipe(
+      Effect.provide(
+        transport((request) => {
+          expect(request.body._tag).toBe("Uint8Array");
+          if (request.body._tag === "Uint8Array") {
+            const body = JSON.parse(new TextDecoder().decode(request.body.body));
+            expect(body.query).toContain("issueUpdate(id:$id, input:{stateId:$stateId})");
+            expect(body.variables).toEqual({ id: "issue", stateId: "progress" });
+          }
+          return Response.json({
+            data: {
+              issueUpdate: {
+                success: true,
+                issue: {
+                  id: "issue",
+                  team: { id: "team" },
+                  state: { id: "progress" },
+                  updatedAt: "2026-11-30T12:00:00.000Z",
+                  archivedAt: null,
+                },
+              },
+            },
+          });
+        }),
+      ),
+    ),
+  );
   for (const [code, expected] of [
     ["invalid_client", "service_configuration"],
     ["unauthorized_client", "service_configuration"],

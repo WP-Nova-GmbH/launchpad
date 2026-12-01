@@ -503,7 +503,12 @@ function WorkflowJobsContent(props: Props) {
   useEffect(() => {
     if (!scope || !selectedJobId || read.mutation || !focused) return;
     void refreshJob();
-    if (terminal && selectedJob?.progress?.resultSaving?.state !== "saving") return;
+    if (
+      terminal &&
+      selectedJob?.progress?.resultSaving?.state !== "saving" &&
+      !selectedJob?.linearStatusUpdatePending
+    )
+      return;
     const timer = setInterval(() => {
       if (AppState.currentState === "active") void refreshJob();
     }, 5000);
@@ -524,6 +529,7 @@ function WorkflowJobsContent(props: Props) {
     refreshJob,
     terminal,
     selectedJob?.progress?.resultSaving?.state,
+    selectedJob?.linearStatusUpdatePending,
     read.mutation,
     scope,
     selectedJobId,
@@ -966,6 +972,13 @@ function WorkflowJobsContent(props: Props) {
               </Text>
             </View>
           </View>
+          {selectedJob.linearStatusWarning ? (
+            <ErrorBanner
+              title="Linear status update needs attention"
+              message={selectedJob.linearStatusWarning}
+              tone="warning"
+            />
+          ) : null}
           <SettingsSection {...(terminal ? { title: "Result" } : {})}>
             <View className="gap-2 p-4">
               <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
