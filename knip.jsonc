@@ -20,6 +20,8 @@
         "mobile-native-client.ts",
         "setup-worktree.ts",
         "generate-brand-icons.ts",
+        // electron-builder loads the signing hook from generated configuration.
+        "sign-macos-adhoc.ts",
       ],
     },
     "apps/server": {

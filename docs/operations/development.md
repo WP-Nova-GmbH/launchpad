@@ -245,7 +245,8 @@ Runtime-discovered entrypoints and dependency exceptions belong in [knip.jsonc](
 
 ## Desktop artifacts
 
-Local artifact builds are unsigned by default and write to `release/`:
+Local artifact builds write to `release/`. macOS builds are signed ad hoc by default.
+On first launch, macOS may require approval in **System Settings → Privacy & Security**.
 
 ```sh
 vp run dist:desktop:dmg
