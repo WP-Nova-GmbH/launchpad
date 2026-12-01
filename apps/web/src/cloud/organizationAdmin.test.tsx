@@ -21,13 +21,20 @@ import {
 
 const fixture = vi.hoisted(() => ({
   getToken: vi.fn(async () => "token"),
+  userId: "account",
+  sessionId: "session-a",
   runPromise: undefined as unknown as <A, E>(
     program: Effect.Effect<A, E, ManagedRelayTenancy.ManagedRelayTenancyClient>,
   ) => Promise<A>,
   client: undefined as unknown as ManagedRelayTenancy.ManagedRelayTenancyClient["Service"],
 }));
 vi.mock("@clerk/react", () => ({
-  useAuth: () => ({ isSignedIn: true, userId: "account", getToken: fixture.getToken }),
+  useAuth: () => ({
+    isSignedIn: true,
+    userId: fixture.userId,
+    sessionId: fixture.sessionId,
+    getToken: fixture.getToken,
+  }),
 }));
 vi.mock("./publicConfig", () => ({ resolveRelayClerkTokenOptions: () => ({}) }));
 vi.mock("./linkEnvironment", () => ({ decodedRelayClientError: () => (error: unknown) => error }));
@@ -89,6 +96,9 @@ function Probe() {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   appAtomRegistry.reset();
+  fixture.userId = "account";
+  fixture.sessionId = "session-a";
+  fixture.getToken.mockReset().mockResolvedValue("token");
   remoteRepositories = [];
   fixture.client = {
     getOrganization: () => Effect.succeed(membership),
@@ -143,9 +153,9 @@ const runRelayRequests = Effect.gen(function* () {
         ),
       );
     });
-  yield* Effect.forever(Queue.take(calls).pipe(Effect.flatMap((call) => call))).pipe(
-    Effect.forkScoped,
-  );
+  yield* Effect.forever(
+    Queue.take(calls).pipe(Effect.flatMap((call) => Effect.forkScoped(call))),
+  ).pipe(Effect.forkScoped);
 });
 
 it.effect(
@@ -189,7 +199,7 @@ async function mountAdmin() {
   await act(async () => {
     renderer = create(
       <AppAtomRegistryProvider>
-        <Probe />
+        <Probe key={fixture.sessionId} />
       </AppAtomRegistryProvider>,
     );
   });
@@ -202,6 +212,150 @@ function deferred<A>() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+it.effect("confirms the join before reloading the new organization", () =>
+  Effect.gen(function* () {
+    yield* runRelayRequests;
+    yield* Effect.promise(async () => {
+      const joinedMembership: RelayOrganizationMembership = {
+        ...membership,
+        organization: {
+          ...membership.organization,
+          organizationId: RelayOrganizationId.make("inviting-organization"),
+          name: "Inviting organization",
+        },
+        role: "member",
+      };
+      const reloadStarted = deferred<void>();
+      const releaseReload = deferred<void>();
+      const reloadError = new ManagedRelay.ManagedRelayRequestFailedError({
+        action: "list relay organization members",
+        cause: "Members request failed",
+      });
+      let currentMembership = membership;
+      let failReload = true;
+      fixture.client = {
+        ...fixture.client,
+        acceptInvitation: () => Effect.sync(() => (currentMembership = joinedMembership)),
+        getOrganization: () => Effect.sync(() => currentMembership),
+        listMembers: () =>
+          currentMembership === membership || !failReload
+            ? Effect.succeed([])
+            : Effect.promise(() => {
+                reloadStarted.resolve();
+                return releaseReload.promise;
+              }).pipe(Effect.andThen(Effect.fail(reloadError))),
+      };
+      await mountAdmin();
+      expect(admin.snapshot?.membership).toEqual(membership);
+
+      const onJoined = vi.fn();
+      let accepting!: Promise<boolean>;
+      await act(async () => {
+        accepting = admin.acceptInvitation("test-token", onJoined);
+        await reloadStarted.promise;
+      });
+
+      expect(onJoined).toHaveBeenCalledTimes(1);
+      expect(admin.joinedOrganizationName).toBe("Inviting organization");
+      expect(admin.snapshot).toBeNull();
+      await act(async () => {
+        releaseReload.resolve();
+        expect(await accepting).toBe(true);
+      });
+      expect(admin.error).toBe(reloadError.message);
+      expect(admin.joinedOrganizationName).toBe("Inviting organization");
+      failReload = false;
+      await act(async () => admin.refresh());
+      expect(admin.error).toBeNull();
+      expect(admin.snapshot?.membership).toEqual(joinedMembership);
+      expect(admin.joinedOrganizationName).toBe("Inviting organization");
+
+      currentMembership = {
+        ...joinedMembership,
+        organization: {
+          ...joinedMembership.organization,
+          organizationId: RelayOrganizationId.make("different-organization"),
+        },
+      };
+      failReload = true;
+      await act(async () => admin.refresh());
+      expect(admin.error).toBe(reloadError.message);
+      expect(admin.joinedOrganizationName).toBeNull();
+      expect(admin.snapshot).toBeNull();
+
+      failReload = false;
+      await act(async () => admin.refresh());
+      expect(admin.snapshot?.membership).toEqual(currentMembership);
+      expect(admin.joinedOrganizationName).toBeNull();
+    });
+  }),
+);
+
+for (const outcome of ["success", "failure"] as const) {
+  it.effect(`ignores a late invitation ${outcome} after switching accounts`, () =>
+    Effect.gen(function* () {
+      yield* runRelayRequests;
+      yield* Effect.promise(async () => {
+        fixture.getToken.mockImplementation(async () => fixture.userId);
+        const requestSent = deferred<void>();
+        const releaseResponse = deferred<void>();
+        const getOrganization = vi.fn<
+          ManagedRelayTenancy.ManagedRelayTenancyClient["Service"]["getOrganization"]
+        >(({ clerkToken }) => Effect.succeed({ ...membership, userId: clerkToken }));
+        const oldError = new ManagedRelay.ManagedRelayRequestFailedError({
+          action: "accept relay invitation",
+          cause: "Invite failed for the previous account",
+        });
+        fixture.client = {
+          ...fixture.client,
+          getOrganization,
+          acceptInvitation: () =>
+            Effect.promise(() => {
+              requestSent.resolve();
+              return releaseResponse.promise;
+            }).pipe(
+              Effect.andThen(
+                outcome === "success" ? Effect.succeed(membership) : Effect.fail(oldError),
+              ),
+            ),
+        };
+        await mountAdmin();
+        const onJoined = vi.fn();
+        let accepting!: Promise<boolean>;
+        await act(async () => {
+          accepting = admin.acceptInvitation("test-token", onJoined);
+          await requestSent.promise;
+        });
+        expect(admin.busy).toBe(true);
+
+        fixture.userId = "other-account";
+        fixture.sessionId = "session-b";
+        await act(async () => {
+          renderer!.update(
+            <AppAtomRegistryProvider>
+              <Probe key={fixture.sessionId} />
+            </AppAtomRegistryProvider>,
+          );
+        });
+        await act(async () => admin.refresh());
+        expect(admin.snapshot?.membership.userId).toBe("other-account");
+        expect(admin.busy).toBe(false);
+        getOrganization.mockClear();
+
+        await act(async () => {
+          releaseResponse.resolve();
+          expect(await accepting).toBe(false);
+        });
+        expect(getOrganization).not.toHaveBeenCalled();
+        expect(onJoined).not.toHaveBeenCalled();
+        expect(admin.error).toBeNull();
+        expect(admin.joinedOrganizationName).toBeNull();
+        expect(admin.snapshot?.membership.userId).toBe("other-account");
+      });
+    }),
+  );
 }
 
 it.effect("waits for fresh repository grants when refreshing a cached catalog", () =>

@@ -1,5 +1,5 @@
 import type { RelayOrgRole } from "@t3tools/contracts/relay";
-import { and, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -87,6 +87,10 @@ export class Invitations extends Context.Service<
     readonly getPendingByTokenHash: (input: {
       readonly tokenHash: string;
     }) => Effect.Effect<InvitationRecord | null, InvitationPersistenceError>;
+    readonly getAcceptedOrganizationId: (input: {
+      readonly tokenHash: string;
+      readonly userId: string;
+    }) => Effect.Effect<string | null, InvitationPersistenceError>;
     /** Pending invitations addressed to any of the given (normalized) addresses, newest first. */
     readonly getPendingByEmails: (input: {
       readonly emails: ReadonlyArray<string>;
@@ -222,6 +226,29 @@ export const make = Effect.gen(function* () {
             ),
           );
         return rows[0] ?? null;
+      },
+    ),
+
+    getAcceptedOrganizationId: Effect.fn("relay.invitations.get_accepted_organization")(
+      function* (input) {
+        const [accepted] = yield* db
+          .select({ organizationId: relayOrganizationInvitations.organizationId })
+          .from(relayOrganizationInvitations)
+          .where(
+            and(
+              eq(relayOrganizationInvitations.tokenHash, input.tokenHash),
+              eq(relayOrganizationInvitations.acceptedByUserId, input.userId),
+              isNotNull(relayOrganizationInvitations.acceptedAt),
+              isNull(relayOrganizationInvitations.revokedAt),
+            ),
+          )
+          .limit(1)
+          .pipe(
+            Effect.mapError(
+              (cause) => new InvitationPersistenceError({ operation: "load-invitation", cause }),
+            ),
+          );
+        return accepted?.organizationId ?? null;
       },
     ),
 

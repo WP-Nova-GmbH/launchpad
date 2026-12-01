@@ -27,7 +27,7 @@ import type {
   RelayRepositorySummary,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { runtime } from "../lib/runtime";
 import { decodedRelayClientError } from "./linkEnvironment";
@@ -81,6 +81,7 @@ export interface OrganizationAdminState {
   readonly snapshot: OrganizationAdminSnapshot | null;
   readonly loading: boolean;
   readonly error: string | null;
+  readonly joinedOrganizationName: string | null;
   readonly githubReadError: string | null;
   readonly githubConnectionVerified: boolean;
   readonly busy: boolean;
@@ -100,7 +101,7 @@ export interface OrganizationAdminState {
     readonly role: RelayOrgRole;
   }) => Promise<boolean>;
   readonly revokeInvitation: (invitationId: RelayInvitationId) => Promise<boolean>;
-  readonly acceptInvitation: (token: string) => Promise<boolean>;
+  readonly acceptInvitation: (token: string, onJoined: () => void) => Promise<boolean>;
   readonly registerRepository: (input: {
     readonly name: string;
     readonly canonicalKey: string;
@@ -152,6 +153,17 @@ function failureMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : "The relay request failed.";
 }
 
+function sameMembershipScope(
+  previous: RelayOrganizationMembership | null,
+  current: RelayOrganizationMembership,
+): boolean {
+  return (
+    previous?.organization.organizationId === current.organization.organizationId &&
+    previous.userId === current.userId &&
+    previous.role === current.role
+  );
+}
+
 /**
  * Drives the organization settings surface. Every call carries a fresh Clerk
  * token: tenancy lives in the relay, so the token proves who is asking and
@@ -162,13 +174,16 @@ function failureMessage(cause: unknown): string {
  * something else when it does not.
  */
 export function useOrganizationAdmin(): OrganizationAdminState {
-  const { getToken, isSignedIn, userId } = useAuth();
+  const { getToken, isSignedIn, sessionId, userId } = useAuth();
   const [snapshot, setSnapshot] = useState<OrganizationAdminSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [repositoryRevision, setRepositoryRevision] = useState(0);
   const [accessRemoval, setAccessRemoval] = useState<RepositoryAccessRemovalStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [joinedOrganization, setJoinedOrganization] = useState<
+    RelayOrganizationMembership["organization"] | null
+  >(null);
   const [githubReadFailure, setGithubReadFailure] = useState<{
     userId: typeof userId;
     organizationId: string;
@@ -176,6 +191,8 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     message: string;
   } | null>(null);
   const latestLoad = useRef(0);
+  const activeSession = useRef<{ sessionId: string; userId: string } | null>(null);
+  const confirmedMembership = useRef<RelayOrganizationMembership | null>(null);
   const [issuedInvitations, setIssuedInvitations] = useState<ReadonlyArray<IssuedInvitation>>([]);
   const [issuedMachineEnrollments, setIssuedMachineEnrollments] = useState<
     ReadonlyArray<IssuedMachineEnrollment>
@@ -211,6 +228,19 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     [call],
   );
 
+  const confirmMembership = useCallback((membership: RelayOrganizationMembership) => {
+    const previous = confirmedMembership.current;
+    if (sameMembershipScope(previous, membership)) return;
+    confirmedMembership.current = membership;
+    if (previous) {
+      setSnapshot(null);
+      setAccessRemoval(null);
+      setGithubReadFailure(null);
+      setIssuedInvitations([]);
+      setIssuedMachineEnrollments([]);
+    }
+  }, []);
+
   const load = useCallback(async () => {
     const request = ++latestLoad.current;
     if (!isSignedIn) {
@@ -227,6 +257,13 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     try {
       const membership = await call("Could not read your organization", (client, clerkToken) =>
         client.getOrganization({ clerkToken }),
+      );
+      if (request !== latestLoad.current) return;
+      confirmMembership(membership);
+      setJoinedOrganization((joined) =>
+        joined?.organizationId === membership.organization.organizationId
+          ? membership.organization
+          : null,
       );
       if (membership.role === "admin") {
         const removal = await call("Could not read access removal status", (client, clerkToken) =>
@@ -323,7 +360,15 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     } finally {
       if (request === latestLoad.current) setLoading(false);
     }
-  }, [call, isSignedIn, userId]);
+  }, [call, confirmMembership, isSignedIn, userId]);
+
+  useLayoutEffect(() => {
+    activeSession.current = isSignedIn && sessionId && userId ? { sessionId, userId } : null;
+    return () => {
+      activeSession.current = null;
+      latestLoad.current++;
+    };
+  }, [isSignedIn, sessionId, userId]);
 
   useEffect(() => {
     const initialRead = ++latestLoad.current;
@@ -336,14 +381,17 @@ export function useOrganizationAdmin(): OrganizationAdminState {
   }, [load]);
 
   useEffect(() => {
-    if (!isSignedIn || accessRemoval?.status !== "pending") return;
+    if (!isSignedIn || !snapshot?.membership || accessRemoval?.status !== "pending") return;
+    const membership = confirmedMembership.current;
+    if (!sameMembershipScope(membership, snapshot.membership)) return;
     let disposed = false;
     const timer = setInterval(() => {
+      if (membership !== confirmedMembership.current) return;
       void call("Could not check access removal", (client, clerkToken) =>
         client.getAccessRemoval({ clerkToken, revision: accessRemoval.revision }),
       )
         .then((status) => {
-          if (!disposed)
+          if (!disposed && membership === confirmedMembership.current)
             setAccessRemoval((current) =>
               current && current.revision > status.revision ? current : status,
             );
@@ -356,15 +404,24 @@ export function useOrganizationAdmin(): OrganizationAdminState {
       disposed = true;
       clearInterval(timer);
     };
-  }, [accessRemoval?.revision, accessRemoval?.status, call, isSignedIn]);
+  }, [accessRemoval?.revision, accessRemoval?.status, call, isSignedIn, snapshot?.membership]);
 
   const mutate = useCallback(
-    async (description: string, run: () => Promise<unknown>): Promise<boolean> => {
+    async <A>(
+      description: string,
+      run: () => Promise<A>,
+      onSuccess?: (receipt: A) => void,
+    ): Promise<boolean> => {
+      const session = activeSession.current;
+      if (!session || session.sessionId !== sessionId || session.userId !== userId) return false;
       setBusy(true);
       setError(null);
+      setJoinedOrganization(null);
       try {
         const result = await run();
-        if (userId) refreshManagedRelayOrganizationCatalog(userId);
+        if (activeSession.current !== session) return false;
+        onSuccess?.(result);
+        refreshManagedRelayOrganizationCatalog(session.userId);
         if (
           typeof result === "object" &&
           result !== null &&
@@ -374,15 +431,15 @@ export function useOrganizationAdmin(): OrganizationAdminState {
           setAccessRemoval(result.accessRemoval);
         }
         await load();
-        return true;
+        return activeSession.current === session;
       } catch (cause) {
-        setError(failureMessage(cause));
+        if (activeSession.current === session) setError(failureMessage(cause));
         return false;
       } finally {
-        setBusy(false);
+        if (activeSession.current === session) setBusy(false);
       }
     },
-    [load, userId],
+    [load, sessionId, userId],
   );
   const mutateRepository = (description: string, run: () => Promise<unknown>) =>
     mutate(description, async () => {
@@ -405,6 +462,7 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     snapshot,
     loading,
     error,
+    joinedOrganizationName: joinedOrganization?.name ?? null,
     githubReadError: githubFailure?.message ?? null,
     githubConnectionVerified,
     busy,
@@ -480,11 +538,19 @@ export function useOrganizationAdmin(): OrganizationAdminState {
           current.filter((entry) => entry.invitation.invitationId !== invitationId),
         );
       }),
-    acceptInvitation: (token) =>
-      mutate("Could not accept the invitation", () =>
-        call("Could not accept the invitation", (client, clerkToken) =>
-          client.acceptInvitation({ clerkToken, token }),
-        ),
+    acceptInvitation: (token, onJoined) =>
+      mutate(
+        "Could not accept the invitation",
+        () =>
+          call("Could not accept the invitation", (client, clerkToken) =>
+            client.acceptInvitation({ clerkToken, token }),
+          ),
+        (joined) => {
+          if (joined.userId !== userId) return;
+          confirmMembership(joined);
+          setJoinedOrganization(joined.organization);
+          onJoined();
+        },
       ),
     registerRepository: (input) =>
       mutateRepository("Could not register the repository", () =>
@@ -529,6 +595,7 @@ export function useOrganizationAdmin(): OrganizationAdminState {
     startGithubInstall: async () => {
       setBusy(true);
       setError(null);
+      setJoinedOrganization(null);
       try {
         return await call("Could not start connecting GitHub", (client, clerkToken) =>
           client.startGithubInstall({

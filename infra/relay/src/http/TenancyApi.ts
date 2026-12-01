@@ -304,43 +304,65 @@ export const acceptInvitationRecord = Effect.fn("relay.api.tenancy.accept_invita
 
     const membership = yield* resolveMembership({ userId: input.userId });
     const tokenHash = yield* hashInvitationToken(input.token);
-    const invitation = yield* invitations.getPendingByTokenHash({ tokenHash });
-    if (!invitation) {
-      return yield* tenancyNotFound("invitation_not_found");
-    }
-    const now = yield* DateTime.now;
-    if (Date.parse(invitation.expiresAt) <= now.epochMilliseconds) {
-      return yield* tenancyConflict("invitation_not_pending");
-    }
-    const currentOrganizationId = membership.organization.organizationId;
-    if (invitation.organizationId === currentOrganizationId) {
-      return yield* tenancyConflict("already_a_member");
-    }
+    const acceptedMembership = Effect.gen(function* () {
+      const organizationId = yield* invitations.getAcceptedOrganizationId({
+        tokenHash,
+        userId: input.userId,
+      });
+      if (!organizationId) return null;
+      const current = yield* organizations.getMembershipForUser({ userId: input.userId });
+      return current?.organization.organizationId === organizationId
+        ? toApiMembership(current)
+        : null;
+    });
+    return yield* Effect.gen(function* () {
+      const invitation = yield* invitations.getPendingByTokenHash({ tokenHash });
+      if (!invitation) {
+        return yield* tenancyNotFound("invitation_not_found");
+      }
+      const now = yield* DateTime.now;
+      if (Date.parse(invitation.expiresAt) <= now.epochMilliseconds) {
+        return yield* tenancyConflict("invitation_not_pending");
+      }
+      const currentOrganizationId = membership.organization.organizationId;
+      if (invitation.organizationId === currentOrganizationId) {
+        return yield* tenancyConflict("already_a_member");
+      }
 
-    const verifiedEmails = yield* fetchVerifiedEmailAddresses(input.userId).pipe(
-      Effect.catch(() => relayInternalErrorResponse("internal_error")),
+      const verifiedEmails = yield* fetchVerifiedEmailAddresses(input.userId).pipe(
+        Effect.catch(() => relayInternalErrorResponse("internal_error")),
+      );
+      if (!verifiedEmails.includes(invitation.email)) {
+        return yield* tenancyConflict("invitation_email_mismatch");
+      }
+
+      // Joining means leaving. Refuse while the organization being left still holds
+      // anyone or anything, rather than orphaning it.
+      const remainingMembers = yield* organizations.countMembers({
+        organizationId: currentOrganizationId,
+      });
+      const ownedRepositories = yield* repositories.listForOrganization({
+        organizationId: currentOrganizationId,
+      });
+      if (remainingMembers > 1 || ownedRepositories.length > 0) {
+        return yield* tenancyForbidden("organization_not_empty");
+      }
+
+      const moved = yield* moveMemberIntoInvitedOrganization({
+        userId: input.userId,
+        invitation,
+        currentOrganizationId,
+      });
+      return moved ?? (yield* tenancyConflict("invitation_not_pending"));
+    }).pipe(
+      // Another request may have accepted the same invitation while verification was pending.
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const joined = yield* acceptedMembership.pipe(Effect.orElseSucceed(() => null));
+          return joined ?? (yield* Effect.fail(error));
+        }),
+      ),
     );
-    if (!verifiedEmails.includes(invitation.email)) {
-      return yield* tenancyConflict("invitation_email_mismatch");
-    }
-
-    // Joining means leaving. Refuse while the organization being left still holds
-    // anyone or anything, rather than orphaning it.
-    const remainingMembers = yield* organizations.countMembers({
-      organizationId: currentOrganizationId,
-    });
-    const ownedRepositories = yield* repositories.listForOrganization({
-      organizationId: currentOrganizationId,
-    });
-    if (remainingMembers > 1 || ownedRepositories.length > 0) {
-      return yield* tenancyForbidden("organization_not_empty");
-    }
-
-    return yield* moveMemberIntoInvitedOrganization({
-      userId: input.userId,
-      invitation,
-      currentOrganizationId,
-    });
   },
 );
 
@@ -358,15 +380,12 @@ const moveMemberIntoInvitedOrganization = Effect.fn(
   return yield* transactions
     .withTransaction(
       Effect.gen(function* () {
-        // Claiming the invitation first is what makes it single use: a second
-        // request finds nothing left to accept.
+        // Only the request that claims the invitation changes membership.
         const claimed = yield* invitations.markAccepted({
           invitationId: input.invitation.invitationId,
           acceptedByUserId: input.userId,
         });
-        if (!claimed) {
-          return yield* tenancyConflict("invitation_not_pending");
-        }
+        if (!claimed) return null;
         yield* organizations.removeMember({
           organizationId: input.currentOrganizationId,
           userId: input.userId,
@@ -431,11 +450,7 @@ export const joinPendingInvitationAutomatically = Effect.fn(
     userId: input.userId,
     invitation,
     currentOrganizationId: input.currentOrganizationId,
-  }).pipe(
-    // Lost a race with the same person redeeming the token: they are where
-    // they wanted to be either way.
-    Effect.catchTag("RelayTenancyConflictError", () => Effect.succeed(null)),
-  );
+  });
   if (moved) {
     yield* Effect.logInfo("invited member joined automatically", {
       organizationId: invitation.organizationId,
@@ -444,6 +459,19 @@ export const joinPendingInvitationAutomatically = Effect.fn(
   }
   return moved;
 });
+
+export const readOrganizationMembership = Effect.fn("relay.api.organization.get")(
+  function* (input: { readonly userId: string }) {
+    const membership = yield* resolveMembership(input);
+    // Reading one's organization is the first thing every client does after sign-in.
+    const joined = yield* joinPendingInvitationAutomatically({
+      userId: input.userId,
+      currentOrganizationId: membership.organization.organizationId,
+    });
+    // Another request may have accepted the invitation while we were checking.
+    return joined ?? toApiMembership(yield* resolveMembership(input));
+  },
+);
 
 /** `https://github.com/apps/<slug>/installations/new` → `<slug>`. */
 function githubAppSlugFromInstallUrl(installUrl: string): string | null {
@@ -491,15 +519,9 @@ export const organizationApi = HttpApiBuilder.group(
       )
       .handle(
         "getOrganization",
-        Effect.fn("relay.api.organization.get")(function* () {
-          const membership = yield* requireMembership();
-          // Reading one's organization is the first thing every client does
-          // after sign-in, which makes it the moment an invitation takes effect.
-          const joined = yield* joinPendingInvitationAutomatically({
-            userId: membership.userId,
-            currentOrganizationId: membership.organization.organizationId,
-          });
-          return joined ?? toApiMembership(membership);
+        Effect.fnUntraced(function* () {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* readOrganizationMembership({ userId });
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(

@@ -212,9 +212,7 @@ function OrganizationSection({ state }: { state: OrganizationAdminState }) {
               variant="outline"
               disabled={state.busy || joinToken.trim().length === 0}
               onClick={() => {
-                void state.acceptInvitation(joinToken.trim()).then((ok) => {
-                  if (ok) setJoinToken("");
-                });
+                void state.acceptInvitation(joinToken.trim(), () => setJoinToken(""));
               }}
             >
               Join
@@ -1784,16 +1782,22 @@ function OrganizationSettingsNotice({
  * hook above that check would crash the app on a build without it.
  */
 function ConfiguredOrganizationSettings() {
+  const { sessionId } = useAuth();
+  return <OrganizationSettingsSession key={sessionId ?? "signed-out"} />;
+}
+
+function OrganizationSettingsSession() {
   const { userId } = useAuth();
   const state = useOrganizationAdmin();
-  // The alert sits at the top of a long page while the action that failed may
-  // be at the bottom. Bring the message to the person instead of hoping they
-  // scroll up to look for one.
+  // Bring the result into view when the action was lower on the page.
   const error = state.error;
+  const joined = state.joinedOrganizationName ? `Joined ${state.joinedOrganizationName}` : null;
   const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const joinedRef = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {
-    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
-  }, [error]);
+    const message = error ? errorRef.current : joined ? joinedRef.current : null;
+    message?.scrollIntoView({ block: "nearest" });
+  }, [error, joined]);
 
   if (!state.isSignedIn) {
     return (
@@ -1805,9 +1809,36 @@ function ConfiguredOrganizationSettings() {
       </OrganizationSettingsNotice>
     );
   }
+  const retrySettings = (
+    <Button
+      size="sm"
+      aria-label="Retry loading organization settings"
+      onClick={() => void state.refresh()}
+    >
+      Retry
+    </Button>
+  );
+  if (error && !state.snapshot) {
+    return (
+      <OrganizationSettingsNotice
+        title={joined ?? "Could not load organization settings"}
+        action={retrySettings}
+      >
+        <span role="alert">
+          {joined ? "Could not load organization settings. " : null}
+          {error}
+        </span>
+      </OrganizationSettingsNotice>
+    );
+  }
 
   return (
     <SettingsPageContainer>
+      {joined ? (
+        <p ref={joinedRef} role="status" className="px-3 text-sm sm:px-4">
+          {joined}
+        </p>
+      ) : null}
       {state.accessRemoval?.status === "pending" ? (
         <p role="status" className="px-3 text-sm text-muted-foreground sm:px-4">
           Access removal is pending on {state.accessRemoval.pendingEnvironmentIds.length}{" "}
@@ -1815,10 +1846,13 @@ function ConfiguredOrganizationSettings() {
           Accepted prompts and ongoing work continue.
         </p>
       ) : null}
-      {state.error ? (
-        <p ref={errorRef} role="alert" className="px-3 text-sm text-destructive sm:px-4">
-          {state.error}
-        </p>
+      {error ? (
+        <div className="flex items-center justify-between gap-3 px-3 sm:px-4">
+          <p ref={errorRef} role="alert" className="text-sm text-destructive">
+            {error}
+          </p>
+          {joined ? retrySettings : null}
+        </div>
       ) : null}
       {state.loading && !state.snapshot ? (
         <div className="flex min-h-64 items-center justify-center">
