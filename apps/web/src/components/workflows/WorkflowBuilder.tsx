@@ -14,6 +14,7 @@ import { WorkflowVmBaseBranch } from "./WorkflowVmBaseBranch";
 import { WorkflowTargetSwitchNotice } from "./WorkflowTargetSwitchNotice";
 import { RepositorySourcesButton } from "./WorkflowSources";
 import { OwnerSources } from "./WorkflowOwnerSources";
+import { WorkflowEnvironmentSheet } from "../settings/WorkflowEnvironmentSettings";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import styles from "./workflowEditor.module.css";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -972,6 +973,9 @@ function WorkflowBuilderWorkspace({
   const [settingsOpen, setSettingsOpen] = useState(
     openExecutionSettings || (!!vmAuthoring && !draft.targetConfirmed),
   );
+  const [environmentOpen, setEnvironmentOpen] = useState(false);
+  // The closing inspector can still run focus callbacks from its previous render.
+  const environmentOpenRef = useRef(false);
   const triggerOpen = draft.triggerSetup === true && !(openExecutionSettings && settingsOpen);
   const setTriggerOpen = (open: boolean) =>
     updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => {
@@ -2179,16 +2183,34 @@ function WorkflowBuilderWorkspace({
         </section>
         <section className={styles["workflow-settings-row"]} aria-label="Repository">
           <h3 className="text-sm font-medium">Repository</h3>
-          <RepositorySourcesButton
-            repositoryId={scope.repositoryId}
-            repositoryName={repositoryName}
-            connectionSettings={
-              <OwnerSources
-                accountId={scope.accountId}
-                organizationId={RelayOrganizationId.make(scope.organizationId)}
-              />
-            }
-          />
+          <div className="flex flex-wrap gap-2">
+            <RepositorySourcesButton
+              repositoryId={scope.repositoryId}
+              repositoryName={repositoryName}
+              connectionSettings={
+                <OwnerSources
+                  accountId={scope.accountId}
+                  organizationId={RelayOrganizationId.make(scope.organizationId)}
+                />
+              }
+            />
+            {vm && draft.targetConfirmed ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                ref={(node) => registerField("workflow-environment", node)}
+                onClick={() => {
+                  environmentOpenRef.current = true;
+                  sheetReady.current = false;
+                  setFocusRequest(null);
+                  setEnvironmentOpen(true);
+                }}
+              >
+                Workflow environment
+              </Button>
+            ) : null}
+          </div>
         </section>
         <footer className={styles["workflow-settings-row"]}>
           {restoreIssue ? (
@@ -2920,7 +2942,7 @@ function WorkflowBuilderWorkspace({
         />
         {docked && panelOpen ? (
           <aside
-            inert={stepConfirmationOpen}
+            inert={stepConfirmationOpen || environmentOpen}
             aria-label={
               triggerOpen
                 ? "Trigger settings"
@@ -2934,12 +2956,18 @@ function WorkflowBuilderWorkspace({
             {panel}
           </aside>
         ) : null}
-        {docked === false ? (
+        {docked === false && !environmentOpen ? (
           <Sheet
             open={panelOpen}
             modal={!stepConfirmationOpen}
             onOpenChange={(open) => {
-              if (!open && !stepConfirmationOpen && presentation.current === false) close();
+              if (
+                !open &&
+                !stepConfirmationOpen &&
+                !environmentOpenRef.current &&
+                presentation.current === false
+              )
+                close();
             }}
             onOpenChangeComplete={(open) => {
               if (!open && !panelOpen && presentation.current === false) restoreQuestionFocus();
@@ -2966,6 +2994,7 @@ function WorkflowBuilderWorkspace({
                 if (
                   !mounted.current ||
                   stepConfirmationOpen ||
+                  environmentOpenRef.current ||
                   presentation.current !== false ||
                   returnFocus.current?.getAttribute("data-workflow-question-review")
                 )
@@ -2990,6 +3019,24 @@ function WorkflowBuilderWorkspace({
           </Sheet>
         ) : null}
       </div>
+      {environmentOpen ? (
+        <WorkflowEnvironmentSheet
+          scope={{
+            accountId: scope.accountId,
+            organizationId: RelayOrganizationId.make(scope.organizationId),
+            repositoryId: scope.repositoryId,
+            repositoryName,
+          }}
+          open
+          finalFocus={false}
+          onOpenChange={(open) => {
+            if (open) return;
+            environmentOpenRef.current = false;
+            setEnvironmentOpen(false);
+            setFocusRequest({ field: "workflow-environment", stepId: null });
+          }}
+        />
+      ) : null}
       {stepMove ? (
         <WorkflowStepMoveDialog
           step={stepMove.step}

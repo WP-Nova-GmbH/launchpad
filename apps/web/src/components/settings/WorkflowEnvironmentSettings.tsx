@@ -27,6 +27,16 @@ interface Scope {
   readonly repositoryName: string;
 }
 
+type EnvironmentSheetState = {
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+  readonly finalFocus?: React.ComponentProps<typeof SheetPopup>["finalFocus"];
+};
+
+function scopeKey(scope: Scope) {
+  return JSON.stringify([scope.accountId, scope.organizationId, scope.repositoryId]);
+}
+
 type Failure = "access" | "changed" | "invalid" | "limit" | "unknown";
 const editorErrorMessages = {
   access: "You no longer have access to this workflow environment.",
@@ -58,11 +68,7 @@ export function WorkflowEnvironmentButton(scope: Scope) {
   const { getToken, userId } = useAuth();
   if (scope.accountId !== userId) return null;
   return (
-    <ScopedWorkflowEnvironmentButton
-      key={JSON.stringify([scope.accountId, scope.organizationId, scope.repositoryId])}
-      scope={scope}
-      getToken={getToken}
-    />
+    <ScopedWorkflowEnvironmentButton key={scopeKey(scope)} scope={scope} getToken={getToken} />
   );
 }
 
@@ -74,6 +80,47 @@ function ScopedWorkflowEnvironmentButton({
   readonly getToken: ReturnType<typeof useAuth>["getToken"];
 }) {
   const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+        Workflow environment
+      </Button>
+      <ScopedWorkflowEnvironmentSheet
+        scope={scope}
+        getToken={getToken}
+        open={open}
+        onOpenChange={setOpen}
+      />
+    </>
+  );
+}
+
+export function WorkflowEnvironmentSheet({
+  scope,
+  ...state
+}: { readonly scope: Scope } & EnvironmentSheetState) {
+  const { getToken, userId } = useAuth();
+  if (scope.accountId !== userId) return null;
+  return (
+    <ScopedWorkflowEnvironmentSheet
+      key={scopeKey(scope)}
+      scope={scope}
+      getToken={getToken}
+      {...state}
+    />
+  );
+}
+
+function ScopedWorkflowEnvironmentSheet({
+  scope,
+  getToken,
+  open,
+  onOpenChange,
+  finalFocus,
+}: {
+  readonly scope: Scope;
+  readonly getToken: ReturnType<typeof useAuth>["getToken"];
+} & EnvironmentSheetState) {
   const { accountId, organizationId, repositoryId, repositoryName } = scope;
   const request = useCallback<Request>(
     async (signal, update) => {
@@ -132,26 +179,21 @@ function ScopedWorkflowEnvironmentButton({
   );
 
   return (
-    <>
-      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
-        Workflow environment
-      </Button>
-      <Sheet open={open} onOpenChange={setOpen}>
-        <SheetPopup>
-          <SheetHeader>
-            <div className="pe-8">
-              <SheetTitle>Workflow environment</SheetTitle>
-            </div>
-            <SheetDescription>
-              <GitForkIcon aria-hidden className="me-1.5 inline size-3.5 align-[-2px]" />
-              <span className="wrap-anywhere">{repositoryName}</span>
-              <span className="ms-2 border-s ps-2">Workflow VMs</span>
-            </SheetDescription>
-          </SheetHeader>
-          {open ? <WorkflowEnvironmentEditor request={request} /> : null}
-        </SheetPopup>
-      </Sheet>
-    </>
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetPopup finalFocus={finalFocus}>
+        <SheetHeader>
+          <div className="pe-8">
+            <SheetTitle>Workflow environment</SheetTitle>
+          </div>
+          <SheetDescription>
+            <GitForkIcon aria-hidden className="me-1.5 inline size-3.5 align-[-2px]" />
+            <span className="wrap-anywhere">{repositoryName}</span>
+            <span className="ms-2 border-s ps-2">Workflow VMs</span>
+          </SheetDescription>
+        </SheetHeader>
+        {open ? <WorkflowEnvironmentEditor request={request} /> : null}
+      </SheetPopup>
+    </Sheet>
   );
 }
 
@@ -605,7 +647,10 @@ function WorkflowEnvironmentEditor({ request }: { readonly request: Request }) {
       </div>
       <div className="flex shrink-0 items-start gap-2 border-t px-6 py-3 text-xs text-muted-foreground">
         <InfoIcon aria-hidden className="size-3.5 shrink-0" />
-        <p>Changes apply to runs that haven’t started preparing.</p>
+        <p>
+          Shared by this repository’s VM workflows. Changes apply to runs that haven’t started
+          preparing.
+        </p>
       </div>
     </>
   );

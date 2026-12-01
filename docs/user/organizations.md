@@ -346,7 +346,9 @@ and manual Run are available on web and desktop.
 
 On web or desktop, repository maintainers and organization admins can open
 **Settings → Organization → Repositories → Workflow environment** to manage values for the
-repository's workflow VMs. Use a variable for ordinary settings and a secret for credentials.
+repository's workflow VMs. In the VM workflow editor, the same panel is under
+**Workflow settings → Repository → Workflow environment**. Use a variable for ordinary settings
+and a secret for credentials.
 Saved secret values are hidden and can be replaced or deleted.
 
 Use **Import .env** to paste several entries and review their types before saving. Names such as

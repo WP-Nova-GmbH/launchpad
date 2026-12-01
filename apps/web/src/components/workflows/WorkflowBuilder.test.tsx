@@ -69,8 +69,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import {
   RelayMachineId,
+  RelayOrganizationId,
   RelayRepositoryId,
   type RelayOrganizationProject,
+  type RelayRepositoryWorkflowConfiguration,
   type WorkflowRepositorySources,
   type WorkflowSourceError,
   type WorkflowSourceSelection,
@@ -95,13 +97,18 @@ import {
 } from "@t3tools/client-runtime/relay/workflow-session";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
-const { navigate, confirmation, modelIssues } = vi.hoisted(() => ({
+const { navigate, confirmation, modelIssues, loadWorkflowEnvironment } = vi.hoisted(() => ({
   navigate: vi.fn(),
   confirmation: vi.fn<() => Promise<boolean>>(),
   modelIssues: vi.fn<() => ReadonlyArray<{ stepId: string; title: string; detail: string }>>(),
+  loadWorkflowEnvironment: vi.fn<() => Promise<RelayRepositoryWorkflowConfiguration>>(),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
-vi.mock("../../lib/runtime", () => ({ runtime: {} }));
+vi.mock("@clerk/react", () => {
+  const getToken = async () => "token";
+  return { useAuth: () => ({ userId: "account", getToken }) };
+});
+vi.mock("../../lib/runtime", () => ({ runtime: { runPromise: loadWorkflowEnvironment } }));
 vi.mock("../../confirmDialog", () => ({ requestConfirmDialog: confirmation }));
 vi.mock("./WorkflowCanvas", async () => ({
   ...(await vi.importActual("./WorkflowCanvas")),
@@ -304,6 +311,7 @@ const base: Props = {
 };
 const slot = workflowSessionKey(scope, "new");
 let renderer: ReactTestRenderer | undefined;
+let resizeEditor: (width: number) => void;
 
 function deferred<A>() {
   let resolve!: (value: A) => void;
@@ -402,7 +410,8 @@ beforeEach(() => {
     class {
       constructor(private callback: (entries: Array<{ contentRect: { width: number } }>) => void) {}
       observe() {
-        this.callback([{ contentRect: { width: 400 } }]);
+        resizeEditor = (width) => this.callback([{ contentRect: { width } }]);
+        resizeEditor(400);
       }
       disconnect() {}
     },
@@ -416,6 +425,7 @@ beforeEach(() => {
   navigate.mockReset();
   confirmation.mockReset().mockResolvedValue(true);
   read.mockReset();
+  loadWorkflowEnvironment.mockReset();
   triggerSources.current = null;
   modelIssues.mockReset().mockReturnValue([]);
   refresh.mockReset();
@@ -425,6 +435,7 @@ beforeEach(() => {
 afterEach(async () => {
   await unmount();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 describe("Create route identity", () => {
@@ -1397,6 +1408,41 @@ describe("VM authoring", () => {
         </AppAtomRegistryProvider>,
       ),
     );
+
+  it("keeps repository environment edits while confirmed VM settings change presentation", async () => {
+    vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "fixture");
+    read.mockResolvedValue({ status: "connected" });
+    loadWorkflowEnvironment.mockResolvedValue({
+      organizationId: RelayOrganizationId.make(scope.organizationId),
+      repositoryId: scope.repositoryId,
+      revision: 1,
+      entries: [{ kind: "variable", name: "APP_MODE", value: "test" }],
+    });
+    await mount({ ...base, vmAuthoring: { models: null } });
+    expect(button("Workflow environment")).toBeUndefined();
+    await chooseExecutionTarget("machine");
+    expect(button("Workflow environment")).toBeUndefined();
+    await chooseExecutionTarget("vm");
+
+    const repositorySettings = renderer!.root.findByProps({ "aria-label": "Repository" });
+    expect(loadWorkflowEnvironment).not.toHaveBeenCalled();
+    await click("Workflow environment", repositorySettings);
+    const editVariable = renderer!.root.findByProps({ "aria-label": "Edit APP_MODE" });
+    await act(() => editVariable.props.onClick({ currentTarget: null }));
+    const variableValue = () => renderer!.root.findByType("textarea");
+    const editedValue = "unsaved environment value";
+    await act(() => variableValue().props.onChange({ currentTarget: { value: editedValue } }));
+    expect(variableValue().props.value).toBe(editedValue);
+
+    await act(() => resizeEditor(1_000));
+    expect(renderer!.root.findByType("aside").props["aria-label"]).toBe("Workflow settings");
+    expect(variableValue().props.value).toBe(editedValue);
+    await act(() => resizeEditor(400));
+    expect(renderer!.root.findAllByType("aside")).toHaveLength(0);
+    expect(variableValue().props.value).toBe(editedValue);
+    expect(loadWorkflowEnvironment).toHaveBeenCalledTimes(1);
+    expect(navigate).not.toHaveBeenCalled();
+  });
 
   it("searches by checkout and machine and selects the intended same-named checkout", async () => {
     const buildMac = { ...project, title: "launchpad", machineLabel: "Build Mac" };
