@@ -71,7 +71,13 @@ import {
   RepositoryPolicyAcknowledgement,
   RepositoryAccessRemovalStatus,
 } from "./repositoryAccess.ts";
-import { ModelSelection, OrchestrationEvent, PortableThreadCommand } from "./orchestration.ts";
+import {
+  ClientThreadPromptEnqueueCommand,
+  ModelSelection,
+  OrchestrationEvent,
+  PortableThreadCommand,
+  ThreadPromptVmPlacement,
+} from "./orchestration.ts";
 import { AuthSessionUser } from "./auth.ts";
 import { ProviderAuthState } from "./providerSetup.ts";
 import {
@@ -4323,6 +4329,22 @@ const RelayThreadCommandsGroup = HttpApiGroup.make("threadCommands")
       success: RelayThreadCommandReceipt,
       error: RelayTenancyErrors,
     }),
+    HttpApiEndpoint.post(
+      "stagePrivateVmPrompt",
+      "/v1/threads/:threadId/commands/private-vm-prompt",
+      {
+        params: Schema.Struct({ threadId: ThreadId }),
+        headers: RelayBearerRequestHeaders,
+        payload: Schema.Struct({
+          command: Schema.Struct({
+            ...ClientThreadPromptEnqueueCommand.fields,
+            expectedVmPlacement: ThreadPromptVmPlacement,
+          }),
+        }),
+        success: RelayThreadCommandReceipt,
+        error: RelayTenancyErrors,
+      },
+    ),
     HttpApiEndpoint.get("pending", "/v1/threads/:threadId/commands", {
       params: Schema.Struct({ threadId: ThreadId }),
       headers: RelayBearerRequestHeaders,

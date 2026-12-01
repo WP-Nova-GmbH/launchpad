@@ -223,6 +223,7 @@ export const make = Effect.gen(function* () {
     orchestrationProtocolVersion: ORCHESTRATION_PROTOCOL_VERSION,
     capabilities: {
       threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
+      threadMoveSourceMessageId: true,
       repositoryIdentity: true,
       connectionProbe: true,
       attachmentUploads: true,
@@ -285,7 +286,7 @@ export const make = Effect.gen(function* () {
           repositoryPolicyReady: policy.ready,
           workflowVmResultReader: repositoryAccess.workflowVm === true,
           ...(threadVm && !repositoryAccess.workflowVm
-            ? { organizationSkillPrompts: true as const }
+            ? { organizationSkillPrompts: true as const, privateVmPromptPlacement: true as const }
             : {}),
         },
       };

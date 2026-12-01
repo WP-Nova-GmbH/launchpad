@@ -28,6 +28,16 @@ import { makeThreadPlacementStore } from "./ThreadPlacementStore.ts";
 const decode = Schema.decodeUnknownSync(OrchestrationEvent),
   at = "2026-10-15T00:00:00.000Z";
 const decodeCommand = Schema.decodeUnknownSync(PortableThreadCommand);
+const makeMove = (threadId: string) =>
+  ({
+    type: "thread.move.enqueue",
+    commandId: CommandId.make(NodeCrypto.randomUUID()),
+    threadId: ThreadId.make(threadId),
+    messageId: MessageId.make(NodeCrypto.randomUUID()),
+    destination: { kind: "vm" },
+    position: "next",
+    createdAt: at,
+  }) as const;
 const fixture = Effect.gen(function* () {
   const f = yield* attachmentCheckpointCatalogFixture;
   yield* f.upload(f.attachments);
@@ -388,6 +398,173 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               expect((yield* f.history.inspect(f.input)).throughCommandPosition).toBe(
                 staged?.position,
               );
+            }),
+          ),
+      );
+      it.effect("recovers through an undelivered VM prompt rejected by the relay", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture;
+            const commandId = CommandId.make(NodeCrypto.randomUUID());
+            const command = decodeCommand({
+              type: "thread.prompt.enqueue",
+              commandId,
+              threadId: f.threadId,
+              message: { messageId: "P", text: "First prompt for a previous VM", attachments: [] },
+              expectedVmPlacement: { environmentId: "previous-vm", generation: 1 },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              createdAt: at,
+            });
+            // Seed the pending inbox row left after the placement changed.
+            const actor = { userId: "user", displayName: null, imageUrl: null };
+            yield* f.sql`INSERT INTO relay_thread_commands
+                (command_id,thread_id,position,accepted_generation,actor_json,payload_json)
+                VALUES(${commandId},${f.threadId},1,1,${f.sql.json(actor)},${f.sql.json(command)})`;
+            expect(yield* f.journal.next(f.owner)).toBeNull();
+            expect(
+              (yield* f.journal.stage({ actor, command, threadId: f.threadId }))?.receipt,
+            ).toEqual({
+              status: "rejected",
+              detail: "This prompt can only run in the private VM it was sent to.",
+            });
+            expect((yield* f.history.inspect(f.input)).throughCommandPosition).toBe(1);
+
+            // The same short rejection needs an engine receipt without relay provenance.
+            yield* f.sql`UPDATE relay_thread_commands
+                SET receipt_json=receipt_json-'relayRejection' WHERE command_id=${commandId}`;
+            yield* Effect.flip(f.history.inspect(f.input));
+          }),
+        ),
+      );
+      it.effect("withdraws an unknown VM move and fences delayed enqueue before recovery", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture;
+            const actor = { userId: "user", displayName: null, imageUrl: null };
+            const command = makeMove(f.threadId);
+            const withdrawal = { ...command, type: "thread.move.withdraw" as const };
+            yield* Effect.flip(
+              f.journal.stage({
+                threadId: f.threadId,
+                actor: { ...actor, userId: "another-user" },
+                command: withdrawal,
+              }),
+            );
+            yield* Effect.flip(
+              f.journal.stage({
+                threadId: f.threadId,
+                actor,
+                command: { ...withdrawal, threadId: ThreadId.make("another-thread") },
+              }),
+            );
+            const withdrawn = yield* f.journal.stage({
+              threadId: f.threadId,
+              actor,
+              command: withdrawal,
+            });
+            expect(withdrawn).toMatchObject({
+              receipt: {
+                status: "rejected",
+                detail: "Private VM setup was cancelled before it was queued.",
+              },
+              command,
+            });
+            expect(yield* f.journal.stage({ threadId: f.threadId, actor, command })).toEqual(
+              withdrawn,
+            );
+            yield* Effect.flip(
+              f.journal.stage({
+                threadId: f.threadId,
+                actor,
+                command: { ...withdrawal, messageId: MessageId.make("wrong-message") },
+              }),
+            );
+            expect(yield* f.journal.next(f.owner)).toBeNull();
+            expect((yield* f.history.inspect(f.input)).throughCommandPosition).toBe(
+              withdrawn?.position,
+            );
+          }),
+        ),
+      );
+      it.effect(
+        "returns an earlier enqueue and waits for unfinished local enrollment on withdrawal",
+        () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const f = yield* fixture;
+              const actor = { userId: "user", displayName: null, imageUrl: null };
+              const first = makeMove(f.threadId);
+              const staged = yield* f.journal.stage({
+                threadId: f.threadId,
+                actor,
+                command: first,
+              });
+              expect(
+                yield* f.journal.stage({
+                  threadId: f.threadId,
+                  actor,
+                  command: { ...first, type: "thread.move.withdraw" },
+                }),
+              ).toEqual(staged);
+              expect(yield* f.journal.next(f.owner)).toEqual(staged);
+
+              const local = makeMove(f.threadId);
+              const request = {
+                threadId: f.threadId,
+                actor,
+                command: { ...local, type: "thread.move.withdraw" as const },
+              };
+              yield* f.sql`UPDATE relay_thread_local_enrollments SET phase='preparing'
+              WHERE thread_id=${f.threadId}`;
+              expect(yield* Effect.flip(f.journal.stage(request))).toMatchObject({
+                message: "Wait for the source machine's command receipts before withdrawing",
+              });
+              expect(yield* f.journal.command(f.threadId, local.commandId)).toBeNull();
+
+              const applied = yield* f.append(
+                "thread.prompt-queue-changed",
+                {
+                  threadId: f.threadId,
+                  entry: {
+                    kind: "move",
+                    messageId: local.messageId,
+                    destination: local.destination,
+                    revision: 1,
+                    acceptedSequence: f.sourceSequence + 1,
+                    createdAt: at,
+                    state: "pending",
+                  },
+                  updatedAt: at,
+                },
+                local.commandId,
+              );
+              yield* f.sql`INSERT INTO relay_thread_local_receipts (command_id,thread_id,receipt_json)
+              VALUES(${local.commandId},${f.threadId},${f.sql.json({
+                commandId: local.commandId,
+                aggregateKind: "thread",
+                aggregateId: f.threadId,
+                projectId: "project",
+                acceptedAt: at,
+                resultSequence: applied.sequence,
+                status: "accepted",
+                error: null,
+              })})`;
+              yield* f.sql`UPDATE relay_thread_local_enrollments SET phase='active'
+              WHERE thread_id=${f.threadId}`;
+              yield* Effect.flip(
+                f.journal.stage({
+                  ...request,
+                  command: {
+                    ...request.command,
+                    messageId: MessageId.make("wrong-source-message"),
+                  },
+                }),
+              );
+              expect((yield* f.journal.stage(request))?.receipt).toEqual({
+                status: "accepted",
+                sequence: applied.sequence,
+              });
             }),
           ),
       );

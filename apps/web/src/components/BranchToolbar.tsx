@@ -39,7 +39,13 @@ import {
   BranchToolbarBranchSelector,
   type BranchToolbarBranchSelectorHandle,
 } from "./BranchToolbarBranchSelector";
-import { BranchToolbarEnvironmentSelector } from "./BranchToolbarEnvironmentSelector";
+import {
+  BranchToolbarEnvironmentSelector,
+  PRIVATE_VM_DRAFT_LABEL,
+  PRIVATE_VM_DRAFT_TARGET,
+  PrivateVmDraftOptionContent,
+  type PrivateVmDraftOption,
+} from "./BranchToolbarEnvironmentSelector";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
 import { PreviousWorktreeItemContent } from "./PreviousWorktreeItemContent";
 import { ComposerControl } from "./chat/ComposerControl";
@@ -90,6 +96,7 @@ interface BranchToolbarProps {
   onComposerFocusRequest?: () => void;
   availableEnvironments?: readonly EnvironmentOption[];
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
+  privateVmOption?: PrivateVmDraftOption | undefined;
   composerControlsHostRef?: (element: HTMLDivElement | null) => void;
   contextStripVisible?: boolean;
 }
@@ -106,6 +113,7 @@ interface MobileRunContextSelectorProps {
   showEnvironmentPicker: boolean;
   showEnvironmentIndicator: boolean;
   onEnvironmentChange: ((environmentId: EnvironmentId) => void) | undefined;
+  privateVmOption: PrivateVmDraftOption | undefined;
   effectiveEnvMode: EnvMode;
   activeWorktreePath: string | null;
   onEnvModeChange: (mode: EnvMode) => void;
@@ -126,6 +134,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
   showEnvironmentPicker,
   showEnvironmentIndicator,
   onEnvironmentChange,
+  privateVmOption,
   effectiveEnvMode,
   activeWorktreePath,
   onEnvModeChange,
@@ -138,6 +147,10 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
     () => availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null,
     [availableEnvironments, environmentId],
   );
+  const privateVmSelected = privateVmOption?.selected === true;
+  const currentLabel = privateVmSelected
+    ? PRIVATE_VM_DRAFT_LABEL
+    : (autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on");
   const WorkspaceIcon =
     effectiveEnvMode === "worktree"
       ? FolderGit2Icon
@@ -168,16 +181,16 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
     <span className="inline-flex shrink-0 items-center gap-0.5">
       <Tooltip>
         <TooltipTrigger render={<span className="inline-flex shrink-0" />}>
-          {autoEnvironmentLabel ? (
+          {!privateVmSelected && autoEnvironmentLabel ? (
             <ScaleIcon className="size-3 shrink-0 mx-0!" aria-hidden="true" />
           ) : (
             <EnvironmentMachineIcon
-              kind={activeEnvironment?.machine ?? "server"}
+              kind={privateVmSelected ? "cloud" : (activeEnvironment?.machine ?? "server")}
               className="size-3 shrink-0 mx-0!"
             />
           )}
         </TooltipTrigger>
-        <TooltipPopup>{autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on"}</TooltipPopup>
+        <TooltipPopup>{currentLabel}</TooltipPopup>
       </Tooltip>
       {workspaceIcon}
     </span>
@@ -195,8 +208,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
           data-composer-label-motion
           className="block w-full min-w-0 max-w-[240px] truncate transition-opacity duration-180 ease-drawer group-data-[compact]/composer-context:opacity-0 motion-reduce:transition-none"
         >
-          {autoEnvironmentLabel ??
-            (showEnvironmentIndicator ? (activeEnvironment?.label ?? "Run on") : workspaceLabel)}
+          {showEnvironmentIndicator ? currentLabel : workspaceLabel}
         </span>
       </span>
     </>
@@ -214,7 +226,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
   }
 
   return (
-    <Menu>
+    <Menu onOpenChange={privateVmOption?.onOpenChange}>
       <MenuTrigger
         render={<ComposerControl size="xs" />}
         className="min-w-0 max-w-[48%] flex-initial justify-start"
@@ -233,17 +245,27 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
         className={previousWorktreeLabel ? "w-[min(21rem,calc(100vw-2rem))]" : undefined}
         {...composerFloatingLayerProps}
       >
-        {showEnvironmentPicker && availableEnvironments && onEnvironmentChange ? (
+        {showEnvironmentPicker ? (
           <>
             <MenuGroup>
               <MenuGroupLabel>Run on</MenuGroupLabel>
               <MenuRadioGroup
-                value={autoEnvironmentLabel ? "auto" : environmentId}
-                onValueChange={(value) =>
-                  value === "auto"
-                    ? onAutoEnvironment?.()
-                    : onEnvironmentChange(value as EnvironmentId)
+                value={
+                  privateVmSelected
+                    ? PRIVATE_VM_DRAFT_TARGET
+                    : autoEnvironmentLabel
+                      ? "auto"
+                      : environmentId
                 }
+                onValueChange={(value) => {
+                  if (value === PRIVATE_VM_DRAFT_TARGET) {
+                    if (privateVmOption?.disabledReason === null) privateVmOption.onSelect();
+                  } else if (value === "auto") {
+                    onAutoEnvironment?.();
+                  } else {
+                    onEnvironmentChange?.(value as EnvironmentId);
+                  }
+                }}
               >
                 {onAutoEnvironment && (
                   <MenuRadioItem
@@ -262,10 +284,10 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
                     </span>
                   </MenuRadioItem>
                 )}
-                {availableEnvironments.map((env) => (
+                {availableEnvironments?.map((env) => (
                   <MenuRadioItem
                     key={env.environmentId}
-                    disabled={envLocked}
+                    disabled={envLocked || !onEnvironmentChange}
                     value={env.environmentId}
                     closeOnClick
                   >
@@ -275,6 +297,15 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
                     </span>
                   </MenuRadioItem>
                 ))}
+                {privateVmOption && (
+                  <MenuRadioItem
+                    value={PRIVATE_VM_DRAFT_TARGET}
+                    disabled={envLocked || privateVmOption.disabledReason !== null}
+                    closeOnClick
+                  >
+                    <PrivateVmDraftOptionContent {...privateVmOption} />
+                  </MenuRadioItem>
+                )}
               </MenuRadioGroup>
             </MenuGroup>
             <MenuSeparator />
@@ -532,6 +563,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   onComposerFocusRequest,
   availableEnvironments,
   onEnvironmentChange,
+  privateVmOption,
   composerControlsHostRef,
   contextStripVisible = true,
 }: BranchToolbarProps) {
@@ -616,9 +648,8 @@ export const BranchToolbar = memo(function BranchToolbar({
 
   const showEnvironmentPicker = Boolean(
     !existingThread &&
-    availableEnvironments &&
-    availableEnvironments.length > 1 &&
-    onEnvironmentChange,
+    (privateVmOption ||
+      (availableEnvironments && availableEnvironments.length > 1 && onEnvironmentChange)),
   );
   const activeEnvironmentOption =
     availableEnvironments?.find((env) => env.environmentId === environmentId) ?? null;
@@ -662,6 +693,7 @@ export const BranchToolbar = memo(function BranchToolbar({
             showEnvironmentPicker={showEnvironmentPicker}
             showEnvironmentIndicator={showEnvironmentIndicator}
             onEnvironmentChange={onEnvironmentChange}
+            privateVmOption={privateVmOption}
             effectiveEnvMode={effectiveEnvMode}
             activeWorktreePath={activeWorktreePath}
             onEnvModeChange={onEnvModeChange}
@@ -687,6 +719,7 @@ export const BranchToolbar = memo(function BranchToolbar({
                 envLocked={envLocked}
                 environmentId={environmentId}
                 availableEnvironments={availableEnvironments}
+                privateVmOption={privateVmOption}
                 {...(showEnvironmentPicker && onEnvironmentChange ? { onEnvironmentChange } : {})}
               />
               {showGitControls ? (

@@ -249,7 +249,8 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
                 : trimRejectedNotices([...rest, { ...state, receipt }]);
             });
           });
-        update(null);
+        const withdrawal = portable.type === "thread.move.withdraw";
+        if (!withdrawal) update(null);
         const receipt = yield* relay
           .stagePortableThreadCommand({
             clerkToken,
@@ -269,8 +270,8 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
                 }),
             ),
           );
-        update(receipt);
-        if (receipt.receipt?.status === "rejected")
+        if (!withdrawal) update(receipt);
+        if (!withdrawal && receipt.receipt?.status === "rejected")
           return yield* new OrchestrationDispatchCommandError({
             message: receipt.receipt.detail ?? "The environment rejected this command.",
           });

@@ -430,6 +430,44 @@ describe("VM host availability", () => {
     ),
   );
 
+  it.effect("requires draft startup support from a configured relay", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const [advertised, configured, unavailableReason] of [
+          [false, true, "Update Launchpad Connect to start new threads in private VMs."],
+          [true, false, "VM host not configured"],
+          [true, true, null],
+        ] as const) {
+          const h = yield* harness(async () =>
+            Response.json({
+              ok: true,
+              service: "relay",
+              threadVmConfigured: configured,
+              threadVmCapabilities: {
+                configured,
+                ...(advertised ? { startFromDraft: true } : {}),
+                autoPause: false,
+                autoBackup: false,
+                autoDelete: false,
+                replacement: false,
+                restore: false,
+                reset: false,
+                permanentDelete: false,
+                privatePreview: false,
+              },
+            }),
+          );
+          const view = h.controls.draftLaunchConfigurationAtom;
+          yield* AtomRegistry.mount(h.registry, view);
+          yield* AtomRegistry.getResult(h.registry, h.controls.capabilitiesQueryAtom, {
+            suspendOnWaiting: true,
+          });
+          expect(h.registry.get(view).unavailableReason).toBe(unavailableReason);
+        }
+      }),
+    ),
+  );
+
   it.effect("distinguishes a failed capability check from an unconfigured host", () =>
     Effect.scoped(
       Effect.gen(function* () {

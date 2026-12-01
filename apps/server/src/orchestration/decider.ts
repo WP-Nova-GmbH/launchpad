@@ -339,6 +339,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
   }
   switch (command.type) {
+    case "thread.move.withdraw":
+      yield* requireThread({ readModel, command, threadId: command.threadId });
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "The move was cancelled before it was queued.",
+      });
     case "thread.preparation.update":
     case "thread.preparation.retry":
     case "thread.move.claim":

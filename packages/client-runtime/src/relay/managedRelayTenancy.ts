@@ -1475,19 +1475,32 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
     ),
     stagePortableThreadCommand: Effect.fnUntraced(
       function* (input) {
-        return yield* client.threadCommands
-          .stage({
-            headers: bearerHeaders(input.clerkToken),
-            params: { threadId: input.threadId },
-            payload: {
-              command: input.command,
-              ...(input.expectedPlacement ? { expectedPlacement: input.expectedPlacement } : {}),
-            },
-          })
-          .pipe(
-            Effect.mapError(relayRequestError("queue portable thread command")),
-            timeoutRelayRequest("Portable thread command submission"),
-          );
+        const headers = bearerHeaders(input.clerkToken);
+        const params = { threadId: input.threadId };
+        const command = input.command;
+        const staged =
+          command.type === "thread.prompt.enqueue" && command.expectedVmPlacement
+            ? client.threadCommands.stagePrivateVmPrompt({
+                headers,
+                params,
+                payload: {
+                  command: { ...command, expectedVmPlacement: command.expectedVmPlacement },
+                },
+              })
+            : client.threadCommands.stage({
+                headers,
+                params,
+                payload: {
+                  command,
+                  ...(input.expectedPlacement
+                    ? { expectedPlacement: input.expectedPlacement }
+                    : {}),
+                },
+              });
+        return yield* staged.pipe(
+          Effect.mapError(relayRequestError("queue portable thread command")),
+          timeoutRelayRequest("Portable thread command submission"),
+        );
       },
       Effect.withSpan("clientRuntime.managedRelayTenancy.stagePortableThreadCommand"),
       withRelayClientTracing,

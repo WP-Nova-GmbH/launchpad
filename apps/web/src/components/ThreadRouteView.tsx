@@ -25,6 +25,7 @@ import { WorkflowVmFollowUpButton } from "./workflows/WorkflowVmFollowUpButton";
 import { Button } from "./ui/button";
 import { environmentCatalog } from "../connection/catalog";
 import { canUseWorkflowVmFollowUp } from "../lib/workflowResultGitAccess";
+import { usePrivateVmLaunch } from "../lib/privateVmLaunch";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useAtomCommand } from "../state/use-atom-command";
 import { CurrentThreadLocation } from "./chat/ThreadMoveControls";
@@ -85,6 +86,7 @@ export function ThreadRouteView({ target }: { target: ThreadRouteTarget }) {
   const draftSession = useComposerDraftStore((store) =>
     draftId === null ? null : store.getDraftSession(draftId),
   );
+  const startingPrivateVm = usePrivateVmLaunch(draftSession?.threadId ?? null) !== null;
   const threadRefs = useThreadRefs();
   // The server thread this view is about: the route's own ref, or the draft's
   // reserved ref once the server knows it.
@@ -102,7 +104,7 @@ export function ThreadRouteView({ target }: { target: ThreadRouteTarget }) {
     target.kind === "draft" ? serverThreadRef : null,
   );
   const canonicalThreadRef =
-    target.kind === "draft"
+    target.kind === "draft" && !startingPrivateVm
       ? resolveDraftPromotionNavigationTarget({
           serverThreadRef,
           serverThread,
@@ -270,11 +272,11 @@ export function ThreadRouteView({ target }: { target: ThreadRouteTarget }) {
       renderState === "missing");
 
   useEffect(() => {
-    if (!inferredThreadRef || draftSession?.promotedTo) {
+    if (!inferredThreadRef || draftSession?.promotedTo || startingPrivateVm) {
       return;
     }
     markPromotedDraftThreadByRef(inferredThreadRef);
-  }, [draftSession?.promotedTo, inferredThreadRef]);
+  }, [draftSession?.promotedTo, inferredThreadRef, startingPrivateVm]);
 
   useEffect(() => {
     if (!canonicalThreadRef) {

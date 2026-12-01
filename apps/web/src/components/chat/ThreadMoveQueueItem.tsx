@@ -62,6 +62,13 @@ type ThreadMoveQueueItemProps = {
   queuePaused?: boolean | undefined;
   disabled?: boolean | undefined;
   activeCancellationDisabled?: boolean | undefined;
+  setupCancellation?:
+    | {
+        label: string;
+        pending: boolean;
+        onPress: () => void;
+      }
+    | undefined;
   onCancel?: (() => void) | undefined;
   children?: ReactNode;
 };
@@ -114,6 +121,7 @@ function ThreadMoveQueueItemContent({
   queuePaused,
   disabled,
   onCancel,
+  setupCancellation,
   children,
 }: ThreadMoveQueueItemProps & {
   cancellationError?: string | undefined;
@@ -163,6 +171,7 @@ function ThreadMoveQueueItemContent({
   const SourceIcon = sourceIsVm ? ServerIcon : LaptopIcon;
   const DestinationIcon = outbound ? ServerIcon : LaptopIcon;
   const cancelAction =
+    setupCancellation ??
     activeCancellationAction ??
     (onCancel
       ? {

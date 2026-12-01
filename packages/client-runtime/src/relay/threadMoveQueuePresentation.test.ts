@@ -94,6 +94,16 @@ const returnPlacement: RelayPortableThreadPlacement = {
 };
 
 describe("move queue presentation", () => {
+  it("shows a capacity wait separately from VM preparation", () => {
+    expect(
+      threadMoveQueuePresentation({
+        entry,
+        placement: { ...placement, moveProgress: [] },
+        status: { ...status, capacityState: "waiting", allocation: null },
+      }),
+    ).toMatchObject({ label: "Waiting for a VM slot", step: 1 });
+  });
+
   it.each([
     [
       "insufficient_vm_memory",

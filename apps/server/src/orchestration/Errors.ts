@@ -11,7 +11,7 @@ export class OrchestrationCommandInvariantError extends Schema.TaggedError<Orche
   {
     commandType: Schema.String,
     detail: Schema.String,
-    reason: Schema.optional(Schema.Literal("queue-provider")),
+    reason: Schema.optional(Schema.Literals(["queue-provider", "queue-placement"])),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {

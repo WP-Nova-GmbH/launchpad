@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { Fragment } from "effect/unstable/sql/Statement";
 import { ThreadPlacementConflict } from "./ThreadPlacementStore.ts";
 import { makeThreadVmResumeStore, threadVmResumePlacement } from "./ThreadVmResumeStore.ts";
 import { makeThreadVmPauseStore } from "./ThreadVmPauseStore.ts";
@@ -36,6 +37,9 @@ const encodeArchiveReceipt = Schema.encodeEffect(
 const encodeReceipt = Schema.encodeEffect(Schema.fromJsonString(RelayThreadPersistedReceipt));
 const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(OrchestrationEvent));
 
+export const RELAY_VM_PROMPT_PLACEMENT_REJECTION = "private_vm_placement_changed";
+export const RELAY_VM_MOVE_WITHDRAWAL = "private_vm_move_withdrawn";
+
 /** Admission is pending until the environment reports a persisted command receipt. */
 export function makeThreadJournalStore(sql: PgClient) {
   const requireLiveDisk = Effect.fnUntraced(function* (input: Owner) {
@@ -61,8 +65,10 @@ export function makeThreadJournalStore(sql: PgClient) {
       environmentId: string;
       generation: number;
       operationId: string | null;
+      ownerUserId: string | null;
     }>`
-      SELECT environment_id AS "environmentId", generation, operation_id AS "operationId"
+      SELECT environment_id AS "environmentId", generation, operation_id AS "operationId",
+        owner_user_id AS "ownerUserId"
       FROM relay_thread_placements WHERE thread_id = ${threadId} FOR UPDATE`;
     if (!placement) return yield* conflict("Portable thread does not exist");
     if ((yield* sql`SELECT 1 FROM relay_thread_deletions WHERE thread_id=${threadId}`).length)
@@ -87,7 +93,8 @@ export function makeThreadJournalStore(sql: PgClient) {
   ) {
     const [entry] =
       yield* sql<CommandEntry>`SELECT command_id AS "commandId", thread_id AS "threadId", position,
-      accepted_generation AS "acceptedGeneration", actor_json AS actor, payload_json AS command, receipt_json AS receipt,
+      accepted_generation AS "acceptedGeneration", actor_json AS actor, payload_json AS command,
+      (receipt_json - 'relayRejection') AS receipt,
       to_char(admitted_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "acceptedAt"
       FROM relay_thread_commands WHERE thread_id = ${threadId} AND command_id = ${commandId}`;
     return entry ?? null;
@@ -120,26 +127,74 @@ export function makeThreadJournalStore(sql: PgClient) {
   }) {
     if (input.command.threadId !== input.threadId)
       return yield* conflict("Command belongs to another thread");
-    const payload = yield* encodeCommand(input.command);
+    const withdrawal = input.command.type === "thread.move.withdraw" ? input.command : null;
+    const original = withdrawal
+      ? { ...withdrawal, type: "thread.move.enqueue" as const }
+      : input.command;
+    const expectedVmPlacement =
+      original.type === "thread.prompt.enqueue" ? original.expectedVmPlacement : undefined;
+    const payload = yield* encodeCommand(original);
     const actor = yield* encodeActor(input.actor);
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const placement = yield* lock(input.threadId);
+        if (withdrawal && placement.ownerUserId !== input.actor.userId)
+          return yield* conflict("Only the private thread's owner can withdraw this move");
         const [prior] = yield* sql<{ same: boolean }>`SELECT
-        (thread_id = ${input.threadId} AND payload_json = ${payload}::jsonb AND actor_json->>'userId' = ${input.actor.userId}) AS same
+        (thread_id = ${input.threadId} AND actor_json->>'userId' = ${input.actor.userId}
+          AND ${
+            expectedVmPlacement
+              ? sql`(payload_json - 'issueTrackerAuthorization') = (${payload}::jsonb - 'issueTrackerAuthorization')`
+              : sql`payload_json = ${payload}::jsonb`
+          }) AS same
         FROM relay_thread_commands WHERE command_id = ${input.command.commandId}`;
         if (prior) {
           if (!prior.same)
             return yield* conflict("Command ID reused with different content or author");
           return yield* command(input.threadId, input.command.commandId);
         }
+        if (
+          withdrawal &&
+          (yield* sql`SELECT 1 FROM relay_thread_local_enrollments
+            WHERE thread_id=${input.threadId} AND phase='preparing'`).length
+        )
+          return yield* conflict(
+            "Wait for the source machine's command receipts before withdrawing",
+          );
+        if (expectedVmPlacement) {
+          if (
+            placement.operationId !== null ||
+            placement.environmentId !== expectedVmPlacement.environmentId ||
+            placement.generation !== expectedVmPlacement.generation
+          )
+            return yield* conflict("The private VM placement changed before the prompt was sent");
+          const [binding] = yield* sql`SELECT 1 FROM relay_thread_vm_bindings b
+            JOIN relay_thread_vm_allocations a USING(allocation_id)
+            WHERE b.thread_id=${input.threadId} AND b.environment_id=${placement.environmentId}
+              AND b.generation=${placement.generation} AND b.revoked_at IS NULL
+              AND a.state IN ('running','paused') AND a.deleted_at IS NULL`;
+          if (!binding) return yield* conflict("The prompt requires this thread's private VM");
+        }
         const [baselineReceipt] = yield* sql<{
           threadId: string;
           receipt: import("@t3tools/contracts/threadTransfer").OrchestrationCommandReceipt;
         }>`
           SELECT thread_id AS "threadId",receipt_json AS receipt FROM relay_thread_local_receipts WHERE command_id=${input.command.commandId}`;
-        if (baselineReceipt && baselineReceipt.threadId !== input.threadId)
-          return yield* conflict("Command ID belongs to another thread");
+        if (baselineReceipt && (expectedVmPlacement || baselineReceipt.threadId !== input.threadId))
+          return yield* conflict("Command ID was already used before relay delivery");
+        if (withdrawal && baselineReceipt?.receipt.status === "accepted") {
+          const [event] = yield* sql`SELECT 1 FROM relay_thread_history h
+            JOIN relay_thread_history_watermarks w
+              ON w.thread_id=h.thread_id AND w.environment_id=h.environment_id
+              AND w.generation=1 AND w.source_sequence>=h.source_sequence
+            WHERE h.thread_id=${input.threadId} AND h.source_sequence=${baselineReceipt.receipt.resultSequence}
+              AND h.event_json->>'commandId'=${original.commandId}
+              AND h.event_json->>'type'='thread.prompt-queue-changed'
+              AND h.event_json#>>'{payload,entry,kind}'='move'
+              AND h.event_json#>>'{payload,entry,messageId}'=${withdrawal.messageId}
+              AND h.event_json#>>'{payload,entry,destination,kind}'='vm'`;
+          if (!event) return yield* conflict("Command ID belongs to another source command");
+        }
         const baselineResult = baselineReceipt
           ? yield* encodeReceipt(
               baselineReceipt.receipt.status === "accepted"
@@ -150,6 +205,28 @@ export function makeThreadJournalStore(sql: PgClient) {
                   },
             )
           : null;
+        const baselineArchive = baselineReceipt
+          ? yield* encodeArchiveReceipt(baselineReceipt.receipt)
+          : null;
+        const persist = (result: Fragment) =>
+          sql`INSERT INTO relay_thread_commands
+            (command_id, thread_id, position, accepted_generation, actor_json, payload_json, receipt_json, archive_receipt_json)
+            SELECT ${original.commandId}, ${input.threadId}, COALESCE(MAX(position), 0) + 1,
+              ${placement.generation}, ${actor}::jsonb, ${payload}::jsonb, ${result}, ${baselineArchive}::jsonb
+            FROM relay_thread_commands WHERE thread_id = ${input.threadId}`;
+        if (withdrawal) {
+          // A new rejection reserves the original ID without adding work to the inbox.
+          yield* persist(
+            baselineResult === null
+              ? sql`jsonb_build_object(
+                'status','rejected',
+                'detail','Private VM setup was cancelled before it was queued.',
+                'relayRejection',${RELAY_VM_MOVE_WITHDRAWAL}::text
+              )`
+              : sql`${baselineResult}::jsonb`,
+          );
+          return yield* command(input.threadId, original.commandId);
+        }
         const [pausing] = yield* sql<{
           operationId: string;
           kind: "pause" | "backup";
@@ -172,12 +249,7 @@ export function makeThreadJournalStore(sql: PgClient) {
             generation: placement.generation,
             operationId: pausing.operationId,
           });
-        const baselineArchive = baselineReceipt
-          ? yield* encodeArchiveReceipt(baselineReceipt.receipt)
-          : null;
-        yield* sql`INSERT INTO relay_thread_commands (command_id, thread_id, position, accepted_generation, actor_json, payload_json, receipt_json,archive_receipt_json)
-        SELECT ${input.command.commandId}, ${input.threadId}, COALESCE(MAX(position), 0) + 1, ${placement.generation}, ${actor}::jsonb, ${payload}::jsonb, ${baselineResult}::jsonb,${baselineArchive}::jsonb
-        FROM relay_thread_commands WHERE thread_id = ${input.threadId}`;
+        yield* persist(sql`${baselineResult}::jsonb`);
         const [paused] = yield* sql`SELECT 1 FROM relay_thread_vm_allocations a
           JOIN relay_thread_placements t USING(thread_id)
           JOIN relay_thread_vm_bindings b ON b.allocation_id = a.allocation_id
@@ -188,7 +260,7 @@ export function makeThreadJournalStore(sql: PgClient) {
         if (
           paused &&
           baselineResult === null &&
-          (yield* threadCommandRequestsWake(sql, input.threadId, input.command))
+          (yield* threadCommandRequestsWake(sql, input.threadId, original))
         )
           yield* makeThreadVmResumeStore(sql).request(input.threadId);
         return yield* command(input.threadId, input.command.commandId);
@@ -240,11 +312,32 @@ export function makeThreadJournalStore(sql: PgClient) {
           JOIN relay_thread_vm_allocations a ON a.allocation_id = r.allocation_id
           WHERE a.thread_id = ${input.threadId} AND r.phase IN ('waiting','resuming')`;
         if (resuming.length) return null;
-        const [pending] = yield* sql<{
-          commandId: string;
-        }>`SELECT command_id AS "commandId" FROM relay_thread_commands
-        WHERE thread_id = ${input.threadId} AND receipt_json IS NULL ORDER BY position LIMIT 1`;
-        return pending ? yield* command(input.threadId, pending.commandId) : null;
+        // Never hand a moved VM-only prompt to another owner, even one whose
+        // runner predates the placement field.
+        for (;;) {
+          const [pending] = yield* sql<{
+            commandId: string;
+          }>`SELECT command_id AS "commandId" FROM relay_thread_commands
+          WHERE thread_id = ${input.threadId} AND receipt_json IS NULL ORDER BY position LIMIT 1`;
+          if (!pending) return null;
+          const entry = yield* command(input.threadId, pending.commandId);
+          const expected =
+            entry?.command.type === "thread.prompt.enqueue"
+              ? entry.command.expectedVmPlacement
+              : undefined;
+          if (
+            !expected ||
+            (input.environmentId === expected.environmentId &&
+              input.generation === expected.generation)
+          )
+            return entry;
+          yield* sql`UPDATE relay_thread_commands SET receipt_json=jsonb_build_object(
+            'status','rejected',
+            'detail','This prompt can only run in the private VM it was sent to.',
+            'relayRejection',${RELAY_VM_PROMPT_PLACEMENT_REJECTION}::text
+          )
+            WHERE thread_id=${input.threadId} AND command_id=${pending.commandId} AND receipt_json IS NULL`;
+        }
       }),
     );
   });

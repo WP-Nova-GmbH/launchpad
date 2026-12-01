@@ -176,6 +176,15 @@ export const RelayPrivateThreadPlacement = Schema.Struct({
   environmentId: TrimmedNonEmptyString,
   projectId: TrimmedNonEmptyString,
   activeMove: Schema.optionalKey(Schema.NullOr(RelayThreadActiveMove)),
+  lastCompletedMove: Schema.optionalKey(
+    Schema.Struct({
+      sourceMessageId: MessageId,
+      sourceEnvironmentId: TrimmedNonEmptyString,
+      sourceGeneration: PositiveInt,
+      destinationEnvironmentId: TrimmedNonEmptyString,
+      destinationKind: RelayThreadActiveMove.fields.destinationKind,
+    }),
+  ),
 });
 export type RelayPrivateThreadPlacement = typeof RelayPrivateThreadPlacement.Type;
 // Existing portable-thread endpoints authorize private assigned threads only.
@@ -234,6 +243,7 @@ export function isAssignedThreadPlacement(
 /** Effective relay features; policy values alone do not enable a worker. */
 export const ThreadVmCapabilities = Schema.Struct({
   configured: Schema.Boolean,
+  startFromDraft: Schema.optionalKey(Schema.Literal(true)),
   autoPause: Schema.Boolean,
   autoBackup: Schema.Boolean,
   autoDelete: Schema.Boolean,

@@ -1,6 +1,12 @@
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "@effect/vitest";
-import { CommandId, ThreadId, PortableThreadCommand } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  PortableThreadCommand,
+} from "@t3tools/contracts";
 import { RelayThreadVmCreateRequest, DEFAULT_THREAD_VM_POLICY } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -248,6 +254,42 @@ it.effect(
 );
 
 const isPortableCommand = Schema.is(PortableThreadCommand);
+
+it.effect("never sends a private VM prompt through a relay without guarded admission", () => {
+  const threadId = ThreadId.make("portable-thread");
+  const command = {
+    type: "thread.prompt.enqueue",
+    threadId,
+    commandId: CommandId.make("private-first-prompt"),
+    message: { messageId: MessageId.make("first"), text: "Hello", attachments: [] },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    expectedVmPlacement: { environmentId: EnvironmentId.make("vm"), generation: 2 },
+    createdAt: "2026-10-02T00:00:00Z",
+  } as const;
+  const calls: string[] = [];
+  return Effect.gen(function* () {
+    const client = yield* ManagedRelayTenancyClient;
+    const result = yield* Effect.result(
+      client.stagePortableThreadCommand({ clerkToken: "token", threadId, command }),
+    );
+    expect(result._tag).toBe("Failure");
+    expect(calls).toEqual(["/v1/threads/portable-thread/commands/private-vm-prompt"]);
+  }).pipe(
+    Effect.provide(
+      layer({ relayUrl: "https://relay.example.test" }).pipe(
+        Layer.provide(
+          remoteHttpClientLayer(async (input, init) => {
+            const request = new Request(input, init);
+            calls.push(new URL(request.url).pathname);
+            expect(await request.json()).toEqual({ command });
+            return new Response(null, { status: 404 });
+          }),
+        ),
+      ),
+    ),
+  );
+});
 
 it("excludes cross-project mutations and permanent deletion from the ordinary portable inbox", () => {
   for (const type of [

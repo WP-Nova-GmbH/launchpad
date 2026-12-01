@@ -421,6 +421,10 @@ ask us to raise it when you hit it.
 
 ## Thread VM policy
 
+To start a new thread in a dedicated VM, choose **Run on → New private VM** before sending
+your first message. Launchpad copies your current checkout, including uncommitted changes,
+and sends the message when the VM is ready. Cancelling setup keeps your draft.
+
 Start a thread with the default Codex provider on your machine, then use **Run on → Private VM**
 to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
 cloning its remote repository, so this move does not require a GitHub App. The move waits for

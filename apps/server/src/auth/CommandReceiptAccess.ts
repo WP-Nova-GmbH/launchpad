@@ -125,7 +125,10 @@ export const readAuthorizedCommandReceipt = Effect.fn("CommandReceiptAccess.read
 /** Authorize persisted replay scope before the engine can return an old receipt. */
 export const authorizeOrchestrationCommand = Effect.fn("CommandReceiptAccess.authorizeCommand")(
   function* (actor: RepositoryActor, command: OrchestrationCommand) {
-    if (command.type === "thread.move.enqueue" && !actor.user) {
+    if (
+      (command.type === "thread.move.enqueue" || command.type === "thread.move.withdraw") &&
+      !actor.user
+    ) {
       return yield* new EnvironmentAuthorizationError({
         message: "Sign in to Launchpad Connect before moving this thread.",
         requiredScope: AuthOrchestrationOperateScope,

@@ -484,6 +484,7 @@ export function stampCommandAuthor(
     command.type === "thread.queue.resolve" ||
     command.type === "thread.queue.reorder" ||
     command.type === "thread.move.enqueue" ||
+    command.type === "thread.move.withdraw" ||
     command.type === "thread.move.edit" ||
     command.type === "thread.move.cancel"
   ) {

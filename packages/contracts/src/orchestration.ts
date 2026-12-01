@@ -931,8 +931,16 @@ export const ThreadPromptPauseReason = Schema.Struct({
 });
 export type ThreadPromptPauseReason = typeof ThreadPromptPauseReason.Type;
 
+/** A prompt that must begin in this exact private VM placement. */
+export const ThreadPromptVmPlacement = Schema.Struct({
+  environmentId: EnvironmentId,
+  generation: PositiveInt,
+});
+export type ThreadPromptVmPlacement = typeof ThreadPromptVmPlacement.Type;
+
 export const ThreadPromptQueueEntry = Schema.Struct({
   kind: Schema.optional(Schema.Literal("prompt")),
+  expectedVmPlacement: Schema.optional(ThreadPromptVmPlacement),
   workflowOrigin: Schema.optional(WorkflowAttribution),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   messageId: MessageId,
@@ -1581,6 +1589,7 @@ const ClientPromptMessage = Schema.Struct({
 });
 const PromptEnqueueFields = {
   ...PromptCommandFields,
+  expectedVmPlacement: Schema.optional(ThreadPromptVmPlacement),
   modelSelection: Schema.optional(ModelSelection),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -1602,7 +1611,7 @@ const ThreadPromptEnqueueCommand = Schema.Struct({
   message: Schema.Struct({ messageId: MessageId, ...PromptMessage.fields }),
   author: Schema.optional(AuthSessionUser),
 });
-const ClientThreadPromptEnqueueCommand = Schema.Struct({
+export const ClientThreadPromptEnqueueCommand = Schema.Struct({
   issueTrackerAuthorization: Schema.optional(Schema.String),
   type: Schema.Literal("thread.prompt.enqueue"),
   ...PromptEnqueueFields,
@@ -1648,6 +1657,13 @@ export const ThreadMoveEnqueueCommand = Schema.Struct({
   destination: ThreadMoveDestination,
   position: Schema.optional(Schema.Literals(["next", "last"])),
   author: Schema.optional(AuthSessionUser),
+});
+// Uses the original enqueue ID. If this command wins admission, its rejected
+// receipt prevents a delayed copy of the enqueue from creating a move.
+const ThreadMoveWithdrawCommand = Schema.Struct({
+  ...ThreadMoveEnqueueCommand.fields,
+  type: Schema.Literal("thread.move.withdraw"),
+  destination: Schema.Struct({ kind: Schema.Literal("vm") }),
 });
 const ThreadMoveEditCommand = Schema.Struct({
   type: Schema.Literal("thread.move.edit"),
@@ -1900,6 +1916,7 @@ const ThreadSessionStopCommand = Schema.Struct({
 
 const DispatchableClientOrchestrationCommand = Schema.Union([
   ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
   ThreadMoveEditCommand,
   ThreadMoveCancelCommand,
   ThreadQueueReorderCommand,
@@ -1947,6 +1964,7 @@ export type DispatchableClientOrchestrationCommand =
 
 export const ClientOrchestrationCommand = Schema.Union([
   ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
   ThreadMoveEditCommand,
   ThreadMoveCancelCommand,
   ThreadQueueReorderCommand,
@@ -1994,6 +2012,7 @@ export type ClientOrchestrationCommand = typeof ClientOrchestrationCommand.Type;
 /** Existing-thread inbox commands. Move requests join the queue; ownership acknowledgements use the move protocol. */
 export const PortableThreadCommand = Schema.Union([
   ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
   ThreadMoveEditCommand,
   ThreadMoveCancelCommand,
   ThreadQueueReorderCommand,

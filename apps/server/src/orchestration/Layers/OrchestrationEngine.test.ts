@@ -46,6 +46,7 @@ import { TestClock } from "effect/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { makeThreadExecutionFence } from "../../persistence/ThreadExecutionFence.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import { makeCheckoutCapture } from "../../persistence/CheckoutCapture.ts";
 import { PersistenceSqlError } from "../../persistence/Errors.ts";
 import { OrchestrationCommandReceiptRepositoryLive } from "../../persistence/Layers/OrchestrationCommandReceipts.ts";
@@ -4465,6 +4466,202 @@ it("rolls native installation and history back together when the completion rece
   } finally {
     await f.system.dispose();
   }
+});
+
+describe("private VM move withdrawal", () => {
+  effectIt.effect(
+    "records whichever of the enqueue and its withdrawal reaches the source first",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const receipts = yield* OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository;
+        const query = yield* ProjectionSnapshotQuery;
+        const projectId = ProjectId.make("move-withdraw-project");
+        const threadId = ThreadId.make("move-withdraw-thread");
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("create-move-withdraw-project"),
+          projectId,
+          title: "Test",
+          workspaceRoot: "/tmp/vm-withdraw",
+          createdAt: now(),
+        });
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("create-move-withdraw-thread"),
+          threadId,
+          projectId,
+          title: "Test",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: now(),
+        });
+        const interrupted = {
+          commandId: CommandId.make("interrupted-move"),
+          messageId: MessageId.make("interrupted-message"),
+          threadId,
+          destination: { kind: "vm" },
+          createdAt: now(),
+        } as const;
+        const withdrawal = yield* Effect.result(
+          engine.dispatch({ ...interrupted, type: "thread.move.withdraw" }),
+        );
+        expect(withdrawal._tag).toBe("Failure");
+        expect(Option.getOrThrow(yield* receipts.getByCommandId(interrupted)).status).toBe(
+          "rejected",
+        );
+        const lateEnqueue = yield* Effect.result(
+          engine.dispatch({ ...interrupted, type: "thread.move.enqueue" }),
+        );
+        expect(lateEnqueue._tag).toBe("Failure");
+        const admitted = {
+          ...interrupted,
+          commandId: CommandId.make("admitted-move"),
+          messageId: MessageId.make("admitted-message"),
+        };
+        const accepted = yield* engine.dispatch({ ...admitted, type: "thread.move.enqueue" });
+        expect(yield* engine.dispatch({ ...admitted, type: "thread.move.withdraw" })).toEqual(
+          accepted,
+        );
+        const thread = Option.getOrThrow(yield* query.getThreadDetailById(threadId));
+        expect(thread.promptQueue?.entries.map((entry) => entry.messageId)).toEqual([
+          admitted.messageId,
+        ]);
+      }).pipe(
+        Effect.provide(
+          makeOrchestrationLayer().pipe(
+            Layer.provideMerge(
+              Layer.mock(ProviderInstanceRegistry)({
+                getInstance: () =>
+                  Effect.succeed({ enabled: true, driverKind: "codex" } as ProviderInstance),
+              }),
+            ),
+          ),
+        ),
+      ),
+  );
+});
+
+describe("private VM prompt placement", () => {
+  effectIt.effect(
+    "accepts a prompt on its VM and refuses to claim it after placement changes",
+    () =>
+      Effect.gen(function* () {
+        const engine = yield* OrchestrationEngineService;
+        const sql = yield* SqlClient.SqlClient;
+        const fence = makeThreadExecutionFence(sql);
+        const threadId = ThreadId.make("private-vm-thread");
+        const projectId = ProjectId.make("private-vm-project");
+        const environmentId = EnvironmentId.make("private-vm");
+        const owner = {
+          threadId,
+          environmentId,
+          generation: 2,
+          projectId,
+          operationId: "initial-vm-move",
+          relayUrl: "https://relay.example.test",
+        };
+        yield* engine.dispatch({
+          type: "project.create",
+          commandId: CommandId.make("vm-project"),
+          projectId,
+          title: "Test",
+          workspaceRoot: "/tmp/vm-prompt-placement",
+          createdAt: now(),
+        });
+        yield* engine.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make("vm-thread"),
+          threadId,
+          projectId,
+          title: "Test",
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "test" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          createdAt: now(),
+        });
+        const messageId = MessageId.make("vm-first");
+        const enqueue = {
+          type: "thread.prompt.enqueue",
+          commandId: CommandId.make("vm-first-prompt"),
+          threadId,
+          expectedVmPlacement: { environmentId, generation: 2 },
+          message: { messageId, text: "Run in my private VM", attachments: [] },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: now(),
+        } as const;
+        const wrongHost = yield* Effect.flip(
+          engine.dispatch({
+            ...enqueue,
+            commandId: CommandId.make("sent-before-vm"),
+          }),
+        );
+        expect(wrongHost).toMatchObject({ reason: "queue-placement" });
+        yield* fence.prepare(owner);
+        yield* fence.activate(owner);
+        yield* engine.dispatch(enqueue);
+        const query = yield* ProjectionSnapshotQuery;
+        const queue = Option.getOrThrow(yield* query.getThreadDetailById(threadId)).promptQueue!;
+        expect(queue.entries[0]).toMatchObject({
+          messageId,
+          expectedVmPlacement: { environmentId, generation: 2 },
+        });
+        const move = yield* Effect.flip(
+          engine.dispatch({
+            type: "thread.move.enqueue",
+            commandId: CommandId.make("leave-private-vm"),
+            threadId,
+            messageId: MessageId.make("private-vm-move"),
+            position: "next",
+            destination: {
+              kind: "environment",
+              environmentId: EnvironmentId.make("local"),
+              projectId,
+            },
+            createdAt: now(),
+          }),
+        );
+        expect(move.message).toContain("Send or remove the first private VM prompt");
+        // Simulate the admitted queue after ownership advances before a claim.
+        yield* sql`UPDATE thread_execution_fences SET generation=3 WHERE thread_id=${threadId}`;
+        const claim = yield* Effect.flip(
+          engine.dispatch({
+            type: "thread.prompt.claim",
+            commandId: CommandId.make("stale-vm-claim"),
+            threadId,
+            messageId,
+            expectedRevision: queue.entries[0]!.revision,
+            expectedControlRevision: queue.revision,
+            createdAt: now(),
+          }),
+        );
+        expect(claim).toMatchObject({ reason: "queue-placement" });
+        const unchanged = Option.getOrThrow(yield* query.getThreadDetailById(threadId)).promptQueue;
+        expect(unchanged?.handoff).toBeNull();
+        expect(unchanged?.entries[0]?.state).toBe("pending");
+      }).pipe(
+        Effect.provide(
+          makeOrchestrationLayer().pipe(
+            Layer.provideMerge(Layer.succeed(VmWorkloadTracking, true)),
+            Layer.provideMerge(
+              Layer.mock(ProviderInstanceRegistry)({
+                getInstance: () =>
+                  Effect.succeed({
+                    enabled: true,
+                    driverKind: "codex",
+                  } as ProviderInstance),
+              }),
+            ),
+          ),
+        ),
+      ),
+  );
 });
 
 describe("queued move provider admission", () => {

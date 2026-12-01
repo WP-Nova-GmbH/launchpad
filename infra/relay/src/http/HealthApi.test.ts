@@ -118,6 +118,7 @@ describe("relay health VM capability", () => {
             workflowVmCapabilities: { configuration: true, execution: false },
             threadVmCapabilities: {
               configured: testCase.settings !== undefined,
+              startFromDraft: true,
               autoPause: testCase.settings?.autoPauseEnabled ?? false,
               autoBackup: testCase.settings?.autoBackupEnabled ?? false,
               autoDelete:

@@ -881,6 +881,14 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
   const capabilitiesAtom = Atom.make((get) =>
     readManagedRelaySnapshotState(get(capabilitiesQueryAtom)),
   ).pipe(Atom.setIdleTTL(0));
+  const draftLaunchConfigurationAtom = Atom.make((get) => {
+    const state = get(capabilitiesAtom);
+    const unavailableReason =
+      !state.isPending && state.error === null && state.data?.startFromDraft !== true
+        ? "Update Launchpad Connect to start new threads in private VMs."
+        : threadVmHostUnavailableReason({ ...state, data: state.data?.configured ?? null });
+    return { unavailableReason, isPending: state.isPending };
+  }).pipe(Atom.setIdleTTL(0));
   const hostConfigurationQueryAtom = runtime
     .atom(
       Effect.gen(function* () {
@@ -2585,6 +2593,7 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
     refreshStatus,
     capabilitiesQueryAtom,
     capabilitiesAtom,
+    draftLaunchConfigurationAtom,
     hostConfigurationQueryAtom,
     hostConfigurationAtom,
     refresh(registry: AtomRegistry.AtomRegistry, environmentId: EnvironmentId, threadId: ThreadId) {

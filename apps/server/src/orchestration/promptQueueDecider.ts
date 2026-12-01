@@ -20,7 +20,7 @@ import * as Effect from "effect/Effect";
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 
 type QueueCommand = Extract<
-  OrchestrationCommand,
+  Exclude<OrchestrationCommand, { type: "thread.move.withdraw" }>,
   {
     type:
       | `thread.prompt.${string}`
@@ -62,6 +62,14 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
   blocked: boolean,
 ): Effect.fn.Return<ReadonlyArray<PlannedEvent>, OrchestrationCommandInvariantError> {
   const queue = thread.promptQueue ?? emptyThreadPromptQueue();
+  if (
+    (command.type === "thread.move.enqueue" || command.type === "thread.move.claim") &&
+    queue.entries.some((entry) => entry.kind !== "move" && entry.expectedVmPlacement !== undefined)
+  )
+    return yield* new OrchestrationCommandInvariantError({
+      commandType: command.type,
+      detail: "Send or remove the first private VM prompt before moving this thread.",
+    });
   let eventIndex = 0;
   const base = () => ({
     eventId: EventId.make(`${command.commandId}:${command.type}:queue:${eventIndex++}`),
@@ -406,6 +414,8 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         return yield* fail("This message id is reserved for imported history.");
       if (thread.archivedAt !== null)
         return yield* fail("Unarchive this thread before adding a prompt.");
+      if (command.expectedVmPlacement && queue.entries.some((item) => item.kind === "move"))
+        return yield* fail("The private VM is moving. Its first prompt was not sent.");
       if (
         command.message.organizationSkillPaths?.length &&
         queue.entries.some((item) => item.kind === "move")
@@ -441,6 +451,9 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
           entry: {
             kind: "prompt",
             ...command.message,
+            ...(command.expectedVmPlacement
+              ? { expectedVmPlacement: command.expectedVmPlacement }
+              : {}),
             ...(command.message.organizationSkillPaths?.length
               ? { organizationSkillCommandId: command.commandId }
               : {}),
@@ -530,6 +543,8 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         return yield* fail("Prompt conflict: another delivery or edit already won.");
       const steering = command.type === "thread.prompt.steer";
       if (steering) {
+        if (entry.expectedVmPlacement)
+          return yield* fail("This private VM prompt must start its own turn.");
         const index = queue.entries.findIndex((item) => item.messageId === entry.messageId);
         if (queue.entries.slice(0, index).some((item) => item.kind === "move"))
           return yield* fail("This prompt is after a move. Steering cannot cross that move.");

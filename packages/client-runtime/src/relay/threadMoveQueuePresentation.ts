@@ -282,6 +282,9 @@ export function threadMoveQueuePresentation(input: {
     label = "Could not check move status";
     detail = input.error;
     tone = "attention";
+  } else if (outbound && currentStatus?.capacityState === "waiting") {
+    label = "Waiting for a VM slot";
+    step = 1;
   } else if (vm && (vm.tone === "danger" || vm.tone === "attention" || workerAuth != null)) {
     label = vm.label;
     detail = vm.detail;

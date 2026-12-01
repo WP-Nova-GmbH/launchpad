@@ -79,6 +79,8 @@ export const threadEnvironment = {
   startTurn: {
     ...baseThreadEnvironment.startTurn,
     run: (async (registry, value) => {
+      if (value.input.expectedVmPlacement)
+        return baseThreadEnvironment.startTurn.run(registry, value);
       if (
         registry.get(serverEnvironment.configValueAtom(value.environmentId))?.environment
           .capabilities.sharedPromptQueue !== true &&

@@ -60,6 +60,7 @@ const TARGET = new PrimaryConnectionTarget({
 const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(function* (
   dispatched: ClientOrchestrationCommand[],
   sharedPromptQueue = false,
+  privateVmThreadId?: ThreadId,
 ) {
   const client = {
     [ORCHESTRATION_WS_METHODS.dispatchCommand]: (command: ClientOrchestrationCommand) =>
@@ -71,7 +72,13 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
   const session: RpcSession.RpcSession = {
     client,
     initialConfig: Effect.succeed({
-      environment: { capabilities: { sharedPromptQueue } },
+      environment: {
+        capabilities: {
+          sharedPromptQueue,
+          ...(privateVmThreadId ? { privateVmPromptPlacement: true } : {}),
+        },
+        ...(privateVmThreadId ? { threadVm: { threadId: privateVmThreadId } } : {}),
+      },
     } as ServerConfig),
     subscribeServerConfig: (input) => client.subscribeServerConfig(input),
     ready: Effect.void,
@@ -90,6 +97,73 @@ const makeSupervisor = Effect.fn("TestEnvironmentCommands.makeSupervisor")(funct
 });
 
 describe("environment commands", () => {
+  it.effect.each(["vm", "wrong-environment", "no-relay", "old-vm"] as const)(
+    "keeps a private VM prompt off the direct websocket: %s",
+    (scenario) =>
+      Effect.gen(function* () {
+        const local: ClientOrchestrationCommand[] = [];
+        const routed: ClientOrchestrationCommand[] = [];
+        const threadId = ThreadId.make("vm-thread");
+        const supervisor = yield* makeSupervisor(
+          local,
+          true,
+          scenario === "old-vm" ? undefined : threadId,
+        );
+        const expectedVmPlacement = {
+          environmentId:
+            scenario === "wrong-environment"
+              ? EnvironmentId.make("different-vm")
+              : TARGET.environmentId,
+          generation: 2,
+        };
+        const result = yield* startThreadTurn({
+          expectedVmPlacement,
+          commandId: CommandId.make("vm-first-prompt"),
+          threadId,
+          message: {
+            messageId: MessageId.make("vm-prompt"),
+            role: "user",
+            text: "Run on my private VM",
+            attachments: [],
+          },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: "2026-10-26T12:00:00.000Z",
+        }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.provide(TEST_CRYPTO_LAYER),
+          Effect.provideService(
+            ThreadCommandRouting,
+            scenario === "no-relay"
+              ? null
+              : {
+                  remember: () => {},
+                  isPortable: () => false,
+                  receipt: () => Effect.succeed(null),
+                  dispatch: (command) =>
+                    Effect.sync(() => {
+                      routed.push(command);
+                      return {
+                        relay: { commandId: command.commandId, position: 1, receipt: null },
+                      };
+                    }),
+                },
+          ),
+          Effect.result,
+        );
+        expect(local).toHaveLength(0);
+        if (scenario === "vm") {
+          expect(result._tag).toBe("Success");
+          expect(routed).toMatchObject([
+            { type: "thread.prompt.enqueue", commandId: "vm-first-prompt", expectedVmPlacement },
+          ]);
+        } else {
+          expect(result._tag).toBe("Failure");
+          expect(routed).toHaveLength(0);
+        }
+      }),
+  );
+
   it.effect.each(["accepted", "changed_before_send", "changed_during_authorization"] as const)(
     "authorizes an offline portable prompt before relay admission: %s",
     (scenario) =>

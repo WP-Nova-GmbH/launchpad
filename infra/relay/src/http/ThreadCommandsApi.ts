@@ -325,6 +325,8 @@ export const stagePortableThreadCommand = Effect.fn("relay.api.thread_commands.s
       return yield* tenancyConflict("thread_command_conflict");
     if ("bootstrap" in withoutAuthor && withoutAuthor.bootstrap)
       return yield* tenancyConflict("thread_command_conflict");
+    if (withoutAuthor.type === "thread.prompt.enqueue" && withoutAuthor.expectedVmPlacement)
+      return yield* tenancyConflict("thread_command_conflict");
     if (
       (withoutAuthor.type === "thread.prompt.enqueue" ||
         withoutAuthor.type === "thread.prompt.edit") &&
@@ -536,7 +538,14 @@ export const threadCommandsApi = HttpApiBuilder.group(RelayApi, "threadCommands"
       getPortableThreadMoveCancellation({ ...params, ...query }),
     )
     .handle("stage", ({ params, payload }) =>
-      stagePortableThreadCommand(params.threadId, payload.command, payload.expectedPlacement),
+      payload.command.type === "thread.prompt.enqueue" && payload.command.expectedVmPlacement
+        ? tenancyConflict("thread_command_conflict")
+        : stagePortableThreadCommand(params.threadId, payload.command, payload.expectedPlacement),
+    )
+    .handle("stagePrivateVmPrompt", ({ params, payload }) =>
+      payload.command.bootstrap
+        ? tenancyConflict("thread_command_conflict")
+        : stagePortableThreadCommand(params.threadId, payload.command),
     )
     .handle("pending", ({ params, query }) =>
       getPendingPortableThreadCommands(params.threadId, query.after, query.limit),

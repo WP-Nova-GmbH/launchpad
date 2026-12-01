@@ -1,4 +1,4 @@
-import type { CommandId } from "@t3tools/contracts";
+import { MessageId, type CommandId } from "@t3tools/contracts";
 import { makeThreadMoveProgressStore } from "../threads/ThreadMoveProgressStore.ts";
 import { threadMoveClientStatus } from "../threads/ThreadMoveClientStatus.ts";
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
@@ -197,13 +197,43 @@ export const getPortableThreadPlacement = Effect.fn("relay.api.thread_history.pl
         const move = operationId
           ? yield* makeThreadPlacementStore(sql).findMove({ threadId, operationId }, "client")
           : null;
-        const previousLocations = yield* sql<{
+        const completedMoves = yield* sql<{
           environmentId: string;
           generation: number;
-        }>`SELECT source_environment_id AS "environmentId",expected_generation AS generation FROM relay_thread_moves WHERE thread_id=${threadId} AND phase='completed' AND expected_generation<${placement.generation} ORDER BY expected_generation`;
+          sourceMessageId: string | null;
+          destinationEnvironmentId: string;
+          destinationProjectId: string;
+          destinationKind: "vm" | "environment";
+        }>`SELECT m.source_environment_id AS "environmentId",m.expected_generation AS generation,
+          m.source_message_id AS "sourceMessageId",m.destination_environment_id AS "destinationEnvironmentId",
+          m.destination_project_id AS "destinationProjectId",
+          CASE WHEN EXISTS (SELECT 1 FROM relay_thread_vm_move_destinations d WHERE d.operation_id=m.operation_id)
+            OR EXISTS (SELECT 1 FROM relay_thread_vm_bindings b WHERE b.thread_id=m.thread_id
+              AND b.environment_id=m.destination_environment_id AND b.generation=m.expected_generation+1)
+            THEN 'vm' ELSE 'environment' END AS "destinationKind"
+          FROM relay_thread_moves m WHERE m.thread_id=${threadId} AND m.phase='completed'
+            AND m.expected_generation<${placement.generation} ORDER BY m.expected_generation`;
+        const latest = completedMoves.at(-1);
         return {
           ...placement,
-          previousLocations,
+          previousLocations: completedMoves.map(({ environmentId, generation }) => ({
+            environmentId,
+            generation,
+          })),
+          ...(latest?.sourceMessageId &&
+          latest.generation + 1 === placement.generation &&
+          latest.destinationEnvironmentId === placement.environmentId &&
+          latest.destinationProjectId === placement.projectId
+            ? {
+                lastCompletedMove: {
+                  sourceMessageId: MessageId.make(latest.sourceMessageId),
+                  sourceEnvironmentId: latest.environmentId,
+                  sourceGeneration: latest.generation,
+                  destinationEnvironmentId: latest.destinationEnvironmentId,
+                  destinationKind: latest.destinationKind,
+                },
+              }
+            : {}),
           activeMove: move ? yield* threadMoveClientStatus(sql, move) : null,
           moveFailureDetail: placement.operationId ? (move?.failureDetail ?? null) : null,
           moveFailures: placement.operationId ? (move?.moveFailures ?? []) : [],

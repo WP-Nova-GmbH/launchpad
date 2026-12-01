@@ -105,11 +105,23 @@ vi.mock("./ui/tooltip", () => {
 vi.mock("./ui/select", async (original) => {
   const actual = await original<typeof import("./ui/select")>();
   const SelectOpen = createContext<readonly [boolean, (open: boolean) => void]>([false, () => {}]);
+  const SelectChange = createContext<((value: string) => void) | undefined>(undefined);
+  const SelectCurrentValue = createContext<string | undefined>(undefined);
   return {
     ...actual,
-    Select: ({ children }: PropsWithChildren) => {
+    Select: ({
+      children,
+      value,
+      onValueChange,
+    }: PropsWithChildren<{ value?: string; onValueChange?: (value: string) => void }>) => {
       const state = useState(false);
-      return <SelectOpen.Provider value={state}>{children}</SelectOpen.Provider>;
+      return (
+        <SelectOpen.Provider value={state}>
+          <SelectChange.Provider value={onValueChange}>
+            <SelectCurrentValue.Provider value={value}>{children}</SelectCurrentValue.Provider>
+          </SelectChange.Provider>
+        </SelectOpen.Provider>
+      );
     },
     SelectTrigger: ({ "aria-label": label }: { "aria-label": string }) => {
       const [open, setOpen] = useContext(SelectOpen);
@@ -118,7 +130,23 @@ vi.mock("./ui/select", async (original) => {
     SelectPopup: ({ children }: PropsWithChildren) => (useContext(SelectOpen)[0] ? children : null),
     SelectGroup: ({ children }: PropsWithChildren) => children,
     SelectGroupLabel: ({ children }: PropsWithChildren) => children,
-    SelectItem: ({ children }: PropsWithChildren) => <div role="option">{children}</div>,
+    SelectItem: ({ children, disabled, value }: ComponentProps<typeof actual.SelectItem>) => {
+      const choose = useContext(SelectChange);
+      const currentValue = useContext(SelectCurrentValue);
+      return (
+        <button
+          type="button"
+          role="option"
+          aria-selected={value === currentValue}
+          disabled={disabled}
+          onClick={() => {
+            if (!disabled && typeof value === "string") choose?.(value);
+          }}
+        >
+          {children}
+        </button>
+      );
+    },
     SelectValue: () => null,
   };
 });
@@ -126,23 +154,31 @@ vi.mock("./ui/menu", async (original) => {
   const actual = await original<typeof import("./ui/menu")>();
   const Change =
     createContext<ComponentProps<typeof actual.MenuRadioGroup>["onValueChange"]>(undefined);
+  const CurrentValue = createContext<string | undefined>(undefined);
   return {
     ...actual,
     MenuPopup: (props: ComponentProps<typeof actual.MenuPopup>) =>
       mocks.showProjectMenu ? props.children : <actual.MenuPopup {...props} />,
     MenuRadioGroup: (props: ComponentProps<typeof actual.MenuRadioGroup>) =>
       mocks.showProjectMenu ? (
-        <Change.Provider value={props.onValueChange}>{props.children}</Change.Provider>
+        <Change.Provider value={props.onValueChange}>
+          <CurrentValue.Provider value={props.value}>{props.children}</CurrentValue.Provider>
+        </Change.Provider>
       ) : (
         <actual.MenuRadioGroup {...props} />
       ),
     MenuRadioItem: (props: ComponentProps<typeof actual.MenuRadioItem>) => {
       const choose = useContext(Change);
+      const currentValue = useContext(CurrentValue);
       return mocks.showProjectMenu ? (
         <button
           type="button"
           role="menuitemradio"
-          onClick={() => choose?.(props.value, {} as never)}
+          aria-checked={props.value === currentValue}
+          disabled={props.disabled}
+          onClick={() => {
+            if (!props.disabled) choose?.(props.value, {} as never);
+          }}
         >
           {props.children}
         </button>
@@ -183,6 +219,7 @@ vi.mock("../state/server", async (original) => {
   };
 });
 vi.mock("../state/environments", () => ({
+  useEnvironment: () => null,
   useEnvironments: () => ({ environments: [mocks.environment, ...mocks.additionalEnvironments] }),
   usePrimaryEnvironment: () => mocks.environment,
   usePrimaryEnvironmentId: () => mocks.environment?.environmentId,
@@ -265,6 +302,7 @@ vi.mock("./ChatView.logic", async (original) => ({
 }));
 
 import ChatView from "./ChatView";
+import { BranchToolbar } from "./BranchToolbar";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
@@ -656,6 +694,101 @@ it("offers only machines that can start a new thread in Run on", async ({ onTest
   expect(renderedText()).toContain("Shared machine");
   expect(renderedText()).not.toContain("Implement Linear Issue");
 });
+
+it("keeps a reopened draft selected for its private VM until a machine is chosen", async ({
+  onTestFinished,
+}) => {
+  mocks.thread = null;
+  const draftId = DraftId.make("reopened-private-vm-draft");
+  const store = useComposerDraftStore.getState();
+  store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, { threadId });
+  store.setDraftThreadContext(draftId, {
+    environmentSelection: "manual",
+    startInPrivateVm: true,
+  });
+  store.setPrompt(draftId, "Keep my first prompt");
+  onTestFinished(() => store.clearDraftThread(draftId));
+
+  await renderDraft(draftId);
+  const picker = renderer!.root
+    .findAllByType("button")
+    .find((button) => button.props["aria-label"] === "Run on")!;
+  await act(() => picker.props.onClick());
+
+  const options = () => renderer!.root.findAllByProps({ role: "option" });
+  expect(options().map((option) => option.props["aria-selected"])).toEqual([false, true]);
+
+  await act(() => options()[0]!.props.onClick());
+  expect(options().map((option) => option.props["aria-selected"])).toEqual([true, false]);
+  expect(store.getDraftThread(draftId)?.startInPrivateVm).toBeUndefined();
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep my first prompt");
+});
+
+for (const layout of ["wide", "narrow"] as const) {
+  it(`offers New private VM in the ${layout} Run on picker with only one machine`, async ({
+    onTestFinished,
+  }) => {
+    mocks.thread = null;
+    mocks.showProjectMenu = layout === "narrow";
+    const draftId = DraftId.make(`new-private-vm-${layout}`);
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, { threadId });
+    onTestFinished(() => store.clearDraftThread(draftId));
+
+    function Toolbar({ disabledReason }: { disabledReason: string | null }) {
+      const [selected, setSelected] = useState(false);
+      return (
+        <BranchToolbar
+          environmentId={environmentId}
+          threadId={threadId}
+          draftId={draftId}
+          showGitControls={layout === "narrow"}
+          envMode="local"
+          envLocked={false}
+          onEnvModeChange={() => {}}
+          startFromOrigin={false}
+          onStartFromOriginChange={() => {}}
+          availableEnvironments={[
+            { environmentId, projectId, label: "Akina", isPrimary: true, machine: "desktop" },
+          ]}
+          onEnvironmentChange={() => setSelected(false)}
+          privateVmOption={{
+            selected,
+            sourceLabel: "Akina",
+            disabledReason,
+            onSelect: () => setSelected(true),
+          }}
+        />
+      );
+    }
+    const view = (reason: string | null) => (
+      <AppAtomRegistryProvider>
+        <Toolbar disabledReason={reason} />
+      </AppAtomRegistryProvider>
+    );
+    await act(() => {
+      renderer = create(view("Connect this machine to use private VMs"));
+    });
+    if (layout === "wide") {
+      const picker = renderer!.root
+        .findAllByType("button")
+        .find((button) => button.props["aria-label"] === "Run on")!;
+      await act(() => picker.props.onClick());
+    }
+    const choices = () =>
+      renderer!.root.findAllByProps({ role: layout === "wide" ? "option" : "menuitemradio" });
+    const selected = layout === "wide" ? "aria-selected" : "aria-checked";
+    expect(renderedText()).toContain("Connect this machine to use private VMs");
+    expect(choices()[1]?.props.disabled).toBe(true);
+
+    await act(() => renderer!.update(view(null)));
+    expect(renderedText()).toContain("Copies Akina’s checkout on Send");
+    await act(() => choices()[1]!.props.onClick());
+    expect(choices()[1]?.props[selected]).toBe(true);
+    await act(() => choices()[0]!.props.onClick());
+    expect(choices()[0]?.props[selected]).toBe(true);
+  });
+}
 
 it("keeps workflow VM checkouts out of the draft project picker", async ({ onTestFinished }) => {
   mocks.separateProjects = true;

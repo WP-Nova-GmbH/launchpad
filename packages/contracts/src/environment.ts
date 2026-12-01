@@ -94,6 +94,10 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   sharedPreparation: Schema.optionalKey(Schema.Boolean),
   /** Queued moves, including atomic insertion after already claimed work. */
   threadMoves: Schema.optionalKey(Schema.Boolean),
+  /** Source identifies the queued move that requested the VM in relay admissions. */
+  threadMoveSourceMessageId: Schema.optionalKey(Schema.Literal(true)),
+  /** Private guest validates the bound placement before starting the first prompt. */
+  privateVmPromptPlacement: Schema.optionalKey(Schema.Literal(true)),
   /** Organization repository grants are enforced on existing connections. */
   organizationRepositoryAccess: Schema.optionalKey(Schema.Boolean),
   /** Initial repository policy synchronization has completed. Relay outages do not reset it. */

@@ -2660,6 +2660,86 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
     });
     const initialSetupFixture = makeInitialSetupFixture();
 
+    it.effect(
+      "stages private VM prompts at the bound placement and retries the original receipt",
+      () =>
+        Effect.gen(function* () {
+          const f = yield* initialSetupFixture;
+          yield* f.prepare;
+          yield* f.setup.begin({
+            allocationId: f.input.allocationId,
+            environmentId: f.environmentId,
+          });
+          yield* f.setup.finish({
+            allocationId: f.input.allocationId,
+            environmentId: f.environmentId,
+            receiptSha256: "a".repeat(64),
+          });
+          const journal = makeThreadJournalStore(f.sql);
+          const threadId = ThreadId.make(f.input.threadId);
+          const actor = { userId: f.input.ownerUserId, displayName: null, imageUrl: null };
+          const command = {
+            type: "thread.prompt.enqueue",
+            commandId: CommandId.make(NodeCrypto.randomUUID()),
+            threadId,
+            createdAt: "2026-10-07T00:00:00Z",
+            expectedVmPlacement: {
+              environmentId: EnvironmentId.make(f.environmentId),
+              generation: 1,
+            },
+            issueTrackerAuthorization: "original-grant",
+            message: {
+              messageId: MessageId.make(NodeCrypto.randomUUID()),
+              text: "Hello",
+              attachments: [],
+            },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          } as const;
+          const first = yield* journal.stage({ threadId, actor, command });
+          expect(first).toMatchObject({ acceptedGeneration: 1, command, receipt: null });
+          const currentOwner = { threadId, environmentId: "local-after-vm", generation: 2 };
+          yield* f.sql`UPDATE relay_thread_placements
+            SET generation=${currentOwner.generation}, environment_id=${currentOwner.environmentId}
+            WHERE thread_id=${threadId}`;
+          expect(
+            yield* journal.stage({
+              threadId,
+              actor,
+              command: { ...command, issueTrackerAuthorization: "fresh-grant" },
+            }),
+          ).toEqual(first);
+          expect(
+            yield* Effect.flip(
+              journal.stage({
+                threadId,
+                actor,
+                command: { ...command, commandId: CommandId.make(NodeCrypto.randomUUID()) },
+              }),
+            ),
+          ).toMatchObject({
+            message: "The private VM placement changed before the prompt was sent",
+          });
+          const pause = yield* journal.stage({
+            threadId,
+            actor,
+            command: {
+              type: "thread.queue.pause",
+              commandId: CommandId.make(NodeCrypto.randomUUID()),
+              threadId,
+              createdAt: command.createdAt,
+            },
+          });
+          expect(yield* journal.next(currentOwner)).toEqual(pause);
+          const rejected = yield* journal.command(threadId, command.commandId);
+          expect(rejected?.receipt).toEqual({
+            status: "rejected",
+            detail: "This prompt can only run in the private VM it was sent to.",
+          });
+          expect(yield* journal.stage({ threadId, actor, command })).toEqual(rejected);
+        }),
+    );
+
     it.effect("rotates past blocked setup cleanup and releases only confirmed deletions", () =>
       Effect.gen(function* () {
         const f = yield* initialSetupFixture;
@@ -8439,7 +8519,14 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
     it.effect("removes a retired source VM only after destination activation", () =>
       Effect.gen(function* () {
         const f = yield* vmMoveFixture();
-        yield* f.begin();
+        const sourceMessageId = MessageId.make(NodeCrypto.randomUUID());
+        const readPlacement = getPortableThreadPlacement(f.intent.threadId).pipe(
+          Effect.provideService(RelayClientPrincipal, {
+            userId: f.intent.actorUserId,
+            token: "test",
+          }),
+        );
+        yield* f.begin({ sourceMessageId });
         yield* f.provision();
         const receipt = yield* f.bind();
         yield* f.destinations.assigned(receipt);
@@ -8463,10 +8550,22 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         });
         yield* publishMoveFixture(f.sql, f.intent);
         yield* f.placements.commitMove(f.intent);
+        expect(yield* readPlacement).not.toHaveProperty("lastCompletedMove");
         yield* f.placements.activated({
           ...f.intent,
           environmentId: receipt.environmentId,
           generation: 2,
+        });
+        expect(yield* readPlacement).toMatchObject({
+          activeMove: null,
+          previousLocations: [{ environmentId: f.intent.sourceEnvironmentId, generation: 1 }],
+          lastCompletedMove: {
+            sourceMessageId,
+            sourceEnvironmentId: f.intent.sourceEnvironmentId,
+            sourceGeneration: 1,
+            destinationEnvironmentId: receipt.environmentId,
+            destinationKind: "vm",
+          },
         });
         const back = {
           ...f.intent,
@@ -8498,6 +8597,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         });
         yield* publishMoveFixture(f.sql, back);
         yield* f.placements.commitMove(back);
+        expect(yield* readPlacement).not.toHaveProperty("lastCompletedMove");
         let deleted = 0;
         const cleanup = makeThreadVmMoveCleanupWorker(
           f.sql,
@@ -8528,6 +8628,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           environmentId: back.destinationEnvironmentId,
           generation: 3,
         });
+        expect(yield* readPlacement).not.toHaveProperty("lastCompletedMove");
         expect(yield* cleanup.runOne()).toBe(true);
         expect(deleted).toBe(1);
         expect((yield* f.allocations.get(f.intent.operationId))?.state).toBe("deleted");

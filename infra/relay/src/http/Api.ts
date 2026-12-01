@@ -526,6 +526,7 @@ export const healthApi = HttpApiBuilder.group(
             },
             threadVmCapabilities: {
               configured: settings !== undefined,
+              startFromDraft: true as const,
               autoPause: settings?.autoPauseEnabled ?? false,
               autoBackup: settings?.autoBackupEnabled ?? false,
               autoDelete: !!settings?.autoDeleteEnabled && settings.autoBackupEnabled,

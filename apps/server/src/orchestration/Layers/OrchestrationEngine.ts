@@ -512,6 +512,41 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           envelope.command.type === "thread.user-input.dismiss"
             ? yield* projectionSnapshotQuery.getUserInputActivity(envelope.command)
             : Option.none();
+        const promptCommand = envelope.command;
+        const promptEntry =
+          promptCommand.type === "thread.prompt.claim"
+            ? commandReadModel.threads
+                .find((thread) => thread.id === promptCommand.threadId)
+                ?.promptQueue?.entries.find((entry) => entry.messageId === promptCommand.messageId)
+            : undefined;
+        const expectedVmPlacement =
+          promptCommand.type === "thread.prompt.enqueue"
+            ? promptCommand.expectedVmPlacement
+            : promptEntry?.kind !== "move"
+              ? promptEntry?.expectedVmPlacement
+              : undefined;
+        const checkPromptPlacement = expectedVmPlacement
+          ? Effect.gen(function* () {
+              const owner = yield* executionFence.get(aggregateRef.aggregateId);
+              if (
+                !vmMode ||
+                owner?.environmentId !== expectedVmPlacement.environmentId ||
+                owner.generation !== expectedVmPlacement.generation
+              )
+                return yield* new OrchestrationCommandInvariantError({
+                  commandType: promptCommand.type,
+                  reason: "queue-placement",
+                  detail: "This prompt can only run in the private VM it was sent to.",
+                });
+            }).pipe(
+              Effect.mapError((error) =>
+                error._tag === "SqlError"
+                  ? toPersistenceSqlError("OrchestrationEngine.promptPlacement")(error)
+                  : error,
+              ),
+            )
+          : Effect.void;
+        yield* checkPromptPlacement;
         const eventBase = yield* decideOrchestrationCommand({
           command: envelope.command,
           readModel: commandReadModel,
@@ -618,6 +653,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
               // Recheck in the write transaction so a concurrent freeze cannot
               // acknowledge a watermark and then receive another mutation.
               yield* checkExecutionFence;
+              yield* checkPromptPlacement;
               // Reserve accepted starts before publishing their events. A capture
               // can then drain an accepted-but-not-yet-spawned turn safely.
               if (checkoutRoot && startingThread) {

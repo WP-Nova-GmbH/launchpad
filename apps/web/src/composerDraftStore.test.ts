@@ -1874,6 +1874,35 @@ describe("composerDraftStore project draft thread mapping", () => {
     expect(store.getComposerDraft(draftId)?.prompt).toBe("keep this prompt");
   });
 
+  it("keeps the private VM choice through branch edits and draft restoration", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = useComposerDraftStore.getState();
+      store.setProjectDraftThreadId(projectRef, draftId, { threadId });
+      store.setPrompt(draftId, "run this in a private VM");
+      store.setDraftThreadContext(draftId, {
+        environmentSelection: "manual",
+        startInPrivateVm: true,
+      });
+      store.setDraftThreadContext(draftId, { branch: "feature/pinned" });
+      await vi.advanceTimersByTimeAsync(300);
+
+      resetComposerDraftStore();
+      await useComposerDraftStore.persist.rehydrate();
+      expect(store.getDraftThread(draftId)).toMatchObject({
+        environmentSelection: "manual",
+        startInPrivateVm: true,
+        branch: "feature/pinned",
+      });
+
+      store.setDraftThreadContext(draftId, { startInPrivateVm: false });
+      expect(store.getDraftThread(draftId)?.startInPrivateVm).toBeUndefined();
+      expect(store.getComposerDraft(draftId)?.prompt).toBe("run this in a private VM");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("clears branch and worktree but keeps env mode when changing a draft thread project ref", () => {
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(projectRef, draftId, {

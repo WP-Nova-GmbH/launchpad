@@ -6,7 +6,10 @@ import { assetEnvironment } from "../state/assets";
 import { readPreparedConnection } from "../state/session";
 
 /** Recover a hydrated upload through its owning environment’s authenticated asset API. */
-export async function recoverMovedDraftFile(file: ComposerFileAttachment): Promise<File | null> {
+export async function recoverMovedDraftFile(
+  file: ComposerFileAttachment,
+  signal: AbortSignal = AbortSignal.timeout(5000),
+): Promise<File | null> {
   const environmentId = file.uploadEnvironmentId ?? file.recoveryUpload?.environmentId;
   const attachmentId = file.uploadedAttachmentId ?? file.recoveryUpload?.attachmentId;
   if (!environmentId || !attachmentId) return null;
@@ -23,7 +26,7 @@ export async function recoverMovedDraftFile(file: ComposerFileAttachment): Promi
   if (result._tag !== "Success") return null;
   const url = resolveAssetUrl(connection.httpBaseUrl, result.value.relativeUrl);
   if (!url) return null;
-  const response = await fetch(url, { credentials: "include", signal: AbortSignal.timeout(5000) });
+  const response = await fetch(url, { credentials: "include", signal });
   if (!response.ok) return null;
   const blob = await response.blob();
   return blob.size === file.sizeBytes ? new File([blob], file.name, { type: file.mimeType }) : null;

@@ -11,7 +11,10 @@ import {
 } from "../../mcp/IssueTrackerApprovalBroker.ts";
 import { withWorkspaceLease } from "../../workspace/workspaceLease.ts";
 import { CheckoutAdmission, makeCheckoutCapture } from "../../persistence/CheckoutCapture.ts";
-import { threadMoveSourceReopening } from "../../persistence/ThreadExecutionFence.ts";
+import {
+  makeThreadExecutionFence,
+  threadMoveSourceReopening,
+} from "../../persistence/ThreadExecutionFence.ts";
 import { checkoutCaptureReleases } from "../../workspace/CheckoutCaptureSignals.ts";
 import { resolveCheckoutPath } from "../../workspace/CheckoutAccess.ts";
 import {
@@ -65,7 +68,7 @@ import {
   CurrentWorkflowVmAttemptEnvironment,
   WorkflowVmAttempts,
 } from "../../relay/WorkflowVmAttempts.ts";
-import { WorkflowVmGuest } from "../../vmWorkloadCommand.ts";
+import { VmWorkloadTracking, WorkflowVmGuest } from "../../vmWorkloadCommand.ts";
 import {
   activeWorkflowStep,
   canRecoverPausedWorkflowTurn,
@@ -327,6 +330,8 @@ const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const sql = yield* SqlClient.SqlClient;
+  const executionFence = makeThreadExecutionFence(sql);
+  const vmMode = yield* VmWorkloadTracking;
   const captures = makeCheckoutCapture(sql);
   const vcsStatusBroadcaster = yield* VcsStatusBroadcaster;
   const textGeneration = yield* TextGeneration;
@@ -2055,6 +2060,17 @@ const make = Effect.gen(function* () {
             createdAt,
           }),
         );
+      if (prompt.expectedVmPlacement) {
+        const owner = yield* executionFence.get(threadId);
+        if (
+          !vmMode ||
+          owner?.environmentId !== prompt.expectedVmPlacement.environmentId ||
+          owner.generation !== prompt.expectedVmPlacement.generation
+        ) {
+          yield* release("This prompt can only run in the private VM it was sent to.", true);
+          return;
+        }
+      }
       if (
         (queue.preparation !== undefined && queue.preparation.state !== "ready") ||
         queue.revision !== handoff.controlRevision ||
@@ -2721,7 +2737,10 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.catchTags({
             OrchestrationCommandInvariantError: (error) =>
-              vmWorkflow && error.reason === "queue-provider" ? reject(error.detail) : Effect.void,
+              error.reason === "queue-placement" ||
+              (vmWorkflow && error.reason === "queue-provider")
+                ? reject(error.detail)
+                : Effect.void,
             ThreadExecutionFenceError: () => Effect.void,
           }),
         );

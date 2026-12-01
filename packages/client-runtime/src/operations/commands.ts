@@ -1,9 +1,11 @@
 import {
   CommandId,
   ORCHESTRATION_WS_METHODS,
+  OrchestrationDispatchCommandError,
   type ClientOrchestrationCommand,
   type OrchestrationGetCommandReceiptInput,
   type OrchestrationGetCommandReceiptResult,
+  type ThreadPromptVmPlacement,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -55,13 +57,17 @@ export type LinkThreadPullRequestInput = CommandInput<"thread.pull-request.link"
 export type UnlinkThreadPullRequestInput = CommandInput<"thread.pull-request.unlink">;
 export type SetThreadRuntimeModeInput = CommandInput<"thread.runtime-mode.set">;
 export type SetThreadInteractionModeInput = CommandInput<"thread.interaction-mode.set">;
-export type EnqueueThreadMoveInput = CommandInput<"thread.move.enqueue">;
+export type EnqueueThreadMoveInput = CommandInput<"thread.move.enqueue"> & {
+  /** Withdraw an unconfirmed enqueue using the original command and message IDs. */
+  readonly withdrawUnadmitted?: true;
+};
 export type EditThreadMoveInput = CommandInput<"thread.move.edit">;
 export type CancelThreadMoveInput = CommandInput<"thread.move.cancel">;
 export type ReorderThreadQueueInput = CommandInput<"thread.queue.reorder">;
 export type StartThreadTurnInput = CommandInput<"thread.turn.start"> & {
   /** Client-only owner captured when the prompt was submitted, before uploads or queuing. */
   readonly expectedAccountId?: string | null | undefined;
+  readonly expectedVmPlacement?: ThreadPromptVmPlacement | undefined;
 };
 export type EnqueueThreadPromptInput = CommandInput<"thread.prompt.enqueue"> & {
   readonly expectedAccountId?: string | null | undefined;
@@ -128,8 +134,33 @@ const dispatch = Effect.fn("EnvironmentCommands.dispatch")(function* (
   return yield* request(ORCHESTRATION_WS_METHODS.dispatchCommand, command);
 });
 
-const dispatchPrompt = (command: ClientOrchestrationCommand, expectedAccountId?: string | null) =>
-  authorizeIssueTrackerTurn(command, expectedAccountId).pipe(Effect.flatMap(dispatch));
+const dispatchPrompt = Effect.fnUntraced(function* (
+  command: ClientOrchestrationCommand,
+  expectedAccountId?: string | null,
+) {
+  if (command.type === "thread.prompt.enqueue" && command.expectedVmPlacement) {
+    const routing = yield* ThreadCommandRouting;
+    const supervisor = yield* EnvironmentSupervisor;
+    const environmentId = supervisor.target.environmentId;
+    const unavailable = () =>
+      new EnvironmentRpcUnavailableError({
+        environmentId,
+        message: "Connect to an updated private VM before sending this prompt.",
+      });
+    if (!routing || environmentId !== command.expectedVmPlacement.environmentId)
+      return yield* unavailable();
+    const session = yield* currentSession();
+    const { environment } = yield* session.initialConfig.pipe(Effect.mapError(unavailable));
+    if (
+      environment.capabilities.privateVmPromptPlacement !== true ||
+      environment.threadVm?.threadId !== command.threadId
+    )
+      return yield* unavailable();
+    const authorized = yield* authorizeIssueTrackerTurn(command, expectedAccountId);
+    return yield* routing.dispatch(authorized, environmentId);
+  }
+  return yield* dispatch(yield* authorizeIssueTrackerTurn(command, expectedAccountId));
+});
 
 export const createProject: (input: CreateProjectInput) => CommandEffect = Effect.fn(
   "EnvironmentCommands.createProject",
@@ -348,8 +379,13 @@ export const setThreadInteractionMode: (input: SetThreadInteractionModeInput) =>
 
 export const startThreadTurn: (input: StartThreadTurnInput) => CommandEffect = Effect.fn(
   "EnvironmentCommands.startThreadTurn",
-)(function* ({ expectedAccountId, ...input }) {
+)(function* ({ expectedAccountId, expectedVmPlacement, ...input }) {
   const metadata = yield* timestampedCommandMetadata(input);
+  if (expectedVmPlacement)
+    return yield* dispatchPrompt(
+      { ...input, type: "thread.prompt.enqueue", expectedVmPlacement, ...metadata },
+      expectedAccountId,
+    );
   const routing = yield* ThreadCommandRouting;
   const supervisor = yield* EnvironmentSupervisor;
   if (routing?.isPortable(input.threadId, supervisor.target.environmentId))
@@ -519,9 +555,20 @@ export const stopThreadSession: (input: StopThreadSessionInput) => CommandEffect
 
 export const enqueueThreadMove: (input: EnqueueThreadMoveInput) => CommandEffect = Effect.fn(
   "EnvironmentCommands.enqueueThreadMove",
-)(function* (input) {
+)(function* ({ withdrawUnadmitted, ...input }) {
   const metadata = yield* timestampedCommandMetadata(input);
-  return yield* dispatch({ ...input, type: "thread.move.enqueue", ...metadata });
+  if (!withdrawUnadmitted)
+    return yield* dispatch({ ...input, ...metadata, type: "thread.move.enqueue" });
+  if (input.destination.kind !== "vm" || input.commandId === undefined)
+    return yield* new OrchestrationDispatchCommandError({
+      message: "Withdrawals need the original private VM move ID.",
+    });
+  return yield* dispatch({
+    ...input,
+    ...metadata,
+    destination: input.destination,
+    type: "thread.move.withdraw",
+  });
 });
 
 export const editThreadMove: (input: EditThreadMoveInput) => CommandEffect = Effect.fn(
