@@ -99,7 +99,11 @@ import { makeThreadVmProvisionStore } from "./ThreadVmProvisionStore.ts";
 import { makeThreadVmProvisionWorker } from "./ThreadVmProvisionWorker.ts";
 import { readThreadVmTrafficAccessToken } from "./ThreadVmIngressToken.ts";
 import { confirmThreadVmCleanupIdentity } from "./ThreadVmCleanupIdentity.ts";
-import { ThreadVmComputeError, type ThreadVmCreateInput } from "../machines/E2BThreadVmCompute.ts";
+import {
+  makeE2BThreadVmCompute,
+  ThreadVmComputeError,
+  type ThreadVmCreateInput,
+} from "../machines/E2BThreadVmCompute.ts";
 import {
   nextPortableThreadCommand,
   acknowledgePortableThreadCommand,
@@ -7164,7 +7168,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           ).toBe("RelayTenancyNotFoundError");
         }),
     );
-    const vmMoveFixture = Effect.fnUntraced(function* () {
+    const vmMoveFixture = Effect.fnUntraced(function* (hostId = NodeCrypto.randomUUID()) {
       const sql = yield* PgClient.PgClient;
       const organizationId = NodeCrypto.randomUUID(),
         repositoryId = NodeCrypto.randomUUID(),
@@ -7186,8 +7190,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         destinations = makeThreadVmMoveDestinationStore(sql),
         allocations = makeThreadVmAllocationStore(sql);
       const threadId = NodeCrypto.randomUUID(),
-        operationId = NodeCrypto.randomUUID(),
-        hostId = NodeCrypto.randomUUID();
+        operationId = NodeCrypto.randomUUID();
       yield* placements.enroll({
         threadId,
         organizationId,
@@ -7391,7 +7394,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
                 status: "accepted",
                 move: {
                   operationId: f.intent.operationId,
-                  phase: admitted ? "aborting" : "aborted",
+                  phase: "aborted",
                   sourceReopenRequired: true,
                   manifestArtifactId: null,
                 },
@@ -7503,79 +7506,185 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         }),
     );
 
-    it.effect(
-      "reports a rejected VM move and releases capacity while keeping the source local",
-      () =>
-        Effect.gen(function* () {
-          const f = yield* vmMoveFixture();
-          const provision = makeThreadVmProvisionStore(f.sql);
-          yield* f.begin();
-          const worker = makeThreadVmProvisionWorker(
-            f.sql,
-            {
-              create: () =>
-                Effect.fail(
-                  new ThreadVmComputeError({
-                    operation: "create",
-                    message: "E2B rejected the VM template",
-                    createRejected: true,
-                  }),
-                ),
-              recoverIngress: () => Effect.die("Rejected creates do not need ingress recovery"),
-              findOperation: () => Effect.die("Rejected creates do not need reconciliation"),
-            },
-            f.intent.templateId,
-            f.intent.hostId,
-          );
-          expect(yield* worker.runOne()).toBe(true);
-          const rejected = yield* provision.get(f.intent.operationId);
-          expect(rejected).toMatchObject({
-            phase: "cancelled",
-            allocationState: "deleted",
-            computeRef: null,
-            errorCode: "create_rejected",
-          });
-          expect(yield* makeThreadVmCapacityStore(f.sql).get(f.intent.operationId)).toMatchObject({
-            state: "released",
-            computeRef: null,
-          });
-          const readPlacement = getPortableThreadPlacement(f.intent.threadId).pipe(
-            Effect.provideService(RelayClientPrincipal, {
-              userId: f.intent.actorUserId,
-              token: "test",
-            }),
-          );
-          expect(yield* readPlacement).toMatchObject({
-            environmentId: f.intent.sourceEnvironmentId,
-            generation: f.intent.expectedGeneration,
-            operationId: f.intent.operationId,
-            activeMove: { phase: "preparing", destinationKind: "vm" },
-            moveFailureDetail:
-              "E2B rejected the request to create the destination VM. Cancel the move before trying again.",
-          });
-          expect(yield* worker.runOne()).toBe(false);
+    for (const rejection of ["create_rejected", "create_memory_unavailable"] as const) {
+      it.effect(
+        `reports a rejected VM move and releases capacity while keeping the source local (${rejection})`,
+        () =>
+          Effect.gen(function* () {
+            const f = yield* vmMoveFixture();
+            const provision = makeThreadVmProvisionStore(f.sql);
+            const memoryUnavailable = rejection === "create_memory_unavailable";
+            const compute = makeE2BThreadVmCompute(
+              {
+                apiUrl: "http://127.0.0.1:3000",
+                sandboxUrl: "http://127.0.0.1:3002",
+                apiKey: Redacted.make("fixture-key"),
+                templateId: f.intent.templateId,
+                hostAddresses: ["203.0.113.4/32"],
+                timeoutMs: 900_000,
+              },
+              Sandbox,
+              async () =>
+                memoryUnavailable
+                  ? Response.json(
+                      {
+                        code: 500,
+                        message:
+                          "Failed to place sandbox: this node cannot map 4096 MiB of guest memory: its memory pool is too small or in use by running sandboxes",
+                      },
+                      { status: 500 },
+                    )
+                  : new Response("E2B rejected the VM template", { status: 400 }),
+            );
+            yield* f.begin();
+            const worker = makeThreadVmProvisionWorker(
+              f.sql,
+              {
+                create: compute.create,
+                recoverIngress: () => Effect.die("Rejected creates do not need ingress recovery"),
+                findOperation: () => Effect.die("Rejected creates do not need reconciliation"),
+              },
+              f.intent.templateId,
+              f.intent.hostId,
+            );
+            expect(yield* worker.runOne()).toBe(true);
+            const rejected = yield* provision.get(f.intent.operationId);
+            expect(rejected).toMatchObject({
+              phase: "cancelled",
+              allocationState: "deleted",
+              computeRef: null,
+              errorCode: rejection,
+            });
+            expect(yield* makeThreadVmCapacityStore(f.sql).get(f.intent.operationId)).toMatchObject(
+              {
+                state: "released",
+                computeRef: null,
+              },
+            );
+            const readPlacement = getPortableThreadPlacement(f.intent.threadId).pipe(
+              Effect.provideService(RelayClientPrincipal, {
+                userId: f.intent.actorUserId,
+                token: "test",
+              }),
+            );
+            expect(yield* readPlacement).toMatchObject({
+              environmentId: f.intent.sourceEnvironmentId,
+              generation: f.intent.expectedGeneration,
+              operationId: f.intent.operationId,
+              activeMove: {
+                phase: "preparing",
+                destinationKind: "vm",
+                ...(memoryUnavailable ? { provisioningIssue: "insufficient_vm_memory" } : {}),
+              },
+              moveFailureDetail: memoryUnavailable
+                ? "The VM host doesn’t have enough available VM memory."
+                : "E2B rejected the request to create the destination VM. Cancel the move before trying again.",
+            });
+            expect(yield* worker.runOne()).toBe(false);
 
-          yield* f.placements.requestAbort(f.intent);
-          yield* makeThreadVmMoveCleanupWorker(
-            f.sql,
-            {
-              inspect: () => Effect.die("Rejected creates do not need inspection"),
-              destroy: () => Effect.die("Rejected creates have no VM to delete"),
-            },
-            f.intent.hostId,
-          ).runOne();
-          expect(yield* f.placements.getMove(f.intent)).toMatchObject({
-            phase: "aborted",
-            failureDetail: null,
-          });
+            yield* f.placements.requestAbort(f.intent);
+            yield* makeThreadVmMoveCleanupWorker(
+              f.sql,
+              {
+                inspect: () => Effect.die("Rejected creates do not need inspection"),
+                destroy: () => Effect.die("Rejected creates have no VM to delete"),
+              },
+              f.intent.hostId,
+            ).runOne();
+            expect(yield* f.placements.getMove(f.intent)).toMatchObject({
+              phase: "aborted",
+              failureDetail: null,
+            });
+            expect(yield* readPlacement).toMatchObject({
+              environmentId: f.intent.sourceEnvironmentId,
+              generation: f.intent.expectedGeneration,
+              operationId: null,
+              moveFailureDetail: null,
+            });
+            expect(yield* provision.rejectCreate(rejected!)).toBe(true);
+            expect((yield* provision.get(f.intent.operationId))?.errorCode).toBe(rejection);
+          }),
+      );
+    }
+
+    it.effect("warns after a VM create timeout and conflicting lookup", () =>
+      Effect.gen(function* () {
+        const f = yield* vmMoveFixture();
+        yield* f.begin();
+        const provisions = makeThreadVmProvisionStore(f.sql);
+        const capacity = makeThreadVmCapacityStore(f.sql);
+        const readPlacement = getPortableThreadPlacement(f.intent.threadId).pipe(
+          Effect.provideService(RelayClientPrincipal, {
+            userId: f.intent.actorUserId,
+            token: "test",
+          }),
+        );
+        const expectUnconfirmed = Effect.gen(function* () {
           expect(yield* readPlacement).toMatchObject({
-            environmentId: f.intent.sourceEnvironmentId,
-            generation: f.intent.expectedGeneration,
-            operationId: null,
+            activeMove: { provisioningIssue: "create_unconfirmed" },
             moveFailureDetail: null,
           });
-          expect(yield* provision.rejectCreate(rejected!)).toBe(true);
-        }),
+          expect((yield* f.placements.getMove(f.intent)).failureDetail).toBeNull();
+        });
+        const createStarted = yield* Deferred.make<void>();
+        let creates = 0;
+        const worker = makeThreadVmProvisionWorker(
+          f.sql,
+          {
+            create: () =>
+              Effect.gen(function* () {
+                creates++;
+                yield* Deferred.succeed(createStarted, undefined);
+                return yield* Effect.never;
+              }),
+            recoverIngress: () => Effect.die("Conflicting VM identity cannot recover ingress"),
+            findOperation: () =>
+              Effect.succeed([
+                {
+                  sandboxId: f.computeRef,
+                  metadata: { ...f.metadata, "launchpad.generation": "1" },
+                },
+              ]),
+          },
+          f.intent.templateId,
+          f.intent.hostId,
+        );
+        const sweep = yield* worker
+          .runOne()
+          .pipe(Effect.timeout("90 seconds"), Effect.flip, Effect.forkChild);
+        yield* Deferred.await(createStarted);
+        const claimed = yield* provisions.get(f.intent.operationId);
+        expect(claimed).toMatchObject({
+          phase: "creating",
+          claimId: expect.any(String),
+          errorCode: null,
+        });
+        expect((yield* readPlacement).activeMove?.provisioningIssue).toBeUndefined();
+        yield* TestClock.adjust("90 seconds");
+        expect(yield* Fiber.join(sweep)).toMatchObject({ _tag: "TimeoutError" });
+        expect(yield* provisions.get(f.intent.operationId)).toMatchObject({
+          claimId: claimed?.claimId,
+          errorCode: "create_uncertain",
+          computeRef: null,
+        });
+        expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "started" });
+        yield* expectUnconfirmed;
+
+        expect(yield* worker.runOne()).toBe(false);
+        yield* f.sql`UPDATE relay_thread_vm_provisions SET claim_until=clock_timestamp()
+          WHERE operation_id=${f.intent.operationId}`;
+        expect(yield* worker.runOne()).toBe(true);
+        expect(yield* provisions.get(f.intent.operationId)).toMatchObject({
+          errorCode: "identity_conflict",
+          computeRef: null,
+        });
+        expect(creates).toBe(1);
+        yield* expectUnconfirmed;
+
+        yield* f.sql`UPDATE relay_thread_vm_allocations SET compute_ref=${f.computeRef}
+          WHERE allocation_id=${f.intent.operationId}`;
+        expect((yield* readPlacement).activeMove?.provisioningIssue).toBeUndefined();
+      }),
     );
 
     it.effect("keeps cancellation fenced until a never-created VM reservation is released", () =>
@@ -7610,6 +7719,280 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         expect((yield* makeThreadVmCapacityStore(f.sql).get(f.intent.operationId))?.state).toBe(
           "released",
         );
+      }),
+    );
+
+    for (const check of ["template verification", "VM creation"] as const) {
+      it.effect(`reopens the local source while cancellation interrupts ${check}`, () =>
+        Effect.gen(function* () {
+          const f = yield* vmMoveFixture();
+          yield* f.begin({ supportsSourceReopenAck: true });
+          const waiting = yield* Deferred.make<void>();
+          const proceed = yield* Deferred.make<void>();
+          const pause = Deferred.succeed(waiting, undefined).pipe(
+            Effect.andThen(Deferred.await(proceed)),
+          );
+          const beforeCreate = check === "template verification";
+          const worker = makeThreadVmProvisionWorker(
+            f.sql,
+            {
+              create: () =>
+                beforeCreate
+                  ? Effect.die("A cancelled move cannot dispatch a new create")
+                  : pause.pipe(Effect.as({ sandboxId: f.computeRef })),
+              recoverIngress: () => Effect.die("A cancelled destination cannot recover ingress"),
+              findOperation: () => Effect.die("The first attempt is still in flight"),
+            },
+            f.intent.templateId,
+            f.intent.hostId,
+            beforeCreate ? pause : Effect.void,
+          );
+          const provisioning = yield* Effect.forkChild(worker.runOne());
+          yield* Deferred.await(waiting);
+          const cancelled = yield* cancelPortableThreadMove({
+            ...f.intent,
+            sourceGeneration: f.intent.expectedGeneration,
+          }).pipe(
+            Effect.provideService(RelayClientPrincipal, {
+              userId: f.intent.actorUserId,
+              token: "test",
+            }),
+          );
+          expect(cancelled).toMatchObject({ phase: "reopening", cancellationMode: "direct" });
+          expect(yield* f.allocations.get(f.intent.operationId)).toMatchObject({
+            state: "deleting",
+            computeRef: null,
+          });
+          const source = {
+            ...f.intent,
+            environmentId: f.intent.sourceEnvironmentId,
+            generation: f.intent.expectedGeneration,
+          };
+          yield* f.placements.sourceReopened(source);
+          expect(yield* f.placements.admit({ ...source, workId: "next" })).toMatchObject({
+            newlyAdmitted: true,
+          });
+          const capacity = makeThreadVmCapacityStore(f.sql);
+          if (beforeCreate) {
+            expect(yield* f.provision()).toBe(true);
+            expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "released" });
+          } else {
+            expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "started" });
+          }
+          yield* Deferred.succeed(proceed, undefined);
+          expect(yield* Fiber.join(provisioning)).toBe(true);
+          expect(yield* f.allocations.get(f.intent.operationId)).toMatchObject(
+            beforeCreate
+              ? { state: "deleted", computeRef: null }
+              : { state: "deleting", computeRef: f.computeRef },
+          );
+        }),
+      );
+    }
+
+    for (const lateOutcome of ["creation", "rejection"] as const) {
+      it.effect(`reopens the local source and settles a late VM ${lateOutcome}`, () =>
+        Effect.gen(function* () {
+          const f = yield* vmMoveFixture();
+          const other = yield* vmMoveFixture(f.intent.hostId);
+          const provisions = makeThreadVmProvisionStore(f.sql);
+          const capacity = makeThreadVmCapacityStore(f.sql);
+          const source = {
+            ...f.intent,
+            environmentId: f.intent.sourceEnvironmentId,
+            generation: f.intent.expectedGeneration,
+          };
+          yield* f.begin({ supportsSourceReopenAck: true });
+          yield* capacity.admitNext(f.intent.hostId, "personal");
+          const claimId = NodeCrypto.randomUUID();
+          yield* provisions.claim(claimId, f.intent.hostId);
+          const started = yield* provisions.beginCreate({
+            allocationId: f.intent.operationId,
+            claimId,
+            templateId: f.intent.templateId,
+          });
+          // Reproduce a stuck row with neither a compute ID nor a definitive create receipt.
+          yield* provisions.defer({
+            allocationId: started.allocationId,
+            claimId,
+            errorCode: "create_uncertain",
+          });
+          yield* f.sql`UPDATE relay_thread_moves SET phase='aborting',cancellation_protocol='source-reopen-v1'
+            WHERE operation_id=${f.intent.operationId}`;
+          yield* f.allocations.requestDeletion(started.allocationId);
+          yield* other.begin();
+          yield* other.placements.requestAbort(other.intent);
+          const stopped: string[] = [];
+          const deleteStarted = yield* Deferred.make<void>();
+          const finishDelete = yield* Deferred.make<void>();
+          const cleanup = () =>
+            makeThreadVmMoveCleanupWorker(
+              f.sql,
+              {
+                inspect: () => Effect.succeed(null),
+                destroy: (sandboxId) =>
+                  Effect.gen(function* () {
+                    stopped.push(sandboxId);
+                    yield* Deferred.succeed(deleteStarted, undefined);
+                    yield* Deferred.await(finishDelete);
+                  }),
+              },
+              f.intent.hostId,
+            ).runOne();
+
+          yield* cleanup();
+          expect(yield* f.placements.getMove(f.intent)).toMatchObject({
+            phase: "aborted",
+            sourceReopened: false,
+          });
+          expect(yield* f.placements.get(f.intent.threadId)).toMatchObject({
+            operationId: f.intent.operationId,
+            environmentId: source.environmentId,
+          });
+          expect(
+            yield* Effect.flip(f.placements.admit({ ...source, workId: "next" })),
+          ).toMatchObject({ _tag: "ThreadPlacementConflict" });
+          yield* f.placements.sourceReopened(source);
+          const organizationId = (yield* f.placements.get(f.intent.threadId))!.organizationId;
+          yield* f.sql`UPDATE relay_thread_vm_policies SET max_vms_per_user=1
+            WHERE organization_id=${organizationId}`;
+          const nextOperationId = NodeCrypto.randomUUID();
+          expect(yield* Effect.flip(f.begin({ operationId: nextOperationId }))).toMatchObject({
+            reason: "thread_vm_move_cleanup_pending",
+          });
+          expect(yield* f.placements.admit({ ...source, workId: "next" })).toMatchObject({
+            newlyAdmitted: true,
+          });
+          expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "started" });
+          expect(stopped).toEqual([]);
+
+          yield* cleanup();
+          yield* other.provision();
+          yield* cleanup();
+          expect(yield* other.placements.getMove(other.intent)).toMatchObject({ phase: "aborted" });
+          expect(yield* capacity.get(other.intent.operationId)).toMatchObject({
+            state: "released",
+          });
+          expect(yield* cleanup()).toBe(false);
+
+          if (lateOutcome === "creation") {
+            const worker = makeThreadVmProvisionWorker(
+              f.sql,
+              {
+                create: () => Effect.die("An unconfirmed create cannot be repeated"),
+                recoverIngress: () => Effect.die("A fenced destination cannot recover ingress"),
+                findOperation: () =>
+                  Effect.succeed([{ sandboxId: f.computeRef, metadata: f.metadata }]),
+              },
+              f.intent.templateId,
+              f.intent.hostId,
+            );
+            yield* f.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()
+              WHERE operation_id=${f.intent.operationId}`;
+            expect(yield* worker.runOne()).toBe(true);
+            expect(yield* provisions.get(f.intent.operationId)).toMatchObject({
+              phase: "created",
+              allocationState: "deleting",
+              computeRef: f.computeRef,
+            });
+            expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "started" });
+            const deleting = yield* Effect.forkChild(cleanup());
+            yield* Deferred.await(deleteStarted);
+            yield* f.placements.completeWork({ ...source, workId: "next" });
+            yield* Deferred.succeed(finishDelete, undefined);
+            yield* Fiber.join(deleting);
+            expect(stopped).toEqual([f.computeRef]);
+          } else {
+            expect(yield* provisions.rejectCreate(started)).toBe(true);
+            expect(yield* provisions.get(f.intent.operationId)).toMatchObject({
+              phase: "cancelled",
+              errorCode: "create_rejected_after_cancel",
+            });
+          }
+          expect(yield* capacity.get(f.intent.operationId)).toMatchObject({ state: "released" });
+          expect(yield* f.placements.get(f.intent.threadId)).toMatchObject({
+            operationId: null,
+            generation: source.generation,
+            environmentId: source.environmentId,
+          });
+          expect(yield* cleanup()).toBe(false);
+          if (lateOutcome === "rejection")
+            yield* f.placements.completeWork({ ...source, workId: "next" });
+          expect(yield* f.begin({ operationId: nextOperationId })).toMatchObject({
+            status: "accepted",
+            move: { operationId: nextOperationId, phase: "preparing" },
+          });
+        }),
+      );
+    }
+
+    it.effect("cleans up a later VM when a fenced destination fails to delete", () =>
+      Effect.gen(function* () {
+        const old = yield* vmMoveFixture();
+        const next = yield* vmMoveFixture(old.intent.hostId);
+        const capacity = makeThreadVmCapacityStore(old.sql);
+        yield* old.begin({ supportsSourceReopenAck: true });
+        yield* makeThreadVmProvisionWorker(
+          old.sql,
+          {
+            create: () =>
+              old.placements
+                .requestAbort(old.intent)
+                .pipe(
+                  Effect.orDie,
+                  Effect.as({ sandboxId: old.computeRef, metadata: old.metadata }),
+                ),
+            recoverIngress: () => Effect.die("A fenced destination must not enroll"),
+            findOperation: () => Effect.die("The first create returns its VM ID"),
+          },
+          old.intent.templateId,
+          old.intent.hostId,
+        ).runOne();
+        expect(yield* old.placements.getMove(old.intent)).toMatchObject({ phase: "aborted" });
+
+        yield* next.begin();
+        yield* next.provision();
+        yield* next.placements.requestAbort(next.intent);
+        let failDelete = true;
+        const attempted: string[] = [];
+        const cleanup = makeThreadVmMoveCleanupWorker(
+          old.sql,
+          {
+            inspect: () => Effect.succeed(null),
+            destroy: (sandboxId) =>
+              Effect.gen(function* () {
+                attempted.push(sandboxId);
+                if (sandboxId === old.computeRef && failDelete)
+                  return yield* new ThreadVmComputeError({
+                    operation: "destroy",
+                    message: "Lost delete acknowledgement",
+                  });
+              }),
+          },
+          old.intent.hostId,
+        );
+        const retryNow = old.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()
+          WHERE allocation_id=${old.intent.operationId}`;
+        expect(yield* cleanup.runOne()).toBe(true);
+        // A slow E2B call can make the old attempt due again before the next sweep.
+        yield* retryNow;
+        expect(yield* cleanup.runOne()).toBe(true);
+        expect(attempted).toEqual([old.computeRef, next.computeRef]);
+        expect(yield* capacity.get(old.intent.operationId)).toMatchObject({ state: "started" });
+        expect(yield* capacity.get(next.intent.operationId)).toMatchObject({ state: "released" });
+        expect(yield* cleanup.runOne()).toBe(true);
+        expect(yield* cleanup.runOne()).toBe(false);
+
+        failDelete = false;
+        yield* retryNow;
+        expect(yield* cleanup.runOne()).toBe(true);
+        expect(attempted).toEqual([
+          old.computeRef,
+          next.computeRef,
+          old.computeRef,
+          old.computeRef,
+        ]);
+        expect(yield* capacity.get(old.intent.operationId)).toMatchObject({ state: "released" });
       }),
     );
 
@@ -7678,6 +8061,8 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           if (problem === "lost-stop" || problem === "stale-placement") {
             if (problem === "stale-placement")
               yield* f.sql`UPDATE relay_thread_placements SET generation=1 WHERE thread_id=${f.intent.threadId}`;
+            yield* f.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()
+              WHERE allocation_id=${f.intent.operationId}`;
             yield* cleanup.runOne();
             expect(stops).toBe(problem === "lost-stop" ? 2 : 1);
             expect((yield* f.allocations.get(f.intent.operationId))?.state).toBe("deleted");
@@ -7727,9 +8112,12 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           },
           f.intent.hostId,
         );
+        const retryNow = f.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()
+          WHERE allocation_id=${f.intent.operationId}`;
         yield* cleanup.runOne();
         expect(deleted).toBe(0);
         wrong = false;
+        yield* retryNow;
         yield* cleanup.runOne();
         expect(deleted).toBe(1);
         expect((yield* f.allocations.get(f.intent.operationId))?.state).toBe("deleting");
@@ -7741,6 +8129,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           yield* f.sql`SELECT revoked_at FROM relay_environment_credentials WHERE environment_id=${receipt.environmentId}`;
         expect(credential?.revoked_at).toBeNull();
         lost = false;
+        yield* retryNow;
         yield* cleanup.runOne();
         expect((yield* f.allocations.get(f.intent.operationId))?.state).toBe("deleted");
         expect((yield* f.placements.getMove(f.intent)).phase).toBe("aborted");

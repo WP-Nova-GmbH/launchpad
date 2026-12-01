@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import {
+  RelayTenancyConflictError,
   RelayTenancyNotFoundError,
   type RelayThreadArtifactReceipt,
 } from "@t3tools/contracts/relay";
@@ -133,6 +134,46 @@ it.effect("allows admission retry only when the exact move is absent", () =>
     const denied = yield* Effect.flip(lookup("thread_not_found"));
     expect(denied.requiresRetry).toBe(true);
     expect(denied.detail).toContain("could not access this thread");
+  }),
+);
+
+it.effect("reports pending cleanup of a previous VM when a new move is blocked", () =>
+  Effect.gen(function* () {
+    const transport = makeThreadMoveTransport(
+      () =>
+        makeExecutorRelayApiClient({
+          url: owner.relayUrl,
+          issuer: owner.relayUrl,
+          environmentCredential: "current-token",
+        }),
+      () => Effect.die("No artifact upload"),
+    );
+    const result = yield* Effect.flip(
+      transport.beginVm(owner, { actorUserId: "actor", cancelBeforeStart: false }),
+    ).pipe(
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                new RelayTenancyConflictError({
+                  code: "tenancy_conflict",
+                  reason: "thread_vm_move_cleanup_pending",
+                  traceId: "move-test",
+                }),
+                { status: 409 },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(result.requiresRetry).toBe(true);
+    expect(result.detail).toBe(
+      "Launchpad is still cleaning up the previous VM attempt. Cancel this move to keep using this thread here.",
+    );
   }),
 );
 

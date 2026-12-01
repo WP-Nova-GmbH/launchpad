@@ -326,6 +326,13 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
       AND phase IN ('pending', 'creating') RETURNING allocation_id`;
     if (!rows.length) return yield* conflict("Provisioning worker claim expired or changed");
   });
+  // The create may have reached E2B. Keep the claim and slot until reconciliation.
+  const markCreateUnconfirmed = (input: { allocationId: string; claimId: string }) =>
+    sql`UPDATE relay_thread_vm_provisions p SET error_code='create_uncertain'
+      WHERE p.allocation_id=${input.allocationId} AND p.claim_id=${input.claimId}
+        AND p.phase='creating' AND p.error_code IS NULL
+        AND EXISTS(SELECT 1 FROM relay_thread_vm_allocations a
+          WHERE a.allocation_id=p.allocation_id AND a.compute_ref IS NULL)`.pipe(Effect.asVoid);
   const cancelUnstarted = Effect.fn("relay.thread_vm_provision.cancel_unstarted")(
     function* (input: { allocationId: string; claimId: string }) {
       return yield* sql.withTransaction(
@@ -382,6 +389,7 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
       ThreadVmProvision,
       "allocationId" | "operationId" | "generation" | "threadId" | "resourceKind"
     >,
+    rejection: "create_rejected" | "create_memory_unavailable" = "create_rejected",
   ) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -415,9 +423,13 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           destinationEnvironmentId: string;
           expectedGeneration: number;
           phase: string;
+          cancellationProtocol: string;
+          sourceCursor: number | null;
+          manifestSha256: string | null;
         }>`SELECT m.operation_id AS "operationId", m.thread_id AS "threadId",
           m.source_environment_id AS "sourceEnvironmentId", m.destination_environment_id AS "destinationEnvironmentId",
-          m.expected_generation AS "expectedGeneration", m.phase
+          m.expected_generation AS "expectedGeneration", m.phase, m.cancellation_protocol AS "cancellationProtocol",
+          m.source_cursor AS "sourceCursor", m.manifest_sha256 AS "manifestSha256"
           FROM relay_thread_vm_move_destinations d JOIN relay_thread_moves m USING (operation_id)
           WHERE d.allocation_id=${input.allocationId}`;
         if (
@@ -455,11 +467,22 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           row.phase === "cancelled" &&
           row.allocationState === "deleted" &&
           reservation.state === "released" &&
-          (row.errorCode === "create_rejected" || row.errorCode === "create_rejected_after_cancel")
+          (row.errorCode === "create_rejected" ||
+            row.errorCode === "create_memory_unavailable" ||
+            row.errorCode === "create_rejected_after_cancel")
         )
           return true;
+        // Early cancellation can reopen the source while the original create receipt is in flight.
+        const abortedBeforeFreeze =
+          destination?.phase === "aborted" &&
+          destination.cancellationProtocol === "source-reopen-v1" &&
+          destination.sourceCursor === null &&
+          destination.manifestSha256 === null &&
+          destination.destinationEnvironmentId === `pending-vm:${input.operationId}` &&
+          row.allocationState === "deleting";
         if (
           destination &&
+          !abortedBeforeFreeze &&
           (placement.operationId !== input.operationId ||
             placement.environmentId !== destination.sourceEnvironmentId ||
             placement.generation !== destination.expectedGeneration ||
@@ -485,9 +508,9 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           resourceKind: input.resourceKind,
         });
         const errorCode =
-          cancellationRequested || destination?.phase === "aborting"
+          cancellationRequested || destination?.phase === "aborting" || abortedBeforeFreeze
             ? "create_rejected_after_cancel"
-            : "create_rejected";
+            : rejection;
         yield* sql`UPDATE relay_thread_vm_provisions SET phase='cancelled',claim_id=NULL,claim_until=NULL,
           revision=revision+1,error_code=${errorCode} WHERE allocation_id=${input.allocationId}`;
         // Fence refreshes that read preparation before this receipt acquired the job lock.
@@ -720,6 +743,7 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
     cancelKnown,
     recordCreated,
     defer,
+    markCreateUnconfirmed,
     cancelUnstarted,
     rejectUnstarted,
     rejectCreate,

@@ -30,8 +30,12 @@ export function describeThreadMoveAdmissionRejection(error: unknown): string | u
     if (error.reason === "thread_not_found")
       return "Launchpad could not access this thread. Check the source computer’s Launchpad Connect link and repository access.";
   }
-  if (isConflict(error) && error.reason === "thread_placement_changed")
-    return "The thread location changed before the move could start. Check its current location before trying again.";
+  if (isConflict(error)) {
+    if (error.reason === "thread_placement_changed")
+      return "The thread location changed before the move could start. Check its current location before trying again.";
+    if (error.reason === "thread_vm_move_cleanup_pending")
+      return "Launchpad is still cleaning up the previous VM attempt. Cancel this move to keep using this thread here.";
+  }
 }
 
 export type ThreadMoveOwner = ThreadHistoryOwner & { readonly operationId: string };

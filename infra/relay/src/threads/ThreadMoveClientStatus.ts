@@ -71,6 +71,7 @@ export const threadMoveClientStatus = Effect.fnUntraced(function* (
         ? "direct"
         : "legacy",
     ...(blocker ? { cancellationBlocker: blocker } : {}),
+    ...(move.provisioningIssue ? { provisioningIssue: move.provisioningIssue } : {}),
     ...(retry
       ? retry.requested
         ? { retryRequestedAttempt: retry.attempt }

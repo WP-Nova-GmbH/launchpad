@@ -13,6 +13,7 @@ import { RelayDb } from "../db.ts";
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadVmSavedDiskStore } from "../threads/ThreadVmSavedDiskStore.ts";
 import { makeThreadVmRestoreStore } from "../threads/ThreadVmRestoreStore.ts";
+import { makeThreadVmStatusStore } from "../threads/ThreadVmStatusStore.ts";
 import { finalSaveCatalogFixture } from "../threads/testUtils/finalSaveCatalog.ts";
 import { nativeCheckpointCatalogTestLayer } from "../threads/testUtils/nativeCheckpointCatalog.ts";
 import {
@@ -79,6 +80,55 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "private portable thread discovery (Postgres)",
   () => {
     layer(nativeCheckpointCatalogTestLayer)((it) => {
+      it.effect(
+        "shows the local thread while its cancelled destination still counts toward quota",
+        () =>
+          Effect.gen(function* () {
+            const sql = yield* PgClient.PgClient;
+            const owner = NodeCrypto.randomUUID(),
+              operationId = NodeCrypto.randomUUID();
+            yield* membership(owner);
+            const threadId = yield* enroll(owner);
+            const environmentId = `offline-${threadId}`;
+            const placements = makeThreadPlacementStore(sql);
+            yield* placements.beginMove({
+              threadId,
+              operationId,
+              actorUserId: owner,
+              sourceEnvironmentId: environmentId,
+              expectedGeneration: 1,
+              destinationEnvironmentId: `pending-vm:${operationId}`,
+              destinationProjectId: `vm:${threadId}`,
+              supportsSourceReopenAck: true,
+            });
+            yield* sql`INSERT INTO relay_thread_vm_allocations(allocation_id,thread_id,organization_id,owner_user_id,template_id,state,runtime_protocol)
+            VALUES(${operationId},${threadId},'org',${owner},'template','deleting','native-v1')`;
+            yield* sql`INSERT INTO relay_thread_vm_move_destinations(operation_id,allocation_id)
+            VALUES(${operationId},${operationId})`;
+            yield* sql`UPDATE relay_thread_moves SET phase='aborting',cancellation_protocol='source-reopen-v1'
+            WHERE operation_id=${operationId}`;
+            const status = makeThreadVmStatusStore(sql);
+            expect((yield* listAs(owner)).entries[0]?.vm?.state).toBe("moving");
+            expect((yield* status.read(threadId, 1)).allocation).toMatchObject({
+              state: "deleting",
+            });
+
+            yield* sql`UPDATE relay_thread_moves SET phase='aborted' WHERE operation_id=${operationId}`;
+            yield* placements.sourceReopened({
+              threadId,
+              operationId,
+              environmentId,
+              generation: 1,
+            });
+            expect(yield* listAs(owner)).toMatchObject({
+              entries: [
+                { placement: { environmentId, operationId: null }, vm: { state: "on_machine" } },
+              ],
+              allowance: { used: 1 },
+            });
+            expect((yield* status.read(threadId, 1)).allocation).toBeNull();
+          }),
+      );
       it.effect(
         "shows an active reset before its expired disk until cancellation or completion",
         () =>

@@ -233,7 +233,10 @@ export function threadMoveQueuePresentation(input: {
             : "Waiting for the source to reopen the chat.";
   } else if (activeMove?.phase === "aborting") {
     label = "Cancelling move…";
-    detail = "Waiting for the destination to confirm cleanup.";
+    detail =
+      activeMove.provisioningIssue === "create_unconfirmed"
+        ? "Waiting to confirm whether E2B created a VM for this move."
+        : "Waiting for the destination to confirm cleanup.";
   } else if (
     entry?.state === "cancelling" ||
     cancellation === "sending" ||
@@ -261,10 +264,20 @@ export function threadMoveQueuePresentation(input: {
   } else if (activeMove?.retryRequestedAttempt !== undefined) {
     label = "Retry requested";
     detail = "Waiting for the source to try saving again.";
+  } else if (activeMove?.provisioningIssue === "insufficient_vm_memory") {
+    label = "Couldn’t start VM";
+    detail = "The VM host doesn’t have enough available VM memory.";
+    tone = "danger";
+    step = 1;
   } else if (entry?.state === "blocked" || matching?.moveFailureDetail) {
     label = "Move needs attention";
     detail = matching?.moveFailureDetail ?? entry?.detail ?? null;
     tone = "danger";
+  } else if (activeMove?.provisioningIssue === "create_unconfirmed") {
+    label = "Couldn’t confirm the VM started";
+    detail = "Launchpad is checking whether E2B created the VM.";
+    tone = "attention";
+    step = 1;
   } else if (matching && input.error) {
     label = "Could not check move status";
     detail = input.error;

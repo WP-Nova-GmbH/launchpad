@@ -285,7 +285,7 @@ export function makeThreadVmProvisionWorker(
           ),
         );
         if (!admitted) return;
-        const created = yield* compute
+        yield* compute
           .create(
             {
               allocationId: row.allocationId,
@@ -300,21 +300,31 @@ export function makeThreadVmProvisionWorker(
             Effect.catchTag("ThreadVmComputeError", (error) => {
               if (!error.createRejected) return Effect.fail(error);
               return store
-                .rejectCreate({
-                  allocationId: row.allocationId,
-                  operationId: row.operationId,
-                  generation: row.generation,
-                  threadId: row.threadId,
-                  resourceKind: row.resourceKind,
-                })
+                .rejectCreate(
+                  {
+                    allocationId: row.allocationId,
+                    operationId: row.operationId,
+                    generation: row.generation,
+                    threadId: row.threadId,
+                    resourceKind: row.resourceKind,
+                  },
+                  error.createRejectionReason === "memory_unavailable"
+                    ? "create_memory_unavailable"
+                    : "create_rejected",
+                )
                 .pipe(
                   Effect.flatMap((settled) =>
                     settled ? Effect.succeed(null) : Effect.fail(error),
                   ),
                 );
             }),
+            Effect.flatMap((created) => (created ? finish(created) : Effect.void)),
+            Effect.onInterrupt(() =>
+              store
+                .markCreateUnconfirmed(claim)
+                .pipe(Effect.interruptible, Effect.timeout("5 seconds"), Effect.ignore),
+            ),
           );
-        if (created) yield* finish(created);
         return;
       }
       if (row.computeRef) {

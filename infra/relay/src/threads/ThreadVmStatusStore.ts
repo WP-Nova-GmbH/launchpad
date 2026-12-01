@@ -10,6 +10,15 @@ import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
 import { savedDiskHasCancelledRestorePlacement } from "./ThreadVmSavedDiskPlacement.ts";
 import { readPendingThreadVmProviderAuth } from "./ThreadVmPendingProviderAuth.ts";
 import { threadVmSourceActivationPending } from "./ThreadVmSourceActivation.ts";
+import { threadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
+
+/** A cancelled, unassigned destination `a` remains allocated only for cleanup. */
+export const isDetachedThreadVmMoveDestination = (sql: PgClient) => sql`(
+  a.state='deleting' AND a.runtime_protocol='native-v1' AND a.resource_kind='personal'
+  AND EXISTS(SELECT 1 FROM relay_thread_vm_move_destinations d JOIN relay_thread_moves m USING(operation_id)
+    WHERE d.allocation_id=a.allocation_id AND m.thread_id=a.thread_id
+      AND m.phase='aborted' AND (${threadVmMoveBeforeTransfer(sql)}))
+)`;
 
 /** Database-only observation. The caller holds current thread read access;
  * querying this store never creates, inspects, resumes or renews compute. */
@@ -76,6 +85,7 @@ export function makeThreadVmStatusStore(sql: PgClient) {
       FROM relay_thread_placements t
       LEFT JOIN relay_thread_vm_allocations a ON a.thread_id = t.thread_id
         AND a.deleted_at IS NULL
+        AND NOT ${isDetachedThreadVmMoveDestination(sql)}
       LEFT JOIN relay_thread_vm_setups s ON s.allocation_id = a.allocation_id
       LEFT JOIN relay_thread_vm_ready ready ON ready.allocation_id = a.allocation_id
       LEFT JOIN relay_thread_vm_activity v ON v.allocation_id = a.allocation_id

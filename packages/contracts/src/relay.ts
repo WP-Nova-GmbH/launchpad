@@ -812,6 +812,7 @@ export const RelayTenancyConflictReason = Schema.Literals([
   "thread_checkpoint_conflict",
   "thread_placement_changed",
   "thread_vm_move_required",
+  "thread_vm_move_cleanup_pending",
   "thread_deletion_conflict",
   "machine_deprovisioned",
   "github_app_configured",

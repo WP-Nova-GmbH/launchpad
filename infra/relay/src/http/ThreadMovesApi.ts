@@ -34,6 +34,7 @@ import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
 import { tenancyConflict, tenancyNotFound } from "./tenancyErrors.ts";
 import { makeThreadVmCodexAuthStore } from "../threads/ThreadVmCodexAuthStore.ts";
+import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
 
 type Participant = {
   readonly threadId: string;
@@ -371,6 +372,10 @@ export const beginPortableThreadVmMove = Effect.fn("relay.api.thread_moves.begin
               const placement = yield* makeThreadPlacementStore(sql).get(input.threadId);
               if (!placement || placement.ownerUserId !== input.actorUserId)
                 return yield* tenancyNotFound("thread_not_found");
+              const [cleanupPending] = yield* sql`SELECT 1 FROM relay_thread_vm_allocations a
+                WHERE a.thread_id=${input.threadId} AND a.allocation_id!=${input.operationId}
+                  AND ${isDetachedThreadVmMoveDestination(sql)} LIMIT 1`;
+              if (cleanupPending) return yield* tenancyConflict("thread_vm_move_cleanup_pending");
               return yield* makeThreadVmMoveDestinationStore(sql).enqueue({
                 ...source,
                 hostId: settings.hostId,

@@ -1,6 +1,7 @@
 import {
   ThreadMoveProgressReport,
   type RelayPortableThreadPlacement,
+  type RelayThreadActiveMove,
   type RelayThreadPlacement,
   isPrivateThreadPlacement,
   type ThreadMoveParticipantState,
@@ -21,6 +22,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { makeThreadVmActivityStore } from "./ThreadVmActivityStore.ts";
 import { makeThreadMoveParticipantStatus, sourceMoveRetry } from "./ThreadMoveParticipantStatus.ts";
+import { fenceThreadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
 
 export class ThreadPlacementConflict extends Schema.TaggedError<ThreadPlacementConflict>()(
   "ThreadPlacementConflict",
@@ -47,6 +49,7 @@ export interface ThreadMove {
   readonly sourceCursor: number | null;
   readonly manifestSha256: string | null;
   readonly failureDetail?: string | null;
+  readonly provisioningIssue?: RelayThreadActiveMove["provisioningIssue"] | null;
   readonly transferEncodingPolicy?: ThreadTransferEncodingPolicy | null;
   readonly participantStates?: readonly ThreadMoveParticipantState[];
   readonly moveFailures?: readonly ThreadMoveFailureDiagnostic[];
@@ -283,9 +286,20 @@ export function makeThreadPlacementStore(sql: PgClient) {
       m.manifest_sha256 AS "manifestSha256",
       CASE WHEN p.phase='cancelled' AND p.error_code='create_rejected'
         THEN 'E2B rejected the request to create the destination VM. Cancel the move before trying again.'
+        WHEN p.phase='cancelled' AND p.error_code='create_memory_unavailable'
+        THEN 'The VM host doesn’t have enough available VM memory.'
         WHEN p.phase='cancelled' AND p.error_code='move_runner_build_mismatch'
         THEN 'The configured E2B runner is missing or no longer matches its verified build. Cancel the move and ask an admin to fix the runner.'
         ELSE m.failure_detail END AS "failureDetail",
+      CASE WHEN p.phase='cancelled' AND p.error_code='create_memory_unavailable'
+        AND m.phase IN ('preparing','frozen','ready') THEN 'insufficient_vm_memory'
+        WHEN p.phase='creating' AND a.compute_ref IS NULL AND (
+          m.phase='aborting' OR (
+            m.phase IN ('preparing','frozen','ready')
+            AND p.error_code IN ('create_uncertain','compute_unavailable','identity_conflict')
+          )
+        ) THEN 'create_unconfirmed'
+        END AS "provisioningIssue",
       COALESCE(p.phase='created' AND p.error_code='startup_unconfirmed' AND m.phase IN ('frozen','ready'),false)
         AS "startupUnconfirmed",
       m.transfer_encoding_policy AS "transferEncodingPolicy",
@@ -296,6 +310,7 @@ export function makeThreadPlacementStore(sql: PgClient) {
       LEFT JOIN relay_thread_vm_move_destinations d ON d.operation_id=m.operation_id
       LEFT JOIN relay_thread_vm_provisions p ON p.allocation_id=d.allocation_id
         AND p.operation_id=m.operation_id AND p.generation=m.expected_generation+1
+      LEFT JOIN relay_thread_vm_allocations a ON a.allocation_id=p.allocation_id
       WHERE m.operation_id=${input.operationId} AND m.thread_id=${input.threadId}`;
     if (!row) return null;
     const { startupUnconfirmed, ...move } = row;
@@ -808,6 +823,7 @@ export function makeThreadPlacementStore(sql: PgClient) {
           cancellation_protocol=${sourceReopenRequired ? "source-reopen-v1" : "legacy"},
           legacy_cancel_command_id=${sourceReopenRequired ? null : (input.legacyCancelCommandId ?? null)}
           WHERE operation_id = ${input.operationId}`;
+        if (sourceReopenRequired) yield* fenceThreadVmMoveBeforeTransfer(sql, input);
         return yield* getMove(input);
       }),
     );

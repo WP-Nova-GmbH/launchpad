@@ -7,6 +7,7 @@ import { threadVmQuotaUsage } from "../threads/ThreadVmQuota.ts";
 import { makeThreadVmPolicyStore } from "../threads/ThreadVmPolicy.ts";
 import { savedDiskHasCancelledRestorePlacement } from "../threads/ThreadVmSavedDiskPlacement.ts";
 import { threadVmSourceActivationPending } from "../threads/ThreadVmSourceActivation.ts";
+import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
 import { attachmentRelativePath } from "@t3tools/shared/attachmentLayout";
 import {
   ThreadAttachmentCheckpointArchiveManifest,
@@ -84,6 +85,7 @@ export const listPortableThreads = Effect.fn("relay.api.thread_history.list")(
       JOIN relay_repositories repository ON repository.repository_id=t.repository_id AND repository.organization_id=t.organization_id
       LEFT JOIN relay_thread_vm_policies policy ON policy.organization_id=t.organization_id
       LEFT JOIN relay_thread_vm_allocations a ON a.thread_id=t.thread_id AND a.deleted_at IS NULL
+        AND NOT ${isDetachedThreadVmMoveDestination(sql)}
         AND (NOT EXISTS(SELECT 1 FROM relay_thread_vm_bindings b WHERE b.allocation_id=a.allocation_id)
           OR EXISTS(SELECT 1 FROM relay_thread_vm_bindings b WHERE b.allocation_id=a.allocation_id AND b.environment_id=t.environment_id AND b.generation=t.generation AND b.revoked_at IS NULL))
       LEFT JOIN relay_thread_vm_ready ready ON ready.allocation_id=a.allocation_id

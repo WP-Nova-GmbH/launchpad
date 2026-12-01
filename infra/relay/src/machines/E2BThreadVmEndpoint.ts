@@ -13,6 +13,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type { E2BThreadVmSettings } from "./E2BThreadVmCompute.ts";
 import { inspectE2BThreadVmIngress, type E2BThreadVmIdentity } from "./E2BThreadVmConnection.ts";
+import { readBoundedResponse } from "./readBoundedResponse.ts";
 import { RelayDb } from "../db.ts";
 import { readThreadVmTrafficAccessToken } from "../threads/ThreadVmIngressToken.ts";
 
@@ -34,26 +35,6 @@ const decodeDispatchResponse = Schema.decodeUnknownSync(
 );
 const workflowDispatchPath = EnvironmentHttpApi.groups.connect.endpoints.t3WorkflowJob.path;
 
-async function readBoundedResponse(response: Response, maxBytes: number) {
-  if (!response.body) throw new ThreadVmEndpointError();
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let bytes = 0;
-  let text = "";
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      bytes += chunk.value.byteLength;
-      if (bytes > maxBytes) throw new ThreadVmEndpointError();
-      text += decoder.decode(chunk.value, { stream: true });
-    }
-    return text + decoder.decode();
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
-}
 export class ThreadVmEndpointError extends Schema.TaggedError<ThreadVmEndpointError>()(
   "ThreadVmEndpointError",
   {},

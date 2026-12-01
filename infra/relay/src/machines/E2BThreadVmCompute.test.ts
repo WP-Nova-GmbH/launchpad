@@ -83,8 +83,33 @@ function fixture(overrides: Partial<E2BThreadVmSettings> = {}) {
 }
 
 describe("E2B thread VM compute", () => {
+  it.effect("recognizes only E2B's confirmed guest-memory refusal", () =>
+    Effect.gen(function* () {
+      const { compute, transport } = fixture();
+      const message =
+        "Failed to place sandbox: this node cannot map 4096 MiB of guest memory: its memory pool is too small or in use by running sandboxes";
+      const refusal = encodeJson({ code: 500, message });
+      for (const [body, status, confirmed] of [
+        [refusal, 500, true],
+        [refusal, 503, false],
+        [refusal.slice(0, -1), 500, false],
+        [refusal + " ".repeat(4096), 500, false],
+        [encodeJson({ code: 500, message: `${message}. Other error.` }), 500, false],
+        [encodeJson({ code: 500, message: "management-key ambiguous reply" }), 500, false],
+      ] as const) {
+        transport.mockResolvedValueOnce(
+          new Response(body, { status, headers: { "content-type": "application/json" } }),
+        );
+        const error = yield* compute.create(input).pipe(Effect.flip);
+        expect(error.createRejected === true).toBe(confirmed);
+        expect(error.createRejectionReason).toBe(confirmed ? "memory_unavailable" : undefined);
+        expect(String(error)).not.toContain("management-key");
+      }
+    }),
+  );
+
   it.effect(
-    "classifies only the original HTTP 400 as rejected and preserves the native create wire contract",
+    "distinguishes an HTTP 400 from ambiguous failures and preserves the native create wire contract",
     () =>
       Effect.gen(function* () {
         const created: unknown[] = [],

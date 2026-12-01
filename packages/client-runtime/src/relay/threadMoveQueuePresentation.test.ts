@@ -94,6 +94,50 @@ const returnPlacement: RelayPortableThreadPlacement = {
 };
 
 describe("move queue presentation", () => {
+  it.each([
+    [
+      "insufficient_vm_memory",
+      "preparing",
+      "Couldn’t start VM",
+      "The VM host doesn’t have enough available VM memory.",
+      "danger",
+    ],
+    [
+      "create_unconfirmed",
+      "preparing",
+      "Couldn’t confirm the VM started",
+      "Launchpad is checking whether E2B created the VM.",
+      "attention",
+    ],
+    [
+      "create_unconfirmed",
+      "aborting",
+      "Cancelling move…",
+      "Waiting to confirm whether E2B created a VM for this move.",
+      "neutral",
+    ],
+  ] as const)(
+    "shows %s during %s without requiring the source queue entry",
+    (provisioningIssue, phase, label, detail, tone) => {
+      const activeMove: RelayThreadActiveMove = {
+        ...returnMove,
+        operationId: "move",
+        sourceEnvironmentId: placement.environmentId,
+        sourceGeneration: placement.generation,
+        sourceKind: "environment",
+        destinationKind: "vm",
+        phase,
+        provisioningIssue,
+      };
+      expect(
+        threadMoveQueuePresentation({
+          placement: { ...placement, activeMove, moveProgress: [] },
+          status,
+        }),
+      ).toMatchObject({ label, detail, tone, cancelling: phase === "aborting" });
+    },
+  );
+
   it("renders the failed return move without using the retired Mac queue or waiting for progress", () => {
     expect(
       threadMoveQueueRows({

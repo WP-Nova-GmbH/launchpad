@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 
 import { makeE2BRestoreClient, matchesSnapshotAlias } from "./E2BRestoreClient.ts";
 import { restoreBootOperationId, threadVmOperationMatches } from "./E2BThreadVmRestoreAttempt.ts";
+import { readBoundedResponse } from "./readBoundedResponse.ts";
 
 export interface ThreadVmCreated {
   readonly sandboxId: string;
@@ -87,6 +88,7 @@ export class ThreadVmComputeError extends Schema.TaggedError<ThreadVmComputeErro
     message: Schema.String,
     cause: Schema.optional(Schema.Defect()),
     createRejected: Schema.optional(Schema.Boolean),
+    createRejectionReason: Schema.optionalKey(Schema.Literal("memory_unavailable")),
     connectUncertain: Schema.optional(Schema.Boolean),
     runnerBuildMismatch: Schema.optionalKey(Schema.Literal(true)),
   },
@@ -132,6 +134,11 @@ const decodeCreated = Schema.decodeUnknownSync(
     trafficAccessToken: Schema.optionalKey(Schema.NullOr(Schema.String)),
   }),
 );
+const decodeCreateFailure = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
+);
+const guestMemoryRefusal =
+  /^Failed to place sandbox: this node cannot map [1-9][0-9]* MiB of guest memory: its memory pool is too small or in use by running sandboxes$/u;
 
 export const makeE2BThreadVmCompute = (
   settings: E2BThreadVmSettings,
@@ -211,7 +218,7 @@ export const makeE2BThreadVmCompute = (
       });
     // Only this execution's original POST can prove rejection. SDK errors can
     // also come from response decoding or follow-up requests after allocation.
-    let createRejected = false;
+    let rejection: "rejected" | "memory_unavailable" | undefined;
     return yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await transport(`${settings.apiUrl.replace(/\/$/u, "")}/v2/sandboxes`, {
@@ -239,8 +246,15 @@ export const makeE2BThreadVmCompute = (
           }),
         });
         if (!response.ok) {
-          createRejected = response.status === 400;
-          await response.body?.cancel().catch(() => {});
+          if (response.status === 500) {
+            // Pinned E2B reports this FailedPrecondition only after tearing down the failed boot.
+            const body = await readBoundedResponse(response, 2048);
+            if (guestMemoryRefusal.test(decodeCreateFailure(body).message))
+              rejection = "memory_unavailable";
+          } else {
+            if (response.status === 400) rejection = "rejected";
+            await response.body?.cancel().catch(() => {});
+          }
           throw new Error("Native create failed");
         }
         const sandbox = decodeCreated(await response.json());
@@ -260,8 +274,12 @@ export const makeE2BThreadVmCompute = (
       catch: () =>
         new ThreadVmComputeError({
           operation: "create",
-          message: "E2B create failed. Reconcile the operation before retrying.",
-          ...(createRejected ? { createRejected: true } : {}),
+          message:
+            rejection === "memory_unavailable"
+              ? "E2B could not allocate enough memory for the VM."
+              : "E2B create failed. Reconcile the operation before retrying.",
+          ...(rejection ? { createRejected: true } : {}),
+          ...(rejection === "memory_unavailable" ? { createRejectionReason: rejection } : {}),
         }),
     });
   });

@@ -73,7 +73,9 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
         : [];
     // Setup failure and its deleting fence commit together. Later cancels cannot change that outcome.
     const checkoutFailed = job.startAttempted === false && preparation?.setupPhase === "failed";
-    const createRejected = preparation?.blocker === "create_rejected";
+    const createRejected =
+      preparation?.blocker === "create_rejected" ||
+      preparation?.blocker === "create_memory_unavailable";
     const createRejectedAfterCancel = preparation?.blocker === "create_rejected_after_cancel";
     const operation = row.pendingControl?.response.operation;
     const acknowledgedCancellation =

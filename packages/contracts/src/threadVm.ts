@@ -114,7 +114,7 @@ export const ThreadMoveCancellationBlocker = Schema.Literals([
 ]);
 export type ThreadMoveCancellationBlocker = typeof ThreadMoveCancellationBlocker.Type;
 
-/** The relay's authoritative move identity and cancellation status for client controls. */
+/** The relay's authoritative move identity and status for client controls. */
 export const RelayThreadActiveMove = Schema.Struct({
   operationId: TrimmedNonEmptyString,
   sourceEnvironmentId: TrimmedNonEmptyString,
@@ -136,6 +136,9 @@ export const RelayThreadActiveMove = Schema.Struct({
   ]),
   cancellationMode: Schema.Literals(["direct", "legacy"]),
   cancellationBlocker: Schema.optionalKey(ThreadMoveCancellationBlocker),
+  provisioningIssue: Schema.optionalKey(
+    Schema.Literals(["insufficient_vm_memory", "create_unconfirmed"]),
+  ),
   retryRequiredAttempt: Schema.optionalKey(PositiveInt),
   retryRequestedAttempt: Schema.optionalKey(PositiveInt),
 });
