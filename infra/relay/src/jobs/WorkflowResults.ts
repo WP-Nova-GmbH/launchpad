@@ -15,6 +15,7 @@ import {
   makeThreadNativeCheckpointStore,
   releaseThreadNativeCheckpointOperation,
 } from "../threads/ThreadNativeCheckpointStore.ts";
+import { wakeWorkflows } from "./WorkflowWake.ts";
 
 export class WorkflowResultConflict extends Schema.TaggedError<WorkflowResultConflict>()(
   "WorkflowResultConflict",
@@ -35,6 +36,28 @@ export function makeWorkflowResults(
   const artifacts = makeThreadArtifactStore(sql);
   const transfer = makeThreadArtifactTransfer(sql, objects);
   const native = makeThreadNativeCheckpointStore(sql, objects);
+  const settleCancelledSave = Effect.fnUntraced(function* (manifest: WorkflowRecoveryManifest) {
+    if (!manifest.terminalExecutionReleased) return;
+    const binding = manifest.binding;
+    // A verified terminal recovery point can supersede an old failed diff save.
+    const cleared = yield* sql`UPDATE relay_workflow_jobs j
+      SET record=j.record #- '{progress,resultSaving}', revision=j.revision+1
+      WHERE j.job_id=${binding.jobId} AND j.status='cancelled' AND j.pending_control IS NULL
+        AND j.record#>>'{runtime,kind}'='vm'
+        AND j.record#>>'{runtime,threadId}'=${binding.threadId}
+        AND EXISTS(SELECT 1 FROM relay_thread_placements t
+          WHERE t.workflow_job_id=j.job_id AND t.thread_id=${binding.threadId}
+            AND t.environment_id=${binding.environmentId} AND t.generation=${binding.generation}
+            AND t.operation_id IS NULL)
+        AND j.record#>>'{progress,executionReleased}'='true'
+        AND j.record#>>'{progress,resultSaving,state}'='failed'
+        AND j.record#>>'{progress,resultSaving,retryable}'='false'
+        AND j.record#>>'{progress,resultSaving,resultId}' IS NOT NULL
+        AND EXISTS(SELECT 1 FROM relay_workflow_recovery_heads h
+          WHERE h.job_id=j.job_id AND h.publication_id=${manifest.publicationId})
+      RETURNING j.job_id`;
+    if (cleared.length) yield* wakeWorkflows();
+  });
   const withObject = <A, E, R>(
     threadId: string,
     artifactId: string,
@@ -183,6 +206,7 @@ export function makeWorkflowResults(
                   return yield* conflict(
                     "A recovery revision cannot change its immutable contents.",
                   );
+                yield* settleCancelledSave(manifest);
                 return receipt;
               }
               const [head] = yield* sql<{
@@ -236,6 +260,7 @@ export function makeWorkflowResults(
               }
               yield* sql`INSERT INTO relay_workflow_recovery_records(publication_id,job_id,thread_id,revision,manifest_artifact_id,manifest_sha256,manifest_size_bytes,manifest) VALUES(${manifest.publicationId},${binding.jobId},${binding.threadId},${manifest.revision},${artifact.artifactId},${artifact.sha256},${artifact.sizeBytes},${sql.json(manifest)})`;
               yield* sql`INSERT INTO relay_workflow_recovery_heads(job_id,publication_id,revision) VALUES(${binding.jobId},${manifest.publicationId},${manifest.revision}) ON CONFLICT(job_id) DO UPDATE SET publication_id=EXCLUDED.publication_id,revision=EXCLUDED.revision`;
+              yield* settleCancelledSave(manifest);
               if (head) {
                 const previous = yield* native.getForOperation({
                   threadId: binding.threadId,

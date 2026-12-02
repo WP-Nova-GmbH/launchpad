@@ -39,7 +39,7 @@ export class CheckoutAccess extends Context.Service<
 
 export const resolveCheckoutPath = Effect.fnUntraced(function* (
   requested: string,
-  fs: FileSystem.FileSystem,
+  fs: Pick<FileSystem.FileSystem, "exists" | "realPath">,
   path: Path.Path,
 ) {
   let parent = path.resolve(requested);

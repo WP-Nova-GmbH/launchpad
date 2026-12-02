@@ -1,5 +1,6 @@
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
 import { Sandbox, SandboxNotFoundError, type SandboxInfo } from "e2b";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -136,6 +137,20 @@ const decodeCreated = Schema.decodeUnknownSync(
 );
 const decodeCreateFailure = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ message: Schema.String })),
+);
+const decodePauseDetails = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      sandboxID: Schema.String,
+      templateID: Schema.String,
+      state: Schema.String,
+      pauseMode: Schema.optionalKey(Schema.String),
+      endAt: Schema.String,
+      metadata: Schema.Record(Schema.String, Schema.String),
+      network: Schema.Struct({ allowPublicTraffic: Schema.Boolean }),
+      lifecycle: Schema.Struct({ autoResume: Schema.Boolean }),
+    }),
+  ),
 );
 const guestMemoryRefusal =
   /^Failed to place sandbox: this node cannot map [1-9][0-9]* MiB of guest memory: its memory pool is too small or in use by running sandboxes$/u;
@@ -382,8 +397,45 @@ export const makeE2BThreadVmCompute = (
         while (paginator.hasNext) matches.push(...(await paginator.nextItems()));
         return matches;
       }),
-    pause: (sandboxId: string) =>
-      request("pause", (signal) => client.pause(sandboxId, { ...options, signal, mode: "full" })),
+    pause: (sandboxId: string, dispatchBy?: bigint) =>
+      Clock.clockWith((clock) =>
+        request("pause", (signal) => {
+          // A suspended worker must not initiate an old POST after its fence ages out.
+          if (dispatchBy !== undefined && clock.monotonicTimeNanosUnsafe() >= dispatchBy)
+            throw new Error("The native pause dispatch window expired");
+          return client.pause(sandboxId, { ...options, signal, mode: "full" });
+        }),
+      ),
+    confirmFullPause: (sandboxId: string, identity: ThreadVmKnownIdentity, dispatchedAt: string) =>
+      request("confirm pause", async (signal) => {
+        // Stock E2B also reports a transition in progress as "paused". Only
+        // its completed snapshot includes pauseMode, which the SDK drops.
+        const response = await transport(
+          `${settings.apiUrl.replace(/\/$/u, "")}/sandboxes/${encodeURIComponent(sandboxId)}`,
+          {
+            headers: { "X-API-Key": options.apiKey },
+            redirect: "error",
+            signal: AbortSignal.any([signal, AbortSignal.timeout(options.requestTimeoutMs)]),
+          },
+        );
+        if (response.status === 404) return false;
+        if (!response.ok) throw new Error("Could not verify the native pause");
+        const info = decodePauseDetails(await readBoundedResponse(response, 16 * 1024));
+        return (
+          info.state === "paused" &&
+          info.pauseMode === "full" &&
+          Date.parse(info.endAt) >= Date.parse(dispatchedAt) &&
+          info.sandboxID === sandboxId &&
+          info.templateID === identity.templateId.split(":")[0] &&
+          info.network.allowPublicTraffic === false &&
+          info.lifecycle.autoResume === false &&
+          info.metadata["launchpad.managed"] === "thread-vm-v1" &&
+          info.metadata["launchpad.allocation_id"] === identity.allocationId &&
+          threadVmOperationMatches(info.metadata, identity.operationId) &&
+          info.metadata["launchpad.thread_id"] === identity.threadId &&
+          info.metadata["launchpad.generation"] === String(identity.generation)
+        );
+      }),
     /** Call only for an explicitly admitted wake, never for status or history reads. */
     resume: (sandboxId: string) =>
       request("resume", async (signal) => {

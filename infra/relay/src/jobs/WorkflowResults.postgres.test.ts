@@ -64,6 +64,7 @@ const fixture = Effect.fnUntraced(function* () {
     revision: number,
     withResult = true,
     outcome: "completed" | "failed" | "cancelled" = "completed",
+    terminalExecutionReleased = false,
   ) {
     const publicationId = NodeCrypto.randomUUID();
     const upload = Effect.fnUntraced(function* (
@@ -104,6 +105,7 @@ const fixture = Effect.fnUntraced(function* () {
     );
     const manifest: WorkflowRecoveryManifest = {
       format: "workflow-recovery-v1",
+      ...(terminalExecutionReleased ? { terminalExecutionReleased: true } : {}),
       publicationId,
       binding,
       revision,
@@ -191,6 +193,39 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             ).toBe("Failure");
           }),
         ),
+      );
+      it.effect(
+        "clears an old cancelled save failure only with current terminal recovery proof",
+        () =>
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const stale = {
+              state: "failed",
+              retryable: false,
+              detail: "patch exceeds 10 MB",
+              resultId: NodeCrypto.randomUUID(),
+            };
+            yield* f.sql`UPDATE relay_workflow_jobs SET status='cancelled',
+            record=record || ${f.sql.json({
+              status: "cancelled",
+              progress: { executionReleased: true, resultSaving: stale },
+            })}::jsonb WHERE job_id=${f.jobId}`;
+            const saving = f.sql<{ state: typeof stale | null }>`
+            SELECT record#>'{progress,resultSaving}' AS state FROM relay_workflow_jobs
+            WHERE job_id=${f.jobId}`;
+            const earlier = yield* f.makePublication(1, false);
+            yield* f.store.publish(earlier.input, () => Effect.void);
+            expect((yield* saving)[0]?.state).toEqual(stale);
+            const terminal = yield* f.makePublication(2, false, "cancelled", true);
+            yield* f.sql`UPDATE relay_thread_placements SET generation=2
+            WHERE thread_id=${f.threadId}`;
+            const receipt = yield* f.store.publish(terminal.input, () => Effect.void);
+            expect((yield* saving)[0]?.state).toEqual(stale);
+            yield* f.sql`UPDATE relay_thread_placements SET generation=1
+            WHERE thread_id=${f.threadId}`;
+            expect(yield* f.store.publish(terminal.input, () => Effect.void)).toEqual(receipt);
+            expect((yield* saving)[0]?.state).toBeNull();
+          }).pipe(Effect.scoped),
       );
       for (const outcome of ["failed", "cancelled"] as const)
         it.effect(

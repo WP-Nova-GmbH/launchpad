@@ -642,11 +642,24 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 sealEpoch: 1,
               });
               let state: "running" | "paused" = "running",
-                pauses = 0;
+                pauses = 0,
+                confirmations = 0,
+                completed = false;
               const worker = makeThreadVmPauseWorker(
                 f.sql,
                 {
-                  inspect: () => Effect.succeed({ ...f.info, state }),
+                  inspect: () =>
+                    Effect.succeed({
+                      ...f.info,
+                      state,
+                      network: { allowPublicTraffic: false },
+                      lifecycle: { onTimeout: "pause", autoResume: false },
+                    }),
+                  confirmFullPause: () =>
+                    Effect.sync(() => {
+                      confirmations++;
+                      return completed;
+                    }),
                   pause: () =>
                     Effect.gen(function* () {
                       pauses++;
@@ -673,13 +686,33 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               yield* f.sql`UPDATE relay_thread_vm_pauses SET retry_at=clock_timestamp() WHERE allocation_id=${f.input.allocationId}`;
               yield* worker.runOne();
               if (problem === "new-boot") return;
-              // An unacknowledged POST can still arrive after this GET. Keep
-              // power capacity and the source closed instead of retrying it.
+              // A GET can report "paused" while the older POST is still in flight.
               expect(pauses).toBe(1);
+              expect(confirmations).toBe(0);
               expect(yield* f.pauses.claim(f.hostId)).toBeNull();
               expect((yield* f.allocations.get(f.input.allocationId))?.state).toBe("running");
               yield* Effect.flip(makeThreadVmResumeStore(f.sql).request(f.threadId));
-              return;
+              yield* f.sql`UPDATE relay_thread_vm_pauses SET retry_at=clock_timestamp(),
+                pause_dispatched_at=clock_timestamp()-interval '4 minutes'
+                WHERE allocation_id=${f.input.allocationId}`;
+              expect(yield* worker.runOne()).toBe(true);
+              expect(confirmations).toBe(1);
+              expect((yield* f.allocations.get(f.input.allocationId))?.state).toBe("running");
+
+              completed = true;
+              yield* f.sql`UPDATE relay_thread_vm_pauses SET retry_at=clock_timestamp()
+                WHERE allocation_id=${f.input.allocationId}`;
+              expect(yield* worker.runOne()).toBe(true);
+              expect(pauses).toBe(1);
+              expect(confirmations).toBe(2);
+              expect((yield* f.allocations.get(f.input.allocationId))?.state).toBe("paused");
+              expect(
+                yield* f.sql`SELECT state FROM relay_thread_vm_capacity
+                WHERE allocation_id=${f.input.allocationId}`,
+              ).toEqual([{ state: "released" }]);
+              expect((yield* makeThreadVmResumeStore(f.sql).request(f.threadId)).phase).toBe(
+                "waiting",
+              );
             }),
           ),
         );

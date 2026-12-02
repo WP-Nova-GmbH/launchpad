@@ -57,7 +57,7 @@ const requestPresentation = {
 
 /** Guard the whole window, including workflow drafts held off the current route. */
 export function WorkflowWindowCloseGuard() {
-  const [open, setOpen] = useState(false);
+  const [intent, setIntent] = useState<"close" | "quit" | null>(null);
   const [confirmation, setConfirmation] = useState<"closing" | "failed" | null>(null);
   const closing = useRef(false);
   const keepOpen = useRef<HTMLButtonElement>(null);
@@ -65,6 +65,7 @@ export function WorkflowWindowCloseGuard() {
   useEffect(() => {
     const desktop = window.desktopBridge;
     const supportsCloseDialog = !!desktop?.onWindowCloseBlocked && !!desktop.confirmWindowClose;
+    let unsaved: boolean | undefined;
     const vetoUnload = (event: BeforeUnloadEvent) => {
       if (
         desktop &&
@@ -76,21 +77,22 @@ export function WorkflowWindowCloseGuard() {
       event.returnValue = "";
     };
     const syncUnloadListener = () => {
-      if (
-        hasUnsavedWorkflowWork(
-          appAtomRegistry.get(workflowDraftAtom),
-          appAtomRegistry.get(workflowJobReadAtom),
-        )
-      )
-        window.addEventListener("beforeunload", vetoUnload);
+      const current = hasUnsavedWorkflowWork(
+        appAtomRegistry.get(workflowDraftAtom),
+        appAtomRegistry.get(workflowJobReadAtom),
+      );
+      if (current === unsaved) return;
+      unsaved = current;
+      desktop?.setUnsavedWorkflowWork?.(current);
+      if (current) window.addEventListener("beforeunload", vetoUnload);
       else window.removeEventListener("beforeunload", vetoUnload);
     };
     const unsubscribeDrafts = appAtomRegistry.subscribe(workflowDraftAtom, syncUnloadListener);
     const unsubscribeReads = appAtomRegistry.subscribe(workflowJobReadAtom, syncUnloadListener);
     syncUnloadListener();
     const unsubscribeClose = supportsCloseDialog
-      ? desktop.onWindowCloseBlocked?.(() => {
-          setOpen(true);
+      ? desktop.onWindowCloseBlocked?.((action = "close") => {
+          setIntent(action);
         })
       : undefined;
     return () => {
@@ -98,12 +100,16 @@ export function WorkflowWindowCloseGuard() {
       unsubscribeDrafts();
       unsubscribeReads();
       window.removeEventListener("beforeunload", vetoUnload);
+      if (unsaved) desktop?.setUnsavedWorkflowWork?.(false);
     };
   }, []);
 
   const stay = () => {
     if (closing.current) return;
-    setOpen(false);
+    const desktop = window.desktopBridge;
+    if (intent === "quit" && desktop?.setUnsavedWorkflowWork)
+      void desktop.confirmWindowClose?.("keep-open").catch(() => undefined);
+    setIntent(null);
     setConfirmation(null);
   };
   const close = async () => {
@@ -116,7 +122,8 @@ export function WorkflowWindowCloseGuard() {
     closing.current = true;
     setConfirmation("closing");
     try {
-      await confirmWindowClose();
+      if (intent === "quit") await confirmWindowClose("quit");
+      else await confirmWindowClose();
     } catch {
       closing.current = false;
       setConfirmation("failed");
@@ -125,7 +132,7 @@ export function WorkflowWindowCloseGuard() {
 
   return (
     <AlertDialog
-      open={open}
+      open={intent !== null}
       onOpenChange={(next) => {
         if (!next) stay();
       }}
@@ -137,6 +144,7 @@ export function WorkflowWindowCloseGuard() {
         variant="scrollable"
       >
         <WorkflowWindowCloseContent
+          quitting={intent === "quit"}
           confirmation={confirmation}
           keepOpen={keepOpen}
           onStay={stay}
@@ -148,11 +156,13 @@ export function WorkflowWindowCloseGuard() {
 }
 
 function WorkflowWindowCloseContent({
+  quitting,
   confirmation,
   keepOpen,
   onStay,
   onClose,
 }: {
+  quitting: boolean;
   confirmation: "closing" | "failed" | null;
   keepOpen: React.RefObject<HTMLButtonElement | null>;
   onStay: () => void;
@@ -167,21 +177,23 @@ function WorkflowWindowCloseContent({
   const hasRequests = !!(
     summary.requests.length || summary.responses.some((response) => response.deliveryUnconfirmed)
   );
+  const action = quitting ? "Quit Launchpad" : "Close window";
+  const leaving = quitting ? "Quitting Launchpad" : "Closing this window";
   const title = hasRequests
-    ? "Close window before confirmation?"
+    ? `${action} before confirmation?`
     : hasEdits
-      ? "Close window with unsaved edits?"
+      ? `${action} with unsaved edits?`
       : unsent.length === 1
-        ? "Close window with an unsent response?"
+        ? `${action} with an unsent response?`
         : unsent.length
-          ? "Close window with unsent responses?"
-          : "Close window?";
+          ? `${action} with unsent responses?`
+          : `${action}?`;
   const description = hasRequests
     ? "The relay may have received these requests. Closing discards the local drafts. Check their status after reopening."
     : hasEdits
-      ? "Closing this window discards the edits and drafts listed below."
+      ? `${leaving} discards the edits and drafts listed below.`
       : unsent.length
-        ? "Closing this window discards the responses you drafted for these checkpoints."
+        ? `${leaving} discards the responses you drafted for these checkpoints.`
         : "Your workflow work is up to date.";
   const StatusIcon = hasRequests ? Clock3Icon : unsent.length ? MessageSquareIcon : FilePenLineIcon;
   const items = [
@@ -263,7 +275,9 @@ function WorkflowWindowCloseContent({
         <div className="grid w-full gap-2">
           {confirmation === "failed" ? (
             <p role="alert" className="text-sm text-destructive-foreground">
-              Could not close the window. Try again or keep the window open.
+              {quitting
+                ? "Could not quit Launchpad. Try again or keep the window open."
+                : "Could not close the window. Try again or keep the window open."}
             </p>
           ) : null}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
@@ -274,10 +288,14 @@ function WorkflowWindowCloseContent({
               disabled={confirmation === "closing"}
             >
               {confirmation === "closing"
-                ? "Closing…"
+                ? quitting
+                  ? "Quitting…"
+                  : "Closing…"
                 : hasRequests
-                  ? "Close anyway"
-                  : "Close window"}
+                  ? quitting
+                    ? "Quit anyway"
+                    : "Close anyway"
+                  : action}
             </Button>
             <Button
               ref={keepOpen}

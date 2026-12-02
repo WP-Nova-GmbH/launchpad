@@ -38,7 +38,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$line" =~ ^([A-Z_][A-Z0-9_]*)=(.*)$ ]] || die 'Use one unquoted KEY=value per line in beta.env.'
   key=${BASH_REMATCH[1]}
   value=${BASH_REMATCH[2]}
-  case " ${required[*]} ${integration_keys[*]} E2B_HOST_ADDRESSES " in
+  case " ${required[*]} ${integration_keys[*]} E2B_HOST_ADDRESSES E2B_MAX_RUNNING_VMS RELAY_THREAD_VM_AUTO_PAUSE_ENABLED " in
     *" $key "*) ;;
     *) die "Unknown beta config key: $key." ;;
   esac
@@ -91,6 +91,25 @@ sudo -n touch /run/launchpad-beta/deploy.lock
 sudo -n chmod 0644 /run/launchpad-beta/deploy.lock
 exec 9</run/launchpad-beta/deploy.lock
 flock -n 9 || die 'A beta deployment is in progress.'
+
+runner_setting() {
+  local key=$1 fallback=$2 previous
+  if [[ ${config[$key]+set} ]]; then
+    printf '%s\n' "${config[$key]}"
+    return
+  fi
+  if sudo -n test -f "$state_dir/runner.env"; then
+    previous="$(sudo -n sed -n "s/^$key=//p" "$state_dir/runner.env")" || return
+  fi
+  printf '%s\n' "${previous:-$fallback}"
+}
+
+max_running_vms="$(runner_setting E2B_MAX_RUNNING_VMS 1)"
+auto_pause_enabled="$(runner_setting RELAY_THREAD_VM_AUTO_PAUSE_ENABLED false)"
+[[ "$max_running_vms" =~ ^[1-9][0-9]{0,9}$ && "$max_running_vms" -le 2147483647 ]] ||
+  die 'Set E2B_MAX_RUNNING_VMS to a positive whole number in beta.env.'
+[[ "$auto_pause_enabled" == true || "$auto_pause_enabled" == false ]] ||
+  die 'Set RELAY_THREAD_VM_AUTO_PAUSE_ENABLED to true or false in beta.env.'
 
 # Keep the original sudo ticket valid through native packaging and its cleanup.
 deploy_pid=$$
@@ -234,7 +253,9 @@ beta_compose run --rm --no-deps -T --workdir /opt/launchpad/infra/relay relay \
 } | write_state_file relay.env
 {
   printf 'E2B_API_URL=%s\nE2B_SANDBOX_URL=%s\nE2B_API_KEY=%s\n' "$E2B_API_URL" "$E2B_SANDBOX_URL" "$e2b_key"
-  printf 'E2B_PUBLIC_RELAY_URL=%s\nE2B_HOST_ID=beta-amd64-1\nE2B_HOST_ADDRESSES=%s\nE2B_MAX_RUNNING_VMS=1\n' "$relay_url" "$host_addresses"
+  printf 'E2B_PUBLIC_RELAY_URL=%s\nE2B_HOST_ID=beta-amd64-1\nE2B_HOST_ADDRESSES=%s\nE2B_MAX_RUNNING_VMS=%s\n' \
+    "$relay_url" "$host_addresses" "$max_running_vms"
+  printf 'RELAY_THREAD_VM_AUTO_PAUSE_ENABLED=%s\n' "$auto_pause_enabled"
   printf 'E2B_TEMPLATE_REF=%s\nE2B_TEMPLATE_BUILD_ID=%s\nE2B_WORKFLOW_MODEL_PROOF=%s\n' "$template_ref" "$build_id" "$model_proof"
   printf 'RELAY_THREAD_VM_PROVISIONING_ENABLED=true\nRELAY_WORKFLOW_VM_EXECUTION_ENABLED=true\n'
 } | write_state_file runner.env

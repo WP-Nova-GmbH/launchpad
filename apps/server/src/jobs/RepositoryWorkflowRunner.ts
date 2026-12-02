@@ -107,6 +107,11 @@ export interface WorkflowRequest {
     readonly baseSha: string;
   };
 }
+interface MachineWorkflowCheckout {
+  readonly cwd: string;
+  readonly remoteName: string;
+  readonly remoteUrl: string;
+}
 const sameVmBinding = Schema.toEquivalence(WorkflowVmDispatchBinding);
 export class WorkflowRunnerError extends Schema.TaggedError<WorkflowRunnerError>()(
   "WorkflowRunnerError",
@@ -398,6 +403,7 @@ export const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration;
   const crypto = yield* Crypto.Crypto;
   const lock = yield* Semaphore.make(1);
+  const machineStarts = yield* Semaphore.make(1);
   const recovered = yield* Deferred.make<void>();
   const supervised = new Map<string, Scope.Closeable>();
   yield* Effect.addFinalizer(() =>
@@ -2091,8 +2097,33 @@ export const make = Effect.gen(function* () {
       if (resumed.executionReserved) break;
     }
   });
-  const handle = Effect.fn("RepositoryWorkflowRunner.handle")(
-    function* (request: WorkflowRequest) {
+  const discoverMachineBase = Effect.fn("RepositoryWorkflowRunner.discoverMachineBase")(function* ({
+    cwd,
+    remoteName,
+    remoteUrl,
+  }: MachineWorkflowCheckout) {
+    yield* git.fetchRemote({
+      cwd,
+      remoteName,
+      ...(isGitHubHttpsRemote(remoteUrl) ? { githubRemoteUrl: remoteUrl } : {}),
+    });
+    const branch = yield* git.resolveDefaultBranchName(cwd, remoteName);
+    if (branch === null) return null;
+    const { commitSha } = yield* git.resolveRemoteTrackingCommit({
+      cwd,
+      refName: branch,
+      fallbackRemoteName: remoteName,
+    });
+    return { branch, commitSha };
+  }, Effect.result);
+  const handleControl = Effect.fn("RepositoryWorkflowRunner.handleControl")(
+    function* (
+      request: WorkflowRequest,
+      machine?: {
+        checkout: MachineWorkflowCheckout;
+        base: Effect.Success<ReturnType<typeof discoverMachineBase>>;
+      },
+    ) {
       const vm = request.workflowVm;
       const result = (
         run: WorkflowRun | null,
@@ -2439,7 +2470,10 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.orDie);
         if (Option.isNone(project) || (vm && project.value.workspaceRoot !== vm.workspaceRoot))
           return result(null, "unavailable", "The selected project no longer exists.");
-        const identity = yield* identities.resolve(project.value.workspaceRoot);
+        const identity = yield* identities.resolve(
+          project.value.workspaceRoot,
+          machine ? { refresh: true } : undefined,
+        );
         if (identity?.canonicalKey !== request.repositoryCanonicalKey)
           return result(
             null,
@@ -2568,22 +2602,27 @@ export const make = Effect.gen(function* () {
           baseBranch = vm.baseBranch;
           baseSha = vm.baseSha;
         } else {
-          yield* git.fetchRemote({
+          const checkout = {
             cwd: project.value.workspaceRoot,
             remoteName: remote,
-            ...(isGitHubHttpsRemote(identity.locator.remoteUrl)
-              ? { githubRemoteUrl: identity.locator.remoteUrl }
-              : {}),
-          });
-          const branch = yield* git.resolveDefaultBranchName(project.value.workspaceRoot, remote);
-          if (branch === null)
+            remoteUrl: identity.locator.remoteUrl,
+          };
+          if (!machine) return { _tag: "DiscoverMachineBase" as const, checkout };
+          if (
+            machine.checkout.cwd !== checkout.cwd ||
+            machine.checkout.remoteName !== checkout.remoteName ||
+            machine.checkout.remoteUrl !== checkout.remoteUrl
+          )
+            return result(
+              null,
+              "unavailable",
+              "The project's repository changed; select its current checkout.",
+            );
+          if (machine.base._tag === "Failure") return yield* machine.base.failure;
+          if (machine.base.success === null)
             return result(null, "unavailable", "The remote default branch could not be resolved.");
-          baseBranch = branch;
-          baseSha = (yield* git.resolveRemoteTrackingCommit({
-            cwd: project.value.workspaceRoot,
-            refName: baseBranch,
-            fallbackRemoteName: remote,
-          })).commitSha;
+          baseBranch = machine.base.success.branch;
+          baseSha = machine.base.success.commitSha;
         }
         run = {
           jobId: request.jobId,
@@ -2645,7 +2684,7 @@ export const make = Effect.gen(function* () {
         if (
           !(yield* access.withFence(
             Effect.gen(function* () {
-              if (!vm && origin.kind === "automation") yield* requireExecution(run!);
+              if (!vm) yield* requireExecution(run!);
               return yield* store.tryAccept(run!);
             }),
           ))
@@ -3050,21 +3089,37 @@ export const make = Effect.gen(function* () {
       // Cleanup workers wait for exit outside the control mutex.
       return result(yield* reconcileApproval(run));
     },
-    (effect, request) =>
-      Deferred.await(recovered).pipe(
-        Effect.andThen(lock.withPermits(1)(effect.pipe(Effect.tap(() => pumpWaiting())))),
-        Effect.flatMap((response) =>
-          store.getResultSaving(request.jobId).pipe(
-            Effect.map((saving) => ({
-              ...response,
-              progress:
-                response.progress && saving
-                  ? { ...response.progress, resultSaving: saving }
-                  : response.progress,
-            })),
-          ),
-        ),
-      ),
+    (effect) =>
+      effect.pipe(Effect.tap((result) => ("_tag" in result ? Effect.void : pumpWaiting()))),
+  );
+  const handle = Effect.fn("RepositoryWorkflowRunner.handle")(
+    function* (request: WorkflowRequest) {
+      yield* Deferred.await(recovered);
+      const control = Effect.gen(function* () {
+        let response = yield* lock.withPermit(handleControl(request));
+        if ("_tag" in response) {
+          const { checkout } = response;
+          const base = yield* discoverMachineBase(checkout);
+          // Recheck cancellations, ownership, repository binding and capacity
+          // after the network request, before accepting or enqueueing any work.
+          response = yield* lock.withPermit(handleControl(request, { checkout, base }));
+        }
+        if ("_tag" in response)
+          return yield* Effect.die("Machine workflow Git discovery repeated.");
+        return response;
+      });
+      const response = yield* request.control.operation === "start" && !request.workflowVm
+        ? machineStarts.withPermit(control)
+        : control;
+      const saving = yield* store.getResultSaving(request.jobId);
+      return {
+        ...response,
+        progress:
+          response.progress && saving
+            ? { ...response.progress, resultSaving: saving }
+            : response.progress,
+      };
+    },
     Effect.catchCause((cause) =>
       Effect.fail(new WorkflowRunnerError({ message: Cause.pretty(cause) })),
     ),

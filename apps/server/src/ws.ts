@@ -639,6 +639,7 @@ const makeWsRpcLayer = (
         featureBranch: Schema.optional(Schema.Boolean),
         worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
         path: Schema.optional(Schema.NullOr(Schema.String)),
+        relativePath: Schema.optional(Schema.String),
         reference: Schema.optional(
           Schema.Union([Schema.String, Schema.Struct({ projectId: Schema.String })]),
         ),
@@ -694,7 +695,16 @@ const makeWsRpcLayer = (
           ) {
             if (resource.cwd) yield* workflowJobs.requireWorkspace(resource.cwd);
             if (resource.worktreePath) yield* workflowJobs.requireWorkspace(resource.worktreePath);
-            if (resource.path) {
+            if (method === WS_METHODS.projectsWriteFile && resource.cwd && resource.relativePath) {
+              const paths = yield* WorkspacePaths.WorkspacePaths;
+              const target = yield* paths
+                .resolveRelativePathWithinRoot({
+                  workspaceRoot: resource.cwd,
+                  relativePath: resource.relativePath,
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (target) yield* workflowJobs.requireWorkspace(target.absolutePath);
+            } else if (resource.path) {
               const path = yield* Path.Path;
               yield* workflowJobs.requireWorkspace(
                 path.resolve(resource.cwd ?? ".", resource.path),

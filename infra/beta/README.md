@@ -38,6 +38,9 @@ database uses the `launchpad-beta_postgres` Docker volume.
 
 Run the same command after checking out a newer commit or changing integration
 credentials. The script reuses the existing PostgreSQL volume and E2B deployment.
+It keeps the existing host VM limit and auto-pause setting. Set
+`E2B_MAX_RUNNING_VMS` or `RELAY_THREAD_VM_AUTO_PAUSE_ENABLED` in `beta.env` to
+change them. A fresh deployment defaults to one VM slot with auto-pause off.
 The relay stops briefly for database migrations after the runner is verified.
 After a host reboot, rerun it to restore the E2B host prerequisites. Once the
 beta is up, connect the GitHub App, Codex account, and Linear workflow source

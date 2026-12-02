@@ -4434,6 +4434,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                 sql,
                 {
                   inspect: () => Effect.succeed(observed),
+                  confirmFullPause: () => Effect.succeed(true),
                   pause: () =>
                     Effect.gen(function* () {
                       pauseCalls++;
@@ -4502,6 +4503,15 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               expect(yield* followUp.status).toMatchObject(blocked);
               expect(yield* followUp.open).toMatchObject(blocked);
               expect(yield* makeThreadVmResumeStore(sql).get(f.allocationId)).toBeNull();
+              yield* sql`UPDATE relay_thread_vm_pauses SET pause_dispatched_at=clock_timestamp()-interval '4 minutes'
+                WHERE operation_id=${request.operationId}`;
+              yield* retry;
+              expect(yield* makeWorker().runOne()).toBe(true);
+              expect(
+                yield* sql`SELECT phase, pause_dispatch_claim_id IS NOT NULL AS fenced
+                  FROM relay_thread_vm_pauses WHERE operation_id=${request.operationId}`,
+              ).toEqual([{ phase: "completed", fenced: false }]);
+              expect(pauseCalls).toBe(1);
             }
             expect((yield* f.capacity.get(f.operationId))?.state).toBe("released");
             expect(
@@ -6529,8 +6539,39 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               const pause = (yield* pauses.claim(f.hostId))!;
               expect(yield* pauses.markSealed(pause, bootId)).toBe(true);
               expect(yield* pauses.beginPause(pause)).toBe(true);
-              yield* pauses.acknowledgePause(pause);
-              expect(yield* pauses.finish(pause)).toBe(true);
+              if (scenario === "loss-while-parked") {
+                // The relay restarted after E2B paused the waiting Input VM.
+                const recoverPause = makeThreadVmPauseWorker(
+                  f.sql,
+                  {
+                    inspect: () =>
+                      Effect.succeed(
+                        pausedSandbox(
+                          missing.computeRef,
+                          f.allocationId,
+                          f.operationId,
+                          f.threadId,
+                        ),
+                      ),
+                    pause: () => Effect.die("A second pause must not be sent"),
+                    confirmFullPause: () => Effect.succeed(true),
+                  },
+                  {
+                    seal: () => Effect.die("The existing source seal must be reused"),
+                    reopen: () => Effect.die("The pause worker must not wake the VM"),
+                  },
+                  f.hostId,
+                  false,
+                );
+                expect(yield* recoverPause.runOne()).toBe(false);
+                yield* f.sql`UPDATE relay_thread_vm_pauses SET claim_until=clock_timestamp()-interval '1 second',
+                  pause_dispatched_at=clock_timestamp()-interval '4 minutes' WHERE operation_id=${pause.operationId}`;
+                expect(yield* recoverPause.runOne()).toBe(true);
+                expect((yield* f.capacity.get(f.operationId))?.state).toBe("released");
+              } else {
+                yield* pauses.acknowledgePause(pause);
+                expect(yield* pauses.finish(pause)).toBe(true);
+              }
               expect(
                 (yield* readWorkflowVmRecoveries(f.sql, [f.workflowJobId])).get(f.workflowJobId)
                   ?.state,

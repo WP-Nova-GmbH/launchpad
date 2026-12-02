@@ -83,6 +83,51 @@ function fixture(overrides: Partial<E2BThreadVmSettings> = {}) {
 }
 
 describe("E2B thread VM compute", () => {
+  it.effect("confirms only a fresh, completed full pause for the exact VM", () =>
+    Effect.gen(function* () {
+      const { compute, transport, client } = fixture();
+      const dispatchedAt = "2026-10-28T00:01:00Z";
+      const identity = { ...input, templateId: `${settings.templateId}:build-id` };
+      const completed = {
+        sandboxID: "sandbox-1",
+        templateID: settings.templateId,
+        state: "paused",
+        pauseMode: "full",
+        endAt: "2026-10-28T00:02:00Z",
+        metadata: {
+          "launchpad.managed": "thread-vm-v1",
+          "launchpad.allocation_id": input.allocationId,
+          "launchpad.operation_id": input.operationId,
+          "launchpad.thread_id": input.threadId,
+          "launchpad.generation": String(input.generation),
+        },
+        network: { allowPublicTraffic: false },
+        lifecycle: { autoResume: false },
+      };
+      for (const [result, confirmed] of [
+        [completed, true],
+        [{ ...completed, pauseMode: undefined }, false],
+        [{ ...completed, pauseMode: "filesystem" }, false],
+        [{ ...completed, endAt: "2026-10-28T00:00:00Z" }, false],
+        [{ ...completed, metadata: { ...completed.metadata, "launchpad.generation": "3" } }, false],
+        [{ ...completed, lifecycle: { autoResume: true } }, false],
+      ] as const) {
+        transport.mockResolvedValueOnce(Response.json(result));
+        expect(yield* compute.confirmFullPause("sandbox-1", identity, dispatchedAt)).toBe(
+          confirmed,
+        );
+      }
+      expect(transport).toHaveBeenLastCalledWith("http://127.0.0.1:3000/sandboxes/sandbox-1", {
+        headers: { "X-API-Key": "management-key" },
+        redirect: "error",
+        signal: expect.any(AbortSignal),
+      });
+      expect(yield* compute.pause("sandbox-1", 0n).pipe(Effect.isFailure)).toBe(true);
+      expect(client.pause).not.toHaveBeenCalled();
+      expect(client.connect).not.toHaveBeenCalled();
+    }),
+  );
+
   it.effect("recognizes only E2B's confirmed guest-memory refusal", () =>
     Effect.gen(function* () {
       const { compute, transport } = fixture();

@@ -14427,7 +14427,7 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
   );
 
   it.effect(
-    "workflow RPC ownership protects the worktree removal target and permits terminal cleanup",
+    "workflow RPC ownership protects file writes and worktree removal and permits terminal cleanup",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -14558,6 +14558,33 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
             assert.equal(denied.failure._tag, "EnvironmentAuthorizationError");
         }
         assert.deepEqual(removed, []);
+        const caseAlias = path.join(base, "JOB");
+        const writePaths = [
+          path.join("job", "nested", "created.txt"),
+          path.join("alias", "nested", "created.txt"),
+          ...((yield* fs.exists(caseAlias)) ? [path.join("JOB", "nested", "created.txt")] : []),
+        ];
+        yield* Effect.scoped(
+          withWsRpcClient(wsUrl, (client) =>
+            Effect.gen(function* () {
+              for (const relativePath of writePaths) {
+                const denied = yield* client[WS_METHODS.projectsWriteFile]({
+                  cwd: base,
+                  relativePath,
+                  contents: "blocked",
+                }).pipe(Effect.flip);
+                assert.equal(denied._tag, "EnvironmentAuthorizationError");
+              }
+              yield* client[WS_METHODS.projectsWriteFile]({
+                cwd: base,
+                relativePath: path.join("repo", "allowed.txt"),
+                contents: "allowed",
+              });
+            }),
+          ),
+        );
+        assert.isFalse(yield* fs.exists(path.join(owned, "nested")));
+        assert.equal(yield* fs.readFileString(path.join(cwd, "allowed.txt")), "allowed");
         for (const method of [WS_METHODS.terminalOpen, WS_METHODS.terminalRestart]) {
           const denied = yield* Effect.scoped(
             withWsRpcClient(wsUrl, (client) =>

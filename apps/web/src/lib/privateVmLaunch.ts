@@ -90,9 +90,11 @@ function subscribe(notify: () => void) {
   };
 }
 
+const subscribeInactive = () => () => undefined;
+
 export function usePrivateVmLaunch(threadId: string | null): PrivateVmLaunch | null {
   const raw = useSyncExternalStore(
-    subscribe,
+    threadId === null ? subscribeInactive : subscribe,
     () => (threadId ? readStoredLaunch(threadId) : null),
     () => null,
   );

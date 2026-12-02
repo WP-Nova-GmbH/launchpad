@@ -100,6 +100,7 @@ function handleBeforeQuit(
     effect: Effect.Effect<A, E, DesktopLifecycleRegistrationServices>,
   ) => Promise<A>,
   allowQuit: () => boolean,
+  beginShutdown: () => boolean,
   markQuitAllowed: () => void,
 ): void {
   if (allowQuit()) {
@@ -117,26 +118,32 @@ function handleBeforeQuit(
   void runEffect(
     Effect.gen(function* () {
       const state = yield* DesktopState.DesktopState;
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
+      if (!(yield* Ref.get(state.quitting)) && !(yield* desktopWindow.confirmQuit)) return;
+      if (!beginShutdown()) return;
+
       const electronWindow = yield* ElectronWindow.ElectronWindow;
-      yield* Ref.set(state.quitting, true);
-      yield* logLifecycleInfo("before-quit received");
-      yield* requestDesktopShutdownAndWait(
-        electronWindow.destroyAll.pipe(
-          Effect.catchCause((cause) =>
-            logLifecycleError("failed to destroy windows before shutdown", { cause }),
+      const electronApp = yield* ElectronApp.ElectronApp;
+      yield* Ref.set(state.quitting, true).pipe(
+        Effect.andThen(logLifecycleInfo("before-quit received")),
+        Effect.andThen(
+          requestDesktopShutdownAndWait(
+            electronWindow.destroyAll.pipe(
+              Effect.catchCause((cause) =>
+                logLifecycleError("failed to destroy windows before shutdown", { cause }),
+              ),
+            ),
+          ),
+        ),
+        Effect.ensuring(
+          Effect.sync(markQuitAllowed).pipe(
+            Effect.andThen(electronApp.quit),
+            Effect.withSpan("desktop.lifecycle.quitAfterShutdown"),
           ),
         ),
       );
     }).pipe(Effect.withSpan("desktop.lifecycle.beforeQuit")),
-  ).finally(() => {
-    markQuitAllowed();
-    void runEffect(
-      Effect.gen(function* () {
-        const electronApp = yield* ElectronApp.ElectronApp;
-        yield* electronApp.quit;
-      }).pipe(Effect.withSpan("desktop.lifecycle.quitAfterShutdown")),
-    );
-  });
+  );
 }
 
 function quitFromSignal(
@@ -197,6 +204,7 @@ export const make = DesktopLifecycle.of({
     const context = yield* Effect.context<DesktopLifecycleRegistrationServices>();
     const runEffect = Effect.runPromiseWith(context);
     let quitAllowed = false;
+    let shutdownStarted = false;
     let updaterQuitAllowed = false;
     yield* electronTheme.onUpdated(() => {
       void runEffect(
@@ -227,6 +235,11 @@ export const make = DesktopLifecycle.of({
         event,
         runEffect,
         () => quitAllowed || updaterQuitAllowed,
+        () => {
+          if (shutdownStarted) return false;
+          shutdownStarted = true;
+          return true;
+        },
         () => {
           quitAllowed = true;
         },

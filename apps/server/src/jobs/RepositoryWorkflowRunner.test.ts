@@ -31,6 +31,7 @@ import {
 } from "@t3tools/contracts/workflows";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
@@ -48,6 +49,7 @@ import { make as makeCheckpointDiffQuery } from "../checkpointing/CheckpointDiff
 import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
   OrganizationSkillDelivery,
   OrganizationSkillDeliveryError,
@@ -56,6 +58,7 @@ import { decodeWorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 const decodeRecovery = Schema.decodeUnknownEffect(Schema.fromJsonString(Store.WorkflowRunRecovery));
 const encodePromptQueue = Schema.encodeEffect(Schema.fromJsonString(ThreadPromptQueue));
 import {
+  make,
   type WorkflowRequest,
   type WorkflowRunnerError,
   type RepositoryWorkflowRunnerShape,
@@ -79,6 +82,54 @@ import {
   test,
   workflowAccess,
 } from "./RepositoryWorkflowRunner.test-fixture.ts";
+
+it.effect.each(["cancel", "repository change"] as const)(
+  "serves controls during a Machine fetch and rechecks admission after %s",
+  (change) =>
+    test(
+      Effect.gen(function* () {
+        const h = yield* harness;
+        const git = yield* GitVcsDriver.pipe(Effect.provide(h.mocks));
+        const fetching = yield* Deferred.make<void>();
+        const finishFetch = yield* Deferred.make<void>();
+        const fetchCount = yield* Ref.make(0);
+        const runner = yield* make.pipe(
+          Effect.provideService(GitVcsDriver, {
+            ...git,
+            fetchRemote: (input) =>
+              Effect.gen(function* () {
+                if ((yield* Ref.updateAndGet(fetchCount, (count) => count + 1)) === 2) {
+                  yield* Deferred.succeed(fetching, undefined);
+                  yield* Deferred.await(finishFetch);
+                }
+                yield* git.fetchRemote(input);
+              }),
+          }),
+          Effect.provide(h.mocks),
+        );
+        assert.equal((yield* runner.handle(request())).outcome, "accepted");
+        yield* h.awaitPrompt;
+        yield* h.completeCurrent;
+        assert.equal((yield* runner.handle(control("status"))).progress?.status, "awaiting_review");
+
+        const start = yield* runner.handle(request("job-2")).pipe(Effect.forkScoped);
+        yield* Deferred.await(fetching);
+        assert.equal((yield* runner.handle(control("status"))).progress?.status, "awaiting_review");
+        if (change === "cancel") {
+          assert.equal((yield* runner.handle(control("cancel", "job-2"))).outcome, "cancelled");
+        } else {
+          yield* Ref.set(h.repositoryKey, "github.com/acme/different-repo");
+        }
+        yield* Deferred.succeed(finishFetch, undefined);
+        const result = yield* Fiber.join(start);
+        assert.equal(result.outcome, change === "cancel" ? "cancelled" : "unavailable");
+        const store = yield* Store.WorkflowRunStore;
+        assert.isNull(yield* store.get("job-2"));
+        assert.lengthOf(yield* h.starts, 1);
+      }),
+    ),
+);
+
 const recoverDelivery = Effect.fn(function* (h: Effect.Success<typeof harness>) {
   yield* h.complete;
   let current = (yield* Ref.get(h.currentThread))!;

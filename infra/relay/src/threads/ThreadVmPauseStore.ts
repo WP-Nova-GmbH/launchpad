@@ -22,10 +22,11 @@ export interface PauseClaim {
   readonly threadId: string;
   readonly repositoryId: string;
   readonly generation: number;
-  readonly phase: "pending" | "sealed";
+  readonly phase: "pending" | "sealed" | "completed";
   readonly bootId: string;
-  readonly pauseDispatched: boolean;
+  readonly pauseDispatchedAt: string | null;
   readonly pauseDispatchClaimId: string | null;
+  readonly canSettleDispatch: boolean;
 }
 
 /** Preserve the actual guest acknowledgement before the allocation's pause row is reused. */
@@ -42,6 +43,9 @@ export const acknowledgeThreadVmPauseBackup = Effect.fnUntraced(function* (
 
 /** A placement lock is shared with command admission and moves. The claim survives worker loss. */
 export function makeThreadVmPauseStore(sql: PgClient) {
+  // Allow the worker's 10s dispatch window and 60s client deadline, then
+  // stock E2B's 10s read, 70s handler, and 80s detached pause budgets.
+  const dispatchExpired = sql`x.pause_dispatched_at <= clock_timestamp()-interval '4 minutes'`;
   const cancelledReclaim = sql`x.workflow_checkpoint ? 'finishedWorkspaceRevision'
     AND EXISTS(SELECT 1 FROM relay_workflow_jobs j JOIN relay_workflow_vm_follow_ups f USING(job_id)
       WHERE j.job_id=t.workflow_job_id AND j.job_id=x.workflow_checkpoint->>'jobId'
@@ -231,17 +235,20 @@ export function makeThreadVmPauseStore(sql: PgClient) {
           SELECT x.allocation_id AS "allocationId", x.operation_id AS "operationId",
             a.compute_ref AS "computeRef", a.template_id AS "templateId", p.operation_id AS "provisionOperationId",
             a.thread_id AS "threadId", b.repository_id AS "repositoryId",
-            x.generation, x.phase, x.boot_id AS "bootId",(x.pause_dispatched_at IS NOT NULL) AS "pauseDispatched",
-            x.pause_dispatch_claim_id AS "pauseDispatchClaimId"
+            x.generation, x.phase, x.boot_id AS "bootId",x.pause_dispatched_at::text AS "pauseDispatchedAt",
+            x.pause_dispatch_claim_id AS "pauseDispatchClaimId",
+            COALESCE(${dispatchExpired},false) AS "canSettleDispatch"
           FROM relay_thread_vm_pauses x
           JOIN relay_thread_vm_allocations a ON a.allocation_id = x.allocation_id
           JOIN relay_thread_vm_provisions p ON p.allocation_id = x.allocation_id
-          JOIN relay_thread_vm_capacity c ON c.allocation_id = a.allocation_id AND c.state = 'started'
+          JOIN relay_thread_vm_capacity c ON c.allocation_id = a.allocation_id AND c.compute_ref = a.compute_ref
           JOIN relay_thread_vm_bindings b ON b.allocation_id = x.allocation_id
             AND b.generation = x.generation AND b.revoked_at IS NULL
           JOIN relay_thread_placements t ON t.thread_id = a.thread_id
-          WHERE a.runtime_protocol='native-v1' AND (a.resource_kind='personal' OR (a.resource_kind='organization_workflow' AND x.workflow_checkpoint IS NOT NULL)) AND c.host_id = ${hostId} AND x.phase IN ('pending','sealed')
-            AND a.state = 'running' AND a.deleted_at IS NULL
+          WHERE a.runtime_protocol='native-v1' AND (a.resource_kind='personal' OR (a.resource_kind='organization_workflow' AND x.workflow_checkpoint IS NOT NULL)) AND c.host_id = ${hostId}
+            AND ((a.state='running' AND c.state='started' AND x.phase IN ('pending','sealed'))
+              OR (a.state='paused' AND c.state='released' AND x.phase='completed' AND x.pause_dispatch_claim_id IS NOT NULL))
+            AND a.deleted_at IS NULL
             AND t.generation = x.generation AND t.environment_id = b.environment_id
             AND t.operation_id IS NULL
             AND x.source_sequence IS NOT NULL
@@ -252,9 +259,10 @@ export function makeThreadVmPauseStore(sql: PgClient) {
               OR EXISTS (SELECT 1 FROM relay_thread_native_checkpoint_operations n
                 WHERE n.operation_id=x.operation_id AND n.checkpoint_operation_id=x.native_checkpoint_operation_id AND n.phase='active'))
             AND ((x.pause_dispatch_claim_id IS NULL AND (x.pause_dispatched_at IS NULL OR x.pause_acknowledged_at IS NOT NULL))
-              OR (x.phase='sealed' AND x.pause_dispatch_claim_id IS NOT NULL AND x.pause_dispatched_at IS NOT NULL
-                AND (x.claim_id IS NULL OR x.pause_dispatched_at <= clock_timestamp()-interval '2 minutes')
-                AND ${cancelledReclaim}))
+              OR (x.phase IN ('sealed','completed') AND x.pause_dispatch_claim_id IS NOT NULL AND x.pause_dispatched_at IS NOT NULL
+                AND (${dispatchExpired} OR (
+                  x.phase='sealed' AND (x.claim_id IS NULL OR x.pause_dispatched_at <= clock_timestamp()-interval '2 minutes')
+                  AND ${cancelledReclaim}))))
             AND x.retry_at <= clock_timestamp()
             AND (x.claim_until IS NULL OR x.claim_until <= clock_timestamp())
           ORDER BY x.retry_at, x.allocation_id LIMIT 1 FOR UPDATE OF x SKIP LOCKED`;
@@ -323,7 +331,7 @@ export function makeThreadVmPauseStore(sql: PgClient) {
   });
   const finish = Effect.fn("relay.thread_vm.pause.finish")(function* (
     claim: PauseClaim,
-    recoverUnacknowledgedPause = false,
+    recovery?: "observed" | "confirmed",
   ) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
@@ -333,7 +341,8 @@ export function makeThreadVmPauseStore(sql: PgClient) {
           SELECT state, compute_ref AS "computeRef" FROM relay_thread_vm_allocations
           WHERE allocation_id = ${claim.allocationId} AND thread_id=${claim.threadId}
             AND deleted_at IS NULL AND runtime_protocol='native-v1' FOR UPDATE`;
-        const [pause] = yield* sql<{ phase: string }>`SELECT x.phase FROM relay_thread_vm_pauses x
+        const [pause] = yield* sql<{ phase: string; workflowJobId: string | null }>`
+          SELECT x.phase,t.workflow_job_id AS "workflowJobId" FROM relay_thread_vm_pauses x
           JOIN relay_thread_vm_backups z ON z.operation_id=x.backup_operation_id AND z.phase='verified'
             AND z.native_capture_receipt IS NOT NULL AND z.source_receipt=x.source_receipt
             AND z.allocation_id=x.allocation_id AND z.generation=x.generation AND z.compute_ref=${claim.computeRef}
@@ -342,13 +351,14 @@ export function makeThreadVmPauseStore(sql: PgClient) {
             AND x.generation=${claim.generation} AND x.boot_id=${claim.bootId}
             AND x.claim_id = ${claim.claimId} AND x.claim_until > clock_timestamp()
             AND ((x.pause_dispatch_claim_id IS NULL AND (x.pause_dispatched_at IS NULL OR x.pause_acknowledged_at IS NOT NULL))
-              OR (${recoverUnacknowledgedPause} AND x.phase='sealed' AND x.pause_dispatch_claim_id=${claim.pauseDispatchClaimId}
-                AND ${cancelledReclaim})) FOR UPDATE OF x`;
-        if (pause?.phase === "completed" && allocation?.state === "paused") return true;
+              OR (x.phase IN ('sealed','completed') AND x.pause_dispatch_claim_id=${claim.pauseDispatchClaimId}
+                AND ((${recovery === "confirmed"} AND ${dispatchExpired})
+                  OR (x.phase='sealed' AND ${recovery === "observed"} AND ${cancelledReclaim})))) FOR UPDATE OF x`;
+        const alreadyPaused = pause?.phase === "completed" && allocation?.state === "paused";
         if (
-          pause?.phase !== "sealed" ||
-          allocation?.state !== "running" ||
-          allocation.computeRef !== claim.computeRef
+          !pause ||
+          (!alreadyPaused && (pause.phase !== "sealed" || allocation?.state !== "running")) ||
+          allocation?.computeRef !== claim.computeRef
         )
           return false;
         const [placement] = yield* sql`SELECT 1 FROM relay_thread_placements t
@@ -358,23 +368,27 @@ export function makeThreadVmPauseStore(sql: PgClient) {
             AND b.environment_id = t.environment_id AND b.generation = t.generation
             AND b.revoked_at IS NULL`;
         if (!placement) return false;
-        const capacity = yield* sql`SELECT 1 FROM relay_thread_vm_capacity
-          WHERE allocation_id = ${claim.allocationId} AND state = 'started'
-            AND compute_ref = ${claim.computeRef} FOR UPDATE`;
-        if (capacity.length !== 1) return false;
-        // A paused observation releases power, while the unacknowledged POST
-        // still bars a same-sandbox wake or cleanup if it could arrive late.
-        yield* sql`UPDATE relay_thread_vm_allocations SET state = 'paused'
-          WHERE allocation_id = ${claim.allocationId}`;
-        yield* sql`UPDATE relay_thread_vm_capacity SET state = 'released'
-          WHERE allocation_id = ${claim.allocationId} AND state = 'started'
-            AND compute_ref = ${claim.computeRef}`;
+        if (!alreadyPaused) {
+          const capacity = yield* sql`SELECT 1 FROM relay_thread_vm_capacity
+            WHERE allocation_id = ${claim.allocationId} AND state = 'started'
+              AND compute_ref = ${claim.computeRef} FOR UPDATE`;
+          if (capacity.length !== 1) return false;
+          yield* sql`UPDATE relay_thread_vm_allocations SET state = 'paused'
+            WHERE allocation_id = ${claim.allocationId}`;
+          yield* sql`UPDATE relay_thread_vm_capacity SET state = 'released'
+            WHERE allocation_id = ${claim.allocationId} AND state = 'started'
+              AND compute_ref = ${claim.computeRef}`;
+        }
+        // An early cancelled-workflow observation frees capacity while leaving
+        // the original dispatch fence in place.
         yield* sql`UPDATE relay_thread_vm_pauses SET phase = 'completed',
+          pause_dispatch_claim_id=CASE WHEN ${recovery === "confirmed"} THEN NULL ELSE pause_dispatch_claim_id END,
+          pause_acknowledged_at=CASE WHEN ${recovery === "confirmed"} THEN clock_timestamp() ELSE pause_acknowledged_at END,
           claim_id = NULL, claim_until = NULL WHERE allocation_id = ${claim.allocationId}`;
         const [finished] =
           yield* sql`UPDATE relay_workflow_vm_follow_ups SET reclaim_operation_id=NULL,reclaim_fallback=false
           WHERE reclaim_operation_id=${claim.operationId} RETURNING job_id`;
-        if (finished) yield* wakeWorkflows();
+        if (finished || pause.workflowJobId) yield* wakeWorkflows();
         else yield* wakeQueuedThreadVm(sql, claim.threadId);
         return true;
       }),
@@ -400,7 +414,8 @@ export function makeThreadVmPauseStore(sql: PgClient) {
     yield* sql`UPDATE relay_thread_vm_pauses SET claim_id = NULL, claim_until = NULL,
       retry_at = clock_timestamp() + interval '1 minute'
       WHERE allocation_id = ${claim.allocationId} AND operation_id = ${claim.operationId}
-        AND claim_id = ${claim.claimId} AND phase IN ('pending','sealed')`;
+        AND claim_id = ${claim.claimId}
+        AND (phase IN ('pending','sealed') OR (phase='completed' AND pause_dispatch_claim_id IS NOT NULL))`;
   });
   return {
     reserveIdle,

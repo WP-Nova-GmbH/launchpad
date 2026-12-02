@@ -8245,6 +8245,8 @@ export default function ChatView(props: ChatViewProps) {
           if (!attachments)
             throw new Error("Retry or remove failed attachments before starting the private VM.");
           if (
+            !draftId ||
+            !useComposerDraftStore.getState().getDraftSession(draftId) ||
             currentRouteThreadKeyRef.current !== routeThreadKey ||
             appAtomRegistry.get(managedRelaySessionAtom)?.accountId !== expectedAccountId ||
             threadMoveRelayUrl() !== relayUrl

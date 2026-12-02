@@ -18,6 +18,7 @@ import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
+import { discardSidebarComposerDraft } from "../../lib/composerDraftUploads";
 import {
   type PrivateVmLaunch,
   readPrivateVmLaunch,
@@ -39,6 +40,7 @@ const fixtures = vi.hoisted(() => ({
   connection: { phase: "connected" } as { phase: string; error?: string },
   navigate: vi.fn(),
   prepareAttachments: vi.fn(),
+  releaseDraftAttachments: vi.fn(),
   actions: {
     create: vi.fn(),
     enqueueMove: vi.fn(),
@@ -70,6 +72,9 @@ vi.mock("../../cloud/managedRelayState", () => {
   return { threadVmRepositoryEligibilityAtom: () => eligible };
 });
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: { retryNow: "retryNow" } }));
+vi.mock("../../lib/attachmentUploadQueue", () => ({
+  releaseDraftAttachments: fixtures.releaseDraftAttachments,
+}));
 vi.mock("../../lib/newPrivateVmAttachments", () => ({
   preparePrivateVmAttachments: fixtures.prepareAttachments,
   PrivateVmAttachmentNeedsReattach: class extends Error {},
@@ -536,12 +541,18 @@ describe("starting a private VM from a draft", () => {
     expect(useComposerDraftStore.getState().getComposerDraft(target)?.prompt).toBeUndefined();
   });
 
-  it("keeps the original draft and sends no prompt after the source confirms cancellation", async () => {
+  it("blocks sidebar discard during VM setup and preserves the draft until cancellation is confirmed", async () => {
     writePrivateVmLaunch(threadId, { ...launch, phase: "moving", moveAccepted: true });
     fixtures.actions.cancelActiveMove.mockResolvedValue(
       success({ ...activeMove, phase: "reopening" }),
     );
     await mount();
+
+    discardSidebarComposerDraft(draftId);
+    discardSidebarComposerDraft(source);
+    expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(draftText);
+    expect(readPrivateVmLaunch(threadId)?.moveAccepted).toBe(true);
+    expect(fixtures.releaseDraftAttachments).not.toHaveBeenCalled();
 
     await act(async () => startup.requestCancel());
     expect(fixtures.actions.cancelActiveMove).toHaveBeenCalledOnce();
@@ -557,6 +568,9 @@ describe("starting a private VM from a draft", () => {
     expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(draftText);
     expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
     expect(fixtures.navigate).not.toHaveBeenCalled();
+    discardSidebarComposerDraft(draftId);
+    expect(useComposerDraftStore.getState().getDraftSession(draftId)).toBeNull();
+    expect(fixtures.releaseDraftAttachments).toHaveBeenCalledOnce();
   });
 
   it("recovers after another client starts cancellation before the relay creates a move", async () => {

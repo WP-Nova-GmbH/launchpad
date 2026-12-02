@@ -1,4 +1,6 @@
 import * as NodeCrypto from "node:crypto";
+// @effect-diagnostics-next-line nodeBuiltinImport:off
+import * as NodeFSP from "node:fs/promises";
 import { makeWorkflowResultOutbox, type WorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 import {
   ModelSelection,
@@ -36,6 +38,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { getPromptQueue } from "../persistence/ProjectionPromptQueues.ts";
 import { BootEvidence } from "../terminal/SetupProcessAdapter.ts";
+import { resolveCheckoutPath } from "../workspace/CheckoutAccess.ts";
 import { ownershipReleased } from "./workflowOwnership.ts";
 import { classifyApprovalRequest } from "./approvalClassification.ts";
 import {
@@ -361,7 +364,18 @@ export const make = Effect.gen(function* () {
     });
   });
   const canonicalPath = (cwd: string) =>
-    fs.realPath(path.resolve(cwd)).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
+    resolveCheckoutPath(
+      cwd,
+      {
+        exists: fs.exists,
+        // The Node platform's callback realpath can preserve the requested case on macOS.
+        realPath: (candidate) =>
+          Effect.tryPromise(() => NodeFSP.realpath(candidate)).pipe(
+            Effect.catch(() => fs.realPath(candidate)),
+          ),
+      },
+      path,
+    ).pipe(Effect.orElseSucceed(() => path.resolve(cwd)));
   const get = (jobId: string) =>
     sql<{
       record_json: string;
@@ -498,6 +512,7 @@ export const make = Effect.gen(function* () {
     cwd: string,
     runs: Effect.Success<ReturnType<typeof owners>>,
   ) {
+    if (!runs.length) return null;
     const actual = yield* canonicalPath(cwd);
     for (const run of runs) {
       if (run.worktreePath === null) continue;

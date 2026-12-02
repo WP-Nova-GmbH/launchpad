@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, DesktopSnapShotId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -50,6 +50,7 @@ import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
   CONFIRM_WINDOW_CLOSE_CHANNEL,
   MENU_ACTION_CHANNEL,
+  SET_UNSAVED_WORKFLOW_WORK_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
   WINDOW_CLOSE_BLOCKED_CHANNEL,
@@ -75,6 +76,7 @@ function makeFakeBrowserWindow() {
   const windowListeners = new Map<string, (...args: readonly unknown[]) => void>();
   const webContentsListeners = new Map<string, (...args: readonly unknown[]) => void>();
   const ipcHandlers = new Map<string, (...args: readonly unknown[]) => unknown>();
+  const ipcListeners = new Map<string, (...args: readonly unknown[]) => void>();
   let zoomLevel = 0;
   const webContents = {
     copyImageAt: vi.fn(),
@@ -86,6 +88,8 @@ function makeFakeBrowserWindow() {
     ipc: {
       handle: (channel: string, handler: (...args: readonly unknown[]) => unknown) =>
         ipcHandlers.set(channel, handler),
+      on: (channel: string, listener: (...args: readonly unknown[]) => void) =>
+        ipcListeners.set(channel, listener),
     },
     mainFrame: {},
     setZoomLevel: vi.fn((level: number) => {
@@ -144,6 +148,7 @@ function makeFakeBrowserWindow() {
     isMaximized: window.isMaximized,
     isMinimized: window.isMinimized,
     ipcHandlers,
+    ipcListeners,
     loadURL: window.loadURL,
     maximize: window.maximize,
     mainFrame: webContents.mainFrame,
@@ -238,6 +243,7 @@ function makeTestLayer(input: {
   readonly onPopupTemplate?: (input: ElectronMenu.ElectronMenuTemplateInput) => Effect.Effect<void>;
   readonly previewZoomReapplies?: number[];
   readonly onReveal?: (window: Electron.BrowserWindow) => void;
+  readonly quitOnShortcut?: Effect.Effect<void>;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const desktopAppSettingsLayer = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -300,10 +306,16 @@ function makeTestLayer(input: {
         desktopAssetsLayer,
         desktopEnvironmentLayer,
         desktopAppSettingsLayer,
-        desktopClientSettingsLayer,
+        input.quitOnShortcut
+          ? Layer.mock(DesktopClientSettings.DesktopClientSettings)({
+              get: Effect.succeedSome({ ...DEFAULT_CLIENT_SETTINGS, confirmQuit: "direct" }),
+            })
+          : desktopClientSettingsLayer,
         desktopServerExposureLayer,
         DesktopState.layer,
-        electronAppLayer,
+        input.quitOnShortcut
+          ? Layer.mock(ElectronApp.ElectronApp)({ quit: input.quitOnShortcut })
+          : electronAppLayer,
         Layer.succeed(ElectronMenu.ElectronMenu, {
           setApplicationMenu: () => Effect.void,
           showContextMenu: () => Effect.succeedNone,
@@ -1349,6 +1361,59 @@ describe("DesktopWindow", () => {
         vetoUnload({ preventDefault });
         assert.lengthOf(preventDefault.mock.calls, 1);
         assert.lengthOf(fakeWindow.send.mock.calls, 0);
+        assert.lengthOf(fakeWindow.close.mock.calls, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("asks the dirty main renderer once and honors its Quit decision", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const quitRequested = yield* Deferred.make<void>();
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        quitOnShortcut: Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid),
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const setUnsaved = fakeWindow.ipcListeners.get(SET_UNSAVED_WORKFLOW_WORK_CHANNEL);
+        const respond = fakeWindow.ipcHandlers.get(CONFIRM_WINDOW_CLOSE_CHANNEL);
+        const keyPress = fakeWindow.webContentsListeners.get("before-input-event");
+        if (!setUnsaved || !respond || !keyPress)
+          return yield* Effect.die("missing workflow Quit handlers");
+        const main = { senderFrame: fakeWindow.mainFrame };
+
+        setUnsaved({ senderFrame: {} }, true);
+        assert.isTrue(yield* desktopWindow.confirmQuit);
+        setUnsaved(main, true);
+        const preventDefault = vi.fn();
+        keyPress({ preventDefault }, { type: "keyDown", key: "q", meta: true });
+        yield* Deferred.await(quitRequested);
+        assert.lengthOf(preventDefault.mock.calls, 1);
+        const first = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const second = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        assert.deepEqual(fakeWindow.send.mock.calls, [[WINDOW_CLOSE_BLOCKED_CHANNEL, "quit"]]);
+        assert.throws(
+          () => respond({ senderFrame: {} }, "quit"),
+          "There is no window close to confirm.",
+        );
+        assert.throws(() => respond(main), "There is no window close to confirm.");
+        respond(main, "keep-open");
+        assert.isFalse(yield* Fiber.join(first));
+        assert.isFalse(yield* Fiber.join(second));
+
+        const retry = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        respond(main, "quit");
+        assert.isTrue(yield* Fiber.join(retry));
         assert.lengthOf(fakeWindow.close.mock.calls, 0);
       }).pipe(Effect.provide(layer));
     }),

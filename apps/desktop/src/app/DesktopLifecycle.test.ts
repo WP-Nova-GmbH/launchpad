@@ -80,6 +80,7 @@ function makeDesktopWindowLayer(
   input: {
     readonly activate?: Effect.Effect<void>;
     readonly flushMainWindowBounds?: Effect.Effect<void>;
+    readonly confirmQuit?: Effect.Effect<boolean>;
   } = {},
 ) {
   return Layer.succeed(DesktopWindow.DesktopWindow, {
@@ -92,6 +93,7 @@ function makeDesktopWindowLayer(
     handleBackendReady: () => Effect.void,
     handleBackendNotReady: Effect.void,
     flushMainWindowBounds: input.flushMainWindowBounds ?? Effect.void,
+    confirmQuit: input.confirmQuit ?? Effect.succeed(true),
     prepareCaptureReveal: Effect.void,
     dispatchMenuAction: () => Effect.void,
     dispatchSnapShotEvent: () => Effect.void,
@@ -155,9 +157,11 @@ describe("DesktopLifecycle", () => {
     });
   }
 
-  it.effect("destroys windows before waiting for backend shutdown", () =>
+  it.effect("waits for the workflow Quit decision before orderly app shutdown", () =>
     Effect.gen(function* () {
       const appListeners = new Map<string, (...args: readonly unknown[]) => void>();
+      const confirmationRequested = yield* Deferred.make<void>();
+      const allowQuit = yield* Deferred.make<boolean>();
       const shutdownRequested = yield* Deferred.make<void>();
       const allowShutdown = yield* Deferred.make<void>();
       const quitRequested = yield* Deferred.make<void>();
@@ -172,6 +176,9 @@ describe("DesktopLifecycle", () => {
       const flushMainWindowBounds = Effect.sync(() => {
         events.push("flush");
       });
+      const confirmQuit = Deferred.succeed(confirmationRequested, undefined).pipe(
+        Effect.andThen(Deferred.await(allowQuit)),
+      );
 
       const desktopShutdownLayer = Layer.succeed(DesktopShutdown.DesktopShutdown, {
         request: Effect.sync(() => {
@@ -192,7 +199,7 @@ describe("DesktopLifecycle", () => {
         Layer.provideMerge(makeElectronAppLayer(appListeners, quit)),
         Layer.provideMerge(electronThemeLayer),
         Layer.provideMerge(makeElectronWindowLayer(destroyAll)),
-        Layer.provideMerge(makeDesktopWindowLayer({ flushMainWindowBounds })),
+        Layer.provideMerge(makeDesktopWindowLayer({ flushMainWindowBounds, confirmQuit })),
         Layer.provideMerge(environmentLayer),
         Layer.provideMerge(desktopShutdownLayer),
         Layer.provideMerge(DesktopState.layer),
@@ -205,6 +212,11 @@ describe("DesktopLifecycle", () => {
 
           const event = { preventDefault: () => undefined } as Electron.Event;
           appListeners.get("before-quit")?.(event);
+
+          yield* Deferred.await(confirmationRequested);
+          assert.deepEqual(events, []);
+          assert.isFalse(yield* Ref.get((yield* DesktopState.DesktopState).quitting));
+          yield* Deferred.succeed(allowQuit, true);
 
           yield* Deferred.await(shutdownRequested);
           const eventsBeforeCleanup = [...events];

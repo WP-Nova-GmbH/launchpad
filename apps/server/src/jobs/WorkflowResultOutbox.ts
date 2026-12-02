@@ -51,24 +51,77 @@ export const decodeWorkflowResultCapture = Schema.decodeUnknownEffect(resultCode
 export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
   const unstarted = sql`stage=${waitingForStorage} AND failures=0 AND detail IS NULL
     AND manifest_json IS NULL AND native_operation_id IS NULL`;
-  const next = (threadId: string) =>
-    sql
-      .unsafe<WorkflowSaveIntent>(
-        `SELECT ${columns} FROM workflow_result_outbox WHERE thread_id=? AND status!='acknowledged' ORDER BY revision LIMIT 1`,
-        [threadId],
+  // Match the released-workspace proof even when the cancellation was saved
+  // before support for separating its recovery state from an unpublishable diff.
+  const releasedCancellation = sql`json_extract(terminal.record_json,'$.run.progress.status')='cancelled'
+        AND json_extract(terminal.record_json,'$.run.executionReserved')=0
+        AND json_extract(terminal.record_json,'$.run.manualPause') IS NULL
+        AND json_extract(terminal.record_json,'$.run.approvalAttempt') IS NULL
+        AND json_extract(terminal.record_json,'$.run.cancellationAttempt') IS NULL
+        AND json_extract(terminal.record_json,'$.run.pendingQueueDismissal') IS NULL
+        AND json_extract(terminal.record_json,'$.run.pendingPreparationRetry') IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(terminal.record_json,'$.run.actions') action,
+                        json_each(action.value,'$.commands') command
+          WHERE json_extract(command.value,'$.stopped')=0
+        )`;
+  // Keep failed results visible while the workflow can still advance. After
+  // cancellation, keep their history but allow its later release record to advance.
+  const outstanding = sql`status!='acknowledged' AND NOT (
+    status='failed' AND permanent=1 AND result_json IS NOT NULL AND EXISTS (
+      SELECT 1 FROM workflow_result_outbox terminal
+      WHERE terminal.job_id=workflow_result_outbox.job_id
+        AND terminal.revision>workflow_result_outbox.revision
+        AND ${releasedCancellation}
+    ))`;
+  const ensureCancellationRecovery = Effect.fnUntraced(function* (publicationId: string) {
+    const now = yield* Clock.currentTimeMillis;
+    // A cancelled Agent may have a useful partial result. Try publishing it
+    // first. If it cannot be saved, keep its failure and publish the state alone.
+    const [recovery] = yield* sql`INSERT INTO workflow_result_outbox (
+        publication_id, job_id, thread_id, revision, binding_json, record_json, source_sequence,
+        state_artifact_id, patch_artifact_id, manifest_artifact_id, status, started_at, deadline, retry_at
       )
-      .pipe(Effect.map(([row]) => row ?? null));
+      SELECT ${NodeCrypto.randomUUID()}, terminal.job_id, terminal.thread_id, terminal.revision + 1,
+        terminal.binding_json, terminal.record_json, terminal.source_sequence,
+        ${NodeCrypto.randomUUID()}, ${NodeCrypto.randomUUID()}, ${NodeCrypto.randomUUID()},
+        'pending', 0, 0, ${now}
+      FROM workflow_result_outbox terminal WHERE terminal.publication_id=${publicationId}
+        AND terminal.status='failed' AND terminal.permanent=1 AND terminal.result_json IS NOT NULL
+        AND ${releasedCancellation}
+        AND terminal.revision=(SELECT MAX(revision) FROM workflow_result_outbox
+          WHERE job_id=terminal.job_id)
+      ON CONFLICT DO NOTHING RETURNING publication_id`;
+    return recovery !== undefined;
+  });
+  const next = (threadId: string) =>
+    sql<WorkflowSaveIntent>`SELECT ${sql.literal(columns)} FROM workflow_result_outbox
+      WHERE thread_id=${threadId} AND ${outstanding} ORDER BY revision LIMIT 1`.pipe(
+      Effect.map(([row]) => row ?? null),
+    );
   const claim = Effect.fn("WorkflowResultOutbox.claim")(function* (threadId: string) {
     const now = yield* Clock.currentTimeMillis;
-    const [claimed] = yield* sql<WorkflowSaveIntent>`UPDATE workflow_result_outbox SET
+    const claimNext = sql<WorkflowSaveIntent>`UPDATE workflow_result_outbox SET
       started_at=CASE WHEN ${unstarted} THEN ${now} ELSE started_at END,
       deadline=CASE WHEN ${unstarted} THEN ${now + WORKFLOW_SAVE_CYCLE_MS} ELSE deadline END,
       stage=CASE WHEN ${unstarted} THEN 'starting save' ELSE stage END
       WHERE publication_id=(SELECT publication_id FROM workflow_result_outbox
-        WHERE thread_id=${threadId} AND status!='acknowledged' ORDER BY revision LIMIT 1)
+        WHERE thread_id=${threadId} AND ${outstanding} ORDER BY revision LIMIT 1)
         AND status='pending' AND retry_at<=${now} AND ((${unstarted}) OR deadline>${now})
       RETURNING ${sql.literal(columns)}`;
-    return claimed ?? null;
+    const [claimed] = yield* claimNext;
+    if (claimed) return claimed;
+    const blocked = yield* next(threadId);
+    if (
+      blocked?.status === "failed" &&
+      blocked.permanent &&
+      blocked.resultJson !== null &&
+      (yield* ensureCancellationRecovery(blocked.publicationId))
+    ) {
+      const [recovery] = yield* claimNext;
+      return recovery ?? null;
+    }
+    return null;
   });
   const enqueue = Effect.fn("WorkflowResultOutbox.enqueue")(function* (input: {
     binding: WorkflowVmDispatchBinding;
@@ -176,8 +229,8 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
     }>`SELECT publication_id AS "publicationId",status,detail,permanent,json_extract(result_json,'$.resultId') AS "resultId" FROM workflow_result_outbox WHERE job_id=${jobId} AND json_extract(result_json,'$.turnId')=${turnId} LIMIT 1`.pipe(
       Effect.map(([row]) => row ?? null),
     );
-  const saving = (jobId: string) =>
-    sql<{
+  const saving = Effect.fn("WorkflowResultOutbox.saving")(function* (jobId: string) {
+    const read = sql<{
       publicationId: string;
       status: WorkflowSaveIntent["status"];
       detail: string | null;
@@ -187,20 +240,24 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
     }>`SELECT publication_id AS "publicationId",status,detail,permanent,
       json_extract(result_json,'$.resultId') AS "resultId",
       json_extract(result_json,'$.stepId') AS "stepId"
-      FROM workflow_result_outbox WHERE job_id=${jobId} AND status!='acknowledged' ORDER BY revision LIMIT 1`.pipe(
-      Effect.map(([row]): WorkflowResultSaving | undefined =>
-        row
-          ? {
-              publicationId: row.publicationId,
-              resultId: row.resultId,
-              ...(row.stepId ? { stepId: row.stepId } : {}),
-              state: row.status === "failed" ? "failed" : "saving",
-              detail: row.detail,
-              retryable: row.status === "failed" && !row.permanent,
-            }
-          : undefined,
-      ),
-    );
+      FROM workflow_result_outbox WHERE job_id=${jobId} AND ${outstanding} ORDER BY revision LIMIT 1`;
+    let [row] = yield* read;
+    if (row?.status === "failed" && row.permanent && row.resultId !== null) {
+      yield* ensureCancellationRecovery(row.publicationId);
+      [row] = yield* read;
+    }
+    const saving: WorkflowResultSaving | undefined = row
+      ? {
+          publicationId: row.publicationId,
+          resultId: row.resultId,
+          ...(row.stepId ? { stepId: row.stepId } : {}),
+          state: row.status === "failed" ? "failed" : "saving",
+          detail: row.detail,
+          retryable: row.status === "failed" && !row.permanent,
+        }
+      : undefined;
+    return saving;
+  });
   const fail = Effect.fn("WorkflowResultOutbox.fail")(function* (
     intent: WorkflowSaveIntent,
     detail: string,

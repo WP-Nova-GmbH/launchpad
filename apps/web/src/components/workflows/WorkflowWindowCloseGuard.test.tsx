@@ -56,11 +56,12 @@ const edit: WorkflowEditorDraft = {
   error: null,
 };
 
-type CloseListener = () => void;
+type CloseListener = (action?: "close" | "quit") => void;
 
 let renderer: ReactTestRenderer | undefined;
 let closeBlocked: CloseListener | undefined;
-const confirmWindowClose = vi.fn<() => Promise<void>>();
+const confirmWindowClose = vi.fn<(decision?: "keep-open" | "quit") => Promise<void>>();
+const setUnsavedWorkflowWork = vi.fn();
 const confirm = vi.fn();
 
 beforeEach(() => {
@@ -68,6 +69,7 @@ beforeEach(() => {
   setWorkflowSessionAccount(appAtomRegistry, scope.accountId);
   confirmWindowClose.mockReset();
   confirmWindowClose.mockResolvedValue(undefined);
+  setUnsavedWorkflowWork.mockReset();
   confirm.mockReset();
 });
 
@@ -85,6 +87,7 @@ async function mount(desktop = false) {
     desktopBridge: desktop
       ? {
           confirmWindowClose,
+          setUnsavedWorkflowWork,
           onWindowCloseBlocked: (listener: CloseListener) => {
             closeBlocked = listener;
             return () => {
@@ -165,6 +168,23 @@ it("lists unsaved edits and keeps them when the user stays open", async () => {
 
   await act(() => closeBlocked!());
   expect(content(dialog()!)).toContain("Triage Linear issues");
+});
+
+it("keeps the same unsaved work when the user declines Quit and confirms Quit separately", async () => {
+  await mount(true);
+  expect(setUnsavedWorkflowWork).toHaveBeenLastCalledWith(false);
+  await act(() => addEdit());
+  expect(setUnsavedWorkflowWork).toHaveBeenLastCalledWith(true);
+
+  await act(() => closeBlocked!("quit"));
+  expect(content(dialog()!)).toContain("Quit Launchpad with unsaved edits?");
+  await click("Keep window open");
+  expect(confirmWindowClose).toHaveBeenLastCalledWith("keep-open");
+  expect(appAtomRegistry.get(workflowDraftAtom).editors[editKey]).toBe(edit);
+
+  await act(() => closeBlocked!("quit"));
+  await click("Quit Launchpad");
+  expect(confirmWindowClose).toHaveBeenLastCalledWith("quit");
 });
 
 it("shows an unsent checkpoint response without exposing its text", async () => {

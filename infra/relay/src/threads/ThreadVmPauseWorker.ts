@@ -3,8 +3,12 @@ import { RelayRepositoryId } from "@t3tools/contracts/relay";
 import { ThreadId } from "@t3tools/contracts";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import type { SandboxInfo } from "e2b";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
+import type {
+  ThreadVmComputeError,
+  ThreadVmKnownIdentity,
+} from "../machines/E2BThreadVmCompute.ts";
 import type { PauseClaim } from "./ThreadVmPauseStore.ts";
 import { makeThreadVmPauseStore } from "./ThreadVmPauseStore.ts";
 import type { MissingWorkflowVmSourceReconciler } from "./ThreadVmFinalSaveStore.ts";
@@ -22,7 +26,15 @@ type Identity = {
 };
 interface PauseCompute {
   readonly inspect: (sandboxId: string) => Effect.Effect<SandboxInfo | null, ThreadVmComputeError>;
-  readonly pause: (sandboxId: string) => Effect.Effect<unknown, ThreadVmComputeError>;
+  readonly pause: (
+    sandboxId: string,
+    dispatchBy: bigint,
+  ) => Effect.Effect<unknown, ThreadVmComputeError>;
+  readonly confirmFullPause?: (
+    sandboxId: string,
+    identity: ThreadVmKnownIdentity,
+    dispatchedAt: string,
+  ) => Effect.Effect<boolean, ThreadVmComputeError>;
 }
 interface PauseGuest {
   readonly seal: (
@@ -91,13 +103,30 @@ export function makeThreadVmPauseWorker(
             before.lifecycle?.autoResume !== false)
         )
           return;
-        yield* store.finish(claim, claim.pauseDispatchClaimId !== null);
+        if (!claim.pauseDispatchClaimId) yield* store.finish(claim);
+        else if (
+          claim.pauseDispatchedAt &&
+          (yield* (
+            compute.confirmFullPause?.(
+              claim.computeRef,
+              {
+                allocationId: claim.allocationId,
+                generation: claim.generation,
+                operationId: claim.provisionOperationId,
+                templateId: claim.templateId,
+                threadId: claim.threadId,
+              },
+              claim.pauseDispatchedAt,
+            ) ?? Effect.succeed(false)
+          ))
+        )
+          yield* store.finish(claim, claim.canSettleDispatch ? "confirmed" : "observed");
         return;
       }
       if (before.state !== "running") return;
       // A positive earlier call is reconciled by GET only. Never repeat native
       // pause against a later same-ID execution after an ambiguous observation.
-      if (claim.pauseDispatched) return;
+      if (claim.pauseDispatchedAt) return;
       const seal = yield* guest.seal(claim.computeRef, identity, claim.operationId);
       // A fresh boot cannot certify the conversation captured by the old server.
       if (seal.bootId !== claim.bootId) return;
@@ -107,8 +136,9 @@ export function makeThreadVmPauseWorker(
         return;
       }
       if (!(yield* store.markSealed(claim, seal.bootId))) return;
+      const dispatchBy = (yield* Clock.monotonicTimeNanos) + 10_000_000_000n;
       if (!(yield* store.beginPause(claim))) return;
-      yield* compute.pause(claim.computeRef);
+      yield* compute.pause(claim.computeRef, dispatchBy);
       if (!(yield* store.acknowledgePause(claim))) return;
       const after = yield* compute.inspect(claim.computeRef);
       if (!after && reconcileMissing && (yield* reconcileMissing)) yield* wakeWorkflows();

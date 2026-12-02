@@ -15,6 +15,8 @@ import * as Layer from "effect/Layer";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { makeWorkflowResultOutbox, WORKFLOW_SAVE_CYCLE_MS } from "../jobs/WorkflowResultOutbox.ts";
+import { make as makeWorkflowRunStore } from "../jobs/WorkflowRunStore.ts";
+import { MODEL, NOW, workflow } from "../jobs/RepositoryWorkflowRunner.test-fixture.ts";
 import { CheckpointDiffQuery } from "../checkpointing/CheckpointDiffQuery.ts";
 import {
   makeWorkflowResultPublisher,
@@ -290,6 +292,112 @@ it.effect(
       ),
       Effect.provide(services),
     ),
+);
+
+it.effect.each([
+  "before cancellation",
+  "during cancellation",
+  "before and during cancellation",
+] as const)("publishes the released workspace after a permanent result failure %s", (when) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const store = yield* makeWorkflowRunStore;
+      const capturedBeforeCancel = when !== "during cancellation";
+      const capturedOnCancel = when !== "before cancellation";
+      const claimAndFail = Effect.gen(function* () {
+        const result = (yield* f.outbox.claim(binding.threadId))!;
+        expect(result.resultJson).not.toBeNull();
+        yield* f.outbox.fail(result, "This patch exceeds the 10 MB saved-result limit.", true);
+        return result;
+      });
+      if (capturedBeforeCancel) {
+        yield* f.outbox.enqueue({ binding, recordJson: '{"cursor":1}', result: f.capture });
+        yield* claimAndFail;
+        expect(yield* f.outbox.claim(binding.threadId)).toBeNull();
+      }
+
+      yield* store.save(
+        {
+          jobId: binding.jobId,
+          userId: "user-1",
+          repositoryCanonicalKey: "github.com/acme/repo",
+          instruction: "Fix the issue",
+          workflow: {
+            ...workflow,
+            organizationId: binding.organizationId,
+            repositoryId: binding.repositoryId,
+            definition: { ...workflow.definition, target: { kind: "vm", baseBranch: null } },
+          },
+          runtime: { kind: "vm", ...binding },
+          modelSelection: MODEL,
+          baseBranch: "main",
+          baseSha: "a".repeat(40),
+          createdAt: NOW,
+          promptDispatched: true,
+          executionReserved: false,
+          worktreePath: "/checkout",
+          preparedHead: "a".repeat(40),
+          approvedBy: null,
+          progress: {
+            revision: 1,
+            status: "cancelled",
+            threadId: binding.threadId,
+            detail: "Cancelled; prepared files and history have been retained.",
+            checkpoint: null,
+          },
+        },
+        capturedOnCancel
+          ? {
+              ...f.capture,
+              resultId: NodeCrypto.randomUUID(),
+              turnId: "cancelled-turn",
+              outcome: "cancelled",
+            }
+          : undefined,
+      );
+      if (capturedOnCancel) {
+        // The terminal partial result was the final row in existing outboxes.
+        const [latest] = yield* f.sql<{
+          revision: number;
+        }>`SELECT MAX(revision) AS revision FROM workflow_result_outbox`;
+        expect(latest?.revision).toBe(capturedBeforeCancel ? 2 : 1);
+        const attempt = yield* claimAndFail;
+        expect(attempt.revision).toBe(latest?.revision);
+        if (capturedBeforeCancel)
+          expect(yield* f.outbox.saving(binding.jobId)).toMatchObject({
+            state: "saving",
+            resultId: null,
+          });
+      }
+      yield* f.publisher().synchronize(binding.threadId);
+
+      const [released] = yield* f.sql<{
+        status: string;
+        manifest: string;
+      }>`SELECT status,manifest_json AS manifest FROM workflow_result_outbox ORDER BY revision DESC LIMIT 1`;
+      expect(released?.status).toBe("acknowledged");
+      const manifest = yield* decodeManifest(released!.manifest);
+      expect(manifest.terminalExecutionReleased).toBe(true);
+      expect(manifest.result).toBeNull();
+      for (const turnId of [
+        ...(capturedBeforeCancel ? [f.capture.turnId] : []),
+        ...(capturedOnCancel ? ["cancelled-turn"] : []),
+      ])
+        expect(yield* f.outbox.result(binding.jobId, turnId)).toMatchObject({
+          status: "failed",
+          permanent: 1,
+        });
+      expect(yield* f.outbox.saving(binding.jobId)).toBeUndefined();
+      expect(f.publishCount()).toBe(1);
+    }),
+  ).pipe(
+    Effect.provideService(
+      CheckpointDiffQuery,
+      query(() => Effect.die("No diff for release")),
+    ),
+    Effect.provide(services),
+  ),
 );
 
 it.effect("waits for the native point's newer history without consuming failed attempts", () =>
