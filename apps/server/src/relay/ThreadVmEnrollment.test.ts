@@ -6,7 +6,10 @@ import {
   RelayThreadVmEnrollRequest,
   type RelayThreadVmEnrollResponse,
 } from "@t3tools/contracts/relay";
-import { THREAD_TRANSFER_SUPPORTED_FORMATS } from "@t3tools/shared/threadTransferEncoding";
+import {
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_SUPPORTED_FORMATS,
+} from "@t3tools/shared/threadTransferEncoding";
 import {
   decodeRelayJwt,
   RELAY_THREAD_VM_ENROLL_PROOF_TYP,
@@ -158,6 +161,22 @@ describe("thread VM enrollment", () => {
     return Effect.gen(function* () {
       expect(yield* Effect.flip(enrollThreadVm(input))).toMatchObject({ stage: "response" });
       expect(h.values.has(THREAD_VM_IDENTITY_SECRET)).toBe(false);
+    }).pipe(h.provide);
+  });
+  it.effect("signs and persists Git-backed support when the relay bootstrap permits it", () => {
+    const h = harness();
+    const capable = { ...input, moveGitBackedWorkspace: true as const };
+    return Effect.gen(function* () {
+      expect(yield* Effect.flip(enrollThreadVm(capable))).toMatchObject({ stage: "response" });
+      expect(h.values.has(THREAD_VM_IDENTITY_SECRET)).toBe(false);
+      h.setReply({ ...response, threadTransferFormats: THREAD_TRANSFER_GIT_BACKED_FORMATS });
+      expect((yield* enrollThreadVm(capable)).threadTransferFormats).toEqual(
+        THREAD_TRANSFER_GIT_BACKED_FORMATS,
+      );
+      expect(h.requests[0]?.threadTransferFormats).toEqual(THREAD_TRANSFER_GIT_BACKED_FORMATS);
+      expect((yield* readInstalledThreadVm())?.threadTransferFormats).toEqual(
+        THREAD_TRANSFER_GIT_BACKED_FORMATS,
+      );
     }).pipe(h.provide);
   });
   it.effect("keeps its identity across a lost reply and a failed local write", () => {

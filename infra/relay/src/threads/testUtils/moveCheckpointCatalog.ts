@@ -3,7 +3,10 @@ import * as Path from "effect/Path";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import type * as FileSystem from "effect/FileSystem";
 import * as Effect from "effect/Effect";
-import { THREAD_TRANSFER_SUPPORTED_FORMATS } from "@t3tools/shared/threadTransferEncoding";
+import {
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_SUPPORTED_FORMATS,
+} from "@t3tools/shared/threadTransferEncoding";
 import * as Schema from "effect/Schema";
 import { OrchestrationEvent } from "@t3tools/contracts";
 import { ThreadTransferArchiveManifest } from "@t3tools/contracts/threadTransfer";
@@ -56,6 +59,9 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   packed?: boolean;
   selectTransferEncoding?: boolean;
   workspaceContents?: ReadonlyMap<string, Uint8Array>;
+  gitBackedPaths?: readonly string[];
+  offerGitBackedWorkspace?: true;
+  omitWorkspacePath?: string;
   mutatePackedManifest?: (
     manifest: ThreadTransferPackedManifest,
     indexId: string,
@@ -73,20 +79,26 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
     destinationEnvironmentId: `destination-${input.threadId}`,
     destinationProjectId: "destination-project",
   };
+  const offerGitBackedWorkspace =
+    input.gitBackedPaths !== undefined || input.offerGitBackedWorkspace;
+  const formats = offerGitBackedWorkspace
+    ? THREAD_TRANSFER_GIT_BACKED_FORMATS
+    : THREAD_TRANSFER_SUPPORTED_FORMATS;
   yield* placements.beginMove({
     ...move,
-    ...(input.packed ? { sourceThreadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS } : {}),
+    ...(input.packed ? { sourceThreadTransferFormats: formats } : {}),
   });
-  if (input.packed && input.selectTransferEncoding !== false)
-    yield* placements.selectEncoding({
-      ...move,
-      destinationThreadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
-    });
   if (input.vmDestination) {
     yield* input.sql`INSERT INTO relay_thread_vm_allocations(allocation_id,thread_id,organization_id,owner_user_id,template_id,state)
       VALUES(${operationId},${input.threadId},'org','user','template','creating')`;
     yield* input.sql`INSERT INTO relay_thread_vm_move_destinations(operation_id,allocation_id) VALUES(${operationId},${operationId})`;
   }
+  if (input.packed && input.selectTransferEncoding !== false)
+    yield* placements.selectEncoding({
+      ...move,
+      destinationThreadTransferFormats: formats,
+      ...(input.vmDestination && offerGitBackedWorkspace ? { allowGitBackedWorkspace: true } : {}),
+    });
   const eventBytes = bytes(
     input.history
       .map((e, i) =>
@@ -119,7 +131,9 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   };
   const empty = bytes("");
   const workspace = {
-    format: "launchpad-workspace-v1" as const,
+    format: input.gitBackedPaths
+      ? ("launchpad-workspace-v3" as const)
+      : ("launchpad-workspace-v1" as const),
     threadId: input.threadId,
     objectFormat: "sha1" as const,
     head: "a".repeat(40),
@@ -136,6 +150,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
       size: content.length,
       executable: false,
     })),
+    ...(input.gitBackedPaths ? { gitBackedPaths: input.gitBackedPaths } : {}),
   };
   const header = {
     format: "launchpad-thread-transfer-v1" as const,
@@ -145,6 +160,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
     native: input.native ?? null,
   };
   const manifest = bytes(encodeArchive(header));
+  const gitBackedPaths = new Set(input.gitBackedPaths);
   const files = new Map<string, Uint8Array>([
     ["manifest.json", manifest],
     ["history/manifest.json", bytes(encodeHistory(history))],
@@ -154,10 +170,12 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
     ["workspace/manifest.json", bytes(encodeWorkspace(workspace))],
     ["workspace/repository.bundle", input.bundleContent ?? empty],
     ["workspace/index", empty],
-    ...[...(input.workspaceContents?.values() ?? [])].map((content): [string, Uint8Array] => [
-      `workspace/objects/${digest(content)}`,
-      content,
-    ]),
+    ...[...(input.workspaceContents ?? [])]
+      .filter(([name]) => !gitBackedPaths.has(name) && name !== input.omitWorkspacePath)
+      .map(([, content]): [string, Uint8Array] => [
+        `workspace/objects/${digest(content)}`,
+        content,
+      ]),
     ...(input.extraFiles ?? []),
   ]);
   if (input.omit && files.get(input.omit)?.length === 0) files.delete(input.omit);

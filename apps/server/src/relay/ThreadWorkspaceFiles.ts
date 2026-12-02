@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProcessRunner } from "../processRunner.ts";
 import { decodeUtf8 } from "../stream/collectUint8StreamText.ts";
-import { workspaceGit } from "./ThreadWorkspaceGit.ts";
+import { restoreWorkspaceGitFiles, workspaceGit } from "./ThreadWorkspaceGit.ts";
 import { physicalFs, workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
   quoteWorkspacePath,
@@ -48,7 +48,10 @@ export function safeWorkspacePath(value: string) {
   );
 }
 
-export const workspaceFileHash = Effect.fnUntraced(function* (file: string) {
+export const workspaceFileHash = Effect.fnUntraced(function* (
+  file: string,
+  gitHash?: NodeCrypto.Hash,
+) {
   const fs = yield* workspaceFileSystem;
   const hash = NodeCrypto.createHash("sha256");
   let size = 0;
@@ -57,6 +60,7 @@ export const workspaceFileHash = Effect.fnUntraced(function* (file: string) {
       Effect.sync(() => {
         size += chunk.length;
         hash.update(chunk);
+        gitHash?.update(chunk);
       }),
     ),
   );
@@ -448,6 +452,7 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   skipLocalDirectories?: true,
   environmentFiles?: ReadonlyArray<string>,
   checkoutKey?: string,
+  gitObjectFormat?: "sha1" | "sha256",
 ) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -458,6 +463,10 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   const skipLocal = skipLocalDirectories || gitAware;
   const skippedWorktrees = skipLocal ? yield* listNestedWorktrees(root) : undefined;
   let trackedPaths = gitAware || skippedWorktrees?.size ? yield* listTrackedPaths(root) : undefined;
+  const gitPaths = gitObjectFormat
+    ? new Set(trackedPaths ?? (yield* listTrackedPaths(root)))
+    : undefined;
+  const gitObjectIds = new Map<string, string>();
   if (trackedPaths && skippedWorktrees?.size) {
     const foldedTracked = trackedPaths.map((file) => ({ file, key: foldPath(file) }));
     for (const entry of skippedWorktrees.keys()) {
@@ -650,12 +659,17 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
           );
         const header = yield* fs.stream(full, { bytesToRead: 16 }).pipe(Stream.runCollect);
         if (Buffer.concat(header).toString("utf8") === "SQLite format 3\0") sqlite.add(entry);
+        const gitHash =
+          gitObjectFormat && gitPaths?.has(entry) && !sqlite.has(entry) && !isEnvironmentName(entry)
+            ? NodeCrypto.createHash(gitObjectFormat).update(`blob ${stat.size}\0`)
+            : undefined;
         files.push({
           kind: "file",
           path: entry,
-          ...(yield* workspaceFileHash(full)),
+          ...(yield* workspaceFileHash(full, gitHash)),
           executable: (stat.mode & 0o111n) !== 0n,
         });
+        if (gitHash) gitObjectIds.set(entry, gitHash.digest("hex"));
       } else
         return yield* workspaceFailure(
           "Sockets, devices, and other live workspace files cannot be transferred.",
@@ -683,6 +697,7 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   return {
     files,
     sqlite,
+    gitObjectIds,
     excludedPaths: excludedPaths.sort(),
     skippedWorktrees,
     environmentFiles,
@@ -691,24 +706,24 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   };
 });
 
+export const isWorkspaceSqliteSidecar = (path: string, sqlite: ReadonlySet<string>) =>
+  ["-wal", "-shm", "-journal"].some(
+    (suffix) => path.endsWith(suffix) && sqlite.has(path.slice(0, -suffix.length)),
+  );
+
 export const copyWorkspaceFiles = Effect.fn("copyWorkspaceFiles")(function* (
   root: string,
   artifact: string,
   scan: Effect.Success<ReturnType<typeof scanWorkspaceFiles>>,
+  gitBackedPaths?: ReadonlySet<string>,
 ) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
   yield* fs.makeDirectory(path.join(artifact, "objects"), { mode: 0o700 });
   const output: WorkspaceFile[] = [];
   for (const file of scan.files) {
-    if (
-      ["-wal", "-shm", "-journal"].some(
-        (suffix) =>
-          file.path.endsWith(suffix) && scan.sqlite.has(file.path.slice(0, -suffix.length)),
-      )
-    )
-      continue;
-    if (file.kind !== "file") {
+    if (isWorkspaceSqliteSidecar(file.path, scan.sqlite)) continue;
+    if (file.kind !== "file" || gitBackedPaths?.has(file.path)) {
       output.push(file);
       continue;
     }
@@ -785,10 +800,18 @@ export const materializeWorkspaceFiles = Effect.fn("materializeWorkspaceFiles")(
   files: ReadonlyArray<WorkspaceFile>,
   artifact: string,
   destination: string,
+  gitBackedFiles?: ReadonlyMap<string, string>,
 ) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
   yield* validateWorkspaceFiles(files);
+  const gitFiles: Array<{
+    target: string;
+    objectId: string;
+    sha256: string;
+    size: number;
+    executable: boolean;
+  }> = [];
   for (const file of [...files].sort(
     (a, b) => a.path.split("/").length - b.path.split("/").length,
   )) {
@@ -796,6 +819,11 @@ export const materializeWorkspaceFiles = Effect.fn("materializeWorkspaceFiles")(
     if (file.kind === "directory") yield* fs.makeDirectory(target, { mode: 0o700 });
     else if (file.kind === "symlink") yield* fs.symlink(file.target, target);
     else {
+      const objectId = gitBackedFiles?.get(file.path);
+      if (objectId) {
+        gitFiles.push({ target, objectId, ...file });
+        continue;
+      }
       const source = path.join(artifact, "objects", file.sha256);
       if ((yield* fs.realPath(source)) !== source || !(yield* lstat(source)).isFile())
         return yield* workspaceFailure("Workspace object is not a regular artifact file.");
@@ -812,4 +840,5 @@ export const materializeWorkspaceFiles = Effect.fn("materializeWorkspaceFiles")(
       yield* fs.chmod(target, file.executable ? 0o700 : 0o600);
     }
   }
+  yield* restoreWorkspaceGitFiles(destination, gitFiles);
 });

@@ -7,7 +7,10 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
-import { ExitCode } from "effect/unstable/process/ChildProcessSpawner";
+import * as Sink from "effect/Sink";
+import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import { ThreadId } from "@t3tools/contracts";
 import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
@@ -107,6 +110,190 @@ const fixture = Effect.gen(function* () {
 });
 const testLayer = ProcessRunnerLayer.pipe(Layer.provideMerge(NodeServices.layer));
 it.layer(testLayer)("portable workspace", (it) => {
+  it.effect("rebuilds exact files from the saved Git index and transfers the remaining bytes", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const at = (name: string) => f.path.join(f.source, name);
+      const binary = new Uint8Array(140_000).map((_, index) => index % 251);
+      yield* f.fs.writeFile(at("binary.dat"), binary);
+      yield* f.fs.writeFileString(at("staged.txt"), "already in the saved index\n");
+      yield* f.fs.writeFileString(at("deleted.txt"), "removed before the move\n");
+      yield* f.fs.writeFileString(at(".gitattributes"), "text.txt text eol=lf\n");
+      yield* f.fs.writeFileString(at("text.txt"), "first\nsecond\n");
+      yield* f.fs.writeFileString(at("mode.txt"), "mode change only\n");
+      yield* f.git([
+        "add",
+        "--",
+        "binary.dat",
+        "staged.txt",
+        "deleted.txt",
+        "text.txt",
+        ".gitattributes",
+        "mode.txt",
+      ]);
+      yield* f.fs.remove(at("deleted.txt"));
+      yield* f.fs.writeFileString(at("text.txt"), "first\r\nsecond\r\n");
+      yield* f.fs.chmod(at("mode.txt"), 0o700);
+      yield* f.fs.writeFileString(at("new.txt"), "already in the saved index\n");
+      yield* f.fs.writeFileString(at("intent.txt"), "content awaiting staging\n");
+      yield* f.git(["add", "-N", "--", "intent.txt"]);
+      yield* f.fs.writeFileString(at("ignored/.env"), "VALUE=copy-explicitly\n");
+      const input = {
+        ...f.input,
+        environmentFiles: ["ignored/.env"],
+      };
+      const full = yield* exportThreadWorkspace(input);
+      const optimized = yield* exportThreadWorkspace({ ...input, gitBackedFiles: true });
+      expect(optimized.manifest.format).toBe("launchpad-workspace-v3");
+      expect(optimized.manifest.gitBackedPaths).toEqual([
+        ".gitattributes",
+        ".gitignore",
+        "binary.dat",
+        "staged.txt",
+      ]);
+      expect(optimized.manifest.files).toEqual(full.manifest.files);
+      const binaryDescriptor = yield* workspaceFileHash(at("binary.dat"));
+      const sharedDescriptor = yield* workspaceFileHash(at("new.txt"));
+      const objects = f.path.join(optimized.directory, "objects");
+      expect(yield* f.fs.exists(f.path.join(objects, binaryDescriptor.sha256))).toBe(false);
+      expect(yield* f.fs.exists(f.path.join(objects, sharedDescriptor.sha256))).toBe(true);
+
+      const imported = yield* importThreadWorkspace(f.request(optimized));
+      expect(yield* f.fs.readFile(f.path.join(imported.workspaceRoot, "binary.dat"))).toEqual(
+        Buffer.from(binary),
+      );
+      expect((yield* scanWorkspaceFiles(imported.workspaceRoot)).files).toEqual(
+        full.manifest.files,
+      );
+      const workingChanges = ["status", "--short", "--untracked-files=all"];
+      expect(yield* f.git(workingChanges, imported.workspaceRoot)).toBe(
+        yield* f.git(workingChanges),
+      );
+    }),
+  );
+
+  it.effect(
+    "keeps the complete workspace when the optional Git tree listing exceeds its limit",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        let limited = false;
+        const exported = yield* exportThreadWorkspace({ ...f.input, gitBackedFiles: true }).pipe(
+          Effect.provideService(ProcessRunner, {
+            run: (input) =>
+              f.runner.run(input).pipe(
+                Effect.map((output) => {
+                  if (!input.args.includes("ls-tree")) return output;
+                  limited = true;
+                  return { ...output, stdout: "", stdoutTruncated: true };
+                }),
+              ),
+          }),
+        );
+        expect(limited).toBe(true);
+        expect(exported.manifest.format).toBe("launchpad-workspace-v1");
+        const restored = yield* importThreadWorkspace(f.request(exported));
+        expect((yield* scanWorkspaceFiles(restored.workspaceRoot)).files).toEqual(
+          exported.manifest.files,
+        );
+      }),
+  );
+
+  it.effect("rejects a Git-backed path that is absent from the index or has the wrong bytes", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.fs.writeFileString(f.path.join(f.source, "new.txt"), "local-only");
+      const optimized = yield* exportThreadWorkspace({ ...f.input, gitBackedFiles: true });
+      const request = f.request(optimized);
+      const missing = yield* Effect.flip(
+        importThreadWorkspace({
+          ...request,
+          manifest: {
+            ...request.manifest,
+            gitBackedPaths: ["new.txt"],
+          },
+        }),
+      );
+      expect(missing).toMatchObject({
+        message: "Git workspace file does not match the saved index.",
+      });
+      const wrongBytes = yield* Effect.flip(
+        importThreadWorkspace({
+          ...request,
+          manifest: {
+            ...request.manifest,
+            files: request.manifest.files.map((file) =>
+              file.kind === "file" && file.path === ".gitignore"
+                ? { ...file, sha256: "f".repeat(64) }
+                : file,
+            ),
+          },
+        }),
+      );
+      expect(wrongBytes).toMatchObject({
+        message: "Git workspace object failed its integrity check.",
+      });
+    }),
+  );
+
+  it.effect(
+    "closes a stuck Git restore before reporting the timeout and cleaning its staging checkout",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const artifact = yield* exportThreadWorkspace({ ...f.input, gitBackedFiles: true });
+        const request = f.request(artifact);
+        const spawned = yield* Deferred.make<boolean>();
+        const closing = yield* Deferred.make<void>();
+        const allowClose = yield* Deferred.make<void>();
+        const finished = yield* Deferred.make<void>();
+        const spawner = ChildProcessSpawner.make((command) =>
+          Effect.acquireRelease(
+            Deferred.succeed(
+              spawned,
+              command._tag === "StandardCommand" && command.options.forceKillAfter === "2 seconds",
+            ),
+            () =>
+              Deferred.succeed(closing, undefined).pipe(Effect.andThen(Deferred.await(allowClose))),
+          ).pipe(
+            Effect.as(
+              ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(1),
+                exitCode: Effect.never,
+                isRunning: Effect.succeed(true),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.never,
+                stderr: Stream.empty,
+                all: Stream.never,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              }),
+            ),
+          ),
+        );
+        const importFiber = yield* importThreadWorkspace(request).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.flip,
+          Effect.ensuring(Deferred.succeed(finished, undefined)),
+          Effect.forkChild,
+        );
+        yield* Effect.gen(function* () {
+          expect(yield* Deferred.await(spawned)).toBe(true);
+          yield* TestClock.adjust("4 minutes");
+          expect(yield* Deferred.isDone(closing)).toBe(false);
+          yield* TestClock.adjust("1 minute");
+          yield* Deferred.await(closing);
+          expect(yield* Deferred.isDone(finished)).toBe(false);
+        }).pipe(Effect.ensuring(Deferred.succeed(allowClose, undefined)));
+        expect(yield* Fiber.join(importFiber)).toMatchObject({
+          message: "Git timed out restoring the saved workspace files.",
+        });
+        expect(yield* f.fs.readDirectory(request.destinationRoot)).toEqual([]);
+      }),
+  );
+
   it.effect("accepts bounded internal symlink chains with dangling targets", () =>
     Effect.gen(function* () {
       const files: WorkspaceFile[] = Array.from({ length: 40 }, (_, index) => ({
@@ -725,7 +912,7 @@ it.layer(testLayer)("portable workspace", (it) => {
             run: (input) =>
               input.args.includes("worktree") && input.args.at(-1) === "-z"
                 ? Effect.succeed({
-                    code: ExitCode(129),
+                    code: ChildProcessSpawner.ExitCode(129),
                     stdout: "",
                     stderr,
                     timedOut: false,
@@ -1200,14 +1387,10 @@ it.layer(testLayer)("portable workspace", (it) => {
               ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
               : f.runner.run(input),
         };
-        const operation: Effect.Effect<
-          void,
-          | Effect.Error<ReturnType<typeof exportThreadWorkspace>>
-          | Effect.Error<ReturnType<typeof importThreadWorkspace>>,
-          FileSystem.FileSystem | Path.Path | ProcessRunner
-        > = artifact
-          ? importThreadWorkspace(f.request(artifact)).pipe(Effect.asVoid)
-          : exportThreadWorkspace(f.input).pipe(Effect.asVoid);
+        const operation = Effect.gen(function* () {
+          if (artifact) yield* importThreadWorkspace(f.request(artifact));
+          else yield* exportThreadWorkspace(f.input);
+        });
         const fiber = yield* operation.pipe(
           Effect.provideService(ProcessRunner, intercept),
           Effect.forkChild,

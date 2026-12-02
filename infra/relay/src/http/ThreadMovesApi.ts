@@ -511,8 +511,10 @@ export const selectPortableThreadMoveEncoding = Effect.fn("relay.api.thread_move
           AND (${move.destinationEnvironmentId}=${`pending-vm:${move.operationId}`} OR b.environment_id=${move.destinationEnvironmentId})
         FOR SHARE OF a,b,c,e`;
         if (!valid.length) return yield* tenancyNotFound("thread_not_found");
+        const principal = yield* RelayEnvironmentPrincipal;
         return yield* store.selectEncoding({
           ...move,
+          ...(!principal.threadVm ? { allowGitBackedWorkspace: true as const } : {}),
           destinationThreadTransferFormats: normalizeThreadTransferFormats(valid[0]!.formats),
         });
       }),

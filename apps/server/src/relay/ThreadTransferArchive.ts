@@ -6,6 +6,7 @@ import { flushThreadArtifactTree } from "./ThreadArtifactDurability.ts";
 import { withSealedVmWorkloads } from "../vmWorkload.ts";
 import * as NodeCrypto from "node:crypto";
 import { ChatAttachment, ThreadId } from "@t3tools/contracts";
+import { THREAD_TRANSFER_MANIFEST_MAX_BYTES } from "@t3tools/shared/threadTransferManifest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -74,6 +75,7 @@ export function makeThreadTransferArchive(
     readonly skipLocalDirectories?: true;
     readonly environmentFiles?: ReadonlyArray<string>;
     readonly environmentFileCheckoutKey?: string;
+    readonly gitBackedFiles?: true;
   }) {
     yield* assertWorkflowThreadReleased(sql, input.threadId).pipe(
       Effect.mapError((error) => fail(error.message)),
@@ -276,24 +278,47 @@ export function makeThreadTransferArchive(
         if (prior.length)
           return yield* fail("Existing provider work has no transferable native conversation.");
       }
-      const workspace = yield* exportThreadWorkspace({
-        threadId: input.threadId,
-        workspaceRoot,
-        artifactRoot: directory,
-        ...(input.skipLocalDirectories
-          ? {
-              skipLocalDirectories: true,
-              ...(input.environmentFiles ? { environmentFiles: input.environmentFiles } : {}),
-              ...(input.environmentFileCheckoutKey
-                ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
-                : {}),
-              requiredFiles:
-                native?.files
-                  ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
-                  .map((file) => file.sourcePath) ?? [],
-            }
-          : {}),
-      });
+      const exportWorkspace = (gitBackedFiles?: true) =>
+        exportThreadWorkspace({
+          threadId: input.threadId,
+          workspaceRoot,
+          artifactRoot: directory,
+          ...(gitBackedFiles ? { gitBackedFiles } : {}),
+          ...(input.skipLocalDirectories
+            ? {
+                skipLocalDirectories: true,
+                ...(input.environmentFiles ? { environmentFiles: input.environmentFiles } : {}),
+                ...(input.environmentFileCheckoutKey
+                  ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
+                  : {}),
+                requiredFiles:
+                  native?.files
+                    ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
+                    .map((file) => file.sourcePath) ?? [],
+              }
+            : {}),
+        });
+      let workspace = yield* exportWorkspace(input.gitBackedFiles);
+      let manifest: ThreadTransferArchiveManifest = {
+        format: "launchpad-thread-transfer-v1",
+        history: savedHistory.manifest,
+        workspace: workspace.manifest,
+        attachments: savedAttachments.manifest,
+        native,
+      };
+      let encoded = yield* encodeManifest(manifest);
+      if (
+        workspace.manifest.format === "launchpad-workspace-v3" &&
+        Buffer.byteLength(encoded) > THREAD_TRANSFER_MANIFEST_MAX_BYTES
+      ) {
+        // Decide before sealing so retries can reuse the same archive and encoding policy.
+        yield* fs.remove(workspace.directory, { recursive: true });
+        workspace = yield* exportWorkspace();
+        manifest = { ...manifest, workspace: workspace.manifest };
+        encoded = yield* encodeManifest(manifest);
+      }
+      if (Buffer.byteLength(encoded) > THREAD_TRANSFER_MANIFEST_MAX_BYTES)
+        return yield* fail("The transfer manifest exceeds its byte limit.");
       yield* fs.rename(workspace.directory, path.join(directory, "workspace"));
       // Earlier components must still match after the potentially longer workspace copy.
       if (verifyFrozenNative) yield* verifyFrozenNative;
@@ -345,15 +370,8 @@ export function makeThreadTransferArchive(
       )
         return yield* fail("Source native conversation changed during export.");
       yield* history.verifyFrozen(savedHistory.manifest);
-      const manifest: ThreadTransferArchiveManifest = {
-        format: "launchpad-thread-transfer-v1",
-        history: savedHistory.manifest,
-        workspace: workspace.manifest,
-        attachments: savedAttachments.manifest,
-        native,
-      };
       const file = path.join(directory, "manifest.json");
-      yield* fs.writeFileString(file, yield* encodeManifest(manifest), { mode: 0o600, flag: "wx" });
+      yield* fs.writeFileString(file, encoded, { mode: 0o600, flag: "wx" });
       yield* flushThreadArtifactTree(directory);
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -409,7 +427,7 @@ export const stageThreadTransferArchive = Effect.fn("stageThreadTransferArchive"
     if (
       (yield* fs.realPath(manifestPath)) !== manifestPath ||
       info.type !== "File" ||
-      info.size > BigInt(32 * 1024 * 1024)
+      info.size > BigInt(THREAD_TRANSFER_MANIFEST_MAX_BYTES)
     )
       return yield* fail("The transfer manifest is not a bounded regular artifact.");
     const bytes = yield* fs.readFile(manifestPath);

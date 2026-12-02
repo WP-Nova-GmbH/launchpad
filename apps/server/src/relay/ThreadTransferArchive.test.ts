@@ -6,6 +6,7 @@ import * as NodeCrypto from "node:crypto";
 import { expect, it } from "@effect/vitest";
 import { OrchestrationEvent, ThreadId, ProviderInstanceId } from "@t3tools/contracts";
 import { ThreadTransferChunkManifest } from "@t3tools/contracts/relay";
+import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
@@ -30,6 +31,17 @@ import {
   packThreadTransferArchive,
 } from "./ThreadTransferChunks.ts";
 import { attachmentRelativePath } from "../attachmentStore.ts";
+
+const manifestLimit = vi.hoisted(() => ({ bytes: undefined as number | undefined }));
+vi.mock(import("@t3tools/shared/threadTransferManifest"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    get THREAD_TRANSFER_MANIFEST_MAX_BYTES() {
+      return manifestLimit.bytes ?? actual.THREAD_TRANSFER_MANIFEST_MAX_BYTES;
+    },
+  };
+});
 
 const at = "2026-10-05T10:00:00.000Z";
 const nativeId = "00000000-0000-4000-8000-000000000001";
@@ -213,6 +225,51 @@ const layer = Layer.mergeAll(OrchestrationEventStoreLive, SessionLayer).pipe(
   Layer.provideMerge(NodeServices.layer),
 );
 it.layer(layer)("whole thread transfer archive", (it) => {
+  it.effect(
+    "falls back to a complete workspace before sealing an oversized Git-backed manifest",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        yield* f.fs.writeFileString(f.path.join(f.workspace, ".git", "info", "exclude"), "/.env\n");
+        yield* f.fs.writeFileString(f.path.join(f.workspace, ".env"), "FIXTURE=selected\n");
+        const input = {
+          ...f.input,
+          skipLocalDirectories: true as const,
+          environmentFiles: [".env"],
+        };
+        const full = yield* f.archive.exportFrozen(input);
+        const optimized = yield* f.archive.exportFrozen({ ...input, gitBackedFiles: true });
+        const size = (saved: typeof full) =>
+          f.fs.stat(f.path.join(saved.directory, "manifest.json"));
+        const fullBytes = (yield* size(full)).size;
+        expect(optimized.manifest.workspace.gitBackedPaths).toEqual(["README"]);
+        expect((yield* size(optimized)).size).toBeGreaterThan(fullBytes);
+
+        manifestLimit.bytes = Number(fullBytes);
+        const fallback = yield* f.archive.exportFrozen({ ...input, gitBackedFiles: true });
+        expect(fallback.manifest.workspace).toEqual(full.manifest.workspace);
+        expect((yield* size(fallback)).size).toBe(fullBytes);
+        const restored = yield* stageThreadTransferArchive(f.request(fallback));
+        expect(
+          yield* f.fs.readFileString(f.path.join(restored.workspace.workspaceRoot, "README")),
+        ).toBe("workspace bytes\n");
+        expect(
+          yield* f.fs.readFileString(f.path.join(restored.workspace.workspaceRoot, ".env")),
+        ).toBe("FIXTURE=selected\n");
+
+        manifestLimit.bytes--;
+        const error = yield* Effect.flip(
+          f.archive.exportFrozen({ ...input, gitBackedFiles: true }),
+        );
+        expect(error.message).toBe("The transfer manifest exceeds its byte limit.");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            manifestLimit.bytes = undefined;
+          }),
+        ),
+      ),
+  );
   it.effect("refuses direct frozen export while a workflow still owns the thread", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

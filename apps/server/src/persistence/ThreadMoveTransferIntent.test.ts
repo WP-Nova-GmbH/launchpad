@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import migration from "./Migrations/086_ThreadMoveTransferIntents.ts";
+import gitBackedMigration from "./Migrations/096_GitBackedThreadMove.ts";
 import { makeThreadMoveTransferIntent } from "./ThreadMoveTransferIntent.ts";
 
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
@@ -101,4 +102,35 @@ it.effect("persists a source offer and immutable policy/hash across a database r
       }).pipe(Effect.provide(NodeSqliteClient.layer({ filename }))),
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("retains sealed legacy moves while accepting the Git-backed policy", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* schema;
+    yield* migration;
+    yield* sql`INSERT INTO thread_execution_fences VALUES('thread','source',2,'enrollment','active')`;
+    const intents = makeThreadMoveTransferIntent(sql);
+    yield* intents.create(owner, ["launchpad-thread-chunks-v1"]);
+    yield* intents.bind(owner, "v1-64MiB", "a".repeat(64));
+    yield* gitBackedMigration;
+    expect(yield* intents.get(owner)).toMatchObject({
+      transferEncodingPolicy: "v1-64MiB",
+      manifestSha256: "a".repeat(64),
+    });
+    const next = { ...owner, operationId: "next" };
+    expect(
+      (yield* intents.create(next, [
+        "launchpad-thread-chunks-v1",
+        "launchpad-thread-chunks-v2",
+        "launchpad-workspace-git-v3",
+      ])).transferEncodingPolicy,
+    ).toBeNull();
+    yield* intents.bind(next, "workspace-git-v3-8MiB", "b".repeat(64));
+    expect(yield* intents.get(next)).toMatchObject({
+      transferEncodingPolicy: "workspace-git-v3-8MiB",
+      manifestSha256: "b".repeat(64),
+    });
+    expect(yield* sql`PRAGMA foreign_key_check`).toEqual([]);
+  }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
 );

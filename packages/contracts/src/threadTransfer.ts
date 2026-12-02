@@ -32,7 +32,11 @@ const ObjectDigest = Schema.Struct({
   size: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export const ThreadWorkspaceManifest = Schema.Struct({
-  format: Schema.Literals(["launchpad-workspace-v1", "launchpad-workspace-v2"]),
+  format: Schema.Literals([
+    "launchpad-workspace-v1",
+    "launchpad-workspace-v2",
+    "launchpad-workspace-v3",
+  ]),
   threadId: Schema.NonEmptyString,
   objectFormat: Schema.Literals(["sha1", "sha256"]),
   head: ObjectId,
@@ -44,12 +48,21 @@ export const ThreadWorkspaceManifest = Schema.Struct({
   index: ObjectDigest,
   files: Schema.Array(WorkspaceFile),
   environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+  gitBackedPaths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 }).check(
-  Schema.makeFilter((manifest) =>
-    manifest.format === "launchpad-workspace-v2"
-      ? Boolean(manifest.environmentFiles?.length)
-      : manifest.environmentFiles === undefined,
-  ),
+  Schema.makeFilter((manifest) => {
+    if (manifest.format === "launchpad-workspace-v1")
+      return manifest.environmentFiles === undefined && manifest.gitBackedPaths === undefined;
+    if (manifest.format === "launchpad-workspace-v2")
+      return Boolean(manifest.environmentFiles?.length) && manifest.gitBackedPaths === undefined;
+    if (manifest.gitBackedPaths === undefined || manifest.environmentFiles?.length === 0)
+      return false;
+    const regular = new Set(
+      manifest.files.filter((file) => file.kind === "file").map((file) => file.path),
+    );
+    for (const file of manifest.environmentFiles ?? []) regular.delete(file);
+    return manifest.gitBackedPaths.every((file) => regular.delete(file));
+  }),
 );
 export type ThreadWorkspaceManifest = typeof ThreadWorkspaceManifest.Type;
 

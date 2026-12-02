@@ -9,6 +9,7 @@ import { EnvironmentId } from "@t3tools/contracts";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import {
   normalizeThreadTransferFormats,
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import { RELAY_THREAD_VM_ENROLL_PROOF_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
@@ -109,6 +110,9 @@ export const enrollThreadVm = Effect.fn("ThreadVmEnrollment.enroll")(function* (
   );
   const crypto = yield* Crypto.Crypto;
   const now = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
+  const formats = input.moveGitBackedWorkspace
+    ? THREAD_TRANSFER_GIT_BACKED_FORMATS
+    : THREAD_TRANSFER_SUPPORTED_FORMATS;
   const proof = yield* signRelayJwt({
     privateKey: keys.privateKey,
     typ: RELAY_THREAD_VM_ENROLL_PROOF_TYP,
@@ -124,7 +128,7 @@ export const enrollThreadVm = Effect.fn("ThreadVmEnrollment.enroll")(function* (
       seed: Redacted.value(input.seed),
       environmentId,
       environmentPublicKey: keys.publicKey,
-      threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
+      threadTransferFormats: formats,
     },
   }).pipe(Effect.mapError(failed("identity")));
   const client = yield* HttpClient.HttpClient;
@@ -140,18 +144,18 @@ export const enrollThreadVm = Effect.fn("ThreadVmEnrollment.enroll")(function* (
       Effect.timeout("30 seconds"),
       Effect.mapError(failed("request")),
     );
+  const admittedFormats = normalizeThreadTransferFormats(response.threadTransferFormats);
   if (
     response.environmentId !== environmentId ||
     !sameScope(response.scope, input.scope) ||
     response.relayIssuer !== relayIssuer ||
-    (response.threadTransferFormats !== undefined &&
-      normalizeThreadTransferFormats(response.threadTransferFormats).join(",") !==
-        THREAD_TRANSFER_SUPPORTED_FORMATS.join(","))
+    ((input.moveGitBackedWorkspace || response.threadTransferFormats !== undefined) &&
+      admittedFormats.join(",") !== formats.join(","))
   )
     return yield* new ThreadVmEnrollmentError({ stage: "response" });
   const installed = {
     ...response,
-    threadTransferFormats: normalizeThreadTransferFormats(response.threadTransferFormats),
+    threadTransferFormats: admittedFormats,
     relayUrl,
     operationId: input.operationId,
   };

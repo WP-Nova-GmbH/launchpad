@@ -5,7 +5,11 @@ import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { ThreadTransferFormat } from "@t3tools/contracts/relay";
 import { RelayEnvironmentPrincipal } from "@t3tools/contracts/relay";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
-import { THREAD_TRANSFER_SUPPORTED_FORMATS } from "@t3tools/shared/threadTransferEncoding";
+import {
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_SUPPORTED_FORMATS,
+} from "@t3tools/shared/threadTransferEncoding";
+import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -20,6 +24,7 @@ import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
 import { makeThreadVmBindingStore } from "./ThreadVmBindingStore.ts";
 import { makeThreadVmCapacityStore } from "./ThreadVmCapacityStore.ts";
 import { makeThreadVmEnrollmentStore } from "./ThreadVmEnrollmentStore.ts";
+import { makeThreadVmEnrollmentWorker } from "./ThreadVmEnrollmentWorker.ts";
 import { makeThreadVmProvisionStore } from "./ThreadVmProvisionStore.ts";
 import { nativeRestoreTestLayer } from "./testUtils/nativeRestoreCatalog.ts";
 
@@ -105,6 +110,7 @@ const fixture = Effect.fnUntraced(function* (formats?: readonly ThreadTransferFo
     bindings,
     issues: () => issues,
     ownerUserId,
+    hostId,
     organizationId,
     repositoryId,
     sourceEnvironmentId,
@@ -124,7 +130,10 @@ const noObjects = ThreadArtifactObjectStorage.of({
   verify: () => Effect.die("Selection must not verify artifacts"),
   remove: () => Effect.die("Selection must not delete artifacts"),
 });
-const selectionFixture = Effect.fnUntraced(function* (formats?: readonly ThreadTransferFormat[]) {
+const selectionFixture = Effect.fnUntraced(function* (
+  formats?: readonly ThreadTransferFormat[],
+  sourceFormats: readonly ThreadTransferFormat[] = THREAD_TRANSFER_SUPPORTED_FORMATS,
+) {
   const f = yield* fixture(formats);
   yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at)
     VALUES(${f.organizationId},${f.ownerUserId},'admin','now','now')`;
@@ -148,7 +157,7 @@ const selectionFixture = Effect.fnUntraced(function* (formats?: readonly ThreadT
     expectedGeneration: 1,
     destinationEnvironmentId: `pending-vm:${f.input.operationId}`,
     destinationProjectId: `vm:${f.threadId}`,
-    sourceThreadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
+    sourceThreadTransferFormats: sourceFormats,
   });
   yield* f.sql`INSERT INTO relay_thread_vm_move_destinations(operation_id,allocation_id)
     VALUES(${f.input.operationId},${f.input.allocationId})`;
@@ -164,7 +173,7 @@ const selectionFixture = Effect.fnUntraced(function* (formats?: readonly ThreadT
     Effect.provideService(EnvironmentConnector, noNetwork),
     Effect.provideService(ThreadArtifactObjectStorage, noObjects),
   );
-  return { ...f, placements, select };
+  return { ...f, placements, select, db };
 });
 
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
@@ -196,6 +205,49 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             yield* f.store.exchange(f.input, f.issue);
             yield* f.sql`UPDATE relay_thread_vm_enrollments SET thread_transfer_formats_json=NULL WHERE allocation_id=${f.input.allocationId}`;
             expect((yield* f.select).transferEncodingPolicy).toBe("v1-64MiB");
+          }),
+      );
+      it.effect(
+        "selects Git-backed files only when the exact enrolled guest and source agree",
+        () =>
+          Effect.gen(function* () {
+            for (const [guest, source, expected] of [
+              [
+                THREAD_TRANSFER_GIT_BACKED_FORMATS,
+                THREAD_TRANSFER_GIT_BACKED_FORMATS,
+                "workspace-git-v3-8MiB",
+              ],
+              [
+                THREAD_TRANSFER_SUPPORTED_FORMATS,
+                THREAD_TRANSFER_GIT_BACKED_FORMATS,
+                "workspace-raw-v2-8MiB",
+              ],
+              [
+                THREAD_TRANSFER_GIT_BACKED_FORMATS,
+                THREAD_TRANSFER_SUPPORTED_FORMATS,
+                "workspace-raw-v2-8MiB",
+              ],
+            ] as const) {
+              const f = yield* selectionFixture(guest, source);
+              expect((yield* f.select).transferEncodingPolicy).toBeNull();
+              const context = yield* Effect.context<Crypto.Crypto | RelaySecretBox>();
+              const worker = makeThreadVmEnrollmentWorker(
+                f.sql,
+                (_sandbox, bootstrap) =>
+                  Effect.gen(function* () {
+                    expect(bootstrap.moveGitBackedWorkspace).toBe(
+                      source === THREAD_TRANSFER_GIT_BACKED_FORMATS ? true : undefined,
+                    );
+                    yield* f.store.exchange(f.input, f.issue).pipe(Effect.orDie);
+                    return f.receipt;
+                  }).pipe(Effect.provideContext(context)),
+                { url: "https://relay.test", issuer: "https://relay.test" },
+                f.hostId,
+              );
+              expect(yield* worker.runOne().pipe(Effect.provideService(RelayDb, f.db))).toBe(true);
+              expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+              expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+            }
           }),
       );
       for (const mismatch of ["revoked binding", "changed key"] as const)

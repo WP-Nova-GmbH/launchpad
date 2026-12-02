@@ -87,6 +87,7 @@ export function makeThreadMoveCheckpointStore(
             view.byName.get("manifest.json")?.sha256 !== view.manifest.transferManifestSha256
           )
             return yield* conflict("Move recovery data belongs to a different frozen source.");
+          const gitBackedWorkspace = header.workspace.format === "launchpad-workspace-v3";
           const files = new Map<string, { sha256: string; size?: number }>([
             ["manifest.json", { sha256: view.manifest.transferManifestSha256 }],
             ["history/manifest.json", { sha256: hash(encodeHistory(h)) }],
@@ -97,6 +98,17 @@ export function makeThreadMoveCheckpointStore(
             ["workspace/repository.bundle", header.workspace.bundle],
             ["workspace/index", header.workspace.index],
           ]);
+          if (gitBackedWorkspace) {
+            const gitBackedPaths = new Set(header.workspace.gitBackedPaths);
+            for (const file of header.workspace.files) {
+              if (file.kind !== "file" || gitBackedPaths.has(file.path)) continue;
+              const name = `workspace/objects/${file.sha256}`;
+              const previous = files.get(name);
+              if (previous && previous.size !== file.size)
+                return yield* conflict("Move workspace files disagree on a shared object's size.");
+              files.set(name, { sha256: file.sha256, size: file.size });
+            }
+          }
           const attachmentIds = new Set<string>(),
             attachmentNames = new Set<string>();
           const threadSegment = toSafeThreadAttachmentSegment(input.threadId);
@@ -137,7 +149,8 @@ export function makeThreadMoveCheckpointStore(
           }
           // The destination importer validates Git semantics and checkout installation.
           for (const file of view.manifest.files) {
-            if (file.path.startsWith("workspace/") && !files.has(file.path)) continue;
+            if (!gitBackedWorkspace && file.path.startsWith("workspace/") && !files.has(file.path))
+              continue;
             const expected = files.get(file.path);
             if (
               !expected ||
@@ -297,7 +310,14 @@ export function makeThreadMoveCheckpointStore(
                 phase: string;
                 sourceCursor: number;
                 manifestSha256: string;
-              }>`SELECT phase,source_cursor AS "sourceCursor",manifest_sha256 AS "manifestSha256" FROM relay_thread_moves WHERE operation_id=${input.operationId} AND thread_id=${input.threadId}`;
+                transferEncodingPolicy: string | null;
+                localUpload: boolean;
+              }>`SELECT m.phase,m.source_cursor AS "sourceCursor",m.manifest_sha256 AS "manifestSha256",
+                m.transfer_encoding_policy AS "transferEncodingPolicy",
+                EXISTS(SELECT 1 FROM relay_thread_vm_move_destinations d WHERE d.operation_id=m.operation_id)
+                  AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_bindings b
+                    WHERE b.environment_id=m.source_environment_id AND b.thread_id=m.thread_id) AS "localUpload"
+                FROM relay_thread_moves m WHERE m.operation_id=${input.operationId} AND m.thread_id=${input.threadId}`;
               if (
                 !placement ||
                 placement.operationId !== input.operationId ||
@@ -309,6 +329,11 @@ export function makeThreadMoveCheckpointStore(
                 move.manifestSha256 !== view.manifest.transferManifestSha256
               )
                 return yield* conflict("Move no longer owns this exact frozen source.");
+              if (
+                gitBackedWorkspace &&
+                (move.transferEncodingPolicy !== "workspace-git-v3-8MiB" || !move.localUpload)
+              )
+                return yield* conflict("Workspace format does not match the selected move policy.");
               const mirrored = yield* sql<{
                 eventId: string;
                 type: string;
@@ -379,12 +404,7 @@ export function makeThreadMoveCheckpointStore(
               // Retain reset defaults from the verified archive, even after its
               // disposable workspace payload and whole-disk backup expire.
               yield* sql`INSERT INTO relay_thread_move_checkpoints (operation_id,thread_id,manifest_artifact_id,native_checkpoint_operation_id,artifact_count,workspace_branch,workspace_revision) VALUES (${input.operationId},${input.threadId},${input.manifestArtifactId},${nativeCheckpointOperationId},${recoveryEntries.length},${header.workspace.branch},${header.workspace.head}) ON CONFLICT DO NOTHING`;
-              const [localUpload] = yield* sql`SELECT 1 FROM relay_thread_vm_move_destinations d
-                JOIN relay_thread_moves m USING(operation_id)
-                WHERE d.operation_id=${input.operationId}
-                  AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_bindings b
-                    WHERE b.environment_id=m.source_environment_id AND b.thread_id=m.thread_id)`;
-              if (localUpload) {
+              if (move.localUpload) {
                 const bundle = view.byName.get("workspace/repository.bundle")!;
                 const byId = new Map(
                   view.manifest.objects.map((object) => [object.artifactId, object]),

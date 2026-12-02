@@ -1,4 +1,5 @@
 import * as HttpClient from "effect/unstable/http/HttpClient";
+import * as HttpClientResponse from "effect/unstable/http/HttpClientResponse";
 import { makeThreadLocalEnrollmentWorker } from "./ThreadLocalEnrollmentWorker.ts";
 import {
   RelayOrganizationId,
@@ -11,6 +12,7 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import {
   CommandId,
   EnvironmentId,
@@ -76,6 +78,7 @@ import {
   ThreadVmCodexAuthSourceError,
 } from "./ThreadVmCodexAuthSource.ts";
 import { THREAD_VM_IDENTITY_SECRET } from "./ThreadVmEnrollment.ts";
+import * as vmMoveWorkspace from "./ThreadVmMoveWorkspace.ts";
 import { VmWorkloadMaintenance, VmWorkloadTracking } from "../vmWorkloadCommand.ts";
 import { ThreadExecution } from "./ThreadExecution.ts";
 import { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
@@ -256,6 +259,8 @@ for (const lost of [
   "enroll-confirm",
   "enroll-cancel-prepare",
   "nested-worktree-private-vm",
+  "nested-worktree-private-vm-git-backed",
+  "nested-worktree-private-vm-git-backed-corrupt",
   "nested-worktree-machine",
   "unsafe-symlink-private-vm",
   "unreadable-source-vm-identity",
@@ -315,15 +320,20 @@ for (const lost of [
                                             ? `blocks ${lost} before installing a checkout or changing local files`
                                             : lost === "frozen-checkpoint-receipts"
                                               ? "waits for both exact frozen checkpoint receipts before publishing or repairing a move"
-                                              : lost === "nested-worktree-private-vm"
-                                                ? "uploads the selected checkout and environment files after a source retry"
-                                                : lost === "nested-worktree-machine"
-                                                  ? "preserves strict export for nested worktrees in ordinary machine moves"
-                                                  : lost === "unsafe-symlink-private-vm"
-                                                    ? "reports an unsafe symlink and waits for manual action before saving again"
-                                                    : lost === "unreadable-source-vm-identity"
-                                                      ? "stops an unscoped VM move when it cannot read the source identity"
-                                                      : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                              : lost === "nested-worktree-private-vm-git-backed"
+                                                ? "activates a private VM with Git-backed files and the saved local edits"
+                                                : lost ===
+                                                    "nested-worktree-private-vm-git-backed-corrupt"
+                                                  ? "reopens the original machine after a Git-backed restore fails and the VM is removed"
+                                                  : lost === "nested-worktree-private-vm"
+                                                    ? "uploads the selected checkout and environment files after a source retry"
+                                                    : lost === "nested-worktree-machine"
+                                                      ? "preserves strict export for nested worktrees in ordinary machine moves"
+                                                      : lost === "unsafe-symlink-private-vm"
+                                                        ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                        : lost === "unreadable-source-vm-identity"
+                                                          ? "stops an unscoped VM move when it cannot read the source identity"
+                                                          : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -337,10 +347,12 @@ for (const lost of [
             dst = path.join(root, "destination");
           const nestedWorktree = path.join(src, "nested");
           const moveNestedWorktree = lost.startsWith("nested-worktree-");
+          const gitBackedCorrupt = lost === "nested-worktree-private-vm-git-backed-corrupt";
+          const gitBacked = lost === "nested-worktree-private-vm-git-backed" || gitBackedCorrupt;
           const unsafeSymlink = lost === "unsafe-symlink-private-vm";
           const invalidIdentity = lost === "unreadable-source-vm-identity";
           const toPrivateVm =
-            lost === "nested-worktree-private-vm" || unsafeSymlink || invalidIdentity;
+            lost === "nested-worktree-private-vm" || gitBacked || unsafeSymlink || invalidIdentity;
           const postInstallAuthLoss = lost.startsWith("vm-auth-");
           const targetProjectId =
             postInstallAuthLoss || toPrivateVm ? ProjectId.make(`vm:${threadId}`) : projectId;
@@ -397,6 +409,10 @@ for (const lost of [
             "origin",
             "https://github.com/test/enrollment.git",
           ]);
+          if (gitBacked) {
+            yield* fs.writeFileString(path.join(src, "README"), "staged work\n");
+            yield* git(src, ["add", "README"]);
+          }
           yield* fs.writeFileString(path.join(src, "README"), "uncommitted work\n");
           if (moveNestedWorktree) {
             yield* git(src, ["worktree", "add", "--detach", nestedWorktree]);
@@ -452,12 +468,20 @@ for (const lost of [
             remote ? Effect.succeed(remote) : Effect.fail(failure()),
           );
           const transport: ThreadMoveTransport = {
-            sourceFormats: () =>
+            sourceFormats: (_owner, allowGitBacked) =>
               Effect.gen(function* () {
                 formatReads++;
                 if (lost.startsWith("encoding-cancel-"))
                   return yield* Effect.die("Cancellation must not discover a new encoding");
                 if (lost === "encoding-health-retry" && formatReads === 1) return yield* failure();
+                if (gitBacked) {
+                  expect(allowGitBacked).toBe(true);
+                  return [
+                    "launchpad-thread-chunks-v1",
+                    "launchpad-thread-chunks-v2",
+                    "launchpad-workspace-git-v3",
+                  ] as const;
+                }
                 return packedEncoding && (formatReads === 1 || lost === "encoding-health-retry")
                   ? (["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"] as const)
                   : (["launchpad-thread-chunks-v1"] as const);
@@ -472,8 +496,11 @@ for (const lost of [
                 }
                 return (remote = {
                   ...remote!,
-                  transferEncodingPolicy:
-                    lost === "encoding-wait" && selections === 1 ? null : "workspace-raw-v2-8MiB",
+                  transferEncodingPolicy: gitBacked
+                    ? "workspace-git-v3-8MiB"
+                    : lost === "encoding-wait" && selections === 1
+                      ? null
+                      : "workspace-raw-v2-8MiB",
                 });
               }),
             pending: () => Effect.succeed({ entries: [], next: null }),
@@ -483,9 +510,15 @@ for (const lost of [
                 expect(input.cancelBeforeStart).toBe(!toPrivateVm);
                 expect(input.sourceMessageId).toBe("move");
                 expect(input.sourceThreadTransferFormats).toEqual(
-                  lost === "encoding-cancel-v2"
-                    ? ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"]
-                    : undefined,
+                  gitBacked
+                    ? [
+                        "launchpad-thread-chunks-v1",
+                        "launchpad-thread-chunks-v2",
+                        "launchpad-workspace-git-v3",
+                      ]
+                    : lost === "encoding-cancel-v2"
+                      ? ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"]
+                      : undefined,
                 );
                 vmBegins++;
                 remote = {
@@ -500,6 +533,9 @@ for (const lost of [
                   phase: toPrivateVm ? "preparing" : "aborted",
                   sourceCursor: null,
                   manifestSha256: null,
+                  ...(gitBacked
+                    ? { transferEncodingPolicy: null, sourceReopenRequired: true }
+                    : {}),
                 };
                 return { status: "accepted" as const, move: remote };
               }),
@@ -1077,7 +1113,27 @@ for (const lost of [
                 expect(manualFailures).toHaveLength(1);
                 expect(uploadStarts).toBe(0);
                 yield* fs.writeFileString(path.join(src, ".env"), "SELECTED=fixture\n");
-                source = yield* makeThreadMoveWorker(transport, history, commands);
+                const sourceGitignore = yield* fs.readFileString(path.join(src, ".gitignore"));
+                const gitignoreHash = NodeCrypto.createHash("sha256")
+                  .update(sourceGitignore)
+                  .digest("hex");
+                const makeSource = makeThreadMoveWorker(transport, history, commands);
+                source = yield* gitBackedCorrupt
+                  ? makeSource.pipe(
+                      Effect.provideService(FileSystem.FileSystem, {
+                        ...fs,
+                        writeFileString: (file, contents, options) =>
+                          fs.writeFileString(
+                            file,
+                            path.basename(file) === "manifest.json" &&
+                              contents.includes('"launchpad-workspace-v3"')
+                              ? contents.replaceAll(gitignoreHash, "0".repeat(64))
+                              : contents,
+                            options,
+                          ),
+                      }),
+                    )
+                  : makeSource;
                 yield* source.source(threadId);
                 expect(uploadStarts).toBe(0);
                 remote = {
@@ -1103,6 +1159,185 @@ for (const lost of [
                   "README",
                   "new.ts",
                 ]);
+                if (gitBacked) {
+                  expect(manifest.workspace.format).toBe("launchpad-workspace-v3");
+                  expect(manifest.workspace.gitBackedPaths).toEqual([".gitignore"]);
+                  const index = yield* decodeTransferIndex(
+                    new TextDecoder().decode(uploads.get(remote!.manifestArtifactId!)!),
+                  );
+                  expect(index.files.map((entry) => entry.path)).not.toContain(
+                    `workspace/objects/${gitignoreHash}`,
+                  );
+                  const completedUploads = uploadStarts;
+                  source = yield* makeThreadMoveWorker(transport, history, commands);
+                  yield* source.source(threadId);
+                  expect(formatReads).toBe(1);
+                  expect(selections).toBe(1);
+                  expect(uploadStarts).toBe(completedUploads);
+
+                  const owner = {
+                    threadId,
+                    operationId: remote!.operationId,
+                    environmentId: destinationId,
+                    generation: 2,
+                    relayUrl: enrolled.relayUrl,
+                  };
+                  const vmRoot = path.join(root, "vm-project");
+                  yield* fs.makeDirectory(vmRoot);
+                  const prepare = vmMoveWorkspace.prepareThreadVmMoveWorkspace;
+                  yield* Effect.acquireRelease(
+                    Effect.sync(() =>
+                      vi
+                        .spyOn(vmMoveWorkspace, "prepareThreadVmMoveWorkspace")
+                        .mockImplementation((owner, projectId) =>
+                          prepare(owner, projectId, vmRoot),
+                        ),
+                    ),
+                    (spy) =>
+                      Effect.sync(() => {
+                        spy.mockRestore();
+                      }),
+                  );
+                  const scope = {
+                    allocationId: "allocation",
+                    threadId,
+                    repositoryId: "repository",
+                    generation: owner.generation,
+                  };
+                  const records = new Map<string, Uint8Array>([
+                    [
+                      THREAD_VM_IDENTITY_SECRET,
+                      new TextEncoder().encode(
+                        yield* encodeMoveJson({
+                          ...owner,
+                          scope,
+                          relayIssuer: owner.relayUrl,
+                          environmentCredential: "fixture-private-credential",
+                          cloudMintPublicKey: "fixture-key",
+                          threadTransferFormats: [
+                            "launchpad-thread-chunks-v1",
+                            "launchpad-thread-chunks-v2",
+                            "launchpad-workspace-git-v3",
+                          ],
+                        }),
+                      ),
+                    ],
+                  ]);
+                  yield* Effect.gen(function* () {
+                    const destinationEngine = yield* OrchestrationEngineService;
+                    const destinationSql = yield* SqlClient.SqlClient;
+                    const destinationFences = makeThreadExecutionFence(destinationSql);
+                    const destination = yield* makeThreadMoveWorker(
+                      transport,
+                      makeThreadHistorySync(destinationSql, destinationEngine, {
+                        append: () => Effect.void,
+                        confirmThrough: () => Effect.void,
+                      }),
+                      commands,
+                    );
+                    if (gitBackedCorrupt) {
+                      expect(yield* Effect.flip(destination.destination(owner))).toMatchObject({
+                        message: "Git workspace object failed its integrity check.",
+                      });
+                      expect(remote?.failureDetail).toBe(
+                        "Git workspace object failed its integrity check.",
+                      );
+                      expect(commits).toBe(0);
+                      expect(yield* fs.readDirectory(vmRoot)).toEqual([]);
+                      return;
+                    }
+                    yield* destination.destination(owner);
+                    expect(remote?.phase).toBe("completed");
+                    expect((yield* destinationFences.get(threadId))?.phase).toBe("active");
+                    expect((yield* queue).entries.map((entry) => entry.messageId)).toEqual([
+                      "prompt",
+                    ]);
+                    expect(yield* fs.readFileString(path.join(vmRoot, ".gitignore"))).toBe(
+                      sourceGitignore,
+                    );
+                    expect(yield* fs.readFileString(path.join(vmRoot, "README"))).toBe(
+                      "uncommitted work\n",
+                    );
+                    expect(yield* fs.readFileString(path.join(vmRoot, "new.ts"))).toBe(
+                      "export const value = 1;\n",
+                    );
+                    expect(yield* fs.readFileString(path.join(vmRoot, ".env"))).toBe(
+                      "SELECTED=fixture\n",
+                    );
+                    expect(yield* fs.exists(path.join(vmRoot, ".env.other"))).toBe(false);
+                    expect((yield* git(vmRoot, ["status", "--porcelain"])).stdout).toBe(
+                      "MM README\n?? new.ts\n",
+                    );
+                    expect((yield* git(vmRoot, ["show", ":README"])).stdout).toBe("staged work\n");
+                  }).pipe(
+                    Effect.provide(
+                      Layer.mergeAll(
+                        environment(path.join(root, "destination-state")),
+                        Layer.succeed(VmWorkloadTracking, true),
+                        Layer.succeed(VmWorkloadMaintenance, yield* Semaphore.make(1)),
+                        Layer.succeed(ServerEnvironmentIdentity, {
+                          getEnvironmentId: Effect.succeed(destinationId),
+                        }),
+                        Layer.mock(ServerSecretStore)({
+                          get: (name) => Effect.sync(() => Option.fromNullishOr(records.get(name))),
+                          create: (name, value) =>
+                            Effect.sync(() => {
+                              records.set(name, value);
+                            }),
+                          set: (name, value) =>
+                            Effect.sync(() => {
+                              records.set(name, value);
+                            }),
+                        }),
+                        Layer.mock(ThreadVmProviderAuth)({
+                          readiness: () => Effect.succeed({ _tag: "Ready" as const }),
+                        }),
+                        Layer.succeed(
+                          HttpClient.HttpClient,
+                          HttpClient.make((request) =>
+                            Effect.succeed(
+                              HttpClientResponse.fromWeb(
+                                request,
+                                Response.json({
+                                  ...owner,
+                                  repositoryId: scope.repositoryId,
+                                  canonicalKey: "github.com/test/enrollment",
+                                }),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                  if (gitBackedCorrupt) {
+                    // Cancellation reaches the relay while the source is still frozen.
+                    yield* transport.abort({ ...enrolled, operationId: owner.operationId });
+                    yield* source.source(threadId);
+                    expect(remote?.phase).toBe("aborting");
+                    expect(reopenAcks).toBe(0);
+                    expect((yield* fences.get(threadId))?.phase).toBe("frozen");
+                    remote = { ...remote!, phase: "aborted" };
+                    source = yield* makeThreadMoveWorker(transport, history, commands);
+                    yield* source.source(threadId);
+                    expect(reopenAcks).toBe(1);
+                    expect((yield* fences.get(threadId))?.phase).toBe("active");
+                    expect((yield* queue).entries.map((entry) => entry.messageId)).toEqual([
+                      "prompt",
+                    ]);
+                    expect(commits).toBe(0);
+                  } else {
+                    yield* source.source(threadId);
+                    expect((yield* fences.get(threadId))?.phase).toBe("retired");
+                    expect(commits).toBe(1);
+                  }
+                  expect(yield* fs.readFileString(path.join(src, "README"))).toBe(
+                    "uncommitted work\n",
+                  );
+                  expect(yield* fs.readFileString(path.join(src, ".env"))).toBe(
+                    "SELECTED=fixture\n",
+                  );
+                }
               } else {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
                   message: expect.stringContaining("Nested repositories and submodules"),

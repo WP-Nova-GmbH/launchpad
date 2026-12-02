@@ -14,6 +14,7 @@ import {
   copyWorkspaceFiles,
   findIgnoredPrivateVmEnvironmentFiles,
   foldPath,
+  isWorkspaceSqliteSidecar,
   materializeWorkspaceFiles,
   safeWorkspacePath,
   scanWorkspaceFiles,
@@ -35,6 +36,16 @@ const checkpointPrefix = (threadId: string) =>
 const headRef = "refs/t3/transfer/head";
 const indexRef = "refs/t3/transfer/index";
 const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
+
+const readIndexBlobs = Effect.fnUntraced(function* (cwd: string, indexTree: string) {
+  const { stdout } = yield* git(cwd, ["ls-tree", "-r", "--full-tree", "-z", indexTree]);
+  const blobs = new Map<string, { objectId: string; executable: boolean }>();
+  for (const entry of stdout.split("\0")) {
+    const match = /^(100644|100755) blob ([a-f0-9]{40}|[a-f0-9]{64})\t([\s\S]+)$/.exec(entry);
+    if (match) blobs.set(match[3]!, { objectId: match[2]!, executable: match[1] === "100755" });
+  }
+  return blobs;
+});
 
 const readSourceState = Effect.fnUntraced(function* (cwd: string, threadId: string) {
   const fs = yield* workspaceFileSystem;
@@ -190,6 +201,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   readonly environmentFiles?: ReadonlyArray<string>;
   readonly environmentFileCheckoutKey?: string;
   readonly requiredFiles?: ReadonlyArray<string>;
+  readonly gitBackedFiles?: true;
 }) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -213,6 +225,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
     input.skipLocalDirectories,
     input.environmentFiles,
     input.environmentFileCheckoutKey,
+    input.gitBackedFiles ? state.objectFormat : undefined,
   );
   if (input.requiredFiles?.length) {
     const omitted = [...(scan.skippedWorktrees?.keys() ?? [])].map(foldPath);
@@ -295,7 +308,25 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
     for (const ref of refs) yield* git(temporaryGit, ["update-ref", ref.ref, ref.commit]);
     const bundlePath = path.join(directory, "repository.bundle");
     yield* git(temporaryGit, ["bundle", "create", bundlePath, ...refs.map((ref) => ref.ref)]);
-    const files = yield* copyWorkspaceFiles(root, directory, scan);
+    const blobs =
+      input.gitBackedFiles && scan.gitObjectIds.size > 0
+        ? yield* readIndexBlobs(temporaryGit, indexTree).pipe(Effect.orElseSucceed(() => null))
+        : null;
+    const matchingPaths = new Set<string>();
+    if (blobs) {
+      for (const file of scan.files) {
+        if (file.kind !== "file" || isWorkspaceSqliteSidecar(file.path, scan.sqlite)) continue;
+        const blob = blobs.get(file.path);
+        if (
+          blob &&
+          blob.executable === file.executable &&
+          blob.objectId === scan.gitObjectIds.get(file.path)
+        )
+          matchingPaths.add(file.path);
+      }
+    }
+    const gitBackedPaths = matchingPaths.size > 0 ? matchingPaths : undefined;
+    const files = yield* copyWorkspaceFiles(root, directory, scan, gitBackedPaths);
     if (input.environmentFiles !== undefined)
       yield* checkCheckpointEnvironmentFiles(
         root,
@@ -311,7 +342,11 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       );
     yield* fs.remove(temporaryGit, { recursive: true });
     const manifest: ThreadWorkspaceManifest = {
-      format: input.environmentFiles?.length ? "launchpad-workspace-v2" : "launchpad-workspace-v1",
+      format: gitBackedPaths
+        ? "launchpad-workspace-v3"
+        : input.environmentFiles?.length
+          ? "launchpad-workspace-v2"
+          : "launchpad-workspace-v1",
       threadId: input.threadId,
       objectFormat: state.objectFormat,
       head: state.head,
@@ -322,6 +357,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       bundle: yield* workspaceFileHash(bundlePath),
       index: yield* workspaceFileHash(indexPath),
       files,
+      ...(gitBackedPaths ? { gitBackedPaths: [...gitBackedPaths] } : {}),
       ...(input.environmentFiles?.length ? { environmentFiles: input.environmentFiles } : {}),
     };
     yield* fs.chmod(indexPath, 0o600);
@@ -451,7 +487,24 @@ export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function
       yield* git(directory, ["symbolic-ref", "HEAD", `refs/heads/${manifest.branch}`]);
       yield* git(directory, ["update-ref", `refs/heads/${manifest.branch}`, manifest.head]);
     } else yield* git(directory, ["update-ref", "--no-deref", "HEAD", manifest.head]);
-    yield* materializeWorkspaceFiles(manifest.files, root, directory);
+    const gitBackedFiles = new Map<string, string>();
+    if (manifest.gitBackedPaths?.length) {
+      const blobs = yield* readIndexBlobs(directory, manifest.indexTree);
+      const files = new Map(manifest.files.map((file) => [file.path, file]));
+      for (const entry of manifest.gitBackedPaths) {
+        const blob = blobs.get(entry);
+        const file = files.get(entry);
+        if (
+          !blob ||
+          file?.kind !== "file" ||
+          blob.executable !== file.executable ||
+          isEnvironmentPath(entry)
+        )
+          return yield* workspaceFailure("Git workspace file does not match the saved index.");
+        gitBackedFiles.set(entry, blob.objectId);
+      }
+    }
+    yield* materializeWorkspaceFiles(manifest.files, root, directory, gitBackedFiles);
     if (manifest.environmentFiles)
       yield* excludeImportedEnvironmentFiles(directory, manifest.environmentFiles);
     yield* git(directory, ["update-ref", "-d", headRef]);

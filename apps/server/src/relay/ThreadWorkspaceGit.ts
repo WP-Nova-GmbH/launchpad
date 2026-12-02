@@ -1,6 +1,29 @@
+import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
+import * as Pull from "effect/Pull";
+import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/unstable/process";
 import { ProcessRunner } from "../processRunner.ts";
+import { workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import { workspaceFailure } from "./ThreadWorkspaceTransferError.ts";
+
+const workspaceGitTimeout = "5 minutes";
+const workspaceGitOptions = [
+  "-c",
+  "core.hooksPath=/dev/null",
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "core.untrackedCache=false",
+];
+const workspaceGitEnv = {
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_CONFIG_COUNT: "0",
+  GIT_NO_REPLACE_OBJECTS: "1",
+  GIT_OPTIONAL_LOCKS: "0",
+  GIT_TERMINAL_PROMPT: "0",
+};
 
 export const workspaceGit = Effect.fnUntraced(function* (
   cwd: string,
@@ -17,30 +40,14 @@ export const workspaceGit = Effect.fnUntraced(function* (
   const result = yield* runner
     .run({
       command: "git",
-      args: [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.untrackedCache=false",
-        ...args,
-      ],
+      args: [...workspaceGitOptions, ...args],
       cwd,
-      timeout: "5 minutes",
+      timeout: workspaceGitTimeout,
       maxOutputBytes: 32 * 1024 * 1024,
       ...(stdoutChunks
         ? { onStdoutChunk: (chunk: Uint8Array) => void stdoutChunks.push(chunk) }
         : {}),
-      env: {
-        GIT_CONFIG_NOSYSTEM: "1",
-        GIT_CONFIG_GLOBAL: "/dev/null",
-        GIT_CONFIG_COUNT: "0",
-        GIT_NO_REPLACE_OBJECTS: "1",
-        GIT_OPTIONAL_LOCKS: "0",
-        GIT_TERMINAL_PROMPT: "0",
-        ...options?.env,
-      },
+      env: { ...workspaceGitEnv, ...options?.env },
       ...(options?.stdin !== undefined ? { stdin: options.stdin } : {}),
     })
     .pipe(Effect.mapError(() => workspaceFailure("Git could not prepare a portable workspace.")));
@@ -64,3 +71,87 @@ export const workspaceGitText = Effect.fnUntraced(function* (
 ) {
   return (yield* workspaceGit(cwd, args, env ? { env } : undefined)).stdout.trim();
 });
+
+export const restoreWorkspaceGitFiles = Effect.fnUntraced(
+  function* (
+    cwd: string,
+    files: ReadonlyArray<{
+      readonly target: string;
+      readonly objectId: string;
+      readonly sha256: string;
+      readonly size: number;
+      readonly executable: boolean;
+    }>,
+  ) {
+    if (!files.length) return;
+    const fs = yield* workspaceFileSystem;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const failed = () => workspaceFailure("Git could not restore the saved workspace files.");
+    const child = yield* spawner
+      .spawn(
+        ChildProcess.make("git", [...workspaceGitOptions, "cat-file", "--batch"], {
+          cwd,
+          env: workspaceGitEnv,
+          extendEnv: true,
+          stdin: Stream.encodeText(
+            Stream.make(files.map((file) => file.objectId).join("\n") + "\n"),
+          ),
+          stderr: "ignore",
+          forceKillAfter: "2 seconds",
+        }),
+      )
+      .pipe(Effect.mapError(failed));
+    const pull = (yield* Stream.toPull(child.stdout.pipe(Stream.rechunk(1)))).pipe(
+      Pull.catchDone(() => Effect.succeed(null)),
+      Effect.mapError(failed),
+    );
+    let remaining: Uint8Array = new Uint8Array();
+    const take = Effect.fnUntraced(function* (max: number) {
+      while (remaining.length === 0) {
+        const next = yield* pull;
+        if (next === null) return yield* failed();
+        remaining = next[0];
+      }
+      const bytes = remaining.subarray(0, max);
+      remaining = remaining.subarray(bytes.length);
+      return bytes;
+    });
+    const expectBytes = Effect.fnUntraced(function* (value: string) {
+      let expected: Uint8Array = Buffer.from(value);
+      while (expected.length !== 0) {
+        const bytes = yield* take(expected.length);
+        if (!Buffer.from(bytes).equals(expected.subarray(0, bytes.length))) return yield* failed();
+        expected = expected.subarray(bytes.length);
+      }
+    });
+    for (const file of files) {
+      yield* expectBytes(`${file.objectId} blob ${file.size}\n`);
+      const mode = file.executable ? 0o700 : 0o600;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const handle = yield* fs.open(file.target, { flag: "wx", mode });
+          const digest = NodeCrypto.createHash("sha256");
+          let bytesLeft = file.size;
+          while (bytesLeft !== 0) {
+            const bytes = yield* take(bytesLeft);
+            yield* handle.writeAll(bytes);
+            digest.update(bytes);
+            bytesLeft -= bytes.length;
+          }
+          if (digest.digest("hex") !== file.sha256)
+            return yield* workspaceFailure("Git workspace object failed its integrity check.");
+        }),
+      );
+      yield* expectBytes("\n");
+      yield* fs.chmod(file.target, mode);
+    }
+    if (remaining.length !== 0 || (yield* pull) !== null) return yield* failed();
+    if ((yield* child.exitCode.pipe(Effect.mapError(failed))) !== 0) return yield* failed();
+  },
+  Effect.scoped,
+  Effect.timeoutOrElse({
+    duration: workspaceGitTimeout,
+    orElse: () =>
+      Effect.fail(workspaceFailure("Git timed out restoring the saved workspace files.")),
+  }),
+);

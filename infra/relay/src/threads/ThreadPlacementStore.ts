@@ -15,6 +15,7 @@ import {
 import {
   normalizeThreadTransferFormats,
   threadTransferPolicyForFormat,
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import type { PgClient } from "@effect/sql-pg/PgClient";
@@ -514,6 +515,7 @@ export function makeThreadPlacementStore(sql: PgClient) {
       | "destinationProjectId"
     > & {
       readonly destinationThreadTransferFormats: readonly ThreadTransferFormat[];
+      readonly allowGitBackedWorkspace?: true;
     },
   ) {
     return yield* sql.withTransaction(
@@ -540,9 +542,12 @@ export function makeThreadPlacementStore(sql: PgClient) {
         if (!offer) return yield* conflict("The source format offer is unavailable");
         const source = normalizeThreadTransferFormats(offer.formats);
         const destination = normalizeThreadTransferFormats(input.destinationThreadTransferFormats);
-        const format = THREAD_TRANSFER_SUPPORTED_FORMATS.toReversed().find(
-          (format) => source.includes(format) && destination.includes(format),
-        );
+        const formats = input.allowGitBackedWorkspace
+          ? THREAD_TRANSFER_GIT_BACKED_FORMATS
+          : THREAD_TRANSFER_SUPPORTED_FORMATS;
+        const format = formats
+          .toReversed()
+          .find((format) => source.includes(format) && destination.includes(format));
         if (!format) return yield* conflict("The environments share no supported transfer format");
         yield* sql`UPDATE relay_thread_moves SET transfer_encoding_policy=${threadTransferPolicyForFormat(format)}
         WHERE operation_id=${input.operationId} AND transfer_encoding_policy IS NULL`;

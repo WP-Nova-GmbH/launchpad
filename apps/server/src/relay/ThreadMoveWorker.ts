@@ -227,6 +227,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     owner: ThreadMoveOwner,
     sealedSha256: string | undefined,
     destination: ThreadMoveDestination,
+    gitBackedFiles: boolean,
   ) {
     const target = operationPath(owner, "source");
     if (yield* fs.exists(target)) {
@@ -241,6 +242,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           "The sealed source archive changed. Restore its saved bytes before retrying.",
           true,
         );
+      if (!gitBackedFiles && saved.manifest.workspace.format === "launchpad-workspace-v3")
+        return yield* fail(owner.threadId, "The saved move archive uses a different format.", true);
       yield* syncArchiveParent(target);
       return saved;
     }
@@ -274,6 +277,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           true,
         );
     }
+    if (gitBackedFiles && environmentFiles === undefined)
+      return yield* fail(owner.threadId, "This move cannot use a Git-backed archive.", true);
     const exported = yield* archive
       .exportSource(
         {
@@ -281,6 +286,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           artifactRoot: path.join(root, "staging"),
           attachmentsDir: config.attachmentsDir,
           serverDataRoot: config.stateDir,
+          ...(gitBackedFiles ? { gitBackedFiles: true } : {}),
           ...(environmentFiles ? { skipLocalDirectories: true, environmentFiles } : {}),
           ...(source ? { environmentFileCheckoutKey: source.checkoutKey } : {}),
         },
@@ -819,7 +825,10 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             owner,
             head.state === "cancelling"
               ? ["launchpad-thread-chunks-v1"]
-              : yield* transport.sourceFormats(owner),
+              : yield* transport.sourceFormats(
+                  owner,
+                  !tracked && head.destination.kind === "vm" ? true : undefined,
+                ),
           ))
         );
       });
@@ -1157,7 +1166,12 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       }
       yield* checkoutNotice(owner, false, "Preparing the source snapshot.");
       const saved = yield* Effect.gen(function* () {
-        const saved = yield* sourceArchive(owner, sealedSha256, head.destination);
+        const saved = yield* sourceArchive(
+          owner,
+          sealedSha256,
+          head.destination,
+          encodingPolicy === "workspace-git-v3-8MiB",
+        );
         // Reused archives must still match the exact frozen placement and event head.
         yield* verifySourceOwner(owner, saved);
         const hold = yield* captures.release(owner, {
@@ -1199,9 +1213,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       if (!(yield* frozenCheckpointPublished(owner, saved))) return;
       yield* progress.stage("packing");
       const pack =
-        encodingPolicy === "workspace-raw-v2-8MiB"
-          ? packThreadTransferArchiveV2
-          : packThreadTransferArchive;
+        encodingPolicy === "v1-64MiB" ? packThreadTransferArchive : packThreadTransferArchiveV2;
       const packed = yield* pack({
         archiveDirectory: saved.directory,
         scratchRoot: path.join(root, "chunks"),
@@ -1269,12 +1281,18 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     encodingPolicy: ThreadTransferEncodingPolicy,
   ) {
     const target = operationPath(owner, "destination");
-    if (yield* fs.exists(target)) {
-      const saved = yield* inspectArchive(owner, target);
+    const inspectReceived = Effect.fnUntraced(function* (directory: string) {
+      const saved = yield* inspectArchive(owner, directory);
       if (saved.sha256 !== expectedSha256)
         return yield* fail(owner.threadId, "The received move archive changed.");
+      if (
+        saved.manifest.workspace.format === "launchpad-workspace-v3" &&
+        encodingPolicy !== "workspace-git-v3-8MiB"
+      )
+        return yield* fail(owner.threadId, "The received move archive uses a different format.");
       return saved;
-    }
+    });
+    if (yield* fs.exists(target)) return yield* inspectReceived(target);
     yield* fs.makeDirectory(path.join(root, "downloads"), { recursive: true, mode: 0o700 });
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -1366,6 +1384,9 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           operationId: owner.operationId,
           transferManifestSha256: expectedSha256,
         });
+        const saved = yield* inspectReceived(directory).pipe(
+          Effect.onError(() => fs.remove(directory, { recursive: true }).pipe(Effect.ignore)),
+        );
         yield* fs.makeDirectory(path.dirname(target), { recursive: true, mode: 0o700 });
         yield* fs.rename(directory, target);
         yield* Effect.scoped(
@@ -1373,7 +1394,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             .open(path.dirname(target), { flag: "r" })
             .pipe(Effect.flatMap((handle) => handle.sync)),
         );
-        return yield* inspectArchive(owner, target);
+        return { ...saved, directory: target };
       }),
     );
   });

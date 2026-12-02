@@ -2478,6 +2478,7 @@ export type RelayThreadVmStatus = typeof RelayThreadVmStatus.Type;
 
 export const RelayThreadVmBootstrap = Schema.Struct({
   version: Schema.Literal(1),
+  moveGitBackedWorkspace: Schema.optionalKey(Schema.Literal(true)),
   restore: Schema.optional(Schema.Literal(true)),
   operationId: TrimmedNonEmptyString,
   scope: RelayThreadVmCredentialScope,
@@ -2681,6 +2682,7 @@ export const RelayHealthResponse = Schema.Struct({
   ok: Schema.Boolean,
   service: Schema.Literal("relay"),
   threadTransferFormats: Schema.optionalKey(ThreadTransferFormats),
+  moveGitBackedWorkspace: Schema.optionalKey(Schema.Literal(true)),
   threadVmConfigured: Schema.optionalKey(Schema.Boolean),
   threadVmCapabilities: Schema.optionalKey(ThreadVmCapabilities),
   workflowVmCapabilities: Schema.optionalKey(WorkflowVmCapabilities),

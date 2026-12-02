@@ -2,7 +2,10 @@ import * as NodeCrypto from "node:crypto";
 import { ThreadId } from "@t3tools/contracts";
 import { RelayEnvironmentPrincipal } from "@t3tools/contracts/relay";
 import type { ThreadTransferFormat } from "@t3tools/contracts/threadTransferFormat";
-import { THREAD_TRANSFER_SUPPORTED_FORMATS } from "@t3tools/shared/threadTransferEncoding";
+import {
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_SUPPORTED_FORMATS,
+} from "@t3tools/shared/threadTransferEncoding";
 import { describe, expect, layer } from "@effect/vitest";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
@@ -202,27 +205,29 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             ).toBeNull();
           }),
       );
-      it.effect("uses the authenticated destination poll without a public endpoint", () =>
-        Effect.gen(function* () {
-          const f = yield* fixture(THREAD_TRANSFER_SUPPORTED_FORMATS);
-          // The destination's stale public hostname cannot be used by the managed connector.
-          yield* f.sql`UPDATE relay_environment_links SET endpoint_http_base_url='https://old.example.invalid',
+      it.effect(
+        "keeps ordinary moves on v2 even if both peers offer the Git-backed VM format",
+        () =>
+          Effect.gen(function* () {
+            const f = yield* fixture(THREAD_TRANSFER_GIT_BACKED_FORMATS);
+            // The destination's stale public hostname cannot be used by the managed connector.
+            yield* f.sql`UPDATE relay_environment_links SET endpoint_http_base_url='https://old.example.invalid',
             endpoint_ws_base_url='wss://old.example.invalid/ws' WHERE environment_id=${f.destination.environmentId}`;
-          expect((yield* f.call()).transferEncodingPolicy).toBeNull();
-          expect((yield* f.poll(f.source)).entries[0]?.transferEncodingPolicy).toBeNull();
-          const selected = yield* f.poll();
-          expect(selected.entries[0]).toMatchObject({
-            threadId: f.intent.threadId,
-            operationId: f.intent.operationId,
-            destinationEnvironmentId: f.destination.environmentId,
-            transferEncodingPolicy: "workspace-raw-v2-8MiB",
-          });
-          expect((yield* f.call()).transferEncodingPolicy).toBe("workspace-raw-v2-8MiB");
-          expect(
-            (yield* f.poll(f.destination, ["launchpad-thread-chunks-v1"])).entries[0]
-              ?.transferEncodingPolicy,
-          ).toBe("workspace-raw-v2-8MiB");
-        }),
+            expect((yield* f.call()).transferEncodingPolicy).toBeNull();
+            expect((yield* f.poll(f.source)).entries[0]?.transferEncodingPolicy).toBeNull();
+            const selected = yield* f.poll(f.destination, THREAD_TRANSFER_GIT_BACKED_FORMATS);
+            expect(selected.entries[0]).toMatchObject({
+              threadId: f.intent.threadId,
+              operationId: f.intent.operationId,
+              destinationEnvironmentId: f.destination.environmentId,
+              transferEncodingPolicy: "workspace-raw-v2-8MiB",
+            });
+            expect((yield* f.call()).transferEncodingPolicy).toBe("workspace-raw-v2-8MiB");
+            expect(
+              (yield* f.poll(f.destination, ["launchpad-thread-chunks-v1"])).entries[0]
+                ?.transferEncodingPolicy,
+            ).toBe("workspace-raw-v2-8MiB");
+          }),
       );
       it.effect("uses the legacy v1 receiver contract when a destination poll omits formats", () =>
         Effect.gen(function* () {

@@ -27,6 +27,9 @@ const fixture = Effect.fnUntraced(function* (
     packed?: boolean;
     selectTransferEncoding?: boolean;
     workspaceContents?: ReadonlyMap<string, Uint8Array>;
+    gitBackedPaths?: readonly string[];
+    offerGitBackedWorkspace?: true;
+    omitWorkspacePath?: string;
     mutatePackedManifest?: (
       manifest: ThreadTransferPackedManifest,
       indexId: string,
@@ -133,6 +136,81 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
         );
+      for (const variant of ["complete", "missing raw file", "non-VM destination"] as const)
+        it.effect(`verifies Git-backed workspace publication with ${variant}`, () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const shared = new TextEncoder().encode("shared by raw and Git-backed paths");
+              const f = yield* fixture({
+                packed: true,
+                vmDestination: variant !== "non-VM destination",
+                bundleContent: new Uint8Array([19, 20, 21]),
+                gitBackedPaths: ["clean.txt", "tracked.txt"],
+                workspaceContents: new Map([
+                  ["clean.txt", new Uint8Array([1, 2, 3])],
+                  ["tracked.txt", shared],
+                  ["scratch.txt", shared],
+                ]),
+                ...(variant === "missing raw file" ? { omitWorkspacePath: "scratch.txt" } : {}),
+              });
+              if (variant !== "complete") {
+                const error = yield* Effect.flip(f.publish);
+                expect(error._tag).toBe("ThreadMoveCheckpointConflict");
+                expect(error.message).toMatch(
+                  variant === "missing raw file"
+                    ? /omitted a required file/
+                    : /selected move policy/,
+                );
+                yield* f.ready;
+                yield* Effect.flip(f.placements.commitMove(f.move));
+                expect((yield* f.placements.get(f.move.threadId))?.environmentId).toBe(
+                  f.owner.environmentId,
+                );
+                return;
+              }
+              const normalized = normalizeThreadTransferManifest(f.artifactManifest);
+              expect(
+                normalized.files.filter((file) => file.path.startsWith("workspace/objects/")),
+              ).toHaveLength(1);
+              yield* f.publish;
+              yield* f.ready;
+              yield* f.placements.commitMove(f.move);
+              yield* f.placements.activated({
+                ...f.move,
+                environmentId: f.move.destinationEnvironmentId,
+                generation: 2,
+              });
+              yield* f.store.releasePins(f.move.operationId);
+              const checkpoint = makeThreadMoveCheckpointStore(yield* PgClient.PgClient, f.objects);
+              const repository = yield* checkpoint.repositoryUpload(f.move.threadId);
+              expect(repository?.bundle.sizeBytes).toBe(3);
+              expect(repository?.bundle.chunks).toHaveLength(1);
+            }),
+          ),
+        );
+      it.effect("accepts a full workspace archive after negotiating Git-backed transfers", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture({
+              packed: true,
+              vmDestination: true,
+              offerGitBackedWorkspace: true,
+              bundleContent: new Uint8Array([19, 20, 21]),
+              workspaceContents: new Map([["readme.txt", new Uint8Array([1, 2, 3])]]),
+            });
+            expect((yield* f.placements.getMove(f.move)).transferEncodingPolicy).toBe(
+              "workspace-git-v3-8MiB",
+            );
+            expect(f.header.workspace.format).toBe("launchpad-workspace-v1");
+            yield* f.publish;
+            yield* f.ready;
+            yield* f.placements.commitMove(f.move);
+            expect((yield* f.placements.get(f.move.threadId))?.environmentId).toBe(
+              f.move.destinationEnvironmentId,
+            );
+          }),
+        ),
+      );
       it.effect(
         "publishes shared workspace objects once and retains an exclusive reset bundle after workspace collection",
         () =>

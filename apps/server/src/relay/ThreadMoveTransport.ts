@@ -7,7 +7,10 @@ import {
   type ThreadMoveProgressReport,
   type ThreadTransferFormats,
 } from "@t3tools/contracts/relay";
-import { THREAD_TRANSFER_SUPPORTED_FORMATS } from "@t3tools/shared/threadTransferEncoding";
+import {
+  THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_SUPPORTED_FORMATS,
+} from "@t3tools/shared/threadTransferEncoding";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -93,10 +96,12 @@ export function makeThreadMoveTransport<E, R>(
       payload: { generation: owner.generation, supportsSourceReopenAck: true },
     });
   return {
-    sourceFormats: (owner: ThreadMoveOwner) =>
+    sourceFormats: (owner: ThreadMoveOwner, gitBackedWorkspace?: true) =>
       Effect.gen(function* () {
         const client = yield* clientFor(owner);
         const health = yield* client.health.health();
+        if (gitBackedWorkspace === true && health.moveGitBackedWorkspace === true)
+          return THREAD_TRANSFER_GIT_BACKED_FORMATS;
         return health.threadTransferFormats?.includes("launchpad-thread-chunks-v2")
           ? THREAD_TRANSFER_SUPPORTED_FORMATS
           : (["launchpad-thread-chunks-v1"] as const);
