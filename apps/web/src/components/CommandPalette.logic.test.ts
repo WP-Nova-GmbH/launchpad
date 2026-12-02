@@ -409,6 +409,35 @@ describe("buildProjectActionItems", () => {
 });
 
 describe("buildThreadActionItems", () => {
+  it("keeps Machine and VM workflow chats out of regular results before limiting recents", () => {
+    const items = buildThreadActionItems({
+      threads: [
+        makeThread({
+          id: ThreadId.make("workflow:machine-job:agent"),
+          title: "Machine run",
+          updatedAt: "2026-03-26T00:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("workflow:vm-job"),
+          title: "VM run",
+          updatedAt: "2026-03-25T00:00:00.000Z",
+        }),
+        makeThread({
+          id: ThreadId.make("regular-chat"),
+          title: "Regular chat",
+          updatedAt: "2026-03-01T00:00:00.000Z",
+        }),
+      ],
+      projectTitleById: new Map(),
+      sortOrder: "updated_at",
+      icon: null,
+      runThread: async () => undefined,
+      limit: 1,
+    });
+
+    expect(items.map((item) => item.value)).toEqual(["thread:regular-chat"]);
+  });
+
   it("orders threads by most recent activity and formats timestamps from updatedAt", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-03-25T12:00:00.000Z"));

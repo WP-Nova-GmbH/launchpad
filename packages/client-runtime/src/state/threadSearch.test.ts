@@ -94,16 +94,19 @@ it("ignores invalid search keys", () => {
   }
 });
 
-it("merges successful environments and silently ignores failures", () => {
+it("merges successful environments without surfacing workflow matches", () => {
+  const personalMatch = {
+    threadId: ThreadId.make("thread-a"),
+    projectId: ProjectId.make("project-a"),
+    source: "user" as const,
+    snippet: "needle",
+    messageCreatedAt: "2026-07-30T00:00:00.000Z",
+  };
   const result: OrchestrationSearchThreadsResult = {
     matches: [
-      {
-        threadId: ThreadId.make("thread-a"),
-        projectId: ProjectId.make("project-a"),
-        source: "user",
-        snippet: "needle",
-        messageCreatedAt: "2026-07-30T00:00:00.000Z",
-      },
+      { ...personalMatch, threadId: ThreadId.make("workflow:vm-job") },
+      { ...personalMatch, threadId: ThreadId.make("workflow:machine-job:agent") },
+      personalMatch,
     ],
   };
   const searchAtom = createThreadSearchResultsAtomFamily<Error>({
@@ -121,7 +124,7 @@ it("merges successful environments and silently ignores failures", () => {
 
   const state = registry.get(searchAtom(makeThreadSearchKey([envB, envA], "needle")));
   expect(state).toEqual({
-    matches: [{ ...result.matches[0], environmentId: envA }],
+    matches: [{ ...personalMatch, environmentId: envA }],
     isLoading: false,
   });
   expect(threadSearchMatchKey(state.matches[0]!)).toBe('["env-a","thread-a"]');

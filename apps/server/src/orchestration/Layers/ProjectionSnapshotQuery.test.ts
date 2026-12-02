@@ -2368,6 +2368,39 @@ projectionSnapshotLayer("ProjectionSnapshotQuery", (it) => {
       const assistant = yield* snapshotQuery.searchThreads({ query: "FINAL NEEDLE" });
       assert.equal(assistant.matches[0]?.source, "assistant");
 
+      yield* sql`
+        INSERT INTO projection_threads (
+          thread_id, project_id, title, model_selection_json, created_at, updated_at
+        )
+        VALUES
+          ('workflow:vm-job', 'project-search', 'VM workflow',
+           '{"provider":"codex","model":"gpt-5-codex"}',
+           '2026-05-01T00:01:00.000Z', '2026-05-01T00:01:00.000Z'),
+          ('workflow:machine-job:agent', 'project-search', 'Machine workflow',
+           '{"provider":"codex","model":"gpt-5-codex"}',
+           '2026-05-01T00:02:00.000Z', '2026-05-01T00:02:00.000Z')
+      `;
+      yield* sql`
+        INSERT INTO projection_thread_messages (
+          message_id, thread_id, role, text, is_streaming, created_at, updated_at
+        )
+        SELECT 'message-' || thread_id, thread_id, 'user', 'USER needle from a workflow',
+               0, created_at, updated_at
+        FROM projection_threads WHERE thread_id IN ('workflow:vm-job', 'workflow:machine-job:agent')
+      `;
+      const limited = yield* snapshotQuery.searchThreads({ query: "user needle", limit: 1 });
+      assert.deepStrictEqual(
+        limited.matches.map((match) => match.threadId),
+        [ThreadId.make("thread-active")],
+      );
+      const workflowChat = yield* snapshotQuery.getThreadDetailById(
+        ThreadId.make("workflow:vm-job"),
+      );
+      assert.equal(
+        Option.getOrNull(workflowChat)?.messages[0]?.text,
+        "USER needle from a workflow",
+      );
+
       const deduped = yield* snapshotQuery.searchThreads({ query: "needle" });
       assert.deepStrictEqual(
         deduped.matches.map((match) => [match.threadId, match.source]),

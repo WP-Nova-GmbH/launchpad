@@ -467,6 +467,39 @@ nativeSuite("native recent runs through repository and result-return routes", (i
     },
   );
 
+  screenTest("opens the live VM conversation when the first result cannot be saved", async () => {
+    fixture.job.mockReturnValue({
+      ...vmReview,
+      workflow: workingAgent.workflow,
+      progress: {
+        ...workingAgent.progress,
+        status: "awaiting_review",
+        checkpoint: vmReview.progress.checkpoint,
+        resultSaving: {
+          publicationId: "84cb8223-35eb-4105-88d6-6a19f293e311",
+          resultId: null,
+          stepId: "agent",
+          state: "failed",
+          retryable: true,
+          detail: "The result store could not confirm the write.",
+        },
+      },
+    });
+    await mount({ repositoryId: "A", jobId: workingAgent.jobId });
+    expect(content()).toContain("Couldn’t save result");
+    expect(content()).not.toContain(workingAgent.agentActivity.message);
+
+    await press("Open conversation");
+    expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith(
+      "Thread",
+      expect.objectContaining({
+        environmentId: "moved-vm",
+        threadId: workingAgent.progress.threadId,
+        workflowOrigin: expect.objectContaining({ workflowVmResultReader: true }),
+      }),
+    );
+  });
+
   screenTest("discards an open from the previous Agent attempt when rework begins", async () => {
     fixture.job.mockReturnValue(workingAgent);
     const opening = deferred<unknown>();

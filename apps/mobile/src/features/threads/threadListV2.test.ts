@@ -389,6 +389,32 @@ describe("getThreadListV2OrderedSection", () => {
 });
 
 describe("buildThreadListV2Items", () => {
+  it("keeps workflow chats out of search, shelf counts, and the selected row", () => {
+    const personal = makeThread({ id: ThreadId.make("personal"), title: "Search for this" });
+    const vm = makeThread({
+      id: ThreadId.make("workflow:vm-job"),
+      title: "Search for this",
+      settledOverride: "settled",
+    });
+    const machine = makeThread({
+      id: ThreadId.make("workflow:machine-job:agent"),
+      title: "Search for this",
+      snoozedUntil: "2027-01-01T00:00:00.000Z",
+    });
+
+    const list = buildThreadListV2Items({
+      threads: [vm, machine, personal],
+      environmentId: null,
+      searchQuery: "search",
+      now: NOW,
+      selectedThreadKey: `${environmentId}:${vm.id}`,
+    });
+
+    expect(list.items.map(({ thread }) => thread.id)).toEqual([personal.id]);
+    expect(list.snoozedCount).toBe(0);
+    expect(list.settledCount).toBe(0);
+  });
+
   it("places a persisted settled thread in the settled shelf", () => {
     const thread = makeThread({
       id: ThreadId.make("linked-merged"),
@@ -1053,7 +1079,7 @@ describe("buildThreadListV2ListItems", () => {
 });
 
 describe("pending mobile thread moves", () => {
-  it("reorders keyless writable rows with a finished workflow result between them", () => {
+  it("reorders keyless writable rows around a hidden workflow result", () => {
     const guest = EnvironmentId.make("workflow-vm");
     const configs = new Map([
       [guest, { environment: { capabilities: { workflowVmResultReader: true } } }],
@@ -1095,7 +1121,7 @@ describe("pending mobile thread moves", () => {
       searchQuery: "",
       now: NOW,
     });
-    expect(list.items.map(({ thread }) => thread.id)).toEqual(["b", "workflow:result", "a"]);
+    expect(list.items.map(({ thread }) => thread.id)).toEqual(["b", "a"]);
   });
 
   function fixture(section: "active" | "pinned" = "active") {

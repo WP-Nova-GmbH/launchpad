@@ -24,6 +24,7 @@ import {
   workflowStatusLabel,
   workflowRunStatus,
   workflowAgentActivityView,
+  workflowVmConversationThreadId,
   workflowActivityTimeLabel,
   workflowJobAccessLost,
   beginWorkflowReview,
@@ -245,11 +246,12 @@ function WorkflowJobsContent(props: Props) {
   const checkingReturnedReview = reviewApproval === "checking";
   const selectedJob = read.job;
   const agentActivity = workflowAgentActivityView(selectedJob);
+  const liveThreadId = workflowVmConversationThreadId(selectedJob);
   const liveAttempt =
-    focused && !read.error && agentActivity?.available && selectedJob?.progress
+    focused && !read.error && liveThreadId && selectedJob?.progress
       ? JSON.stringify([
           jobKey,
-          selectedJob.progress.threadId,
+          liveThreadId,
           selectedJob.progress.stepId,
           selectedJob.progress.generation,
           selectedJob.progress.agentRetryAttempt,
@@ -775,9 +777,9 @@ function WorkflowJobsContent(props: Props) {
     )
       return;
     // An Agent can enter Review or start rework while the reader connection opens.
-    const liveAgent = !diff && agentActivity !== null;
+    const liveVmConversation = !diff && selectedJob.runtime?.kind === "vm";
     const currentTarget = () => {
-      if (!liveAgent) return true;
+      if (!liveVmConversation) return true;
       const current = appAtomRegistry.get(workflowJobReadAtom);
       const latest = current.jobs[jobKey];
       return (
@@ -785,15 +787,14 @@ function WorkflowJobsContent(props: Props) {
         current.activeKey === jobKey &&
         current.accountId === scope.accountId &&
         !latest?.error &&
-        workflowAgentActivityView(latest?.job)?.available === true &&
-        latest?.job?.progress?.threadId === selectedJob.progress?.threadId &&
+        workflowVmConversationThreadId(latest?.job) === selectedJob.progress?.threadId &&
         latest?.job?.progress?.stepId === selectedJob.progress?.stepId &&
         latest?.job?.progress?.generation === selectedJob.progress?.generation &&
         latest?.job?.progress?.agentRetryAttempt === selectedJob.progress?.agentRetryAttempt
       );
     };
-    if ((liveAgent && !liveAttempt) || !currentTarget()) return;
-    const request = { key: jobKey, liveAttempt: liveAgent ? liveAttempt : null };
+    if ((liveVmConversation && !liveAttempt) || !currentTarget()) return;
+    const request = { key: jobKey, liveAttempt: liveVmConversation ? liveAttempt : null };
     resultRequest.current = request;
     setOpeningResult(jobKey);
     setError(null);
@@ -823,7 +824,7 @@ function WorkflowJobsContent(props: Props) {
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const { environmentId, threadId, workflowVmGeneration } = result.value;
       if (
-        liveAgent &&
+        liveVmConversation &&
         (threadId !== selectedJob.progress.threadId || workflowVmGeneration === undefined)
       )
         throw new Error("The Agent conversation changed. Refresh the run and try again.");
@@ -1097,16 +1098,16 @@ function WorkflowJobsContent(props: Props) {
                       {workflowActivityTimeLabel(agentActivity.updatedAt)}
                     </Text>
                   ) : null}
-                  {agentActivity.available && selectedJob.progress?.hasThread !== false ? (
-                    <MaterialButton
-                      tone="secondary"
-                      fullWidth
-                      label="Open conversation"
-                      disabled={busy || !!read.error || openingResult === jobKey}
-                      onPress={() => void openResult(false)}
-                    />
-                  ) : null}
                 </View>
+              ) : null}
+              {liveThreadId ? (
+                <MaterialButton
+                  tone="secondary"
+                  fullWidth
+                  label="Open conversation"
+                  disabled={busy || !!read.error || openingResult === jobKey}
+                  onPress={() => void openResult(false)}
+                />
               ) : null}
               {primaryMachineDiff ? (
                 <MaterialButton

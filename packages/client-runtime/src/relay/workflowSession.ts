@@ -852,6 +852,22 @@ export function workflowAgentActivityView(job: RepositoryWorkflowJob | null | un
   };
 }
 
+export function workflowVmConversationThreadId(job: RepositoryWorkflowJob | null | undefined) {
+  const progress = job?.progress;
+  if (
+    job?.runtime?.kind !== "vm" ||
+    progress?.threadId !== job.runtime.threadId ||
+    progress.hasThread === false ||
+    job.vmRecovery ||
+    job.status === "cancelling" ||
+    isTerminalWorkflowJob(job.status)
+  ) {
+    return undefined;
+  }
+  if (progress.resultSaving && progress.resultSaving.state !== "saved") return progress.threadId;
+  return job.agentActivity && runningWorkflowVmAgent(job) ? progress.threadId : undefined;
+}
+
 export function workflowActivityTimeLabel(
   updatedAt: string,
   now = DateTime.toEpochMillis(DateTime.nowUnsafe()),

@@ -1,6 +1,11 @@
 import type { Action } from "expo-quick-actions";
 import type { NavigationState } from "@react-navigation/native";
-import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  isWorkflowThreadId,
+  ThreadId,
+  type ScopedThreadRef,
+} from "@t3tools/contracts";
 
 import type { RecentThreadShortcut } from "../../persistence/imperative";
 
@@ -17,7 +22,7 @@ const SHORTCUT_ICON = "shortcut_icon";
 
 // Matches only the thread deep-link shape shortcuts are allowed to carry:
 // exactly two non-empty segments, no nested paths, queries, or fragments.
-const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/[^/?#]+$/;
+const THREAD_SHORTCUT_HREF_PATTERN = /^\/threads\/[^/?#]+\/([^/?#]+)$/;
 
 function threadShortcutHref(thread: RecentThreadShortcut): string {
   return `/threads/${encodeURIComponent(thread.environmentId)}/${encodeURIComponent(thread.threadId)}`;
@@ -84,7 +89,18 @@ export function shortcutHref(action: Action): string | null {
     return null;
   }
 
-  return href === NEW_TASK_SHORTCUT_HREF || THREAD_SHORTCUT_HREF_PATTERN.test(href) ? href : null;
+  if (href === NEW_TASK_SHORTCUT_HREF) return href;
+  const threadId = THREAD_SHORTCUT_HREF_PATTERN.exec(href)?.[1];
+  if (threadId === undefined) return null;
+  try {
+    return isWorkflowThreadId(decodeURIComponent(threadId)) ? null : href;
+  } catch {
+    return null;
+  }
+}
+
+export function filterRecentThreadShortcuts(recents: ReadonlyArray<RecentThreadShortcut>) {
+  return recents.filter((thread) => !isWorkflowThreadId(thread.threadId));
 }
 
 /**
@@ -98,6 +114,7 @@ export function withRecentThreadShortcut(
   current: ReadonlyArray<RecentThreadShortcut>,
   opened: RecentThreadShortcut,
 ): ReadonlyArray<RecentThreadShortcut> {
+  if (isWorkflowThreadId(opened.threadId)) return current;
   const existing = current.find(
     (thread) =>
       thread.environmentId === opened.environmentId && thread.threadId === opened.threadId,

@@ -92,6 +92,7 @@ import {
   emptyWorkflowJobRead,
   workflowStatusLabel,
   workflowAgentActivityView,
+  workflowVmConversationThreadId,
   workflowJobAccessLost,
   requireFreshWorkflowReviewRead,
   workflowReviewApprovalState,
@@ -491,20 +492,21 @@ export function WorkflowJob({
   }
   const resultEnvironmentId =
     selectedJob?.runtime?.kind === "machine" ? selectedJob.runtime.environmentId : undefined;
-  const resultThreadId =
-    selectedJob?.progress?.hasThread === false ? undefined : selectedJob?.progress?.threadId;
+  const progress = selectedJob?.progress;
+  const projectedThreadId = progress?.hasThread === false ? undefined : progress?.threadId;
+  const liveVmThreadId = workflowVmConversationThreadId(selectedJob);
+  const resultThreadId = liveVmThreadId ?? (resultEnvironmentId ? projectedThreadId : undefined);
   const agentActivity = workflowAgentActivityView(selectedJob);
-  const liveVmConversation = agentActivity?.available === true;
-  const liveStepId = agentActivity ? selectedJob?.progress?.stepId : undefined;
-  const liveGeneration = agentActivity ? selectedJob?.progress?.generation : undefined;
-  const liveRetry = agentActivity ? selectedJob?.progress?.agentRetryAttempt : undefined;
+  const activityProgress = agentActivity ? progress : undefined;
+  const liveVmConversation = liveVmThreadId !== undefined;
+  const liveVmProgress = liveVmConversation ? progress : undefined;
   const messageAttemptKey = JSON.stringify([
     key,
     runEntryKey,
-    resultThreadId,
-    liveStepId,
-    liveGeneration,
-    liveRetry,
+    projectedThreadId,
+    activityProgress?.stepId,
+    activityProgress?.generation,
+    activityProgress?.agentRetryAttempt,
   ]);
   const [messageHistory, setMessageHistory] = useState<{
     attempt: string;
@@ -513,7 +515,7 @@ export function WorkflowJob({
   const messageQuery =
     messageHistory?.attempt === messageAttemptKey ? messageHistory.query : "latest";
   const hiddenLiveConversation = useRef<string | null>(null);
-  const resultCanOpen = !!resultThreadId && (!!resultEnvironmentId || liveVmConversation);
+  const resultCanOpen = resultThreadId !== undefined;
   const resultScope =
     resultCanOpen && !(liveVmConversation && read.error)
       ? JSON.stringify([
@@ -521,9 +523,9 @@ export function WorkflowJob({
           runEntryKey,
           resultEnvironmentId,
           resultThreadId,
-          liveStepId,
-          liveGeneration,
-          liveRetry,
+          liveVmProgress?.stepId,
+          liveVmProgress?.generation,
+          liveVmProgress?.agentRetryAttempt,
         ])
       : null;
   const resultRequest = useRef<{ scope: string; review: boolean } | null>(null);
@@ -1018,10 +1020,10 @@ export function WorkflowJob({
           : state.activeKey === key &&
             currentRead?.error === null &&
             document.visibilityState !== "hidden" &&
-            current.progress.stepId === liveStepId &&
-            current.progress.generation === liveGeneration &&
-            current.progress.agentRetryAttempt === liveRetry &&
-            workflowAgentActivityView(current)?.available === true)
+            current.progress.stepId === liveVmProgress?.stepId &&
+            current.progress.generation === liveVmProgress?.generation &&
+            current.progress.agentRetryAttempt === liveVmProgress?.agentRetryAttempt &&
+            workflowVmConversationThreadId(current) === resultThreadId)
       );
     };
     if (!owns()) {
@@ -1542,7 +1544,7 @@ export function WorkflowJob({
             ? null
             : (checkpointStep?.title ??
               (StatusIcon ? null : workflowStatusLabel(manualState.status ?? selectedJob.status)));
-  const conversationInTask = running && !checkpoint;
+  const conversationInTask = running && !checkpoint && !(liveVmConversation && recoveryInTask);
   const inspectReviewInTask =
     needsReview &&
     !!machine &&

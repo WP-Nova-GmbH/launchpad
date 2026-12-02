@@ -43,6 +43,7 @@ import {
   AuthSessionUser,
   ThreadPullRequestSnapshot,
   ThreadPullRequestStack,
+  WORKFLOW_THREAD_ID_PREFIX,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import type { WorkflowJobProgress } from "@t3tools/contracts/workflows";
@@ -1112,6 +1113,7 @@ const makeProjectionSnapshotQuery = Effect.gen(function* () {
             ON projects.project_id = threads.project_id
           WHERE threads.deleted_at IS NULL
             AND threads.archived_at IS NULL
+            AND threads.thread_id NOT GLOB ${`${WORKFLOW_THREAD_ID_PREFIX}*`}
             AND projects.deleted_at IS NULL
             AND ${allowedProjectIds === undefined ? sql`1 = 1` : sql.in("threads.project_id", allowedProjectIds)}
             AND messages.is_streaming = 0

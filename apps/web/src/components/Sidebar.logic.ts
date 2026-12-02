@@ -16,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-settled";
 import {
   getThreadSortTimestamp,
+  isRegularThreadListEntry,
   resolveSettledThreadTimestamp,
   sortThreads,
   toSortableTimestamp,
@@ -1107,7 +1108,7 @@ export function resolveProjectStatusIndicator(
 }
 
 export function getFallbackThreadIdAfterDelete<
-  T extends Pick<Thread, "id" | "projectId" | "createdAt" | "updatedAt"> & ThreadSortInput,
+  T extends Pick<Thread, "id" | "projectId" | "archivedAt"> & ThreadSortInput,
 >(input: {
   threads: readonly T[];
   deletedThreadId: T["id"];
@@ -1125,6 +1126,7 @@ export function getFallbackThreadIdAfterDelete<
       threads.filter(
         (thread) =>
           thread.projectId === deletedThread.projectId &&
+          isRegularThreadListEntry(thread) &&
           thread.id !== deletedThreadId &&
           !deletedThreadIds?.has(thread.id),
       ),

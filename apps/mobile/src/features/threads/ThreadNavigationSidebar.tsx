@@ -433,7 +433,7 @@ function ThreadNavigationSidebarPane(
   const threadListV2Layout = useMemo(() => {
     return buildThreadListV2Items({
       pendingOrder,
-      threads: threads.filter((thread) => thread.archivedAt === null),
+      threads,
       arrangementThreads,
       environmentId: options.selectedEnvironmentId,
       projectRefs: selectedProjectScope === null ? null : selectedProjectScope.projectRefs,

@@ -2258,6 +2258,27 @@ describe("getFallbackThreadIdAfterDelete", () => {
 
     expect(fallbackThreadId).toBe(ThreadId.make("thread-next"));
   });
+
+  it("skips workflow chats and falls back home when no regular chat remains", () => {
+    const projectId = ProjectId.make("project-1");
+    const deleted = makeThread({ id: ThreadId.make("thread-deleted"), projectId });
+    const ordinary = makeThread({
+      id: ThreadId.make("thread-ordinary"),
+      projectId,
+      createdAt: "2026-03-09T10:00:00.000Z",
+    });
+    const workflow = ["workflow:vm-job", "workflow:machine-job:agent"].map((id) =>
+      makeThread({ id: ThreadId.make(id), projectId, createdAt: "2026-03-09T11:00:00.000Z" }),
+    );
+    const options = { deletedThreadId: deleted.id, sortOrder: "created_at" } as const;
+
+    expect(
+      getFallbackThreadIdAfterDelete({ ...options, threads: [deleted, ordinary, ...workflow] }),
+    ).toBe(ordinary.id);
+    expect(
+      getFallbackThreadIdAfterDelete({ ...options, threads: [deleted, ...workflow] }),
+    ).toBeNull();
+  });
 });
 describe("sortProjectsForSidebar", () => {
   it("sorts projects by the most recent user message across their threads", () => {

@@ -3962,6 +3962,42 @@ describe("workflow run outcomes", () => {
         ],
       },
     }) satisfies RepositoryWorkflowJob;
+
+  it("keeps the first result’s live chat openable while saving or blocked, then uses saved review", async () => {
+    const opening = deferred();
+    fixture.open.mockReturnValueOnce(opening.promise);
+    fixture.call.mockResolvedValue(savingAgentResult("saving"));
+    await mount(false);
+
+    expect(conversationOpeningIsBlocked()).toBe(false);
+    await press("Open conversation");
+    expect(fixture.open).toHaveBeenCalledExactlyOnceWith({
+      title: vmAwaitingReview.workflow.definition.name,
+      threadId: vmAwaitingReview.runtime.threadId,
+      workflowResult: { ...scope, jobId: job.jobId },
+    });
+    fixture.call.mockResolvedValue(savingAgentResult("failed"));
+    await pollRun();
+    expect(findButton("Opening conversation…")).toBeDefined();
+    await act(async () => {
+      opening.resolve({
+        _tag: "Success",
+        value: { environmentId: "vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
+      await opening.promise;
+    });
+    expect(fixture.navigate.mock.calls[0]![0].state({}).workflowOrigin).toMatchObject({
+      jobId: job.jobId,
+      threadId: vmAwaitingReview.runtime.threadId,
+      workflowVmResultReader: true,
+    });
+
+    fixture.call.mockResolvedValue(vmAwaitingReview);
+    await pollRun();
+    expect(findButton("Open conversation")).toBeUndefined();
+    expect(renderer!.root.findByType(SavedWorkflowResults)).toBeDefined();
+  });
+
   const finishing = (needsRetry: boolean) =>
     ({
       ...awaitingReview,
@@ -4442,6 +4478,7 @@ describe("workflow run outcomes", () => {
     expect(task).toContain(title);
     expect(task).not.toMatch(/step finished|waiting for this result|starts once the result/);
     expect(Boolean(findButton("Retry saving"))).toBe(state === "failed");
+    expect(conversationOpeningIsBlocked()).toBe(false);
   });
 
   it.each(["finishing", "awaiting_review"] as const)(
