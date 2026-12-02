@@ -71,6 +71,7 @@ export function makeThreadTransferArchive(
     readonly serverDataRoot: string;
     readonly native: { readonly codexHome: string; readonly rolloutPath: string } | null;
     readonly nativeCheckpointTurnId?: string;
+    readonly skipNestedWorktrees?: true;
   }) {
     yield* assertWorkflowThreadReleased(sql, input.threadId).pipe(
       Effect.mapError((error) => fail(error.message)),
@@ -269,6 +270,12 @@ export function makeThreadTransferArchive(
         threadId: input.threadId,
         workspaceRoot,
         artifactRoot: directory,
+        ...(input.skipNestedWorktrees
+          ? {
+              skipNestedWorktrees: true,
+              requiredFiles: native?.files?.map((file) => file.sourcePath) ?? [],
+            }
+          : {}),
       });
       yield* fs.rename(workspace.directory, path.join(directory, "workspace"));
       // Earlier components must still match after the potentially longer workspace copy.

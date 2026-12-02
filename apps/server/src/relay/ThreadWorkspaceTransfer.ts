@@ -7,6 +7,7 @@ import { workspaceGit as git, workspaceGitText as gitText } from "./ThreadWorksp
 import { workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
   copyWorkspaceFiles,
+  foldPath,
   materializeWorkspaceFiles,
   safeWorkspacePath,
   scanWorkspaceFiles,
@@ -14,6 +15,7 @@ import {
   workspaceFailure,
   workspaceFileHash,
 } from "./ThreadWorkspaceFiles.ts";
+import { ThreadWorkspaceOmittedFileError } from "./ThreadWorkspaceTransferError.ts";
 
 import { ThreadWorkspaceManifest } from "@t3tools/contracts/threadTransfer";
 export { ThreadWorkspaceManifest } from "@t3tools/contracts/threadTransfer";
@@ -108,6 +110,8 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   readonly threadId: string;
   readonly workspaceRoot: string;
   readonly artifactRoot: string;
+  readonly skipNestedWorktrees?: true;
+  readonly requiredFiles?: ReadonlyArray<string>;
 }) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -126,7 +130,20 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   if (artifactRoot === root || artifactRoot.startsWith(`${root}${path.sep}`))
     return yield* workspaceFailure("Workspace artifacts must be stored outside the checkout.");
   const state = yield* readSourceState(root, input.threadId);
-  const scan = yield* scanWorkspaceFiles(root);
+  const scan = yield* scanWorkspaceFiles(root, input.skipNestedWorktrees);
+  if (scan.skippedWorktrees?.size && input.requiredFiles?.length) {
+    const omitted = [...scan.skippedWorktrees.keys()].map((entry) =>
+      foldPath(path.join(root, entry)),
+    );
+    for (const file of input.requiredFiles) {
+      const source = foldPath(path.resolve(file));
+      if (omitted.some((entry) => source === entry || source.startsWith(entry + path.sep)))
+        return yield* new ThreadWorkspaceOmittedFileError({
+          message:
+            "Codex history references a file in a linked worktree that stays on this machine. Cancel the move to continue here.",
+        });
+    }
+  }
   yield* fs.makeDirectory(artifactRoot, { recursive: true, mode: 0o700 });
   const directory = yield* fs.makeTempDirectory({ directory: artifactRoot, prefix: "workspace-" });
   return yield* Effect.gen(function* () {

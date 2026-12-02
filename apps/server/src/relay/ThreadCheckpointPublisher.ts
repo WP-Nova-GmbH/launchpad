@@ -62,6 +62,7 @@ export function makeThreadCheckpointPublisher(
     function* (threadId: string, captureOperationId: string | null = null) {
       const owner = yield* fences.get(threadId);
       if (!owner || owner.phase === "retired") return;
+      // Move and VM lifecycle workers publish their frozen captures after their own checks.
       const [point] = yield* sql<{
         turnId: string;
         captureOperationId: string | null;
@@ -74,7 +75,7 @@ export function makeThreadCheckpointPublisher(
       WHERE n.thread_id=${threadId} AND n.generation=${owner.generation} AND n.environment_id=${owner.environmentId}
         AND (n.published_artifact_id IS NULL OR a.published_artifact_id IS NULL)
         AND c.source_sequence>=n.source_sequence
-        AND (${captureOperationId} IS NULL OR n.capture_operation_id=${captureOperationId})
+        AND n.capture_operation_id IS ${captureOperationId}
       ORDER BY n.source_sequence,n.checkpoint_id LIMIT 1`;
       if (!point) return;
       const input = {

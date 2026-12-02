@@ -406,6 +406,35 @@ it.layer(layer)("destination checkout claims", (it) => {
       expect((yield* f.fence.get("thread"))?.phase).toBe("frozen");
     }),
   );
+  it.effect("preserves nested worktrees when returning to the original project", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const retained = f.path.join(f.destination, "ignored", "retained");
+      yield* f.git(f.destination, ["worktree", "add", "-b", "retained", retained]);
+      const retainedFile = f.path.join(retained, "README.md");
+      yield* f.fs.writeFileString(retainedFile, "staged worktree edit\n");
+      yield* f.git(retained, ["add", "README.md"]);
+      yield* f.fs.writeFileString(retainedFile, "unstaged worktree edit\n");
+
+      const installed = yield* makeThreadCheckoutInstaller(f.sql).install({
+        ...f.input,
+        artifactDirectory: f.archive.directory,
+        recoveryRoot: f.path.join(f.root, "recovery"),
+      });
+
+      expect(installed.mode).toBe("worktree");
+      expect(f.path.dirname(installed.checkoutPath)).toBe(f.input.worktreesRoot);
+      expect(yield* f.fs.readFileString(f.path.join(installed.checkoutPath, "README.md"))).toBe(
+        "incoming\n",
+      );
+      expect(yield* f.git(f.destination, ["rev-parse", "HEAD"])).toBe(f.oldHead);
+      expect(yield* f.fs.readFileString(f.path.join(f.destination, "README.md"))).toBe("base\n");
+      expect(yield* f.git(retained, ["branch", "--show-current"])).toBe("retained");
+      expect(yield* f.git(retained, ["rev-parse", "HEAD"])).toBe(f.oldHead);
+      expect(yield* f.git(retained, ["show", ":README.md"])).toBe("staged worktree edit");
+      expect(yield* f.fs.readFileString(retainedFile)).toBe("unstaged worktree edit\n");
+    }),
+  );
   it.effect("rejects corrupt incoming files before touching the reserved checkout", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

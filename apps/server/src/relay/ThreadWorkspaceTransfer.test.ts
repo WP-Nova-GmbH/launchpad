@@ -7,6 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
+import { ExitCode } from "effect/unstable/process/ChildProcessSpawner";
 import { ThreadId } from "@t3tools/contracts";
 import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
@@ -337,6 +338,267 @@ it.layer(testLayer)("portable workspace", (it) => {
       }),
   );
   it.effect(
+    "keeps nested linked worktrees on the source while transferring their ordinary siblings",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const named = f.path.join(f.source, "ignored", "named worktree");
+        const detached = f.path.join(f.source, "ignored", "detached");
+        yield* f.git(["worktree", "add", "-b", "named", named, f.head]);
+        yield* f.git(["worktree", "add", "--detach", detached, f.head]);
+        yield* f.git(["worktree", "lock", detached]);
+        yield* f.fs.writeFileString(f.path.join(named, "README.md"), "named worktree edit\n");
+        yield* f.git(["add", "README.md"], named);
+        yield* f.fs.writeFileString(f.path.join(detached, "scratch.txt"), "detached notes\n");
+        yield* f.fs.symlink("ignored/missing.txt", f.path.join(f.source, "dangling"));
+        const worktrees = yield* f.git(["worktree", "list", "--porcelain"]);
+        const namedStatus = yield* f.git(["status", "--porcelain=v1"], named);
+        const staged = yield* f.git(["diff", "--cached", "--binary"]);
+        const unstaged = yield* f.git(["diff", "--binary"]);
+
+        const strictError = yield* Effect.flip(exportThreadWorkspace(f.input));
+        expect(strictError.message).toContain("Nested repositories and submodules");
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        const imported = yield* importThreadWorkspace(f.request(artifact));
+
+        expect(yield* f.git(["diff", "--cached", "--binary"], imported.workspaceRoot)).toBe(staged);
+        expect(yield* f.git(["diff", "--binary"], imported.workspaceRoot)).toBe(unstaged);
+        expect(
+          yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, "ignored/local.txt")),
+        ).toBe("keep ignored data\n");
+        expect(yield* f.fs.readLink(f.path.join(imported.workspaceRoot, "dangling"))).toBe(
+          "ignored/missing.txt",
+        );
+        expect(
+          yield* f.fs.exists(f.path.join(imported.workspaceRoot, "ignored/named worktree")),
+        ).toBe(false);
+        expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "ignored/detached"))).toBe(
+          false,
+        );
+        expect(yield* f.git(["worktree", "list", "--porcelain"])).toBe(worktrees);
+        expect(yield* f.git(["status", "--porcelain=v1"], named)).toBe(namedStatus);
+        expect(yield* f.fs.readFileString(f.path.join(named, "README.md"))).toBe(
+          "named worktree edit\n",
+        );
+        expect(yield* f.fs.readFileString(f.path.join(detached, "scratch.txt"))).toBe(
+          "detached notes\n",
+        );
+      }),
+  );
+  it.effect(
+    "excludes a worktree with case aliases in its registered directory and Git marker",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const parent = f.path.join(f.source, "Nested");
+        const alias = f.path.join(f.source, "nested");
+        yield* f.fs.makeDirectory(parent);
+        // This fresh fixture only contains the capitalized directory.
+        const registered = f.path.join((yield* f.fs.exists(alias)) ? alias : parent, "Linked");
+        yield* f.git(["worktree", "add", "--detach", registered, f.head]);
+        expect(yield* f.git(["worktree", "list", "--porcelain"])).toContain(
+          `worktree ${registered}\n`,
+        );
+        if (yield* f.fs.exists(alias)) {
+          const marker = f.path.join(registered, ".git");
+          const temporary = `${marker}.rename`;
+          yield* f.fs.rename(marker, temporary);
+          yield* f.fs.rename(temporary, f.path.join(registered, ".GIT"));
+          expect(yield* f.git(["rev-parse", "--is-inside-work-tree"], registered)).toBe("true");
+        }
+        yield* f.fs.writeFileString(f.path.join(parent, "local.txt"), "keep the sibling\n");
+
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        const imported = yield* importThreadWorkspace(f.request(artifact));
+        expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "Nested", "Linked"))).toBe(
+          false,
+        );
+        expect(
+          yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, "Nested", "local.txt")),
+        ).toBe("keep the sibling\n");
+        expect(yield* f.fs.exists(f.path.join(parent, "Linked", ".git"))).toBe(true);
+      }),
+  );
+  it.effect("leaves verified linked worktrees with local-only names on the source", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const names = ["with a trailing space ", "with\na newline"];
+      for (const name of names) {
+        const worktree = f.path.join(f.source, "ignored", name);
+        yield* f.git(["worktree", "add", "--detach", worktree, f.head]);
+        yield* f.fs.writeFileString(f.path.join(worktree, "local.txt"), "keep this edit locally\n");
+      }
+      const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+      const imported = yield* importThreadWorkspace(f.request(artifact));
+      for (const name of names) {
+        expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "ignored", name))).toBe(
+          false,
+        );
+        expect(
+          yield* f.fs.readFileString(f.path.join(f.source, "ignored", name, "local.txt")),
+        ).toBe("keep this edit locally\n");
+      }
+    }),
+  );
+  it.effect("scans strictly when Git cannot list NUL-delimited worktrees", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const exportWithListError = (stderr: string) =>
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }).pipe(
+          Effect.provideService(ProcessRunner, {
+            run: (input) =>
+              input.args.includes("worktree") && input.args.at(-1) === "-z"
+                ? Effect.succeed({
+                    code: ExitCode(129),
+                    stdout: "",
+                    stderr,
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  })
+                : f.runner.run(input),
+          }),
+        );
+      const unsupported =
+        "error: unknown switch `z'\nusage: git worktree list [-v | --porcelain]\n";
+      const artifact = yield* exportWithListError(unsupported);
+      expect(artifact.manifest.files).toContainEqual(
+        expect.objectContaining({ path: "README.md", kind: "file" }),
+      );
+      const unrelated = yield* Effect.flip(exportWithListError("fatal: unreadable worktree"));
+      expect(unrelated.message).toContain("Git worktree could not verify");
+
+      yield* f.git(["worktree", "add", "--detach", "ignored/linked", f.head]);
+      const nested = yield* Effect.flip(exportWithListError(unsupported));
+      expect(nested.message).toContain("Nested repositories and submodules");
+    }),
+  );
+  it.effect(
+    "ignores a stale external worktree path with invalid UTF-8 and keeps valid records",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const external = f.path.join(f.root, "external");
+        yield* f.git(["worktree", "add", "--detach", external, f.head]);
+        const externalGitDir = yield* f.git(["rev-parse", "--absolute-git-dir"], external);
+        yield* f.fs.writeFile(
+          f.path.join(externalGitDir, "gitdir"),
+          Buffer.concat([
+            Buffer.from(`${f.root}/stale-`),
+            Buffer.from([0xff]),
+            Buffer.from("/.git\n"),
+          ]),
+        );
+        const nested = f.path.join(f.source, "ignored", "linked-\ufffd");
+        yield* f.git(["worktree", "add", "--detach", nested, f.head]);
+
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        expect(artifact.manifest.files.map(({ path }) => path)).toContain("ignored/local.txt");
+        expect(yield* f.fs.exists(f.path.join(nested, ".git"))).toBe(true);
+        expect(artifact.manifest.files.map(({ path }) => path)).not.toContain(
+          "ignored/linked-\ufffd",
+        );
+      }),
+  );
+  it.effect("does not accept an invalid backlink that decodes as a real worktree path", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const nested = f.path.join(f.source, "ignored", "linked-\ufffd");
+      const external = f.path.join(f.root, "external");
+      yield* f.git(["worktree", "add", "--detach", nested, f.head]);
+      yield* f.git(["worktree", "add", "--detach", external, f.head]);
+      const nestedGitDir = yield* f.git(["rev-parse", "--absolute-git-dir"], nested);
+      const externalGitDir = yield* f.git(["rev-parse", "--absolute-git-dir"], external);
+      // The separate registration supplies a real listing path, but the marker points back
+      // to the original admin directory. Its malformed path bytes must fail verification.
+      yield* f.fs.writeFileString(f.path.join(externalGitDir, "gitdir"), `${nested}/.git\n`);
+      yield* f.fs.writeFile(
+        f.path.join(nestedGitDir, "gitdir"),
+        Buffer.concat([
+          Buffer.from(`${f.source}/ignored/linked-`),
+          Buffer.from([0xff]),
+          Buffer.from("/.git\n"),
+        ]),
+      );
+
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+      );
+      expect(error.message).toContain("Nested repositories and submodules");
+    }),
+  );
+  it.effect("rejects a registered path whose Git pointer belongs to another worktree", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const stale = f.path.join(f.source, "ignored", "stale");
+      const actual = f.path.join(f.source, "ignored", "actual");
+      yield* f.git(["worktree", "add", "--detach", stale, f.head]);
+      yield* f.git(["worktree", "add", "--detach", actual, f.head]);
+      yield* f.fs.copyFile(f.path.join(actual, ".git"), f.path.join(stale, ".git"));
+      // Git still lists both paths and resolves the redirected pointer to the same repository.
+      expect(yield* f.git(["worktree", "list", "--porcelain"])).toContain(`worktree ${stale}\n`);
+
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+      );
+      expect(error.message).toMatch(/worktree|nested repositor/i);
+      expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+    }),
+  );
+  it.effect("rejects a nested worktree that overlaps a tracked path with different casing", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const tracked = "ignored/Tracked/keep.txt";
+      const trackedRoot = f.path.join(f.source, "ignored", "Tracked");
+      yield* f.fs.makeDirectory(trackedRoot);
+      yield* f.fs.writeFileString(f.path.join(f.source, tracked), "tracked source data\n");
+      yield* f.git(["add", "--force", "--", tracked]);
+      yield* f.fs.rename(trackedRoot, f.path.join(f.root, "retained-tracked"));
+      const linked = f.path.join(f.source, "ignored", "tracked");
+      yield* f.git(["worktree", "add", "--detach", linked, f.head]);
+
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+      );
+      expect(error.message).toMatch(/tracked/i);
+      expect(yield* f.git(["show", `:${tracked}`])).toBe("tracked source data");
+      expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+    }),
+  );
+  it.effect("rejects a symlink chain into a nested worktree that would stay local", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const linked = f.path.join(f.source, "ignored", "feature");
+      yield* f.git(["worktree", "add", "--detach", linked, f.head]);
+      yield* f.fs.symlink("worktree-alias/README.md", f.path.join(f.source, "config.local"));
+      yield* f.fs.symlink("ignored/feature", f.path.join(f.source, "worktree-alias"));
+
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+      );
+      expect(error.message).toContain("config.local");
+      expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+    }),
+  );
+  it.effect("detects linked worktrees inside directories already excluded from transfer", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      for (const directory of ["node_modules", ".t3"]) {
+        yield* f.git(["worktree", "add", "--detach", `${directory}/linked`, f.head]);
+      }
+      const scan = yield* scanWorkspaceFiles(f.source, true);
+      expect([...scan.skippedWorktrees!.keys()]).toEqual([".t3/linked", "node_modules/linked"]);
+
+      yield* f.fs.symlink("node_modules/linked/README.md", f.path.join(f.source, "sdk"));
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+      );
+      expect(error.message).toContain("Workspace symlink sdk points into a linked worktree");
+    }),
+  );
+  it.effect(
     "exports a linked worktree without exporting its common repository's unrelated branch",
     () =>
       Effect.gen(function* () {
@@ -344,7 +606,11 @@ it.layer(testLayer)("portable workspace", (it) => {
         const linked = f.path.join(f.root, "linked");
         yield* f.git(["worktree", "add", "-b", "linked", linked, f.head]);
         yield* f.fs.writeFileString(f.path.join(linked, "README.md"), "linked edits\n");
-        const artifact = yield* exportThreadWorkspace({ ...f.input, workspaceRoot: linked });
+        const artifact = yield* exportThreadWorkspace({
+          ...f.input,
+          workspaceRoot: linked,
+          skipNestedWorktrees: true,
+        });
         const imported = yield* importThreadWorkspace(f.request(artifact));
         expect(yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, "README.md"))).toBe(
           "linked edits\n",
@@ -446,6 +712,7 @@ it.layer(testLayer)("portable workspace", (it) => {
     "absolute",
     "case-collision",
     "nested-repository",
+    "submodule",
     "lfs",
     "git-lock",
   ] as const) {
@@ -471,6 +738,8 @@ it.layer(testLayer)("portable workspace", (it) => {
           yield* f.fs.makeDirectory(f.path.join(f.source, "nested"));
           yield* f.git(["init", "nested"]);
         }
+        if (kind === "submodule")
+          yield* f.git(["update-index", "--add", "--cacheinfo", `160000,${f.head},module`]);
         if (kind === "lfs")
           yield* f.fs.writeFileString(
             f.path.join(f.source, ".gitattributes"),
@@ -478,7 +747,14 @@ it.layer(testLayer)("portable workspace", (it) => {
           );
         if (kind === "git-lock")
           yield* f.fs.writeFileString(f.path.join(f.source, ".git/index.lock"), "lock");
-        yield* Effect.flip(exportThreadWorkspace(f.input));
+        yield* Effect.flip(
+          exportThreadWorkspace({
+            ...f.input,
+            ...(kind === "nested-repository" || kind === "submodule"
+              ? { skipNestedWorktrees: true }
+              : {}),
+          }),
+        );
         expect(yield* f.fs.readFileString(f.path.join(f.source, ".git/credentials"))).toBe(
           "never copy git configuration",
         );
@@ -529,6 +805,64 @@ it.layer(testLayer)("portable workspace", (it) => {
         );
         expect(yield* f.fs.exists(f.request(artifact).destinationRoot)).toBe(false);
       }),
+  );
+  it.effect("rejects a different linked worktree registered at the same path during export", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const linked = f.path.join(f.source, "ignored", "linked");
+      const retained = f.path.join(f.root, "retained");
+      yield* f.git(["worktree", "add", "--detach", linked, f.head]);
+      yield* f.fs.writeFileString(f.path.join(linked, "scratch.txt"), "old worktree edits\n");
+      const intercept: ProcessRunner["Service"] = {
+        run: (input) =>
+          f.runner.run(input).pipe(
+            Effect.tap(() =>
+              input.args.includes("bundle") && input.args.includes("create")
+                ? Effect.gen(function* () {
+                    yield* f.git(["worktree", "move", linked, retained]);
+                    yield* f.git(["worktree", "add", "--detach", linked, f.head]);
+                  }).pipe(Effect.orDie)
+                : Effect.void,
+            ),
+          ),
+      };
+
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }).pipe(
+          Effect.provideService(ProcessRunner, intercept),
+        ),
+      );
+      expect(error.message).toMatch(/changed/i);
+      expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+      expect(yield* f.fs.readFileString(f.path.join(retained, "scratch.txt"))).toBe(
+        "old worktree edits\n",
+      );
+    }),
+  );
+  it.effect("rechecks a worktree marker after scanning the source checkout", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const linked = f.path.join(f.source, "node_modules", "linked");
+      yield* f.git(["worktree", "add", "--detach", linked, f.head]);
+      const marker = f.path.join(linked, ".git");
+      const markerText = yield* f.fs.readFileString(marker);
+      const intercept: ProcessRunner["Service"] = {
+        run: (input) =>
+          f.runner
+            .run(input)
+            .pipe(
+              Effect.tap(() =>
+                input.args.includes("ls-files")
+                  ? f.fs.writeFileString(marker, `${markerText}\n`).pipe(Effect.orDie)
+                  : Effect.void,
+              ),
+            ),
+      };
+      const error = yield* Effect.flip(
+        scanWorkspaceFiles(f.source, true).pipe(Effect.provideService(ProcessRunner, intercept)),
+      );
+      expect(error.message).toContain("Linked worktree registrations changed");
+    }),
   );
   it.effect(
     "detects a workspace writer during Git bundle creation and removes only the unpublished artifact",

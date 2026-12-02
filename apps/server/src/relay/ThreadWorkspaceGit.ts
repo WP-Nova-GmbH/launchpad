@@ -5,9 +5,15 @@ import { workspaceFailure } from "./ThreadWorkspaceTransferError.ts";
 export const workspaceGit = Effect.fnUntraced(function* (
   cwd: string,
   args: ReadonlyArray<string>,
-  options?: { env?: NodeJS.ProcessEnv; stdin?: string; allowFailure?: boolean },
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    stdin?: string;
+    allowFailure?: boolean;
+    rawStdoutOnInvalidUtf8?: true;
+  },
 ) {
   const runner = yield* ProcessRunner;
+  const stdoutChunks: Uint8Array[] | undefined = options?.rawStdoutOnInvalidUtf8 ? [] : undefined;
   const result = yield* runner
     .run({
       command: "git",
@@ -23,6 +29,9 @@ export const workspaceGit = Effect.fnUntraced(function* (
       cwd,
       timeout: "5 minutes",
       maxOutputBytes: 32 * 1024 * 1024,
+      ...(stdoutChunks
+        ? { onStdoutChunk: (chunk: Uint8Array) => void stdoutChunks.push(chunk) }
+        : {}),
       env: {
         GIT_CONFIG_NOSYSTEM: "1",
         GIT_CONFIG_GLOBAL: "/dev/null",
@@ -38,11 +47,15 @@ export const workspaceGit = Effect.fnUntraced(function* (
   if (
     result.timedOut ||
     result.stdoutTruncated ||
-    result.stdoutInvalidUtf8 ||
+    (result.stdoutInvalidUtf8 && !stdoutChunks?.length) ||
     (!options?.allowFailure && result.code !== 0)
   )
     return yield* workspaceFailure(`Git ${args[0]} could not verify the complete workspace state.`);
-  return result;
+  return {
+    ...result,
+    invalidStdoutBytes:
+      result.stdoutInvalidUtf8 && stdoutChunks ? Buffer.concat(stdoutChunks) : undefined,
+  };
 });
 export const workspaceGitText = Effect.fnUntraced(function* (
   cwd: string,

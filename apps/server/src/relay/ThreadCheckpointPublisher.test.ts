@@ -22,7 +22,7 @@ import {
 } from "./testUtils/threadAttachmentCheckpoint.ts";
 
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
-const fixture = Effect.fnUntraced(function* (captureOperationId?: string) {
+const fixture = Effect.fnUntraced(function* (captureOperationId?: string, includePriorTurn = true) {
   const f = yield* attachmentCheckpointFixture;
   const nativeId = "01900000-0000-7000-8000-000000000076";
   const home = f.path.join(f.root, "codex"),
@@ -65,8 +65,10 @@ const fixture = Effect.fnUntraced(function* (captureOperationId?: string) {
       })),
     );
   if (captureOperationId) {
-    yield* f.native.capture({ ...f.nativeInput, turnId: "aaa-prior" }, conversation);
-    yield* f.store.capture({ ...f.input, turnId: "aaa-prior" });
+    if (includePriorTurn) {
+      yield* f.native.capture({ ...f.nativeInput, turnId: "aaa-prior" }, conversation);
+      yield* f.store.capture({ ...f.input, turnId: "aaa-prior" });
+    }
     yield* f.fences.beginDrain({
       ...f.owner,
       operationId: captureOperationId,
@@ -310,6 +312,29 @@ it.effect("publishes the exact frozen recovery point ahead of an older unpublish
       ).toBeNull();
       expect((yield* f.fences.get(f.owner.threadId))?.phase).toBe("frozen");
       expect(f.publications).toEqual(["native", "attachments"]);
+    }),
+  ),
+);
+
+it.effect("keeps frozen recovery local until its operation requests publication", () =>
+  run(
+    Effect.gen(function* () {
+      const operationId = NodeCrypto.randomUUID(),
+        f = yield* fixture(operationId, false);
+      yield* f.acknowledgeHistory;
+      const publisher = f.publisher();
+      yield* publisher.synchronize(f.owner.threadId);
+      expect(f.attempts).toEqual([]);
+      expect((yield* f.markers).native?.publishedArtifactId).toBeNull();
+      expect((yield* f.markers).attachments?.publishedArtifactId).toBeNull();
+
+      yield* publisher.synchronize(f.owner.threadId, operationId);
+      expect((yield* f.markers).native?.publishedArtifactId).toBe(
+        f.nativeReceipt.manifestArtifactId,
+      );
+      expect((yield* f.markers).attachments?.publishedArtifactId).toBe(
+        f.attachmentReceipt.manifestArtifactId,
+      );
     }),
   ),
 );

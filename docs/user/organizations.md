@@ -434,9 +434,13 @@ stays paused until you resume it. Use **Run on** again to move back to an eligib
 Selecting the machine you started on automatically returns the thread to its original project.
 If that project is no longer available, Launchpad explains the problem rather than choosing another folder.
 The move also waits for active threads, checkpoints, setup tasks and open terminals sharing the
-same checkout. Other worktrees can keep working. Pending prompts wait until the snapshot is ready;
-manually paused queues stay paused. The snapshot includes the whole checkout, including environment
-files and changes from other threads.
+same checkout. Worktrees outside the selected checkout can keep working. Pending prompts wait
+until the snapshot is ready. Manually paused queues stay paused. The snapshot includes environment
+files and changes from other threads in the selected checkout. With Git 2.36 or later, linked
+worktrees nested inside that checkout stay on the machine when you move to a private VM. If Codex
+needs a file from one of those worktrees to resume the conversation, Launchpad stops the move.
+If the nested worktrees are still there when the thread moves back, Launchpad uses a separate
+worktree outside the project checkout.
 Close local terminals when their work is finished. Programs detached from those terminals are outside
 this guard; stop any that could change the checkout during the move. If Launchpad cannot confirm
 that managed work has stopped, the move stays queued with an explanation. Cancel it to continue locally.

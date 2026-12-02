@@ -190,6 +190,7 @@ const fixture = Effect.gen(function* () {
     fs,
     path,
     root,
+    git,
     runner,
     sql,
     events,
@@ -221,15 +222,20 @@ it.layer(layer)("whole thread transfer archive", (it) => {
     }),
   );
 
-  it.effect(
-    "a coordinated move reuses exact frozen native files even when their workspace originals have changed",
-    () =>
+  it.effect.each(["transferable", "local worktree"] as const)(
+    "a coordinated move checks frozen native files from %s before publishing",
+    (location) =>
       Effect.gen(function* () {
         const f = yield* fixture,
           sql = yield* SqlClient.SqlClient,
           operationId = NodeCrypto.randomUUID();
         yield* sql`UPDATE thread_execution_fences SET operation_id=${operationId} WHERE thread_id=${f.owner.threadId}`;
-        const image = f.path.join(f.workspace, "input.png"),
+        const imageRoot =
+          location === "local worktree"
+            ? f.path.join(f.workspace, ".worktrees", "draft")
+            : f.workspace;
+        if (location === "local worktree") yield* f.git(["worktree", "add", "--detach", imageRoot]);
+        const image = f.path.join(imageRoot, "input.png"),
           original = new Uint8Array([137, 80, 78, 71]);
         yield* f.fs.writeFile(image, original);
         yield* f.fs.writeFileString(
@@ -294,16 +300,39 @@ it.layer(layer)("whole thread transfer archive", (it) => {
           Effect.provideService(Path.Path, f.path),
           Effect.orDie,
         );
-        const saved = yield* f.archive.exportSource(
+        const exportSource = f.archive.exportSource(
           {
             ...f.input,
             operationId,
+            skipNestedWorktrees: true,
           },
           {
             listSessions: () => Effect.succeed([]),
             checkpointConversation: () => checkpointConversation,
           },
         );
+        if (location === "local worktree") {
+          const error = yield* Effect.flip(
+            exportSource.pipe(
+              Effect.provideService(ProcessRunner, {
+                run: (input) =>
+                  input.args.includes("bundle")
+                    ? Effect.die("A blocked move must not build the workspace bundle")
+                    : f.runner.run(input),
+              }),
+            ),
+          );
+          expect(error).toMatchObject({
+            _tag: "ThreadWorkspaceOmittedFileError",
+            message: expect.stringContaining(
+              "Codex history references a file in a linked worktree",
+            ),
+          });
+          expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+          expect(yield* f.fs.exists(image)).toBe(true);
+          return;
+        }
+        const saved = yield* exportSource;
         expect(
           yield* f.fs.readFileString(f.path.join(saved.directory, "attachments", attachmentName)),
         ).toBe("notes");

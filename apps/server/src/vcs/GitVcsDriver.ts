@@ -827,6 +827,173 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
       return path.isAbsolute(gitCommonDir) ? gitCommonDir : path.resolve(cwd, gitCommonDir);
     });
 
+  const readCheckpointGitlinks = Effect.fnUntraced(function* (
+    input: Parameters<typeof execute>[0],
+  ) {
+    const gitmodules = Buffer.from(".gitmodules");
+    const links: string[] = [];
+    let hasGitmodules = false;
+    let partial = Buffer.alloc(0);
+    // Drain the listing, retaining only gitlinks. Ordinary paths can exceed the output cap.
+    yield* execute({
+      ...input,
+      outputMode: "truncate",
+      maxOutputBytes: 4_096,
+      onStdoutChunk(chunk) {
+        const bytes = partial.length ? Buffer.concat([partial, chunk]) : Buffer.from(chunk);
+        let start = 0;
+        for (let end = bytes.indexOf(0); end !== -1; end = bytes.indexOf(0, start)) {
+          const entry = bytes.subarray(start, end);
+          start = end + 1;
+          const separator = entry.indexOf(9);
+          if (separator === -1) continue;
+          const file = entry.subarray(separator + 1);
+          if (file.equals(gitmodules)) hasGitmodules = true;
+          if (entry.toString("ascii", 0, 7) === "160000 " && NodeBuffer.isUtf8(file))
+            links.push(file.toString("utf8"));
+        }
+        partial = Buffer.from(bytes.subarray(start));
+      },
+    });
+    return { links, hasGitmodules };
+  });
+
+  const removeIndexPaths = (
+    operation: string,
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    files: ReadonlyArray<string>,
+  ) =>
+    execute({
+      operation,
+      cwd,
+      args: ["update-index", "--force-remove", "-z", "--stdin"],
+      stdin: files.join("\0") + "\0",
+      env,
+    });
+
+  const excludeLinkedWorktreesFromCheckpoint = Effect.fnUntraced(function* (
+    cwd: string,
+    gitCommonDir: string,
+    env: NodeJS.ProcessEnv,
+  ) {
+    const operation = VcsProcess.CHECKPOINT_CAPTURE_OPERATION;
+    const worktreesDir = yield* fileSystem
+      .realPath(path.join(gitCommonDir, "worktrees"))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (!worktreesDir) return;
+    const list = {
+      operation,
+      cwd,
+      args: ["ls-files", "--stage", "-z", "--", "."],
+    };
+    const { links } = yield* readCheckpointGitlinks({ ...list, env });
+    const linked: string[] = [];
+    for (const file of links) {
+      const checkout = path.join(cwd, file);
+      const marker = yield* fileSystem
+        .stat(path.join(checkout, ".git"))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (marker?.type !== "File") continue;
+      const admin = yield* execute({
+        operation,
+        cwd: checkout,
+        args: ["rev-parse", "--absolute-git-dir"],
+        allowNonZeroExit: true,
+        env: {
+          GIT_DIR: undefined,
+          GIT_WORK_TREE: undefined,
+          GIT_COMMON_DIR: undefined,
+          GIT_INDEX_FILE: undefined,
+          GIT_OBJECT_DIRECTORY: undefined,
+          GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+        },
+      });
+      if (admin.exitCode !== 0 || admin.stdoutInvalidUtf8) continue;
+      const parent = yield* fileSystem
+        .realPath(path.dirname(admin.stdout.replace(/\n$/, "")))
+        .pipe(Effect.orElseSucceed(() => null));
+      if (parent === worktreesDir) linked.push(file);
+    }
+    if (!linked.length) return;
+    const tracked = new Set((yield* readCheckpointGitlinks(list)).links);
+    const untracked = linked.filter((file) => !tracked.has(file));
+    if (untracked.length) yield* removeIndexPaths(operation, cwd, env, untracked);
+  });
+
+  const checkpointRestoreTree = Effect.fnUntraced(function* (cwd: string, commit: string) {
+    const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
+    const git = (args: ReadonlyArray<string>) =>
+      execute({
+        operation,
+        cwd,
+        args,
+        outputMode: "error",
+        maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+      });
+    const { links, hasGitmodules } = yield* readCheckpointGitlinks({
+      operation,
+      cwd,
+      args: ["ls-tree", "-r", "-z", "--full-tree", commit],
+    });
+    if (!links.length) return commit;
+    const tracked = new Set(
+      (yield* readCheckpointGitlinks({
+        operation,
+        cwd,
+        args: ["ls-files", "--stage", "--full-name", "-z"],
+      })).links,
+    );
+    if (hasGitmodules) {
+      const modules = yield* execute({
+        operation,
+        cwd,
+        args: [
+          "config",
+          "-z",
+          "--blob",
+          `${commit}:.gitmodules`,
+          "--get-regexp",
+          "^submodule\\..*\\.path$",
+        ],
+        allowNonZeroExit: true,
+        outputMode: "error",
+        maxOutputBytes: WORKSPACE_FILES_MAX_OUTPUT_BYTES,
+      });
+      // Only remove paths proven to lack a submodule definition.
+      if ((modules.exitCode !== 0 && modules.exitCode !== 1) || modules.stdoutInvalidUtf8)
+        return commit;
+      for (const entry of modules.stdout.split("\0")) {
+        const separator = entry.indexOf("\n");
+        if (separator >= 0) tracked.add(entry.slice(separator + 1));
+      }
+    }
+    const omitted = links.filter((file) => !tracked.has(file));
+    if (!omitted.length) return commit;
+    const root = (yield* git(["rev-parse", "--show-toplevel"])).stdout.replace(/\n$/, "");
+    // Keep the checkpoint ref intact. Unconfigured embedded repos have no files to restore.
+    return yield* Effect.gen(function* () {
+      const scratch = yield* fileSystem
+        .makeTempDirectoryScoped({ prefix: "t3-restore-index-" })
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new VcsProcessExitError({
+                operation,
+                command: "git read-tree",
+                cwd,
+                exitCode: 1,
+                detail: cause.message,
+              }),
+          ),
+        );
+      const env = { GIT_INDEX_FILE: path.join(scratch, "index") };
+      yield* execute({ operation, cwd: root, args: ["read-tree", commit], env });
+      yield* removeIndexPaths(operation, root, env, omitted);
+      return (yield* execute({ operation, cwd: root, args: ["write-tree"], env })).stdout.trim();
+    }).pipe(Effect.scoped);
+  });
+
   // Git renames loose objects and refs into place without fsync by default, so
   // an unclean restart can leave 0-byte files under refs/t3/** that break every
   // later fetch and push. Checkpoint writes flush before they are published;
@@ -1589,6 +1756,7 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
           }),
         );
 
+        yield* excludeLinkedWorktreesFromCheckpoint(input.cwd, gitCommonDir, commitEnv);
         return yield* writeCheckpoint(
           input,
           (args) =>
@@ -1626,27 +1794,24 @@ export const makeVcsDriverShape = Effect.fn("makeGitVcsDriverShape")(function* (
     restoreCheckpoint: Effect.fn("GitVcsDriver.checkpoints.restoreCheckpoint")(function* (input) {
       const operation = "GitVcsDriver.checkpoints.restoreCheckpoint";
 
-      let commitOid = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
-
-      if (!commitOid && input.fallbackToHead === true) {
-        commitOid = yield* resolveHeadCommit(input.cwd);
-      }
-
-      if (!commitOid) {
-        return false;
-      }
-
+      const commit = yield* resolveCheckpointCommit(input.cwd, input.checkpointRef);
+      const tree = commit
+        ? yield* checkpointRestoreTree(input.cwd, commit)
+        : input.fallbackToHead === true
+          ? yield* resolveHeadCommit(input.cwd)
+          : null;
+      if (!tree) return false;
       const tracked = yield* execute({
         operation,
         cwd: input.cwd,
-        args: ["ls-files", "--cached", `--with-tree=${commitOid}`, "-z", "--", "."],
+        args: ["ls-files", "--cached", `--with-tree=${tree}`, "-z", "--", "."],
       });
       // An empty index and checkpoint have nothing for git restore's pathspec to match.
       if (tracked.stdout.length > 0) {
         yield* execute({
           operation,
           cwd: input.cwd,
-          args: ["restore", "--source", commitOid, "--worktree", "--staged", "--", "."],
+          args: ["restore", "--source", tree, "--worktree", "--staged", "--", "."],
         });
       }
       // Restoring away the last tracked file can remove a nested workspace directory.

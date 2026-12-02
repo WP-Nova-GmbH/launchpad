@@ -63,6 +63,7 @@ import { TerminalManager } from "../terminal/Manager.ts";
 import { SetupProcessAdapter } from "../terminal/SetupProcessAdapter.ts";
 import { makeThreadAttachmentCheckpoint } from "./ThreadAttachmentCheckpoint.ts";
 import { makeThreadHistorySync } from "./ThreadHistorySync.ts";
+import { ThreadTransferArchiveManifest } from "./ThreadTransferArchive.ts";
 import { ThreadMoveError, type ThreadMoveTransport } from "./ThreadMoveTransport.ts";
 import { makeThreadMoveWorker as makeWorker } from "./ThreadMoveWorker.ts";
 import { makeThreadMoveSweep } from "./ThreadRelayCoordinator.ts";
@@ -186,6 +187,9 @@ const environment = (root: string) =>
   );
 const decodeQueue = Schema.decodeEffect(Schema.fromJsonString(ThreadPromptQueue));
 const encodeMoveJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeMoveArchive = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(ThreadTransferArchiveManifest),
+);
 const decodeTransferIndex = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ThreadTransferArtifactManifest),
 );
@@ -250,6 +254,8 @@ for (const lost of [
   "enroll-receipts",
   "enroll-confirm",
   "enroll-cancel-prepare",
+  "nested-worktree-private-vm",
+  "nested-worktree-machine",
   "source-retargeted-project",
   "destination-wrong-repository",
   "destination-repointed-project",
@@ -306,7 +312,11 @@ for (const lost of [
                                             ? `blocks ${lost} before installing a checkout or changing local files`
                                             : lost === "frozen-checkpoint-receipts"
                                               ? "waits for both exact frozen checkpoint receipts before publishing or repairing a move"
-                                              : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                              : lost === "nested-worktree-private-vm"
+                                                ? "uploads the selected checkout while leaving nested worktrees on the source machine"
+                                                : lost === "nested-worktree-machine"
+                                                  ? "preserves strict export for nested worktrees in ordinary machine moves"
+                                                  : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -318,10 +328,12 @@ for (const lost of [
           );
           const src = path.join(root, "source"),
             dst = path.join(root, "destination");
+          const nestedWorktree = path.join(src, "nested");
+          const moveNestedWorktree = lost.startsWith("nested-worktree-");
+          const toPrivateVm = lost === "nested-worktree-private-vm";
           const postInstallAuthLoss = lost.startsWith("vm-auth-");
-          const targetProjectId = postInstallAuthLoss
-            ? ProjectId.make(`vm:${threadId}`)
-            : projectId;
+          const targetProjectId =
+            postInstallAuthLoss || toPrivateVm ? ProjectId.make(`vm:${threadId}`) : projectId;
           const validationFailure =
             lost === "destination-wrong-repository" ||
             lost === "destination-repointed-project" ||
@@ -374,6 +386,10 @@ for (const lost of [
             "https://github.com/test/enrollment.git",
           ]);
           yield* fs.writeFileString(path.join(src, "README"), "uncommitted work\n");
+          if (moveNestedWorktree) {
+            yield* git(src, ["worktree", "add", "--detach", nestedWorktree]);
+            yield* fs.writeFileString(path.join(nestedWorktree, "README"), "separate edits\n");
+          }
           if (lost === "parallel-transfer")
             for (let i = 0; i < 8; i++)
               yield* fs.writeFileString(path.join(src, `dirty-${i}`), `unsaved work ${i}\n`);
@@ -440,8 +456,8 @@ for (const lost of [
             pending: () => Effect.succeed({ entries: [], next: null }),
             beginVm: (owner, input) =>
               Effect.sync(() => {
-                expect(lost.startsWith("encoding-cancel-")).toBe(true);
-                expect(input.cancelBeforeStart).toBe(true);
+                expect(lost.startsWith("encoding-cancel-") || toPrivateVm).toBe(true);
+                expect(input.cancelBeforeStart).toBe(!toPrivateVm);
                 expect(input.sourceMessageId).toBe("move");
                 expect(input.sourceThreadTransferFormats).toEqual(
                   lost === "encoding-cancel-v2"
@@ -457,8 +473,8 @@ for (const lost of [
                   sourceEnvironmentId: sourceId,
                   expectedGeneration: 1,
                   destinationEnvironmentId: destinationId,
-                  destinationProjectId: projectId,
-                  phase: "aborted",
+                  destinationProjectId: targetProjectId,
+                  phase: toPrivateVm ? "preparing" : "aborted",
                   sourceCursor: null,
                   manifestSha256: null,
                 };
@@ -764,9 +780,14 @@ for (const lost of [
               commandId: CommandId.make("queue-move"),
               threadId,
               messageId: MessageId.make("move"),
-              destination: lost.startsWith("encoding-cancel-")
-                ? { kind: "vm" }
-                : { kind: "environment", environmentId: destinationId, projectId: targetProjectId },
+              destination:
+                lost.startsWith("encoding-cancel-") || toPrivateVm
+                  ? { kind: "vm" }
+                  : {
+                      kind: "environment",
+                      environmentId: destinationId,
+                      projectId: targetProjectId,
+                    },
               author: { userId: "owner", displayName: "Owner", imageUrl: null },
               createdAt: at,
             });
@@ -964,6 +985,30 @@ for (const lost of [
               ]);
             }
             let source = yield* makeThreadMoveWorker(transport, history, commands);
+            if (moveNestedWorktree) {
+              if (toPrivateVm) {
+                yield* source.source(threadId);
+                expect(remote?.manifestArtifactId).toEqual(expect.any(String));
+                const file = path.join(
+                  (yield* ServerConfig).stateDir,
+                  "move-transfers",
+                  "source",
+                  remote!.operationId,
+                  "manifest.json",
+                );
+                const manifest = yield* decodeMoveArchive(yield* fs.readFileString(file));
+                expect(manifest.workspace.files.map((entry) => entry.path)).toEqual(["README"]);
+              } else {
+                expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
+                  message: expect.stringContaining("Nested repositories and submodules"),
+                });
+                expect(uploadStarts).toBe(0);
+              }
+              expect(yield* fs.readFileString(path.join(nestedWorktree, "README"))).toBe(
+                "separate edits\n",
+              );
+              return;
+            }
             const sourceQueue = queue.pipe(Effect.provideService(SqlClient.SqlClient, sql));
             const captures = makeCheckoutCapture(sql);
             const execution = yield* ThreadExecution;
