@@ -101,6 +101,44 @@ describe("organization-managed Codex launch", () => {
     }
   });
 
+  it("turns off subagents, whose history a shared subscription rejects, on every route", () => {
+    const enabled =
+      "-c agents.enabled=true -c features.multi_agent_v2=true --enable multi_agent_v2 --enable=collab --enable foo";
+    const enabledFeatures = (args: ReadonlyArray<string>) =>
+      args.flatMap((arg, index) =>
+        arg === "--enable"
+          ? [args[index + 1]!]
+          : arg.startsWith("--enable=")
+            ? [arg.slice("--enable=".length)]
+            : [],
+      );
+    for (const args of [
+      codexAppServerArgs(enabled, "selected-connection"),
+      codexExecLaunchArgs(enabled, "selected-connection"),
+      codexSessionAppServerArgs(undefined, enabled, "selected-connection"),
+      codexSessionAppServerArgs(undefined, enabled, undefined, {
+        baseUrl: "http://127.0.0.1:1/v1",
+        permitEnv: "WORKFLOW_PERMIT",
+      }),
+    ]) {
+      const configs = args.flatMap((arg, index) => (arg === "-c" ? [args[index + 1]!] : []));
+      NodeAssert.equal(
+        configs.findLast((value) => value.startsWith("agents.enabled=")),
+        "agents.enabled=false",
+      );
+      NodeAssert.equal(
+        configs.findLast((value) => value.startsWith("features.multi_agent_v2=")),
+        "features.multi_agent_v2=false",
+      );
+      NodeAssert.deepStrictEqual(enabledFeatures(args), ["foo"]);
+    }
+    NodeAssert.deepStrictEqual(enabledFeatures(codexSessionAppServerArgs(undefined, enabled)), [
+      "multi_agent_v2",
+      "collab",
+      "foo",
+    ]);
+  });
+
   it("advertises Sol as the default while retaining Astra as a choice", () => {
     const policy = managedCodexModelProbePolicy();
     NodeAssert.equal(policy.defaultModel, "gpt-6.1-sol");

@@ -33,6 +33,14 @@ const managedCodexProviderArgs = (
   `model="${WORKFLOW_VM_DEFAULT_CODEX_MODEL}"`,
   "-c",
   `model_reasoning_effort="${WORKFLOW_VM_DEFAULT_CODEX_REASONING_EFFORT}"`,
+  // OpenAI rejects subagent history on a shared ChatGPT subscription, and Codex resends the
+  // whole history every turn, so one spawned subagent would break the thread for good.
+  // `agents.enabled` outranks each model's catalog default; an enabled `multi_agent_v2`
+  // outranks `agents.enabled`.
+  "-c",
+  "agents.enabled=false",
+  "-c",
+  "features.multi_agent_v2=false",
   "-c",
   `model_providers.${MANAGED_CODEX_MODEL_PROVIDER}={name="Organization Codex",base_url=${JSON.stringify(baseUrl)},wire_api="responses",requires_openai_auth=false,supports_websockets=false,auth={command=${JSON.stringify(authCommand)},args=${JSON.stringify(authArgs)},timeout_ms=10000,refresh_interval_ms=300000}}`,
 ];
@@ -82,16 +90,29 @@ export const resolveCodexLaunchArgs = (
   environment: NodeJS.ProcessEnv = process.env,
 ) => environment[T3CODE_CODEX_LAUNCH_ARGS_ENV]?.trim() || launchArgs?.trim() || "";
 
-const codexLaunchArgv = (launchArgs?: string): ReadonlyArray<string> => tokenizeCliArgs(launchArgs);
+const SUBAGENT_FEATURES = new Set(["multi_agent", "multi_agent_v2", "collab"]);
+
+/** Codex applies `--enable` after every `-c`, so on a managed launch a user's subagent toggle
+ * would outrank the managed switch; personal launches keep it. */
+const codexLaunchArgv = (launchArgs?: string, managed = false): ReadonlyArray<string> => {
+  const args = tokenizeCliArgs(launchArgs);
+  if (!managed) return args;
+  return args.filter(
+    (arg, index) =>
+      !(arg === "--enable" && SUBAGENT_FEATURES.has(args[index + 1] ?? "")) &&
+      !(args[index - 1] === "--enable" && SUBAGENT_FEATURES.has(arg)) &&
+      !(arg.startsWith("--enable=") && SUBAGENT_FEATURES.has(arg.slice("--enable=".length))),
+  );
+};
 
 export const codexAppServerArgs = (launchArgs?: string, managedConnectionId?: string) => [
   "app-server",
-  ...codexLaunchArgv(launchArgs),
+  ...codexLaunchArgv(launchArgs, Boolean(managedConnectionId)),
   ...managedCodexArgs(managedConnectionId),
 ];
 
 export const codexExecLaunchArgs = (launchArgs?: string, managedConnectionId?: string) => {
-  const args = codexLaunchArgv(launchArgs);
+  const args = codexLaunchArgv(launchArgs, Boolean(managedConnectionId));
   const execArgs: Array<string> = [];
 
   for (let index = 0; index < args.length; index++) {
@@ -120,9 +141,9 @@ export const codexSessionAppServerArgs = (
   managedConnectionId?: string,
   workflowProxy?: { readonly baseUrl: string; readonly permitEnv: string },
 ) => {
-  const launchAppServerArgs = codexAppServerArgs(launchArgs);
   return [
-    ...launchAppServerArgs,
+    "app-server",
+    ...codexLaunchArgv(launchArgs, Boolean(managedConnectionId) || workflowProxy !== undefined),
     ...(appServerArgs ?? []),
     ...(workflowProxy
       ? managedCodexProviderArgs(workflowProxy.baseUrl, "/usr/bin/printenv", [
