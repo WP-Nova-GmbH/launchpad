@@ -34,9 +34,8 @@ import {
 } from "./WorkflowRunStatus.ts";
 import { RelayDb } from "../db.ts";
 import { relayRepositoryWorkflows, relayWorkflowJobs } from "../persistence/schema.ts";
-import { getRepositoryWorkflowConfiguration } from "./RepositoryWorkflowConfiguration.ts";
 import { recheckWorkflowVmGitHub, type WorkflowVmGitHubResolution } from "./WorkflowVmGithub.ts";
-import { tenancyForbidden, tenancyNotFound } from "../http/tenancyErrors.ts";
+import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import { lockWorkflowVmOrganization } from "../threads/WorkflowVmPolicyLock.ts";
 
 export type WorkflowDispatchScope = {
@@ -187,30 +186,13 @@ export const make = Effect.gen(function* () {
     if (!repository) return yield* tenancyNotFound("repository_not_found");
     return membership.role === "admin" || grant?.role === "maintainer";
   });
-  const checkWorkflowVmSecretAccess = Effect.fnUntraced(function* (
-    scope: WorkflowVmSubmissionScope,
-    canUseSecrets: boolean,
-  ) {
-    const configuration = yield* persist(getRepositoryWorkflowConfiguration(db.$client, scope));
-    const hasSecrets = configuration.entries.some((entry) => entry.kind === "secret");
-    if (hasSecrets && !canUseSecrets) return yield* tenancyForbidden("not_a_maintainer");
-    return hasSecrets;
-  });
   const canSettleVmCancellation = Effect.fnUntraced(function* (row: WorkflowJobRecord) {
     const requester = row.pendingControl?.userId;
     if (!requester || !row.record.vmAdmission) return false;
     const canManage = yield* requireVisibleWorkflowRepository(row, requester, true).pipe(
       Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)),
     );
-    if (canManage === null || canManage || requester !== row.submitterUserId)
-      return canManage === true;
-    if (row.record.workflow === null) return row.record.vmAdmission.hasSecrets === false;
-    const [configuration] = yield* persist(db.$client<{
-      hasSecrets: boolean;
-    }>`SELECT has_secrets AS "hasSecrets"
-      FROM relay_workflow_run_configurations WHERE job_id=${row.jobId} AND organization_id=${row.organizationId}
-        AND repository_id=${row.repositoryId} FOR SHARE`);
-    return configuration?.hasSecrets === false;
+    return canManage === true || (canManage === false && requester === row.submitterUserId);
   });
   const getWorkflowVmLimit = Effect.fn("Workflows.getWorkflowVmLimit")(function* (
     organizationId: string,
@@ -446,12 +428,7 @@ export const make = Effect.gen(function* () {
     requireWorkflowVmLimit,
     checkWorkflowVmSubmissionAccess: Effect.fn("Workflows.checkWorkflowVmSubmissionAccess")(
       function* (scope: WorkflowVmSubmissionScope) {
-        const canUseSecrets = yield* requireVisibleWorkflowRepository(
-          scope,
-          scope.submitterUserId,
-          false,
-        );
-        return yield* checkWorkflowVmSecretAccess(scope, canUseSecrets);
+        yield* requireVisibleWorkflowRepository(scope, scope.submitterUserId, false);
       },
     ),
     createManualJob: Effect.fn("Workflows.createManualJob")(function* (
@@ -476,16 +453,10 @@ export const make = Effect.gen(function* () {
               instruction: row.record.instruction,
             };
             const sql = db.$client;
-            let hasSecrets = false;
             if (vm) {
-              const canUseSecrets = yield* requireVisibleWorkflowRepository(
-                row,
-                row.submitterUserId,
-                true,
-              );
+              yield* requireVisibleWorkflowRepository(row, row.submitterUserId, true);
               const prior = yield* findVmSubmission(input);
               if (prior) return prior;
-              hasSecrets = yield* checkWorkflowVmSecretAccess(row, canUseSecrets);
               yield* lockWorkflowVmOrganization(sql, row.organizationId);
               yield* requireWorkflowVmLimit(row.organizationId);
             }
@@ -515,7 +486,7 @@ export const make = Effect.gen(function* () {
               });
             const record = validateOrigin(row, {
               ...row.record,
-              vmAdmission: { codexConnectionId: vm.codexConnectionId, hasSecrets },
+              vmAdmission: { codexConnectionId: vm.codexConnectionId },
             });
             const inserted = yield* persist(
               db

@@ -3,6 +3,9 @@ import * as OpenApi from "effect/unstable/httpapi/OpenApi";
 import * as Schema from "effect/Schema";
 
 import {
+  isEnvFilePath,
+  isEnvFileValue,
+  renderEnvFile,
   RelayApi,
   RelayDeviceRegistrationRequest,
   RelayHealthResponse,
@@ -174,5 +177,64 @@ describe("RelayApi security", () => {
       scheme: "DPoP",
       description: "DPoP-bound access token. Requests must also include the DPoP proof JWT header.",
     });
+  });
+});
+
+describe("env files", () => {
+  it("accepts relative paths inside the checkout and rejects escapes and .git", () => {
+    for (const path of [
+      ".env",
+      "apps/web/.env.local",
+      "apps/worker/.dev.vars",
+      `deep/${"a".repeat(255)}`,
+    ])
+      expect(isEnvFilePath(path)).toBe(true);
+    for (const path of [
+      "",
+      "/etc/passwd",
+      "../.env",
+      "apps/../.env",
+      "apps//.env",
+      "apps/",
+      "./.env",
+      ".git/config",
+      "vendor/.GIT/hooks/post-checkout",
+      "apps\\web\\.env",
+      "apps/web/.env\n",
+      // A segment longer than a Linux file name could never be written.
+      `deep/${"a".repeat(256)}`,
+      `deep/${"é".repeat(128)}`,
+    ])
+      expect(isEnvFilePath(path)).toBe(false);
+  });
+
+  it("quotes each value so dotenv reads it back unchanged", () => {
+    expect(
+      renderEnvFile([
+        { name: "PORT", value: "4000" },
+        { name: "EMPTY", value: "" },
+        { name: "URL", value: "postgres://user:pass@db/app?ssl=1" },
+        { name: "QUOTED", value: "it's" },
+        { name: "MIXED", value: `say "hi" it's` },
+        { name: "PEM", value: "-----BEGIN KEY-----\nabc\n-----END KEY-----" },
+      ]),
+    ).toBe(
+      [
+        "PORT=4000",
+        "EMPTY=",
+        "URL='postgres://user:pass@db/app?ssl=1'",
+        `QUOTED="it's"`,
+        'MIXED=`say "hi" it\'s`',
+        "PEM='-----BEGIN KEY-----\nabc\n-----END KEY-----'",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("rejects values no dotenv quoting can preserve", () => {
+    expect(isEnvFileValue("a'b\"c`d")).toBe(false);
+    expect(isEnvFileValue("windows\r\nline")).toBe(false);
+    expect(isEnvFileValue("nul\0byte")).toBe(false);
+    expect(() => renderEnvFile([{ name: "KEY", value: "a'b\"c`d" }])).toThrow();
   });
 });

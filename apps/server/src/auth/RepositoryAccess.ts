@@ -70,9 +70,9 @@ export interface RepositoryAccessShape {
     readonly prepareActor: (
       actor: RepositoryActor,
     ) => Effect.Effect<void, EnvironmentAuthorizationError>;
-    readonly readEnvironment: (
+    readonly authorizeTerminal: (
       actor: RepositoryActor,
-    ) => Effect.Effect<Readonly<Record<string, string>>, EnvironmentAuthorizationError>;
+    ) => Effect.Effect<void, EnvironmentAuthorizationError>;
   };
   /** Internal execution only. Callers supply a verified dispatch or a durable accepted run. */
   readonly requireWorkflowProject: (

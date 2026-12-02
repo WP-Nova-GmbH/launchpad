@@ -1,11 +1,7 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
-import {
-  requireWorkflowVmMaintainer,
-  requireWorkflowVmViewer,
-  workflowVmHasSecrets,
-} from "./WorkflowVmBinding.ts";
+import { requireWorkflowVmViewer } from "./WorkflowVmBinding.ts";
 
 type FollowUpRun = {
   readonly organizationId: string;
@@ -13,7 +9,10 @@ type FollowUpRun = {
   readonly jobId: string;
 };
 
-/** Caller holds a transaction through the corresponding placement or work admission. */
+/**
+ * Any repository member may continue a released run, including one that started with env
+ * secrets. Caller holds a transaction through the corresponding placement or work admission.
+ */
 export const requireWorkflowVmFollowUpActor = Effect.fnUntraced(function* (
   sql: PgClient,
   scope: FollowUpRun,
@@ -27,9 +26,7 @@ export const requireWorkflowVmFollowUpActor = Effect.fnUntraced(function* (
       AND COALESCE(j.record#>'{progress,resultSaving}','null'::jsonb)='null'::jsonb
     FOR SHARE`;
   if (!run) return yield* tenancyNotFound("thread_not_found");
-  yield* (yield* workflowVmHasSecrets(sql, scope.jobId))
-    ? requireWorkflowVmMaintainer(sql, scope, userId)
-    : requireWorkflowVmViewer(sql, scope, userId);
+  yield* requireWorkflowVmViewer(sql, scope, userId);
 });
 
 export const requireWorkflowVmFollowUpWorkspace = Effect.fnUntraced(function* (

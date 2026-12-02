@@ -95,8 +95,8 @@ import {
   type RelayRepositoryAccessEntry,
   type RelayRepositoryId,
   type RelayRepositorySummary,
-  type RelayRepositoryWorkflowConfiguration,
-  type RelayUpdateRepositoryWorkflowConfiguration,
+  type RelayRepositoryEnvFiles,
+  type RelayUpdateRepositoryEnvFiles,
   RelayAuthInvalidError,
   RelayTenancyConflictError,
   RelayTenancyForbiddenError,
@@ -146,7 +146,7 @@ interface ActiveThreadMoveRequest {
   readonly sourceGeneration: number;
 }
 
-const isWorkflowEnvironmentError = Schema.is(
+const isEnvFilesError = Schema.is(
   Schema.Union([
     RelayAuthInvalidError,
     RelayTenancyConflictError,
@@ -156,15 +156,13 @@ const isWorkflowEnvironmentError = Schema.is(
   ]),
 );
 
-function workflowEnvironmentRequestError(
-  action: "read workflow environment" | "save workflow environment",
-) {
+function envFilesRequestError(action: "read env files" | "save env files") {
   return (cause: unknown) =>
     new ManagedRelayRequestFailedError({
       action,
       // Transport and schema errors can carry the complete request, including a secret.
       cause: undefined,
-      ...(isWorkflowEnvironmentError(cause) ? { relayError: cause, traceId: cause.traceId } : {}),
+      ...(isEnvFilesError(cause) ? { relayError: cause, traceId: cause.traceId } : {}),
     });
 }
 
@@ -311,15 +309,15 @@ export class ManagedRelayTenancyClient extends Context.Service<
     readonly listRepositories: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<ReadonlyArray<RelayRepositorySummary>, ManagedRelayClientError>;
-    readonly getRepositoryWorkflowConfiguration: (input: {
+    readonly getRepositoryEnvFiles: (input: {
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
-    }) => Effect.Effect<RelayRepositoryWorkflowConfiguration, ManagedRelayClientError>;
-    readonly updateRepositoryWorkflowConfiguration: (input: {
+    }) => Effect.Effect<RelayRepositoryEnvFiles, ManagedRelayClientError>;
+    readonly updateRepositoryEnvFiles: (input: {
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
-      readonly payload: RelayUpdateRepositoryWorkflowConfiguration;
-    }) => Effect.Effect<RelayRepositoryWorkflowConfiguration, ManagedRelayClientError>;
+      readonly payload: RelayUpdateRepositoryEnvFiles;
+    }) => Effect.Effect<RelayRepositoryEnvFiles, ManagedRelayClientError>;
     readonly listOrganizationProjects: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<ReadonlyArray<RelayOrganizationProject>, ManagedRelayClientError>;
@@ -715,11 +713,9 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     revokeInvitation: unavailable("clientRuntime.managedRelayTenancy.revokeInvitation"),
     acceptInvitation: unavailable("clientRuntime.managedRelayTenancy.acceptInvitation"),
     listRepositories: unavailable("clientRuntime.managedRelayTenancy.listRepositories"),
-    getRepositoryWorkflowConfiguration: unavailable(
-      "clientRuntime.managedRelayTenancy.getRepositoryWorkflowConfiguration",
-    ),
-    updateRepositoryWorkflowConfiguration: unavailable(
-      "clientRuntime.managedRelayTenancy.updateRepositoryWorkflowConfiguration",
+    getRepositoryEnvFiles: unavailable("clientRuntime.managedRelayTenancy.getRepositoryEnvFiles"),
+    updateRepositoryEnvFiles: unavailable(
+      "clientRuntime.managedRelayTenancy.updateRepositoryEnvFiles",
     ),
     listOrganizationProjects: unavailable(
       "clientRuntime.managedRelayTenancy.listOrganizationProjects",
@@ -1313,27 +1309,27 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
       Effect.withSpan("clientRuntime.managedRelayTenancy.listRepositories"),
       withRelayClientTracing,
     ),
-    getRepositoryWorkflowConfiguration: (input) =>
+    getRepositoryEnvFiles: (input) =>
       client.repositories
-        .getRepositoryWorkflowConfiguration({
+        .getRepositoryEnvFiles({
           headers: bearerHeaders(input.clerkToken),
           params: { repositoryId: input.repositoryId },
         })
         .pipe(
-          Effect.mapError(workflowEnvironmentRequestError("read workflow environment")),
-          timeoutRelayRequest("Workflow environment read"),
+          Effect.mapError(envFilesRequestError("read env files")),
+          timeoutRelayRequest("Env files read"),
           Effect.withTracerEnabled(false),
         ),
-    updateRepositoryWorkflowConfiguration: (input) =>
+    updateRepositoryEnvFiles: (input) =>
       client.repositories
-        .updateRepositoryWorkflowConfiguration({
+        .updateRepositoryEnvFiles({
           headers: bearerHeaders(input.clerkToken),
           params: { repositoryId: input.repositoryId },
           payload: input.payload,
         })
         .pipe(
-          Effect.mapError(workflowEnvironmentRequestError("save workflow environment")),
-          timeoutRelayRequest("Workflow environment update"),
+          Effect.mapError(envFilesRequestError("save env files")),
+          timeoutRelayRequest("Env files update"),
           Effect.withTracerEnabled(false),
         ),
     listOrganizationProjects: Effect.fnUntraced(

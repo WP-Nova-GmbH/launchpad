@@ -643,18 +643,18 @@ export const relayRepositories = pgTable(
   (table) => [index("idx_relay_repositories_organization").on(table.organizationId, table.name)],
 );
 
-export const relayRepositoryWorkflowConfigurations = pgTable(
-  "relay_repository_workflow_configurations",
+export const relayRepositoryEnvFiles = pgTable(
+  "relay_repository_env_files",
   {
     repositoryId: varchar("repository_id", { length: 64 })
       .primaryKey()
       .references(() => relayRepositories.repositoryId, { onDelete: "cascade" }),
     revision: integer("revision").notNull(),
-    entries: jsonb("entries").notNull(),
+    files: jsonb("files").notNull(),
   },
   (table) => [
-    check("repo_workflow_configuration_revision", sql`${table.revision} > 0`),
-    check("repo_workflow_configuration_entries", sql`jsonb_typeof(${table.entries}) = 'array'`),
+    check("repo_env_files_revision", sql`${table.revision} > 0`),
+    check("repo_env_files_files", sql`jsonb_typeof(${table.files}) = 'array'`),
   ],
 );
 

@@ -14,7 +14,7 @@ import { WorkflowVmBaseBranch } from "./WorkflowVmBaseBranch";
 import { WorkflowTargetSwitchNotice } from "./WorkflowTargetSwitchNotice";
 import { RepositorySourcesButton } from "./WorkflowSources";
 import { OwnerSources } from "./WorkflowOwnerSources";
-import { WorkflowEnvironmentSheet } from "../settings/WorkflowEnvironmentSettings";
+import { EnvFilesSheet } from "../settings/EnvFilesSettings";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import styles from "./workflowEditor.module.css";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -2207,7 +2207,7 @@ function WorkflowBuilderWorkspace({
                   setEnvironmentOpen(true);
                 }}
               >
-                Workflow environment
+                Env files
               </Button>
             ) : null}
           </div>
@@ -3020,7 +3020,7 @@ function WorkflowBuilderWorkspace({
         ) : null}
       </div>
       {environmentOpen ? (
-        <WorkflowEnvironmentSheet
+        <EnvFilesSheet
           scope={{
             accountId: scope.accountId,
             organizationId: RelayOrganizationId.make(scope.organizationId),

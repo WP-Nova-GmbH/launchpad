@@ -411,7 +411,7 @@ validationLayer("CodexAdapterLive validation", (it) => {
       }).pipe(Effect.scoped),
   );
 
-  it.effect("passes frozen workflow values only in a managed Agent subprocess environment", () =>
+  it.effect("keeps env file values out of a managed Agent subprocess environment", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const factory = makeRuntimeFactory();
@@ -430,18 +430,26 @@ validationLayer("CodexAdapterLive validation", (it) => {
           .startSession({ threadId: asThreadId("workflow:run"), runtimeMode: "approval-required" })
           .pipe(
             Effect.provideService(CurrentWorkflowVmAttemptEnvironment, {
+              files: [
+                {
+                  path: "apps/web/.env",
+                  entries: [
+                    { kind: "secret", name: "NPM_TOKEN", value: secret },
+                    { kind: "variable", name: "PUBLIC_VALUE", value: "value" },
+                  ],
+                },
+              ],
+              secretValues: [secret],
               hasSecrets: true,
-              secretNames: ["NPM_TOKEN"],
-              environment: { NPM_TOKEN: secret, PUBLIC_VALUE: "value" },
             }),
           );
         const runtime = factory.lastRuntime!.options;
-        NodeAssert.equal(runtime.environment?.NPM_TOKEN, secret);
-        NodeAssert.equal(runtime.environment?.PUBLIC_VALUE, "value");
-        NodeAssert.match(runtime.appServerArgs!.join(" "), /include_only=.*NPM_TOKEN/u);
+        NodeAssert.equal(runtime.environment?.NPM_TOKEN, undefined);
+        NodeAssert.equal(runtime.environment?.PUBLIC_VALUE, undefined);
+        NodeAssert.match(runtime.appServerArgs!.join(" "), /include_only=.*PATH/u);
         NodeAssert.doesNotMatch(
           runtime.appServerArgs!.join(" "),
-          /runtime-private-canary|internal-only|T3_MCP_BEARER_TOKEN/u,
+          /NPM_TOKEN|PUBLIC_VALUE|runtime-private-canary|internal-only|T3_MCP_BEARER_TOKEN/u,
         );
         NodeAssert.equal(process.env.NPM_TOKEN === secret, false);
       }),

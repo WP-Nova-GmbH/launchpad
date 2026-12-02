@@ -1,6 +1,8 @@
 import {
-  RELAY_WORKFLOW_SECRET_MIN_LENGTH,
+  isEnvFilePath,
+  RELAY_ENV_SECRET_MASK_MIN_LENGTH,
   RelayTenancyNotFoundError,
+  type RelayWorkflowVmEnvFiles,
 } from "@t3tools/contracts/relay";
 import type { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import type { ThreadPromptHandoff, ThreadPromptQueue } from "@t3tools/contracts";
@@ -15,17 +17,36 @@ import { layer as serverSecretStoreLayer } from "../auth/ServerSecretStore.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
 import { makeExecutorRelayApiClient } from "./executorRelayClient.ts";
 
+/** The env files a workflow VM run started with. Nothing here enters a process environment. */
 export interface WorkflowVmAttemptEnvironment {
-  readonly environment: Readonly<Record<string, string>>;
+  readonly files: RelayWorkflowVmEnvFiles["files"];
+  /** Env secret values, for output masking. */
+  readonly secretValues: ReadonlyArray<string>;
   readonly hasSecrets: boolean;
-  readonly secretNames: ReadonlyArray<string>;
   readonly authorizeInference?: Effect.Effect<boolean>;
 }
+
+/** Null when the files cannot all be written side by side in one checkout. */
+const fromEnvFiles = ({ files }: RelayWorkflowVmEnvFiles): WorkflowVmAttemptEnvironment | null => {
+  const paths = files.map((file) => file.path);
+  if (
+    new Set(paths).size !== paths.length ||
+    paths.some(
+      (path) => !isEnvFilePath(path) || paths.some((parent) => path.startsWith(`${parent}/`)),
+    ) ||
+    files.some((file) => new Set(file.entries.map(({ name }) => name)).size !== file.entries.length)
+  )
+    return null;
+  const secretValues = files.flatMap((file) =>
+    file.entries.flatMap((entry) => (entry.kind === "secret" ? [entry.value] : [])),
+  );
+  return { files, secretValues, hasSecrets: secretValues.length > 0 };
+};
 
 /** Each secret value and each of its lines, minus fragments too short to match safely. */
 export function workflowSecretFragments(values: ReadonlyArray<string>) {
   return [...new Set(values.flatMap((value) => [value, ...value.split(/\r\n|\r|\n/u)]))].filter(
-    (fragment) => fragment.length >= RELAY_WORKFLOW_SECRET_MIN_LENGTH,
+    (fragment) => fragment.length >= RELAY_ENV_SECRET_MASK_MIN_LENGTH,
   );
 }
 
@@ -56,12 +77,12 @@ export const CurrentWorkflowVmAttemptEnvironment =
     { defaultValue: () => null },
   );
 
-class WorkflowVmAttemptError extends Schema.TaggedError<WorkflowVmAttemptError>()(
+export class WorkflowVmAttemptError extends Schema.TaggedError<WorkflowVmAttemptError>()(
   "WorkflowVmAttemptError",
   {},
 ) {
   override get message() {
-    return "This workflow's frozen environment could not be authorized for the current attempt.";
+    return "This workflow run's env files could not be authorized for the current attempt.";
   }
 }
 
@@ -117,7 +138,7 @@ export class WorkflowVmAttempts extends Context.Reference<{
       return WorkflowVmAttempts.of({
         resolve: Effect.fnUntraced(function* (binding, input) {
           const environment = yield* boundClient(binding);
-          const configuration = yield* environment
+          const envFiles = yield* environment
             .resolveWorkflowVmAttempt({
               params: { environmentId: binding.environmentId, threadId: binding.threadId },
               payload: { ...input, jobId: binding.jobId, generation: binding.generation },
@@ -126,32 +147,22 @@ export class WorkflowVmAttempts extends Context.Reference<{
               Effect.timeout("5 seconds"),
               Effect.mapError(() => new WorkflowVmAttemptError()),
             );
-          if (
-            configuration.hasSecrets !== configuration.secretNames.length > 0 ||
-            configuration.secretNames.some(
-              (name) => !Object.hasOwn(configuration.environment, name),
-            )
-          )
-            return yield* new WorkflowVmAttemptError();
+          const configuration = fromEnvFiles(envFiles);
+          if (!configuration) return yield* new WorkflowVmAttemptError();
           return configuration;
         }),
         resolveFollowUp: Effect.fnUntraced(function* (binding, userId) {
           const endpoint = yield* boundClient(binding);
           const params = { environmentId: binding.environmentId, threadId: binding.threadId };
           const payload = { generation: binding.generation, userId };
-          const configuration = yield* endpoint.resolveWorkflowVmFollowUp({ params, payload }).pipe(
+          const envFiles = yield* endpoint.resolveWorkflowVmFollowUp({ params, payload }).pipe(
             Effect.catchIf(Schema.is(RelayTenancyNotFoundError), () => Effect.succeed(null)),
             Effect.timeout("5 seconds"),
             Effect.mapError(() => new WorkflowVmAttemptError()),
           );
-          if (!configuration) return null;
-          if (
-            configuration.hasSecrets !== configuration.secretNames.length > 0 ||
-            configuration.secretNames.some(
-              (name) => !Object.hasOwn(configuration.environment, name),
-            )
-          )
-            return yield* new WorkflowVmAttemptError();
+          if (!envFiles) return null;
+          const configuration = fromEnvFiles(envFiles);
+          if (!configuration) return yield* new WorkflowVmAttemptError();
           return {
             ...configuration,
             authorizeInference: endpoint

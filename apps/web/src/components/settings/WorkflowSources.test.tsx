@@ -2724,7 +2724,7 @@ it.effect(
         await mountTrigger(triggerInitial, true, true);
         expect(words()).not.toContain("Event delivery not verified");
         expect(words()).toContain(
-          "Automatic VM runs can use this repository’s workflow variables and secrets.",
+          "Automatic VM runs write this repository’s env files, including their secrets.",
         );
         expect(enableControl().props.disabled).toBe(false);
         await act(() => enableControl().props.onClick());

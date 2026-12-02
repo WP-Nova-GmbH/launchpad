@@ -27,13 +27,6 @@ export type WorkflowVmSnapshot = {
   readonly workflowPublishing?: true;
 };
 
-export const workflowVmHasSecrets = Effect.fnUntraced(function* (sql: PgClient, jobId: string) {
-  const [snapshot] = yield* sql<{ hasSecrets: boolean }>`
-    SELECT has_secrets AS "hasSecrets" FROM relay_workflow_run_configurations
-    WHERE job_id=${jobId}`;
-  return snapshot?.hasSecrets ?? true;
-});
-
 export const isWorkflowVmThread = Effect.fnUntraced(function* (sql: PgClient, threadId: string) {
   if (!threadId.startsWith("workflow:")) return false;
   const [row] = yield* sql`SELECT 1 FROM relay_thread_placements

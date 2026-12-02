@@ -348,7 +348,7 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                 migrationsTable: "relay_migrations",
               });
               const after = yield* records(sql, omitNativeAllocationColumns);
-              expect(after.relay_repository_workflow_configurations).toBeUndefined();
+              expect(after.relay_repository_env_files).toBeUndefined();
               expect(after.relay_workflow_run_configurations).toBeUndefined();
               if (baseline.has("20261023131714_thread_original_location")) {
                 const [allocation] = yield* sql<{

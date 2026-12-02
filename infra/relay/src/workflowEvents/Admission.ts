@@ -202,9 +202,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
             vmCodex = yield* establishedWorkflowVmCodex(sql, organizationId, true);
           if (vm && !vmCodex) continue;
           const vmAdmission =
-            vm && vmCodex
-              ? { codexConnectionId: vmCodex.connectionId, hasSecrets: true }
-              : undefined;
+            vm && vmCodex ? { codexConnectionId: vmCodex.connectionId } : undefined;
           const waitingForCodex = vmAdmission && vmCodex?.status !== "connected";
           const jobId = yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(
             Effect.mapError(() => new WebhookError({ status: 500, code: "identity_failed" })),

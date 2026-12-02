@@ -2275,7 +2275,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     function* (threadId, rawInput, sessionOptions) {
       const workflowEnvironment = yield* CurrentWorkflowVmAttemptEnvironment;
       if (workflowEnvironment?.hasSecrets)
-        workflowSecretMasks.set(threadId, workflowVmSecretMask(workflowEnvironment));
+        workflowSecretMasks.set(threadId, workflowVmSecretMask(workflowEnvironment.secretValues));
       const parsed = yield* decodeInputOrValidationError({
         operation: "ProviderService.startSession",
         schema: ProviderSessionStartInput,

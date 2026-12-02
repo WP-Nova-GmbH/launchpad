@@ -72,7 +72,7 @@ import {
   RelayOrganizationId,
   RelayRepositoryId,
   type RelayOrganizationProject,
-  type RelayRepositoryWorkflowConfiguration,
+  type RelayRepositoryEnvFiles,
   type WorkflowRepositorySources,
   type WorkflowSourceError,
   type WorkflowSourceSelection,
@@ -97,18 +97,36 @@ import {
 } from "@t3tools/client-runtime/relay/workflow-session";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 
-const { navigate, confirmation, modelIssues, loadWorkflowEnvironment } = vi.hoisted(() => ({
+const { navigate, confirmation, modelIssues, loadEnvFiles } = vi.hoisted(() => ({
   navigate: vi.fn(),
   confirmation: vi.fn<() => Promise<boolean>>(),
   modelIssues: vi.fn<() => ReadonlyArray<{ stepId: string; title: string; detail: string }>>(),
-  loadWorkflowEnvironment: vi.fn<() => Promise<RelayRepositoryWorkflowConfiguration>>(),
+  loadEnvFiles: vi.fn<() => Promise<RelayRepositoryEnvFiles>>(),
+}));
+// The Pierre tree is a web component; a plain list is enough to open a file here.
+vi.mock("../settings/EnvFileTree", () => ({
+  EnvFileTree: ({
+    paths,
+    onSelect,
+  }: {
+    paths: ReadonlyArray<string>;
+    onSelect: (path: string) => void;
+  }) => (
+    <ul>
+      {paths.map((path) => (
+        <li key={path}>
+          <button onClick={() => onSelect(path)}>{path}</button>
+        </li>
+      ))}
+    </ul>
+  ),
 }));
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => navigate }));
 vi.mock("@clerk/react", () => {
   const getToken = async () => "token";
   return { useAuth: () => ({ userId: "account", getToken }) };
 });
-vi.mock("../../lib/runtime", () => ({ runtime: { runPromise: loadWorkflowEnvironment } }));
+vi.mock("../../lib/runtime", () => ({ runtime: { runPromise: loadEnvFiles } }));
 vi.mock("../../confirmDialog", () => ({ requestConfirmDialog: confirmation }));
 vi.mock("./WorkflowCanvas", async () => ({
   ...(await vi.importActual("./WorkflowCanvas")),
@@ -425,7 +443,7 @@ beforeEach(() => {
   navigate.mockReset();
   confirmation.mockReset().mockResolvedValue(true);
   read.mockReset();
-  loadWorkflowEnvironment.mockReset();
+  loadEnvFiles.mockReset();
   triggerSources.current = null;
   modelIssues.mockReset().mockReturnValue([]);
   refresh.mockReset();
@@ -1409,27 +1427,27 @@ describe("VM authoring", () => {
       ),
     );
 
-  it("keeps repository environment edits while confirmed VM settings change presentation", async () => {
+  it("keeps env file edits while confirmed VM settings change presentation", async () => {
     vi.stubEnv("VITE_CLERK_JWT_TEMPLATE", "fixture");
     read.mockResolvedValue({ status: "connected" });
-    loadWorkflowEnvironment.mockResolvedValue({
+    loadEnvFiles.mockResolvedValue({
       organizationId: RelayOrganizationId.make(scope.organizationId),
       repositoryId: scope.repositoryId,
       revision: 1,
-      entries: [{ kind: "variable", name: "APP_MODE", value: "test" }],
+      files: [
+        { path: "apps/web/.env", entries: [{ kind: "variable", name: "APP_MODE", value: "test" }] },
+      ],
     });
     await mount({ ...base, vmAuthoring: { models: null } });
-    expect(button("Workflow environment")).toBeUndefined();
+    expect(button("Env files")).toBeUndefined();
     await chooseExecutionTarget("machine");
-    expect(button("Workflow environment")).toBeUndefined();
+    expect(button("Env files")).toBeUndefined();
     await chooseExecutionTarget("vm");
 
     const repositorySettings = renderer!.root.findByProps({ "aria-label": "Repository" });
-    expect(loadWorkflowEnvironment).not.toHaveBeenCalled();
-    await click("Workflow environment", repositorySettings);
-    const editVariable = renderer!.root.findByProps({ "aria-label": "Edit APP_MODE" });
-    await act(() => editVariable.props.onClick({ currentTarget: null }));
-    const variableValue = () => renderer!.root.findByType("textarea");
+    expect(loadEnvFiles).not.toHaveBeenCalled();
+    await click("Env files", repositorySettings);
+    const variableValue = () => renderer!.root.findByProps({ "aria-label": "Value for APP_MODE" });
     const editedValue = "unsaved environment value";
     await act(() => variableValue().props.onChange({ currentTarget: { value: editedValue } }));
     expect(variableValue().props.value).toBe(editedValue);
@@ -1440,7 +1458,7 @@ describe("VM authoring", () => {
     await act(() => resizeEditor(400));
     expect(renderer!.root.findAllByType("aside")).toHaveLength(0);
     expect(variableValue().props.value).toBe(editedValue);
-    expect(loadWorkflowEnvironment).toHaveBeenCalledTimes(1);
+    expect(loadEnvFiles).toHaveBeenCalledTimes(1);
     expect(navigate).not.toHaveBeenCalled();
   });
 

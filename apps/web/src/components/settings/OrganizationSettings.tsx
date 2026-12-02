@@ -103,7 +103,7 @@ import {
 import { searchableSetting } from "./settingsSearch";
 import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
 import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
-import { WorkflowEnvironmentButton } from "./WorkflowEnvironmentSettings";
+import { EnvFilesButton } from "./EnvFilesSettings";
 
 const ORG_ROLE_LABELS: Readonly<Record<RelayOrgRole, string>> = {
   admin: "Admin",
@@ -601,7 +601,7 @@ function RepositoryRow({
             />
           ) : null}
           {canConfigure && state.snapshot ? (
-            <WorkflowEnvironmentButton
+            <EnvFilesButton
               accountId={state.snapshot.membership.userId}
               organizationId={entry.repository.organizationId}
               repositoryId={repositoryId}

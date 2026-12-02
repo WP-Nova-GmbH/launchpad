@@ -449,11 +449,10 @@ export const discardRevokedWorkflowVmFollowUp = Effect.fn(
         (c.kind='create' AND c.state IN ('waiting','reserved','started')
           AND r.phase IN ('pending','preparing','prepared','committed','creating','bootstrapping','booted','importing')))
         AND (x.connection_id IS NULL OR NOT EXISTS(SELECT 1 FROM relay_organization_members m
-          LEFT JOIN relay_workflow_run_configurations cfg ON cfg.job_id=j.job_id
           WHERE m.user_id=f.actor_user_id AND m.organization_id=j.organization_id
             AND (m.role='admin' OR EXISTS(SELECT 1 FROM relay_repository_access g
-              WHERE g.user_id=m.user_id AND g.organization_id=j.organization_id AND g.repository_id=j.repository_id
-                AND (g.role='maintainer' OR (g.role='developer' AND cfg.has_secrets=false))))))
+              WHERE g.user_id=m.user_id AND g.organization_id=j.organization_id
+                AND g.repository_id=j.repository_id))))
       ORDER BY f.requested_at LIMIT 8`;
   for (const row of candidates)
     yield* sql.withTransaction(

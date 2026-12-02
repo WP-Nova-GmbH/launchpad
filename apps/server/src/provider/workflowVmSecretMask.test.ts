@@ -11,11 +11,7 @@ import { workflowVmSecretMask } from "./workflowVmSecretMask.ts";
 
 describe("workflow VM output masking", () => {
   it("preserves the typed capacity reason when a secret appears in the failure message", () => {
-    const mask = workflowVmSecretMask({
-      environment: { SECRET: "capacity" },
-      hasSecrets: true,
-      secretNames: ["SECRET"],
-    });
+    const mask = workflowVmSecretMask(["capacity"]);
     const completion = mask({
       eventId: EventId.make("capacity-event"),
       threadId: ThreadId.make("workflow"),
@@ -36,11 +32,7 @@ describe("workflow VM output masking", () => {
   });
 
   it("withholds split chunks and preserves a masked final result", () => {
-    const mask = workflowVmSecretMask({
-      environment: { SECRET: "a+b[.\nsecret-tail", VARIABLE: "visible" },
-      hasSecrets: true,
-      secretNames: ["SECRET"],
-    });
+    const mask = workflowVmSecretMask(["a+b[.\nsecret-tail"]);
     const base = {
       eventId: EventId.make("event"),
       provider: ProviderDriverKind.make("codex"),
@@ -74,11 +66,7 @@ describe("workflow VM output masking", () => {
         data: { output: "[redacted]" },
       },
     });
-    const secretInForbiddenCommand = workflowVmSecretMask({
-      environment: { SECRET: "git push" },
-      hasSecrets: true,
-      secretNames: ["SECRET"],
-    })({
+    const secretInForbiddenCommand = workflowVmSecretMask(["git push"])({
       ...base,
       type: "request.opened",
       payload: {
@@ -99,11 +87,7 @@ describe("workflow VM output masking", () => {
   });
 
   it("leaves fragments shorter than the secret minimum visible", () => {
-    const mask = workflowVmSecretMask({
-      environment: { LEGACY: "1", KEY: "long-secret-body\nQ==" },
-      hasSecrets: true,
-      secretNames: ["LEGACY", "KEY"],
-    });
+    const mask = workflowVmSecretMask(["1", "long-secret-body\nQ=="]);
     const masked = mask({
       eventId: EventId.make("short-event"),
       threadId: ThreadId.make("workflow"),

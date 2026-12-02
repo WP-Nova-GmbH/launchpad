@@ -24,9 +24,11 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Schedule from "effect/Schedule";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { CheckoutAdmission, makeCheckoutCapture } from "../persistence/CheckoutCapture.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
@@ -35,6 +37,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { WorkflowRunStore } from "../jobs/WorkflowRunStore.ts";
 import { activeWorkflowStep } from "../jobs/workflowSequence.ts";
 import { WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
+import { writeWorkflowEnvFiles } from "../relay/WorkflowEnvFiles.ts";
 import { ServerConfig } from "../config.ts";
 import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
 import { WorktreeSetupTracker } from "../project/WorktreeSetupTracker.ts";
@@ -191,6 +194,7 @@ const make = Effect.gen(function* () {
   const config = yield* ServerConfig;
   const path = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const sql = yield* SqlClient.SqlClient;
   const captures = makeCheckoutCapture(sql);
   const fences = makeThreadExecutionFence(sql);
@@ -235,6 +239,37 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const snapshot = yield* tracker.finish(threadId, phase, detail);
       if (snapshot) yield* record(snapshot, attemptId);
+    });
+  // Runtime warnings render as warning rows in the work log of every client.
+  const warnKeptEnvFiles = (
+    threadId: ThreadId,
+    preparation: ThreadPreparation,
+    paths: ReadonlyArray<string>,
+  ) =>
+    Effect.gen(function* () {
+      const createdAt = yield* now;
+      const id = `${preparation.attemptId}:env-files-kept`;
+      yield* engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make(id),
+        threadId,
+        preparationAttemptId: preparation.attemptId,
+        createdAt,
+        activity: {
+          id: EventId.make(id),
+          kind: "runtime.warning",
+          tone: "info",
+          summary:
+            paths.length === 1
+              ? "Kept a repository file instead of an env file"
+              : `Kept repository files instead of ${paths.length} env files`,
+          payload: {
+            message: `The repository already has a file at or above ${paths.join(", ")}, so this run kept the repository's files and did not write ${paths.length === 1 ? "that env file" : "those env files"}.`,
+          },
+          turnId: null,
+          createdAt,
+        },
+      });
     });
   const read = (threadId: ThreadId) =>
     query
@@ -582,45 +617,83 @@ const make = Effect.gen(function* () {
         ).pipe(Effect.provideService(CheckoutAdmission, sourceAdmission));
       }
       if (sourceRoot !== targetRoot) yield* captures.complete(sourceAdmission);
-      // TerminalManager.open takes the workspace lease itself. Never hold it across this call.
       yield* assertCurrent;
-      if (script && scriptCwd) {
-        terminalId = `setup-${running.attemptId}`;
-        const step = workflow && activeWorkflowStep(workflow);
-        const stillOwnsSetup =
-          vm && workflow
-            ? Effect.gen(function* () {
-                const current = yield* workflows.get(workflow.jobId);
-                const thread = yield* read(threadId).pipe(Effect.orDie);
-                return (
-                  current?.runtime.kind === "vm" &&
-                  current.progress.status === "preparing" &&
-                  current.sequence?.generation === workflow.sequence?.generation &&
-                  activeWorkflowStep(current)?.id === step?.id &&
-                  thread?.promptQueue?.preparation?.state === "running" &&
-                  thread.promptQueue.preparation.attemptId === running.attemptId &&
-                  (yield* workflows.isVmFenceActive(vm))
-                );
-              })
-            : undefined;
-        let runEnvironment;
-        if (vm && workflow) {
-          if (step?.kind !== "agent" || !stillOwnsSetup || !(yield* stillOwnsSetup))
-            return yield* new PreparationError({
-              detail: "The workflow no longer owns this setup attempt.",
-            });
-          runEnvironment = yield* attempts.resolve(vm, {
+      const step = workflow && activeWorkflowStep(workflow);
+      const stillOwnsSetup =
+        vm && workflow
+          ? Effect.gen(function* () {
+              const current = yield* workflows.get(workflow.jobId);
+              const thread = yield* read(threadId).pipe(Effect.orDie);
+              return (
+                current?.runtime.kind === "vm" &&
+                current.progress.status === "preparing" &&
+                current.sequence?.generation === workflow.sequence?.generation &&
+                activeWorkflowStep(current)?.id === step?.id &&
+                thread?.promptQueue?.preparation?.state === "running" &&
+                thread.promptQueue.preparation.attemptId === running.attemptId &&
+                (yield* workflows.isVmFenceActive(vm))
+              );
+            })
+          : undefined;
+      let secretBearing = false;
+      if (vm && workflow) {
+        const notOwned = new PreparationError({
+          detail: "The workflow no longer owns this setup attempt.",
+        });
+        // The relay ties setup to the first Agent step, even when the run opens on an Input step.
+        const setupStep = workflow.workflow.definition.steps.find(
+          (candidate) => candidate.kind === "agent",
+        );
+        if (!setupStep || !stillOwnsSetup || !scriptCwd || !(yield* stillOwnsSetup))
+          return yield* notOwned;
+        const ownsSetup = stillOwnsSetup;
+        const envFiles = yield* attempts
+          .resolve(vm, {
             purpose: "setup",
             attemptId: running.attemptId,
             commandId: running.attemptId,
-            stepId: step.id,
+            stepId: setupStep.id,
             stepGeneration: workflow.sequence?.generation ?? 0,
-          });
-          if (!(yield* stillOwnsSetup))
-            return yield* new PreparationError({
-              detail: "The workflow no longer owns this setup attempt.",
-            });
-        }
+          })
+          .pipe(
+            // Registering an attempt is idempotent, so a brief relay failure is retried while
+            // the run still owns this attempt. A refusal after losing it reports lost ownership.
+            Effect.retry({
+              times: 2,
+              schedule: Schedule.spaced("1 second"),
+              while: () => ownsSetup,
+            }),
+            Effect.catch(() =>
+              Effect.flatMap(ownsSetup, (owned) =>
+                Effect.fail(
+                  owned
+                    ? new PreparationError({
+                        detail: "Launchpad could not load this run's env files from the relay.",
+                      })
+                    : notOwned,
+                ),
+              ),
+            ),
+          );
+        if (!(yield* stillOwnsSetup)) return yield* notOwned;
+        // Env files land before setup, with or without a setup script, so setup can read them.
+        if (Option.isNone(gitDriver))
+          return yield* new PreparationError({ detail: "Git is unavailable for workflow setup." });
+        const { kept } = yield* withWorkspaceLease(
+          scriptCwd,
+          writeWorkflowEnvFiles(scriptCwd, envFiles.files),
+        ).pipe(
+          Effect.provideService(GitVcsDriver, gitDriver.value),
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+          Effect.mapError((error) => new PreparationError({ detail: error.message })),
+        );
+        if (kept.length > 0) yield* warnKeptEnvFiles(threadId, running, kept);
+        secretBearing = envFiles.hasSecrets;
+        if (!(yield* stillOwnsSetup)) return yield* notOwned;
+      }
+      // TerminalManager.open takes the workspace lease itself. Never hold it across this call.
+      if (script && scriptCwd) {
+        terminalId = `setup-${running.attemptId}`;
         yield* tracker.stageStatus(threadId, "setup-script", "running");
         const launched = yield* runner
           .runForThread({
@@ -631,7 +704,7 @@ const make = Effect.gen(function* () {
             resolvedScript: script,
             preferredTerminalId: terminalId,
             preparationAttemptId: running.attemptId,
-            ...(runEnvironment ? { runEnvironment } : {}),
+            ...(secretBearing ? { secretBearing } : {}),
             ...(stillOwnsSetup ? { authorizeDelivery: stillOwnsSetup } : {}),
             observeCompletion: {
               onOutputLine: (line) => tracker.appendTail(threadId, "setup-script", line),

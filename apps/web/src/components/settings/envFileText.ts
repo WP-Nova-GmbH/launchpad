@@ -1,10 +1,5 @@
-import {
-  isAllowedWorkflowEnvironmentName,
-  RELAY_WORKFLOW_ENV_VALUE_MAX_BYTES,
-  RELAY_WORKFLOW_ENV_MAX_ENTRIES,
-} from "@t3tools/contracts/relay";
+import { isEnvFileValue, RELAY_ENV_FILE_TOTAL_MAX_BYTES } from "@t3tools/contracts/relay";
 
-export const WORKFLOW_ENV_IMPORT_TEXT_LIMIT = 128 * 1024;
 const encoder = new TextEncoder();
 type ParseResult =
   | { entries: ReadonlyArray<{ name: string; value: string }>; error?: never }
@@ -55,12 +50,14 @@ function readValue(lines: ReadonlyArray<string>, index: number, raw: string) {
   return null;
 }
 
-export function parseWorkflowEnvImport(input: string): ParseResult {
+/** Reads pasted dotenv text into keys. Errors name lines, never values. */
+export function parseEnvFileText(input: string): ParseResult {
+  // More than the repository's whole budget could never be saved.
   if (
-    input.length > WORKFLOW_ENV_IMPORT_TEXT_LIMIT ||
-    encoder.encode(input).byteLength > WORKFLOW_ENV_IMPORT_TEXT_LIMIT
+    input.length > RELAY_ENV_FILE_TOTAL_MAX_BYTES ||
+    encoder.encode(input).byteLength > RELAY_ENV_FILE_TOTAL_MAX_BYTES
   ) {
-    return { error: "Paste no more than 128 KiB of .env text." } as const;
+    return { error: "Paste no more than 256 KiB of .env text." } as const;
   }
 
   const lines = input.split(/\r\n|\n|\r/u);
@@ -77,29 +74,20 @@ export function parseWorkflowEnvImport(input: string): ParseResult {
       return { error: `Line ${index + 1}: expected NAME=value.` } as const;
     }
     const [, name, raw] = assignment;
-    if (!name || raw === undefined || !isAllowedWorkflowEnvironmentName(name)) {
-      return { error: `Line ${index + 1}: this environment name is not allowed.` } as const;
+    if (!name || raw === undefined) {
+      return { error: `Line ${index + 1}: expected NAME=value.` } as const;
     }
     const duplicate = firstLine.get(name);
     if (duplicate !== undefined) {
-      return { error: `Line ${index + 1}: duplicates the name on line ${duplicate}.` } as const;
-    }
-    if (entries.length === RELAY_WORKFLOW_ENV_MAX_ENTRIES) {
-      return {
-        error: `Line ${index + 1}: the .env import can contain at most ${RELAY_WORKFLOW_ENV_MAX_ENTRIES} entries.`,
-      };
+      return { error: `Line ${index + 1}: duplicates the key on line ${duplicate}.` } as const;
     }
     const parsed = readValue(lines, index, raw);
     if (!parsed) {
       return { error: `Line ${index + 1}: check the value's quotes.` } as const;
     }
-    if (
-      /[\uD800-\uDFFF]/u.test(parsed.value) ||
-      parsed.value.includes("\0") ||
-      encoder.encode(parsed.value).byteLength > RELAY_WORKFLOW_ENV_VALUE_MAX_BYTES
-    ) {
+    if (!isEnvFileValue(parsed.value)) {
       return {
-        error: `Line ${index + 1}: the value must be valid text and at most 4 KiB.`,
+        error: `Line ${index + 1}: the value must use at most two kinds of quotes and contain no carriage returns.`,
       } as const;
     }
     firstLine.set(name, index + 1);
@@ -109,8 +97,10 @@ export function parseWorkflowEnvImport(input: string): ParseResult {
   return entries.length ? { entries } : { error: "Paste at least one NAME=value entry." };
 }
 
-export function suggestedWorkflowEnvKind(name: string): "variable" | "secret" {
-  return /(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIALS?)(?:_|$)/iu.test(name)
+/** Secret for credential-like names and for URLs that carry a password, such as DATABASE_URL. */
+export function suggestedEnvKeyKind(name: string, value: string): "variable" | "secret" {
+  return /(?:^|_)(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIALS?)(?:_|$)/iu.test(name) ||
+    /^[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/iu.test(value)
     ? "secret"
     : "variable";
 }

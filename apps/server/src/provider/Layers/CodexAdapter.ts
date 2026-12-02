@@ -2480,11 +2480,8 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
         const mcpSession = workflowGuest
           ? undefined
           : McpProviderSession.readMcpProviderSession(input.threadId);
-        const runtimeEnvironment = workflowGuest
-          ? workflowEnvironment?.environment
-          : workflowEnvironment
-            ? { ...options?.environment, ...workflowEnvironment.environment }
-            : options?.environment;
+        // Workflow values live in env files in the checkout, never in the agent's environment.
+        const runtimeEnvironment = workflowGuest ? undefined : options?.environment;
         const shellEnvironmentNames =
           workflowEnvironment || workflowGuest
             ? yield* encodeShellEnvironmentNames([
@@ -2497,7 +2494,6 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 "LANG",
                 "LC_*",
                 "TERM",
-                ...Object.keys(workflowEnvironment?.environment ?? {}),
               ]).pipe(Effect.orDie)
             : null;
         const appServerArgs = [

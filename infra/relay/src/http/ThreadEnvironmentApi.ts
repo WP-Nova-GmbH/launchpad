@@ -458,7 +458,7 @@ export const confirmWorkflowVmFollowUpReady = Effect.fnUntraced(
   Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
 );
 
-export const readThreadVmFollowUpEnvironment = Effect.fnUntraced(
+export const readThreadVmFollowUpEnvFiles = Effect.fnUntraced(
   function* (input: Owner & { readonly userId: string }) {
     const sql = (yield* RelayDb).$client;
     const box = yield* RelaySecretBox;
@@ -1174,7 +1174,7 @@ export const threadEnvironmentApi = HttpApiBuilder.group(
         confirmWorkflowVmFollowUpReady({ ...params, ...payload }),
       )
       .handle("resolveWorkflowVmFollowUp", ({ params, payload }) =>
-        readThreadVmFollowUpEnvironment({ ...params, ...payload }),
+        readThreadVmFollowUpEnvFiles({ ...params, ...payload }),
       )
       .handle("readWorkflowVmReviewSecrets", ({ params, payload }) =>
         appendRelayCredentialResponseHeaders.pipe(
