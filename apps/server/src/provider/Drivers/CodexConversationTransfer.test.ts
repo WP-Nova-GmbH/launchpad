@@ -311,6 +311,7 @@ it.layer(NodeServices.layer)("Codex conversation transfer", (it) => {
         yield* f.fs.remove(f.child);
         expect(yield* Effect.flip(exportCodexConversation(f.input))).toMatchObject({
           _tag: "CodexConversationTransferError",
+          message: expect.stringContaining("A required native child is missing or ambiguous."),
         });
         const prefix = f.path.join(
           exported.directory,

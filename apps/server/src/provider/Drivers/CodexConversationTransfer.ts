@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { MANAGED_CODEX_MODEL_PROVIDER } from "../Layers/codexLaunchArgs.ts";
 import {
+  CodexNativeHistoryError,
   parseCodexNativeRollout,
   selectCodexNativeHistory,
   repairCodexNativeHistoryOffsets,
@@ -626,13 +627,18 @@ export const importCodexConversation = Effect.fn("importCodexConversation")(func
   }).pipe(Effect.onError(() => fs.remove(home, { recursive: true }).pipe(Effect.ignore)));
 });
 
-const nativeGraphFailure = () =>
+const nativeGraphFailure = (reason?: string) =>
   new CodexConversationTransferError({
-    message:
-      "The complete native Codex history is missing, corrupt, unsupported, or outside this conversation.",
+    message: `The complete native Codex history is missing, corrupt, unsupported, or outside this conversation.${reason ? ` ${reason}` : ""}`,
   });
+const isNativeHistoryError = Schema.is(CodexNativeHistoryError);
+/** Graph checks name the failed invariant with fixed text, so keep it for diagnosis.
+ * Decode failures stay generic because they can quote rollout contents. */
 const nativeGraph = <A>(evaluate: () => A) =>
-  Effect.try({ try: evaluate, catch: nativeGraphFailure });
+  Effect.try({
+    try: evaluate,
+    catch: (cause) => nativeGraphFailure(isNativeHistoryError(cause) ? cause.message : undefined),
+  });
 
 /** Read only metadata while discovering candidates in a shared provider home.
  * Complete bodies are read only after their native session ID matches this root. */
