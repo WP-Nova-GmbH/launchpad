@@ -295,21 +295,36 @@ it.effect(
 );
 
 it.effect.each([
-  "before cancellation",
-  "during cancellation",
-  "before and during cancellation",
-] as const)("publishes the released workspace after a permanent result failure %s", (when) =>
+  { when: "before cancellation", permanent: true },
+  { when: "during cancellation", permanent: true },
+  { when: "before and during cancellation", permanent: true },
+  { when: "before and during cancellation", permanent: false },
+] as const)("releases after failed saves $when ($permanent)", ({ when, permanent }) =>
   Effect.scoped(
     Effect.gen(function* () {
       const f = yield* fixture;
       const store = yield* makeWorkflowRunStore;
       const capturedBeforeCancel = when !== "during cancellation";
       const capturedOnCancel = when !== "before cancellation";
-      const claimAndFail = Effect.gen(function* () {
+      const failAttempt = Effect.gen(function* () {
         const result = (yield* f.outbox.claim(binding.threadId))!;
         expect(result.resultJson).not.toBeNull();
-        yield* f.outbox.fail(result, "This patch exceeds the 10 MB saved-result limit.", true);
+        yield* f.outbox.fail(
+          result,
+          permanent ? "This patch exceeds the 10 MB saved-result limit." : "Storage unavailable.",
+          permanent,
+        );
         return result;
+      });
+      const claimAndFail = Effect.gen(function* () {
+        const first = yield* failAttempt;
+        if (!permanent) {
+          for (const _retry of [1, 2]) {
+            yield* TestClock.adjust(5_000);
+            expect((yield* failAttempt).publicationId).toBe(first.publicationId);
+          }
+        }
+        return first;
       });
       if (capturedBeforeCancel) {
         yield* f.outbox.enqueue({ binding, recordJson: '{"cursor":1}', result: f.capture });
@@ -383,11 +398,14 @@ it.effect.each([
       for (const turnId of [
         ...(capturedBeforeCancel ? [f.capture.turnId] : []),
         ...(capturedOnCancel ? ["cancelled-turn"] : []),
-      ])
-        expect(yield* f.outbox.result(binding.jobId, turnId)).toMatchObject({
+      ]) {
+        const saved = yield* f.outbox.result(binding.jobId, turnId);
+        expect(saved).toMatchObject({
           status: "failed",
-          permanent: 1,
+          permanent: permanent ? 1 : 0,
         });
+        expect(yield* f.outbox.retry(binding.jobId, saved!.publicationId)).toBe(false);
+      }
       expect(yield* f.outbox.saving(binding.jobId)).toBeUndefined();
       expect(f.publishCount()).toBe(1);
     }),

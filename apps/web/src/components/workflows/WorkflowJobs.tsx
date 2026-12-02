@@ -446,7 +446,8 @@ function WorkflowJobsList({
     };
   }, [load]);
   useEffect(() => {
-    if (typeof window === "undefined" || typeof document === "undefined") return;
+    if (view === "history" || typeof window === "undefined" || typeof document === "undefined")
+      return;
     const refreshVisible = () => {
       if (document.visibilityState === "hidden" || current.current) return;
       void load();
@@ -459,7 +460,7 @@ function WorkflowJobsList({
       window.removeEventListener("focus", refreshVisible);
       document.removeEventListener("visibilitychange", refreshVisible);
     };
-  }, [load]);
+  }, [load, view]);
   const page = read.key === key ? read : emptyRunsRead;
   const busy = !!page.request;
   useLayoutEffect(() => {

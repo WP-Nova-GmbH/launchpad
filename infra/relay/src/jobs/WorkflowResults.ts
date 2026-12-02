@@ -51,7 +51,6 @@ export function makeWorkflowResults(
             AND t.operation_id IS NULL)
         AND j.record#>>'{progress,executionReleased}'='true'
         AND j.record#>>'{progress,resultSaving,state}'='failed'
-        AND j.record#>>'{progress,resultSaving,retryable}'='false'
         AND j.record#>>'{progress,resultSaving,resultId}' IS NOT NULL
         AND EXISTS(SELECT 1 FROM relay_workflow_recovery_heads h
           WHERE h.job_id=j.job_id AND h.publication_id=${manifest.publicationId})

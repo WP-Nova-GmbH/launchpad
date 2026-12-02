@@ -171,7 +171,7 @@ export function workflowVmPublishingIO(
         ),
       ),
     recordPull: (id, url) => call(id, { kind: "record_pull", url }).pipe(Effect.asVoid),
-    rejectPullAuthorization: (id, commandId) =>
+    recordPullRefusal: (id, commandId) =>
       call(id, { kind: "reject_pull_authorization", commandId }).pipe(Effect.asVoid),
   };
 }

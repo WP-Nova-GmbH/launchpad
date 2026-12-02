@@ -909,6 +909,8 @@ it.effect(
       let prCount = 0;
       let prAttempts = 0;
       let prTokens = 0;
+      let ambiguousCreate = false;
+      const pullRefusals = [429, 403, 401];
       let failFirstRemoteRead = true;
       let transferCommits = 0;
       const cancelledTransfers: Array<{ bundle: string; source: string }> = [];
@@ -938,7 +940,7 @@ it.effect(
                   ?.commands.every((command) => command.pid === null || rejected.has(command.id)) ??
                 false,
             ),
-          rejectPullAuthorization: (actionId, commandId) =>
+          recordPullRefusal: (actionId, commandId) =>
             Effect.sync(() => {
               const command = state.actions
                 ?.find((action) => action.actionId === actionId)
@@ -946,7 +948,7 @@ it.effect(
               assert.isTrue(command?.stopped);
               assert.equal(command?.code, 0);
               rejected.add(commandId);
-              events.push("rejected-credential");
+              events.push("rejected-pull");
             }),
           recordPull: (_, url) =>
             Effect.sync(() => {
@@ -1083,8 +1085,10 @@ it.effect(
                 assert.include(input.stdin ?? "", `synthetic-open_pull_request-${prAttempts}`);
                 yield* input.owner!.completed(0);
                 yield* input.owner!.stop;
-                if (prAttempts === 1) return result("{}\n401");
-                assert.equal(rejected.size, 1);
+                if (ambiguousCreate) return result("{}\n500");
+                const refusal = pullRefusals[prAttempts - 1];
+                if (refusal !== undefined) return result(`{}\n${refusal}`);
+                assert.equal(rejected.size, pullRefusals.length);
                 prCount++;
                 pullCreated = true;
                 return result(`${encodeJson(receipt)}\n201`);
@@ -1284,6 +1288,14 @@ it.effect(
         ],
       };
       prHead = "3".repeat(40);
+      const throttled = yield* Effect.flip(execute("pr", restoredDir));
+      assert.match(throttled.message, /rate limited.*retry publishing/i);
+      assert.equal(prAttempts, 1);
+      assert.equal(prCount, 0);
+      const forbidden = yield* Effect.flip(execute("pr", restoredDir));
+      assert.match(forbidden.message, /refused the pull request/i);
+      assert.equal(prAttempts, 2);
+      assert.equal(prCount, 0);
       const mismatch = yield* Effect.flip(execute("pr", restoredDir));
       assert.match(mismatch.message, /pull request head changed/i);
       assert.equal(state.publication!.pullRequestUrl, prUrl);
@@ -1311,12 +1323,39 @@ it.effect(
       prHead = published;
       yield* execute("pr", restoredDir);
       assert.equal(prCount, 1);
-      assert.equal(prAttempts, 2);
-      assert.equal(prTokens, 2);
-      assert.include(events, "rejected-credential");
+      assert.equal(prAttempts, 4);
+      assert.equal(prTokens, 4);
+      assert.include(events, "rejected-pull");
       assert.include(events, "record-pr");
       assert.equal(state.actions![1]!.state, "completed");
       assert.include(events, "settle-pr");
+
+      const completedRun = state;
+      pullCreated = false;
+      ambiguousCreate = true;
+      state = {
+        ...completedRun,
+        publication: { ...completedRun.publication!, pullRequestUrl: null },
+        actions: [
+          completedRun.actions![0]!,
+          {
+            ...completedRun.actions![1]!,
+            state: "running",
+            phase: "prepare",
+            commitSha: null,
+            pullRequestUrl: null,
+            commands: [],
+          },
+        ],
+      };
+      assert.match((yield* Effect.flip(execute("pr", restoredDir))).message, /could not confirm/i);
+      assert.match(
+        (yield* Effect.flip(execute("pr", restoredDir))).message,
+        /creation is unresolved/i,
+      );
+      assert.equal(prAttempts, 5);
+      assert.equal(rejected.size, pullRefusals.length);
+      state = completedRun;
 
       const beginNoopPush = (actionId: string, parent: string, checkpointTurnId: string) => {
         state = {

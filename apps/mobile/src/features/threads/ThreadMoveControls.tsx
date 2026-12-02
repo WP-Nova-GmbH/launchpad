@@ -470,6 +470,7 @@ function PrivateVmEnvironmentFiles({
   threadId,
   projectId,
   sourceLabel,
+  reselect,
   onCancel,
   onConfirm,
 }: {
@@ -479,9 +480,10 @@ function PrivateVmEnvironmentFiles({
   projectId: string | undefined;
   /** The machine that keeps every file the user leaves unchecked. */
   sourceLabel: string;
+  reselect: boolean;
   onCancel: () => void;
   /**
-   * Called right away when the checkout has no ignored .env files.
+   * A first move continues automatically when the checkout has no ignored .env files.
    * `null` moves without a file selection; the server then keeps every ignored file local.
    */
   onConfirm: (selection: ThreadVmMoveEnvironmentFilesResult | null) => void;
@@ -508,7 +510,7 @@ function PrivateVmEnvironmentFiles({
       }
       const next = result.value;
       // Nothing to choose: continue as if the user confirmed an empty choice.
-      if (next.files.length === 0) {
+      if (next.files.length === 0 && !reselect) {
         if (active) confirm(next);
         return;
       }
@@ -527,7 +529,7 @@ function PrivateVmEnvironmentFiles({
     return () => {
       active = false;
     };
-  }, [environmentId, listFiles, loading, projectId, threadId]);
+  }, [environmentId, listFiles, loading, projectId, reselect, threadId]);
 
   const selectedFiles = listing?.files.filter((file) => checked.has(file)) ?? [];
   const allSelected = selectedFiles.length === listing?.files.length;
@@ -535,7 +537,12 @@ function PrivateVmEnvironmentFiles({
 
   return (
     <View className="gap-3">
-      {listing ? (
+      {reselect && (
+        <Text className="text-sm text-foreground-muted">
+          Git-tracked and other non-ignored .env files will be copied.
+        </Text>
+      )}
+      {listing && listing.files.length > 0 ? (
         <>
           <View className="gap-1">
             <View className="flex-row items-baseline justify-between gap-2">
@@ -584,19 +591,28 @@ function PrivateVmEnvironmentFiles({
         </>
       ) : (
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
-          {listing === undefined ? "Looking for .env files…" : failure?.message}
+          {listing === undefined
+            ? "Looking for .env files…"
+            : listing === null
+              ? failure?.message
+              : "There are no ignored .env files to choose."}
         </Text>
       )}
       {listing === null ? (
         <>
           <Action label="Retry file check" onPress={() => setListing(undefined)} />
           {failure?.canMoveWithoutFiles ? (
-            <Action label="Continue without .env files" onPress={() => onConfirm(null)} />
+            <Action
+              label={
+                reselect ? "Continue without ignored .env files" : "Continue without .env files"
+              }
+              onPress={() => onConfirm(null)}
+            />
           ) : null}
         </>
       ) : (
         <Action
-          label="Move to VM"
+          label={reselect && listing?.files.length === 0 ? "Continue" : "Move to VM"}
           disabled={listing === undefined}
           onPress={() => {
             if (!listing) return;
@@ -730,7 +746,7 @@ function ThreadMachinePicker({
   });
   const checkLocation = useAtomCommand(threadVmControls.checkLocation, { reportFailure: false });
   const [openedLocation, setOpenedLocation] = useState<string | null>(null),
-    [vmFilePicker, setVmFilePicker] = useState<string | null>(null),
+    [vmFilePicker, setVmFilePicker] = useState<{ key: string; reselect: boolean } | null>(null),
     [accountEditorGeneration, setAccountEditorGeneration] = useState<number | null>(null),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState<ThreadMoveSubmission | null>(null),
@@ -1060,9 +1076,9 @@ function ThreadMachinePicker({
     thread.worktreePath ?? source?.workspaceRoot,
     vmFileSourceGeneration,
   ]);
-  if (vmFilePicker !== null && vmFilePicker !== vmFilePickerKey) setVmFilePicker(null);
+  if (vmFilePicker !== null && vmFilePicker.key !== vmFilePickerKey) setVmFilePicker(null);
   const choosingVmFiles =
-    pickerVisible && !disabled && vmBlocker === null && vmFilePicker === vmFilePickerKey;
+    pickerVisible && !disabled && vmBlocker === null && vmFilePicker?.key === vmFilePickerKey;
   const fileChoiceRequest = useSyncExternalStore(
     vmFileChoiceRequests.subscribe,
     vmFileChoiceRequests.get,
@@ -1078,9 +1094,12 @@ function ThreadMachinePicker({
     canChooseVm &&
     !outstanding &&
     setupBlocker === null;
-  if (fileChoiceReady && (!pickerVisible || vmFilePicker !== vmFilePickerKey)) {
+  if (
+    fileChoiceReady &&
+    (!pickerVisible || vmFilePicker?.key !== vmFilePickerKey || !vmFilePicker.reselect)
+  ) {
     setOpenedLocation(locationKey);
-    setVmFilePicker(vmFilePickerKey);
+    setVmFilePicker({ key: vmFilePickerKey, reselect: true });
   }
   const fileChoiceSettled = fileChoiceReady || !canChooseVm;
   useEffect(() => {
@@ -1344,11 +1363,12 @@ function ThreadMachinePicker({
                     </Text>
                   </View>
                   <PrivateVmEnvironmentFiles
-                    key={vmFilePickerKey}
+                    key={`${vmFilePickerKey}:${vmFilePicker?.reselect}`}
                     environmentId={environmentId}
                     threadId={threadId}
                     projectId={source?.id}
                     sourceLabel={currentLabel}
+                    reselect={vmFilePicker?.reselect === true}
                     onCancel={() => setVmFilePicker(null)}
                     onConfirm={(selection) => {
                       setVmFilePicker(null);
@@ -1400,7 +1420,8 @@ function ThreadMachinePicker({
                       trailing={null}
                       disabled={disabled || vmBlocker !== null}
                       onPress={() => {
-                        if (!disabled && vmBlocker === null) setVmFilePicker(vmFilePickerKey);
+                        if (!disabled && vmBlocker === null)
+                          setVmFilePicker({ key: vmFilePickerKey, reselect: false });
                       }}
                     />
                   ) : null}

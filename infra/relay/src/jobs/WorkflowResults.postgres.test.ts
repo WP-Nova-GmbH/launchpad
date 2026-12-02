@@ -194,15 +194,15 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
-      it.effect(
-        "clears an old cancelled save failure only with current terminal recovery proof",
-        () =>
+      it.effect.each([false, true])(
+        "clears an old cancelled save failure only with current terminal recovery proof (retryable: %s)",
+        (retryable) =>
           Effect.gen(function* () {
             const f = yield* fixture();
             const stale = {
               state: "failed",
-              retryable: false,
-              detail: "patch exceeds 10 MB",
+              retryable,
+              detail: retryable ? "storage unavailable" : "patch exceeds 10 MB",
               resultId: NodeCrypto.randomUUID(),
             };
             yield* f.sql`UPDATE relay_workflow_jobs SET status='cancelled',

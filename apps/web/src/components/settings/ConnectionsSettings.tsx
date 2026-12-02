@@ -2990,6 +2990,7 @@ export function ConnectionsSettings() {
           mode,
           nextDistro,
           persistedDistro,
+          persistedWslOnly: desktopWslState?.wslOnly ?? false,
         }),
       );
     },
@@ -3018,14 +3019,7 @@ export function ConnectionsSettings() {
     if (change.kind === "enable") return;
     setPendingWslChange(null);
     if (change.kind === "disable") {
-      void applyWslSettingChange(async () => {
-        const next = await desktopBridge.setWslBackendEnabled(false);
-        if (change.wasWslOnly) {
-          // Clearing wsl-only relaunches onto the Windows backend.
-          return await desktopBridge.setWslOnly(false);
-        }
-        return next;
-      });
+      void applyWslSettingChange(() => desktopBridge.setWslBackendEnabled(false));
       return;
     }
     if (change.kind === "distro") {

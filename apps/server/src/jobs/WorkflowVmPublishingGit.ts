@@ -9,9 +9,14 @@ import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
 
 class WorkflowVmGitError extends Schema.TaggedError<WorkflowVmGitError>()("WorkflowVmGitError", {
   message: Schema.String,
-  status: Schema.optional(Schema.Int),
+  refusalStatus: Schema.optional(Schema.Literals([401, 403, 429])),
 }) {}
 const failure = (message: string) => new WorkflowVmGitError({ message });
+const pullRefusals = {
+  401: "GitHub rejected this pull request credential.",
+  403: "GitHub refused the pull request. Check the GitHub App access or rate limit, then retry.",
+  429: "GitHub rate limited the pull request. Wait, then retry publishing.",
+} as const;
 const encodeString = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 const pullBody = Schema.Struct({
   head: Schema.String,
@@ -202,18 +207,18 @@ export function workflowVmPublishingGit(
       { stdin: config, limit: 4 * 1024 * 1024 },
     );
     const boundary = response.stdout.lastIndexOf("\n");
-    const status = response.stdout.slice(boundary + 1);
-    if (response.code === 0 && status === "401")
+    const status = Number(response.stdout.slice(boundary + 1));
+    if (
+      response.code === 0 &&
+      boundary >= 0 &&
+      (status === 401 || status === 403 || status === 429)
+    )
       return yield* new WorkflowVmGitError({
-        message: "GitHub rejected this pull request credential.",
-        status: 401,
+        message: pullRefusals[status],
+        refusalStatus: status,
       });
-    if (response.code !== 0 || (status !== "200" && status !== "201"))
-      return yield* failure(
-        status === "403"
-          ? "The GitHub App cannot access this workflow's pull request."
-          : "GitHub could not confirm the workflow's pull request.",
-      );
+    if (response.code !== 0 || boundary < 0 || (status !== 200 && status !== 201))
+      return yield* failure("GitHub could not confirm the workflow's pull request.");
     return yield* decode(response.stdout.slice(0, boundary));
   });
   const decodePull = Schema.decodeEffect(Schema.fromJsonString(decodePullRequest));

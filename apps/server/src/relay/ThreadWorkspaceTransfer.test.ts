@@ -572,6 +572,34 @@ it.layer(testLayer)("portable workspace", (it) => {
         expect(yield* f.fs.readFileString(f.path.join(f.source, otherEnv))).toBe("LOCAL=1\n");
       }),
   );
+  it.effect("asks for a fresh selection when an unchecked environment file is staged", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const env = "ignored/.env.local";
+      yield* f.fs.writeFileString(f.path.join(f.source, env), "LOCAL=1\n");
+      const preview = yield* listPrivateVmEnvironmentFiles(f.source);
+      expect(preview.files).toContain(env);
+
+      yield* f.git(["add", "--force", "--", env]);
+      const input = { ...f.input, environmentFiles: [] };
+      expect(
+        yield* Effect.flip(
+          exportThreadWorkspace({ ...input, environmentFileCheckoutKey: preview.checkoutKey }),
+        ),
+      ).toMatchObject({
+        requiresRetry: true,
+        message: expect.stringContaining("checkout changed"),
+      });
+
+      const fresh = yield* listPrivateVmEnvironmentFiles(f.source);
+      expect(fresh.files).not.toContain(env);
+      const exported = yield* exportThreadWorkspace({
+        ...input,
+        environmentFileCheckoutKey: fresh.checkoutKey,
+      });
+      expect(exported.manifest.files.map(({ path }) => path)).toContain(env);
+    }),
+  );
   it.effect(
     "honors the user's configured global Git excludes during VM selection and capture",
     () =>

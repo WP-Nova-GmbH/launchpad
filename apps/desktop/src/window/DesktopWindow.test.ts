@@ -1419,6 +1419,37 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  it.effect("permits restart only after the user accepts losing unsaved workflow work", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        const showMessage = vi.mocked(Electron.dialog.showMessageBoxSync);
+        showMessage.mockClear();
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const setUnsaved = fakeWindow.ipcListeners.get(SET_UNSAVED_WORKFLOW_WORK_CHANNEL);
+        if (!setUnsaved) return yield* Effect.die("missing workflow draft handler");
+
+        setUnsaved({ senderFrame: {} }, true);
+        assert.isTrue(yield* desktopWindow.confirmRestart());
+        assert.lengthOf(showMessage.mock.calls, 0);
+
+        setUnsaved({ senderFrame: fakeWindow.mainFrame }, true);
+        assert.isFalse(yield* desktopWindow.confirmRestart({ unattended: true }));
+        assert.lengthOf(showMessage.mock.calls, 0);
+        showMessage.mockReturnValueOnce(0).mockReturnValueOnce(1);
+        assert.isFalse(yield* desktopWindow.confirmRestart());
+        assert.isTrue(yield* desktopWindow.confirmRestart());
+        assert.lengthOf(fakeWindow.close.mock.calls, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
   it.effect("publishes native macOS fullscreen changes to the renderer", () =>
     Effect.gen(function* () {
       const fakeWindow = makeFakeBrowserWindow();

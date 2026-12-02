@@ -606,6 +606,7 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             } as const;
           }
           case "reject_pull_authorization": {
+            // A confirmed GitHub refusal includes throttling as well as denied credentials.
             if (action.operation !== "open_pull_request") return yield* unavailable();
             const [rejected] = yield* sql`UPDATE relay_workflow_vm_publish_commands
             SET authorization_rejected_at=COALESCE(authorization_rejected_at,now())

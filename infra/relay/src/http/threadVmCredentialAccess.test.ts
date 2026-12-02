@@ -22,6 +22,25 @@ const workflowVmRoutes = [
 ];
 
 describe("thread VM credential HTTP boundary", () => {
+  it.each([
+    "backup-source",
+    "backup-source/freeze",
+    "backup-source/cancel",
+    "backup-source/activate",
+    "final-save/activate",
+  ])("permits %s only for the assigned thread", (route) => {
+    const url = `${path}/${route}`;
+    expect(threadVmCredentialAllows(principal, "POST", url)).toBe(true);
+    expect(threadVmCredentialAllows(principal, "GET", url)).toBe(false);
+    expect(threadVmCredentialAllows(principal, "POST", `${url}/extra`)).toBe(false);
+    expect(threadVmCredentialAllows(principal, "POST", url.replace("vm-env", "another-env"))).toBe(
+      false,
+    );
+    expect(
+      threadVmCredentialAllows(principal, "POST", url.replace("private-thread", "another-thread")),
+    ).toBe(false);
+  });
+
   it.each(workflowVmRoutes)(
     "permits workflow VM %s only for the assigned workflow thread",
     (action) => {

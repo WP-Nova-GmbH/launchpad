@@ -68,7 +68,7 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
   // Keep failed results visible while the workflow can still advance. After
   // cancellation, keep their history but allow its later release record to advance.
   const outstanding = sql`status!='acknowledged' AND NOT (
-    status='failed' AND permanent=1 AND result_json IS NOT NULL AND EXISTS (
+    status='failed' AND result_json IS NOT NULL AND EXISTS (
       SELECT 1 FROM workflow_result_outbox terminal
       WHERE terminal.job_id=workflow_result_outbox.job_id
         AND terminal.revision>workflow_result_outbox.revision
@@ -87,7 +87,7 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
         ${NodeCrypto.randomUUID()}, ${NodeCrypto.randomUUID()}, ${NodeCrypto.randomUUID()},
         'pending', 0, 0, ${now}
       FROM workflow_result_outbox terminal WHERE terminal.publication_id=${publicationId}
-        AND terminal.status='failed' AND terminal.permanent=1 AND terminal.result_json IS NOT NULL
+        AND terminal.status='failed' AND terminal.result_json IS NOT NULL
         AND ${releasedCancellation}
         AND terminal.revision=(SELECT MAX(revision) FROM workflow_result_outbox
           WHERE job_id=terminal.job_id)
@@ -114,7 +114,6 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
     const blocked = yield* next(threadId);
     if (
       blocked?.status === "failed" &&
-      blocked.permanent &&
       blocked.resultJson !== null &&
       (yield* ensureCancellationRecovery(blocked.publicationId))
     ) {
@@ -242,7 +241,7 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
       json_extract(result_json,'$.stepId') AS "stepId"
       FROM workflow_result_outbox WHERE job_id=${jobId} AND ${outstanding} ORDER BY revision LIMIT 1`;
     let [row] = yield* read;
-    if (row?.status === "failed" && row.permanent && row.resultId !== null) {
+    if (row?.status === "failed" && row.resultId !== null) {
       yield* ensureCancellationRecovery(row.publicationId);
       [row] = yield* read;
     }
@@ -277,7 +276,7 @@ export function makeWorkflowResultOutbox(sql: SqlClient.SqlClient) {
   ) {
     const now = yield* Clock.currentTimeMillis;
     return (
-      (yield* sql`UPDATE workflow_result_outbox SET status='pending',failures=0,started_at=${now},deadline=${now + WORKFLOW_SAVE_CYCLE_MS},retry_at=${now},detail=NULL WHERE job_id=${jobId} AND publication_id=${publicationId} AND status='failed' AND permanent=0 RETURNING publication_id`)
+      (yield* sql`UPDATE workflow_result_outbox SET status='pending',failures=0,started_at=${now},deadline=${now + WORKFLOW_SAVE_CYCLE_MS},retry_at=${now},detail=NULL WHERE job_id=${jobId} AND publication_id=${publicationId} AND status='failed' AND permanent=0 AND ${outstanding} RETURNING publication_id`)
         .length > 0
     );
   });

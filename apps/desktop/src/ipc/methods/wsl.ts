@@ -7,6 +7,8 @@ import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWslBackend from "../../wsl/DesktopWslBackend.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
+import { isValidDistroName } from "../../wsl/wslPathParsing.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod } from "../DesktopIpc.ts";
 
@@ -56,6 +58,10 @@ export const setWslBackendEnabled = makeIpcMethod({
     const wslBackend = yield* DesktopWslBackend.DesktopWslBackend;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const previousSettings = yield* appSettings.get;
+    if (previousSettings.wslOnly && previousSettings.wslBackendEnabled !== enabled) {
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
+      if (!(yield* desktopWindow.confirmRestart())) return yield* readWslState;
+    }
     const updateSettings = enabled
       ? appSettings.setWslBackendEnabled(true)
       : appSettings.applyWslWindowsFallback;
@@ -86,6 +92,16 @@ export const setWslDistro = makeIpcMethod({
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const wslBackend = yield* DesktopWslBackend.DesktopWslBackend;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const previousSettings = yield* appSettings.get;
+    const nextDistro = distro !== null && isValidDistroName(distro) ? distro : null;
+    if (
+      previousSettings.wslBackendEnabled &&
+      previousSettings.wslOnly &&
+      previousSettings.wslDistro !== nextDistro
+    ) {
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
+      if (!(yield* desktopWindow.confirmRestart())) return yield* readWslState;
+    }
     const change = yield* appSettings.setWslDistro(distro);
     const settings = yield* appSettings.get;
     // In active wsl-only mode the pool's primary IS the WSL backend, and its
@@ -112,6 +128,11 @@ export const setWslOnly = makeIpcMethod({
     // relaunch and applied by the subsequent enable call.
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const previousSettings = yield* appSettings.get;
+    if (previousSettings.wslBackendEnabled && previousSettings.wslOnly !== enabled) {
+      const desktopWindow = yield* DesktopWindow.DesktopWindow;
+      if (!(yield* desktopWindow.confirmRestart())) return yield* readWslState;
+    }
     const change = yield* appSettings.setWslOnly(enabled);
     const state = yield* readWslState;
     if (state.enabled && change.changed) {

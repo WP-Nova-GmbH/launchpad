@@ -54,12 +54,13 @@ hostname=${config[BETA_HOSTNAME]}
 [[ "${config[CLOUDFLARE_API_TOKEN]}" =~ ^[A-Za-z0-9_-]+$ ]] || die 'Set a Cloudflare API bearer token.'
 [[ "${config[BETA_TUNNEL_TOKEN]}" =~ ^[A-Za-z0-9_+/=-]+$ ]] || die 'Set the named tunnel connector token.'
 
-for tool in curl docker flock git ip jq openssl python3 ss sudo vp; do
+for tool in curl docker flock git ip jq openssl python3 sha256sum ss sudo vp; do
   command -v "$tool" >/dev/null || die "Install $tool on the beta host, then rerun."
 done
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 source infra/beta/local-docker.sh
+source infra/beta/relay-deploy.sh
 [[ -z "$(git status --porcelain --untracked-files=normal)" ]] || die 'Deploy from a clean beta checkout.'
 revision="$(git rev-parse HEAD)"
 state_dir=/var/lib/launchpad-beta
@@ -172,9 +173,11 @@ e2b_key="$(sudo -n docker compose --project-name "$e2b_project" --project-direct
   -f "$runtime_dir/compose.override.yaml" exec -T api cat /run/e2b/team-api-key)"
 [[ -n "$e2b_key" ]] || die 'E2B has no team key.'
 key_fingerprint="$(printf '%s' "$e2b_key" | sha256sum | cut -d ' ' -f 1)"
-build_dir="${XDG_CACHE_HOME:-$HOME/.cache}/launchpad-beta/$key_fingerprint/$revision"
+runner_fingerprint="$(runner_source_fingerprint "$revision")"
+team_cache="${XDG_CACHE_HOME:-$HOME/.cache}/launchpad-beta/$key_fingerprint"
+build_dir="$team_cache/$runner_fingerprint"
 mkdir -p "$build_dir"
-export E2B_API_KEY_FILE="$build_dir/team-key"
+export E2B_API_KEY_FILE="$team_cache/team-key"
 export E2B_TEMPLATE_FILE="$build_dir/template.json"
 printf '%s\n' "$e2b_key" > "$E2B_API_KEY_FILE"
 proof_file="$build_dir/workflow-models.json"
@@ -230,6 +233,7 @@ fi
 printf 'Starting beta database and applying relay migrations\n'
 beta_compose up -d --wait --wait-timeout 90 postgres
 database_url="postgres://launchpad_relay:$password@127.0.0.1:5433/launchpad_relay"
+migrate_beta_relay "$database_url"
 deployment_id="$(openssl rand -hex 16)"
 {
   printf 'DEV_RELAY_DATABASE_URL=%s\nDEV_RELAY_ISSUER=%s\n' "$database_url" "$relay_url"
@@ -237,9 +241,6 @@ deployment_id="$(openssl rand -hex 16)"
   printf 'DEV_RELAY_CLOUD_MINT_PRIVATE_KEY_PATH=/var/lib/launchpad-relay/cloud-mint-private.pem\n'
   printf 'DEV_RELAY_ARTIFACT_ROOT=/var/lib/launchpad-relay/thread-artifacts\n'
 } | write_state_file provisioned.env
-beta_compose stop relay
-beta_compose run --rm --no-deps -T --workdir /opt/launchpad/infra/relay relay \
-  bash -euc 'RELAY_DATABASE_URL="$DEV_RELAY_DATABASE_URL" pnpm exec drizzle-kit migrate'
 
 {
   printf 'CLERK_PUBLISHABLE_KEY=%s\nCLERK_SECRET_KEY=%s\n' "${config[CLERK_PUBLISHABLE_KEY]}" "${config[CLERK_SECRET_KEY]}"
@@ -281,4 +282,6 @@ curl -q -fsS --max-time 5 --retry 12 --retry-delay 2 --retry-all-errors --noprox
     jq -e '.ok == true and .threadVmCapabilities.configured == true and .workflowVmCapabilities.execution == true' "$body" >/dev/null
 ) ||
   die "Public health at $relay_url/health did not confirm this relay rollout. Check the tunnel route."
+retire_beta_relay_images "$relay_image" ||
+  printf 'Launchpad beta: Could not remove all superseded relay images.\n' >&2
 printf 'Launchpad beta is ready at %s\n' "$relay_url"

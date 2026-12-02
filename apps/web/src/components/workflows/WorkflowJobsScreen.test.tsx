@@ -777,6 +777,48 @@ nativeSuite("native recent runs through repository and result-return routes", (i
     expect(fixture.respond).toHaveBeenCalledExactlyOnceWith({ operation: "cancel" });
     expect(content()).toContain("Cancelled");
   });
+  screenTest("keeps checking a cancelled run while its result save retry is queued", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const saved: RepositoryWorkflowJob = {
+      ...resultJob,
+      status: "cancelled",
+      progress: { ...resultJob.progress!, status: "cancelled" },
+    };
+    const failed: RepositoryWorkflowJob = {
+      ...saved,
+      progress: {
+        ...saved.progress!,
+        resultSaving: {
+          publicationId: "publication",
+          resultId: "partial-result",
+          state: "failed",
+          detail: "The result could not be uploaded.",
+          retryable: true,
+        },
+      },
+    };
+    fixture.job.mockReturnValue(failed);
+    fixture.respond.mockImplementation(() => {
+      const queued = { ...failed, resultSaveRetryPending: true };
+      fixture.job.mockReturnValue(queued);
+      return queued;
+    });
+    await mount({ repositoryId: "A", jobId: failed.jobId });
+    await press("Retry saving");
+    expect(content()).toContain("Save retry queued");
+    expect(
+      renderer!.root.find(
+        (node) => String(node.type) === "action" && node.props.label === "Retry saving",
+      ).props.disabled,
+    ).toBe(true);
+
+    fixture.job.mockReturnValue(saved);
+    const before = deliveries.length;
+    await act(() => vi.advanceTimersByTime(5000));
+    await finishReadsSince(before);
+    expect(content()).not.toContain("Save retry queued");
+    expect(content()).not.toContain("Couldn’t save result");
+  });
   screenTest(
     "opens a completed workflow result and its saved diff at the moved location",
     async () => {
@@ -1213,11 +1255,14 @@ nativeSuite("native recent runs through repository and result-return routes", (i
   screenTest(
     "loads further active pages, refreshes from the start, and switches to history",
     async () => {
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
       fixture.page
         .mockResolvedValueOnce({ jobs: [summary("Old waiting run")], nextCursor: "next" })
         .mockResolvedValueOnce({ jobs: [summary("Further active run")], nextCursor: null })
         .mockResolvedValueOnce({ jobs: [summary("Current active run")], nextCursor: null })
-        .mockResolvedValueOnce({ jobs: [summary("Completed run")], nextCursor: null });
+        .mockResolvedValueOnce({ jobs: [summary("Completed run")], nextCursor: "older" })
+        .mockResolvedValueOnce({ jobs: [summary("Older completed run")], nextCursor: null })
+        .mockResolvedValueOnce({ jobs: [summary("Newly completed run")], nextCursor: null });
       await mount({ repositoryId: "A" });
       await press("Load more runs");
       expect(fixture.page).toHaveBeenLastCalledWith("A", { view: "active", cursor: "next" });
@@ -1231,6 +1276,16 @@ nativeSuite("native recent runs through repository and result-return routes", (i
       expect(fixture.page).toHaveBeenLastCalledWith("A", { view: "history" });
       expect(content()).toContain("Completed run");
       expect(content()).not.toContain("Current active run");
+      await press("Load more runs");
+      const calls = fixture.page.mock.calls.length;
+      await act(() => {
+        vi.advanceTimersByTime(15000);
+        fixture.appStateListeners.forEach((listener) => listener("active"));
+      });
+      expect(fixture.page).toHaveBeenCalledTimes(calls);
+      expect(content()).toContain("Older completed run");
+      await press("Refresh jobs");
+      expect(content()).toContain("Newly completed run");
     },
   );
   screenTest("shows frozen workflow names for manual and automatic runs", async () => {

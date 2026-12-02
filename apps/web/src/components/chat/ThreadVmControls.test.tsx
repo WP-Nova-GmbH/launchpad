@@ -1196,27 +1196,43 @@ describe("simplified VM controls", () => {
       environmentFileSource: { environmentId: env, checkoutKey },
     });
   });
-  it("reopens the file step after Choose files again once the cancelled move is gone", async () => {
-    fixture.signedIn = true;
-    fixture.local = true;
-    fixture.defaultCodex = true;
-    fixture.cloudConfigured = true;
-    fixture.localThread = {
-      id: "thread",
-      projectId: "project",
-      modelSelection: { instanceId: "codex" },
-      archivedAt: null,
-    };
-    fixture.listMoveEnvironmentFiles.mockResolvedValue({
-      _tag: "Success",
-      value: { files: [".env"], checkoutKey },
-    });
-    vmFileChoiceRequests.request(thread, "cancelled-move");
-    await mount(true);
-    expect(button("Move to VM")).toBeDefined();
-    expect(vmFileChoiceRequests.get()).toBeNull();
-    expect(fixture.submitMove).not.toHaveBeenCalled();
-  });
+  it.each([
+    { files: [".env"], action: "Move to VM" },
+    { files: [], action: "Continue" },
+  ])(
+    "reopens Choose files again and waits for $action once the cancelled move is gone",
+    async ({ files, action }) => {
+      fixture.signedIn = true;
+      fixture.local = true;
+      fixture.defaultCodex = true;
+      fixture.cloudConfigured = true;
+      fixture.localThread = {
+        id: "thread",
+        projectId: "project",
+        modelSelection: { instanceId: "codex" },
+        archivedAt: null,
+      };
+      fixture.listMoveEnvironmentFiles.mockResolvedValue({
+        _tag: "Success",
+        value: { files, checkoutKey },
+      });
+      vmFileChoiceRequests.request(thread, "cancelled-move");
+      await mount(true);
+      expect(button(action)).toBeDefined();
+      expect(renderer!.root.findAllByType("p").map((node) => node.children.join(""))).toContain(
+        "Git-tracked and other non-ignored .env files will be copied.",
+      );
+      expect(vmFileChoiceRequests.get()).toBeNull();
+      expect(fixture.submitMove).not.toHaveBeenCalled();
+      await act(async () => button(action).props.onClick());
+      const [, createMove] = fixture.submitMove.mock.calls[0]!;
+      expect(createMove().destination).toEqual({
+        kind: "vm",
+        environmentFiles: [],
+        environmentFileSource: { environmentId: env, checkoutKey },
+      });
+    },
+  );
   it("clears a private VM selection when the source checkout changes", async () => {
     fixture.signedIn = true;
     fixture.local = true;

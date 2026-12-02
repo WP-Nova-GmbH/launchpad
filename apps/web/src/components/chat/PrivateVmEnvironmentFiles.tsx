@@ -46,6 +46,7 @@ export function PrivateVmEnvironmentFiles({
   actionLabel,
   cancelLabel = "Cancel",
   disabled,
+  reselect = false,
   onCancel,
   onConfirm,
 }: {
@@ -59,9 +60,10 @@ export function PrivateVmEnvironmentFiles({
   actionLabel: string;
   cancelLabel?: string;
   disabled?: boolean;
+  reselect?: boolean;
   onCancel: () => void;
   /**
-   * Called right away when the checkout has no ignored .env files.
+   * A first move continues automatically when the checkout has no ignored .env files.
    * `null` moves without a file selection; the server then keeps every ignored file local.
    */
   onConfirm: (selection: ThreadVmMoveEnvironmentFilesResult | null) => void;
@@ -98,7 +100,7 @@ export function PrivateVmEnvironmentFiles({
       }
       const next = result.value;
       // Nothing to choose: continue as if the user confirmed an empty choice.
-      if (next.files.length === 0) {
+      if (next.files.length === 0 && !reselect) {
         if (active) confirm(next);
         return;
       }
@@ -120,10 +122,24 @@ export function PrivateVmEnvironmentFiles({
     return () => {
       active = false;
     };
-  }, [environmentId, initialSelection, listFiles, loading, projectId, targetProjectId, threadId]);
+  }, [
+    environmentId,
+    initialSelection,
+    listFiles,
+    loading,
+    projectId,
+    reselect,
+    targetProjectId,
+    threadId,
+  ]);
 
   return (
     <div className="space-y-3">
+      {reselect && (
+        <p className="text-sm text-muted-foreground">
+          Git-tracked and other non-ignored .env files will be copied.
+        </p>
+      )}
       {listing === null ? (
         <p role="status" className="text-sm text-muted-foreground">
           {failure?.message}
@@ -132,7 +148,7 @@ export function PrivateVmEnvironmentFiles({
         <p role="status" className="text-sm text-muted-foreground">
           Looking for .env files…
         </p>
-      ) : (
+      ) : files.length > 0 ? (
         <fieldset className="min-w-0 space-y-2">
           <div className="flex items-baseline justify-between gap-2">
             <legend className="text-sm font-medium">Copy ignored .env files</legend>
@@ -188,6 +204,8 @@ export function PrivateVmEnvironmentFiles({
             </div>
           </div>
         </fieldset>
+      ) : (
+        <p className="text-sm text-muted-foreground">There are no ignored .env files to choose.</p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
@@ -206,7 +224,7 @@ export function PrivateVmEnvironmentFiles({
             </Button>
             {failure?.canMoveWithoutFiles ? (
               <Button type="button" size="sm" disabled={disabled} onClick={() => onConfirm(null)}>
-                Continue without .env files
+                {reselect ? "Continue without ignored .env files" : "Continue without .env files"}
               </Button>
             ) : null}
           </>
@@ -221,7 +239,7 @@ export function PrivateVmEnvironmentFiles({
               onConfirm({ ...listing, files: selected });
             }}
           >
-            {actionLabel}
+            {reselect && files.length === 0 ? "Continue" : actionLabel}
           </Button>
         )}
       </div>

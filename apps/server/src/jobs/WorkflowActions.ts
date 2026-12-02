@@ -84,7 +84,7 @@ export interface WorkflowVmPublishingIO {
   readonly stop: (actionId: string, commandId: string) => Effect.Effect<void, WorkflowActionError>;
   readonly canCreatePull?: (actionId: string) => Effect.Effect<boolean, WorkflowActionError>;
   readonly recordPull?: (actionId: string, url: string) => Effect.Effect<void, WorkflowActionError>;
-  readonly rejectPullAuthorization?: (
+  readonly recordPullRefusal?: (
     actionId: string,
     commandId: string,
   ) => Effect.Effect<void, WorkflowActionError>;
@@ -1213,25 +1213,26 @@ export const make = Effect.gen(function* () {
                   .openPull(token, body)
                   .pipe(
                     Effect.catchTag("WorkflowVmGitError", (failure) =>
-                      failure.status === 401 ? Effect.succeed(null) : Effect.fail(failure),
+                      failure.refusalStatus === undefined
+                        ? Effect.fail(failure)
+                        : Effect.succeed(failure),
                     ),
                   ),
                 "pull_request",
               );
-              if (receipt) return receipt;
+              if (!("_tag" in receipt)) return receipt;
               const command = get(yield* io.read, id)?.commands.at(-1);
               if (
                 !command?.stopped ||
                 command.phase !== "pull_request" ||
                 !command.identity ||
                 command.code !== 0 ||
-                !vm.rejectPullAuthorization
+                !vm.recordPullRefusal
               )
-                return yield* new WorkflowActionError({
-                  message: "GitHub rejected the publishing credential.",
-                });
-              yield* vm.rejectPullAuthorization(id, command.id);
-              return null;
+                return yield* error(receipt);
+              yield* vm.recordPullRefusal(id, command.id);
+              if (receipt.refusalStatus === 401) return null;
+              return yield* error(receipt);
             });
             let created = yield* createPull();
             if (!created) {

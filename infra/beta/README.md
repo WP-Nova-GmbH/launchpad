@@ -38,10 +38,15 @@ database uses the `launchpad-beta_postgres` Docker volume.
 
 Run the same command after checking out a newer commit or changing integration
 credentials. The script reuses the existing PostgreSQL volume and E2B deployment.
+It reuses the verified runner when its source and build inputs match. After the
+public health check passes, it removes superseded beta relay images that have no
+containers. E2B templates and VM snapshots are retained.
 It keeps the existing host VM limit and auto-pause setting. Set
 `E2B_MAX_RUNNING_VMS` or `RELAY_THREAD_VM_AUTO_PAUSE_ENABLED` in `beta.env` to
 change them. A fresh deployment defaults to one VM slot with auto-pause off.
 The relay stops briefly for database migrations after the runner is verified.
+If migration fails and the database confirms rollback, the script restarts the
+previous relay.
 After a host reboot, rerun it to restore the E2B host prerequisites. Once the
 beta is up, connect the GitHub App, Codex account, and Linear workflow source
 in Launchpad. Enable Linear admission after verifying webhook delivery.

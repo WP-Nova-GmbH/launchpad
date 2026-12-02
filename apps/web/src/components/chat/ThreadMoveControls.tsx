@@ -574,7 +574,7 @@ function RunOnPicker({
   const reconnect = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const checkLocation = useAtomCommand(threadVmControls.checkLocation, { reportFailure: false });
   const [open, setOpen] = useState(false),
-    [vmFilePicker, setVmFilePicker] = useState<string | null>(null),
+    [vmFilePicker, setVmFilePicker] = useState<{ key: string; reselect: boolean } | null>(null),
     [accountEditorGeneration, setAccountEditorGeneration] = useState<number | null>(null),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState<ThreadMoveSubmission | null>(null),
@@ -889,8 +889,8 @@ function RunOnPicker({
     thread?.worktreePath ?? source?.workspaceRoot,
     vmFileSourceGeneration,
   ]);
-  if (vmFilePicker !== null && vmFilePicker !== vmFilePickerKey) setVmFilePicker(null);
-  const choosingVmFiles = open && !vmRowDisabled && vmFilePicker === vmFilePickerKey;
+  if (vmFilePicker !== null && vmFilePicker.key !== vmFilePickerKey) setVmFilePicker(null);
+  const choosingVmFiles = open && !vmRowDisabled && vmFilePicker?.key === vmFilePickerKey;
   useEffect(() => {
     if (choosingVmFiles) vmFilePickerHeading.current?.focus();
   }, [choosingVmFiles]);
@@ -906,8 +906,11 @@ function RunOnPicker({
     fileChoiceOperation !== null &&
     activeThreadMove(movePlacement)?.operationId !== fileChoiceOperation &&
     choosingVm;
-  if (fileChoiceReady && (!open || vmFilePicker !== vmFilePickerKey)) {
-    setVmFilePicker(vmFilePickerKey);
+  if (
+    fileChoiceReady &&
+    (!open || vmFilePicker?.key !== vmFilePickerKey || !vmFilePicker.reselect)
+  ) {
+    setVmFilePicker({ key: vmFilePickerKey, reselect: true });
     setOpen(true);
   }
   const fileChoiceSettled = fileChoiceReady || isVm || movedAway;
@@ -1117,7 +1120,7 @@ function RunOnPicker({
                 </span>
               </p>
               <PrivateVmEnvironmentFiles
-                key={vmFilePickerKey}
+                key={`${vmFilePickerKey}:${vmFilePicker?.reselect}`}
                 environmentId={environmentId}
                 target={{ threadId }}
                 projectId={source?.id}
@@ -1125,6 +1128,7 @@ function RunOnPicker({
                 actionLabel="Move to VM"
                 cancelLabel="Back"
                 disabled={vmRowDisabled}
+                reselect={vmFilePicker?.reselect === true}
                 onCancel={() => setVmFilePicker(null)}
                 onConfirm={(selection) => {
                   setVmFilePicker(null);
@@ -1177,7 +1181,7 @@ function RunOnPicker({
               machine="cloud"
               disabled={vmRowDisabled}
               onClick={() => {
-                if (!vmRowDisabled) setVmFilePicker(vmFilePickerKey);
+                if (!vmRowDisabled) setVmFilePicker({ key: vmFilePickerKey, reselect: false });
               }}
             />
           ) : null}

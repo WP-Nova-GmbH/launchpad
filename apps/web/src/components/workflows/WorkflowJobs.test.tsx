@@ -623,8 +623,8 @@ const returnMarker = (overrides: Partial<WorkflowRunsReturn> = {}): WorkflowRuns
   ...overrides,
 });
 
-it("keeps the visible History row and refreshes through the oldest loaded run", async () => {
-  const { scroll, options } = runsHistory();
+it("keeps the visible History row and fetches only on explicit refresh", async () => {
+  const { browser, document, scroll, options } = runsHistory();
   const recent = row("Recent run", "2026-01-03");
   const older = row("Older run", "2026-01-02");
   const newer = row("New run", "2026-01-04");
@@ -656,7 +656,15 @@ it("keeps the visible History row and refreshes through the oldest loaded run", 
   expect(content()).toContain("3 runs loaded");
   expect(content()).toContain("Older run");
   expect(scroll.scrollTop).toBe(170);
-  await act(() => vi.advanceTimersByTime(5000));
+  const requests = readPage.mock.calls.length;
+  await act(() => {
+    vi.advanceTimersByTime(15000);
+    browser.dispatchEvent(new Event("focus"));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(readPage).toHaveBeenCalledTimes(requests);
+  expect(content()).toContain("3 runs loaded");
+  await press("Refresh runs");
   expect(readPage).toHaveBeenLastCalledWith({ view: "history", cursor: "older-again" });
   expect(content()).toContain("4 runs loaded");
   expect(scroll.scrollTop).toBe(250);
@@ -685,7 +693,7 @@ it.each([false, true])(
     await press("Refresh runs");
     expect(content()).toContain("Run 4");
     scroll.scrollTop = readingExtraRow ? 400 : 0;
-    await act(() => vi.advanceTimersByTime(5000));
+    await press("Refresh runs");
     expect(readPage).toHaveBeenLastCalledWith({
       view: "history",
       cursor: readingExtraRow ? "poll-3" : "poll-2",
@@ -741,13 +749,13 @@ it("drops an incidental History page after its rows scroll out of view", async (
   expect(renderer.root.findAllByType("li")).toHaveLength(150);
   scroll.scrollTop = 147 * 80; // Run 152 is visible on the extra page.
   newest = 352;
-  await act(() => vi.advanceTimersByTime(5000));
+  await press("Refresh runs");
   expect(renderer.root.findAllByType("li")).toHaveLength(250);
   expect(scroll.scrollTop).toBe((147 + 51) * 80);
   scroll.scrollTop = 0;
-  for (let poll = 0; poll < 2; poll++) {
+  for (let refresh = 0; refresh < 2; refresh++) {
     readPage.mockClear();
-    await act(() => vi.advanceTimersByTime(5000));
+    await press("Refresh runs");
     expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual([
       undefined,
       "302",
@@ -855,8 +863,6 @@ it("retries the same older History page without replacing the loaded rows or scr
     .mockResolvedValueOnce(recentPage)
     .mockReturnValueOnce(nextPage.promise)
     .mockRejectedValueOnce(new Error("The relay timed out."))
-    .mockResolvedValueOnce(recentPage)
-    .mockResolvedValueOnce(olderPage)
     .mockReturnValueOnce(retry.promise);
   await act(() => {
     renderer = create(screen(), options);
@@ -897,8 +903,6 @@ it("retries the same older History page without replacing the loaded rows or scr
     { view: "history" },
     { view: "history", cursor: "older" },
     { view: "history", cursor: "oldest" },
-    { view: "history" },
-    { view: "history", cursor: "older" },
     { view: "history", cursor: "oldest" },
   ]);
   expect(renderer.root.findAllByType("li")[0]).toBe(recent);
@@ -916,8 +920,8 @@ it("retries the same older History page without replacing the loaded rows or scr
   expect(scroll.scrollTop).toBe(430);
 });
 
-it.each(["footer", "focus", "toolbar"])("repairs the History cursor via %s", async (source) => {
-  const { browser, scroll, options } = runsHistory();
+it.each(["footer", "toolbar"])("repairs the History cursor via %s", async (source) => {
+  const { scroll, options } = runsHistory();
   const refreshFirst = deferred();
   const newer = row("New run", "2026-01-04");
   const recent = row("Recent run", "2026-01-03");
@@ -952,10 +956,10 @@ it.each(["footer", "focus", "toolbar"])("repairs the History cursor via %s", asy
   expect(renderer.root.findAllByType("li")).toEqual(loadedRows);
 
   if (source === "footer") await press("Refresh runs to load older runs");
-  else if (source === "toolbar") {
+  else {
     await press("Refresh runs");
     expect(content().match(/Refreshing runs…/g)).toHaveLength(1);
-  } else await act(() => browser.dispatchEvent(new Event("focus")));
+  }
   expect(readPage).toHaveBeenLastCalledWith({ view: "history" });
   expect(renderer.root.findAllByType("li")).toEqual(loadedRows);
   expect(scroll.scrollTop).toBe(430);
@@ -1021,8 +1025,7 @@ it("keeps initial and refresh errors at the top of History", async () => {
   ]);
 });
 
-it("drops an older-page failure when an automatic refresh changes the History cursor", async () => {
-  const { browser } = liveBrowser();
+it("drops an older-page failure when a refresh changes the History cursor", async () => {
   const readPage = trackPageRequests()
     .mockResolvedValueOnce({ jobs: [], nextCursor: null })
     .mockResolvedValueOnce({ jobs: [row("Recent run")], nextCursor: "old-cursor" })
@@ -1036,7 +1039,7 @@ it("drops an older-page failure when an automatic refresh changes the History cu
   await press("Load older runs");
   expect(content()).toContain("Retry loading older runs");
 
-  await act(() => browser.dispatchEvent(new Event("focus")));
+  await press("Refresh runs");
   expect(content()).not.toContain("Retry loading older runs");
   expect(content()).not.toContain("Couldn’t load older runs");
   await press("Load older runs");
@@ -1156,7 +1159,7 @@ it.each(["current", "legacy"])(
     focus.mockClear();
     scroll.scrollTop = 0;
     readPage.mockClear();
-    await act(() => vi.advanceTimersByTime(5000));
+    await press("Refresh runs");
     expect(readPage.mock.calls.map(([query]) => query.cursor)).toEqual(
       entry === "current" ? [undefined] : [undefined, "250"],
     );
@@ -1295,8 +1298,8 @@ it.each([false, true])(
 it.each([
   { trigger: "Retry button", movedFocus: false },
   { trigger: "Retry button", movedFocus: true },
-  { trigger: "window refocus", movedFocus: false },
-  { trigger: "window refocus", movedFocus: true },
+  { trigger: "Refresh button", movedFocus: false },
+  { trigger: "Refresh button", movedFocus: true },
 ])(
   "restores History from $trigger and respects later focus movement ($movedFocus)",
   async ({ trigger, movedFocus }) => {
@@ -1309,7 +1312,7 @@ it.each([
         scrollTop: 360,
       }),
     };
-    const { browser, document, focus, options, retry, scroll } = runsHistory();
+    const { document, focus, options, retry, scroll } = runsHistory();
     const firstPage = deferred();
     fixture.call
       .mockRejectedValueOnce(new Error("Offline"))
@@ -1321,13 +1324,7 @@ it.each([
     expect(content()).toContain("Offline");
     Object.defineProperty(document, "activeElement", { value: retry });
     document.dispatchEvent(new Event("focusin"));
-    if (trigger === "Retry button") {
-      await press("Retry loading runs");
-    } else {
-      await act(() => {
-        browser.dispatchEvent(new Event("focus"));
-      });
-    }
+    await press(trigger === "Retry button" ? "Retry loading runs" : "Refresh runs");
     expect(content()).not.toContain("Retry loading runs");
     expect(focus).toHaveBeenCalledExactlyOnceWith("History");
 

@@ -121,6 +121,9 @@ export class DesktopWindow extends Context.Service<
     readonly handleBackendNotReady: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
     readonly confirmQuit: Effect.Effect<boolean>;
+    readonly confirmRestart: (options?: {
+      readonly unattended?: boolean;
+    }) => Effect.Effect<boolean>;
     readonly prepareCaptureReveal: Effect.Effect<void>;
     readonly dispatchMenuAction: (
       action: string,
@@ -341,6 +344,8 @@ export const make = Effect.gen(function* () {
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
   const allowQuit = () => Promise.resolve(true);
   let confirmQuit = allowQuit;
+  const allowRestart = () => true;
+  let confirmRestart: (unattended: boolean) => boolean = allowRestart;
 
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
@@ -707,6 +712,23 @@ export const make = Effect.gen(function* () {
       return pendingQuit.promise;
     };
     confirmQuit = confirmQuitFromWindow;
+    const confirmRestartFromWindow = (unattended: boolean) => {
+      if (!unsavedWorkflowWork || window.isDestroyed()) return true;
+      return (
+        !unattended &&
+        !pendingQuit &&
+        Electron.dialog.showMessageBoxSync(window, {
+          type: "warning",
+          message: "Restart Launchpad with unsaved workflow work?",
+          detail:
+            "Restarting discards local drafts. Check the run after restarting for any requests still awaiting confirmation.",
+          buttons: ["Keep open", "Restart and discard"],
+          defaultId: 0,
+          cancelId: 0,
+        }) === 1
+      );
+    };
+    confirmRestart = confirmRestartFromWindow;
     window.webContents.ipc.on(SET_UNSAVED_WORKFLOW_WORK_CHANNEL, (event, unsaved: unknown) => {
       if (event.senderFrame === window.webContents.mainFrame && typeof unsaved === "boolean")
         unsavedWorkflowWork = unsaved;
@@ -926,6 +948,7 @@ export const make = Effect.gen(function* () {
     window.on("closed", () => {
       resetWindowClose();
       if (confirmQuit === confirmQuitFromWindow) confirmQuit = allowQuit;
+      if (confirmRestart === confirmRestartFromWindow) confirmRestart = allowRestart;
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       void runPromise(electronWindow.clearMain(Option.some(window)));
@@ -1083,6 +1106,7 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("desktop.window.flushMainWindowBounds"),
     ),
     confirmQuit: Effect.promise(() => confirmQuit()),
+    confirmRestart: (options) => Effect.sync(() => confirmRestart(options?.unattended === true)),
     dispatchMenuAction: Effect.fn("desktop.window.dispatchMenuAction")(function* (action, options) {
       yield* Effect.annotateCurrentSpan({ action });
       yield* dispatchRendererEvent(MENU_ACTION_CHANNEL, action, options);

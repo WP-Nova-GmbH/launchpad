@@ -51,6 +51,7 @@ export function safeWorkspacePath(value: string) {
 export const workspaceFileHash = Effect.fnUntraced(function* (
   file: string,
   gitHash?: NodeCrypto.Hash,
+  header?: Uint8Array,
 ) {
   const fs = yield* workspaceFileSystem;
   const hash = NodeCrypto.createHash("sha256");
@@ -58,6 +59,8 @@ export const workspaceFileHash = Effect.fnUntraced(function* (
   yield* fs.stream(file).pipe(
     Stream.runForEach((chunk) =>
       Effect.sync(() => {
+        if (header && size < header.length)
+          header.set(chunk.subarray(0, header.length - size), size);
         size += chunk.length;
         hash.update(chunk);
         gitHash?.update(chunk);
@@ -196,8 +199,11 @@ const listNestedWorktrees = Effect.fnUntraced(function* (root: string) {
   return nested;
 });
 
-const listTrackedPaths = Effect.fnUntraced(function* (root: string) {
-  const { stdout } = yield* workspaceGit(root, ["ls-files", "-z"]);
+const listTrackedPaths = Effect.fnUntraced(function* (
+  root: string,
+  pathspec: ReadonlyArray<string> = [],
+) {
+  const { stdout } = yield* workspaceGit(root, ["ls-files", "-z", "--", ...pathspec]);
   return stdout.split("\0").filter(Boolean);
 });
 
@@ -291,13 +297,13 @@ const validEnvironmentFile = Effect.fnUntraced(function* (root: string, entry: s
 
 const staleEnvironmentChoices = () =>
   new ThreadWorkspaceTransferError({
-    message: `This checkout changed after you chose .env files. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
+    message: `This checkout changed after you chose .env files. Tracked .env files move with the checkout. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
     requiresRetry: true,
   });
 
 const keyHalf = (value: string) =>
   NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 32);
-// The first half binds the checkout directory, the second half the files offered from it.
+// The first half binds the checkout and its tracked .env paths, the second half the offered paths.
 const checkoutKeyHalf = (key: string) => key.slice(0, 32);
 const offeredFilesKeyHalf = (key: string) => key.slice(32);
 
@@ -308,6 +314,7 @@ const discoverPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
   checkout: string,
   ignoreConfig: ReadonlyArray<string>,
   checkoutChanged: () => ThreadWorkspaceTransferError,
+  trackedPaths?: ReadonlyArray<string>,
 ) {
   const fs = yield* workspaceFileSystem;
   const before = yield* lstat(checkout);
@@ -335,9 +342,17 @@ const discoverPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
   const files = [...offered].sort();
   if (!isEnvironmentSelection(files))
     return yield* workspaceFailure("This checkout has too many ignored .env files to list.");
+  const trackedEnvironmentFiles = (
+    trackedPaths ??
+    (yield* listTrackedPaths(checkout, [":(top,icase,glob)**/.env", ":(top,icase,glob)**/.env.*"]))
+  )
+    .filter((entry) => isEnvironmentName(entry.toLowerCase()))
+    .sort();
   const identity = filesystemIdentity(before);
   if (filesystemIdentity(yield* lstat(checkout)) !== identity) return yield* checkoutChanged();
-  const checkoutKey = keyHalf(`${checkout}\0${identity}`) + keyHalf(files.join("\0"));
+  const checkoutKey =
+    keyHalf([checkout, identity, ...trackedEnvironmentFiles].join("\0")) +
+    keyHalf(files.join("\0"));
   return { files, checkoutKey, identity };
 });
 
@@ -497,6 +512,7 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
         root,
         ignoreConfig,
         staleEnvironmentChoices,
+        trackedPaths,
       );
       if (checkoutKeyHalf(offered.checkoutKey) !== checkoutKeyHalf(checkoutKey))
         return yield* staleEnvironmentChoices();
@@ -555,6 +571,8 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
     return lowerName === "node_modules" || (skipLocal && lowerName === ".venv");
   };
   let dependencyPaths: Set<string> | undefined;
+  const sqliteSignature = Buffer.from("SQLite format 3\0");
+  const fileHeader = Buffer.alloc(sqliteSignature.length);
   const sameEntry = (before: NodeFS.BigIntStats, after: NodeFS.BigIntStats) =>
     gitAware && before.isDirectory()
       ? before.mode === after.mode && filesystemIdentity(before) === filesystemIdentity(after)
@@ -657,19 +675,20 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
           return yield* workspaceFailure(
             "This database requires an explicit stopped-workload export before moving.",
           );
-        const header = yield* fs.stream(full, { bytesToRead: 16 }).pipe(Stream.runCollect);
-        if (Buffer.concat(header).toString("utf8") === "SQLite format 3\0") sqlite.add(entry);
         const gitHash =
-          gitObjectFormat && gitPaths?.has(entry) && !sqlite.has(entry) && !isEnvironmentName(entry)
+          gitObjectFormat && gitPaths?.has(entry) && !isEnvironmentName(entry)
             ? NodeCrypto.createHash(gitObjectFormat).update(`blob ${stat.size}\0`)
             : undefined;
+        const digest = yield* workspaceFileHash(full, gitHash, fileHeader);
+        const isSqlite = digest.size >= fileHeader.length && fileHeader.equals(sqliteSignature);
+        if (isSqlite) sqlite.add(entry);
         files.push({
           kind: "file",
           path: entry,
-          ...(yield* workspaceFileHash(full, gitHash)),
+          ...digest,
           executable: (stat.mode & 0o111n) !== 0n,
         });
-        if (gitHash) gitObjectIds.set(entry, gitHash.digest("hex"));
+        if (gitHash && !isSqlite) gitObjectIds.set(entry, gitHash.digest("hex"));
       } else
         return yield* workspaceFailure(
           "Sockets, devices, and other live workspace files cannot be transferred.",

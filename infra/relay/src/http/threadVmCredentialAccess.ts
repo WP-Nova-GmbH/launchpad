@@ -72,7 +72,9 @@ export function threadVmCredentialAllows(
     return parts.length === 8 && parts[6] === "artifacts" && isArtifactId(parts[7]);
   if (method !== "POST") return false;
   if (parts.length === 7)
-    return ["history", "final-save", "pause", "restore", "skills"].includes(parts[6]!);
+    return ["history", "backup-source", "final-save", "pause", "restore", "skills"].includes(
+      parts[6]!,
+    );
   if (parts.length === 9)
     return (
       parts[6] === "workflow" &&
@@ -84,8 +86,8 @@ export function threadVmCredentialAllows(
   return (
     (parts[6] === "checkpoints" && ["native", "attachments"].includes(parts[7]!)) ||
     (parts[6] === "history" && parts[7] === "through") ||
-    (parts[6] === "final-save" && ["freeze", "cancel"].includes(parts[7]!)) ||
-    (parts[6] === "pause" && ["freeze", "activate", "cancel"].includes(parts[7]!)) ||
+    (["backup-source", "final-save", "pause"].includes(parts[6]!) &&
+      ["freeze", "activate", "cancel"].includes(parts[7]!)) ||
     (parts[6] === "endpoint" && (parts[7] === "recover" || parts[7] === "release")) ||
     (parts[6] === "setup" && parts[7] === "activate") ||
     (parts[6] === "restore" && parts[7] === "activate") ||

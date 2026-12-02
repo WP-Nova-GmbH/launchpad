@@ -94,6 +94,7 @@ function makeDesktopWindowLayer(
     handleBackendNotReady: Effect.void,
     flushMainWindowBounds: input.flushMainWindowBounds ?? Effect.void,
     confirmQuit: input.confirmQuit ?? Effect.succeed(true),
+    confirmRestart: () => Effect.die("unexpected restart confirmation"),
     prepareCaptureReveal: Effect.void,
     dispatchMenuAction: () => Effect.void,
     dispatchSnapShotEvent: () => Effect.void,

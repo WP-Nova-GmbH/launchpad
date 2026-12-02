@@ -245,6 +245,7 @@ function WorkflowJobsContent(props: Props) {
   const reviewApproval = workflowReviewApprovalState(drafts.reviews[jobKey], read);
   const checkingReturnedReview = reviewApproval === "checking";
   const selectedJob = read.job;
+  const resultSaveRetryPending = selectedJob?.resultSaveRetryPending === true;
   const agentActivity = workflowAgentActivityView(selectedJob);
   const liveThreadId = workflowVmConversationThreadId(selectedJob);
   const liveAttempt =
@@ -456,7 +457,7 @@ function WorkflowJobsContent(props: Props) {
     };
   }, [loadJobs]);
   useEffect(() => {
-    if (!scope || !focused || selectedJobId) return;
+    if (!scope || !focused || selectedJobId || listView === "history") return;
     const refreshVisible = () => {
       if (AppState.currentState !== "active" || listRequest.current) return;
       const previous = latestList.current;
@@ -470,7 +471,7 @@ function WorkflowJobsContent(props: Props) {
       clearInterval(timer);
       subscription.remove();
     };
-  }, [scope, focused, selectedJobId, loadJobs, listKey]);
+  }, [scope, focused, selectedJobId, loadJobs, listKey, listView]);
   const refreshJob = useCallback(async () => {
     if (!scope || !selectedJobId) return;
     const request = beginWorkflowJobRequest(appAtomRegistry, scope, selectedJobId);
@@ -508,6 +509,7 @@ function WorkflowJobsContent(props: Props) {
     if (
       terminal &&
       selectedJob?.progress?.resultSaving?.state !== "saving" &&
+      !resultSaveRetryPending &&
       !selectedJob?.linearStatusUpdatePending
     )
       return;
@@ -531,6 +533,7 @@ function WorkflowJobsContent(props: Props) {
     refreshJob,
     terminal,
     selectedJob?.progress?.resultSaving?.state,
+    resultSaveRetryPending,
     selectedJob?.linearStatusUpdatePending,
     read.mutation,
     scope,
@@ -660,14 +663,17 @@ function WorkflowJobsContent(props: Props) {
         (manualState.responsePending && operation !== "cancel")
       )
         return;
+      const currentRead =
+        appAtomRegistry.get(workflowJobReadAtom).jobs[jobKey] ?? emptyWorkflowJobRead;
       if (
         operation === "retry_saving" &&
-        (!canConfigure || !selectedJob.progress?.resultSaving?.retryable)
+        (!canConfigure ||
+          currentRead.job !== selectedJob ||
+          resultSaveRetryPending ||
+          !selectedJob.progress?.resultSaving?.retryable)
       )
         return;
       const checkpoint = selectedJob.progress?.checkpoint;
-      const currentRead =
-        appAtomRegistry.get(workflowJobReadAtom).jobs[jobKey] ?? emptyWorkflowJobRead;
       const currentDrafts = appAtomRegistry.get(workflowDraftAtom);
       const currentReview = currentDrafts.reviews[jobKey];
       const currentAnswer = checkpoint
@@ -1285,19 +1291,23 @@ function WorkflowJobsContent(props: Props) {
             {selectedJob.progress?.resultSaving ? (
               <View className="p-4">
                 <Text accessibilityRole="header" className="font-t3-medium text-sm text-foreground">
-                  {selectedJob.progress.resultSaving.state === "failed"
-                    ? "Couldn’t save result"
-                    : "Saving result"}
+                  {resultSaveRetryPending
+                    ? "Save retry queued"
+                    : selectedJob.progress.resultSaving.state === "failed"
+                      ? "Couldn’t save result"
+                      : "Saving result"}
                 </Text>
                 <Text className="text-sm text-foreground-muted">
-                  {selectedJob.progress.resultSaving.detail ??
-                    "The next step starts after this result is saved."}
+                  {resultSaveRetryPending
+                    ? "Waiting for the execution environment to retry saving."
+                    : (selectedJob.progress.resultSaving.detail ??
+                      "The next step starts after this result is saved.")}
                 </Text>
                 {canConfigure && selectedJob.progress.resultSaving.retryable ? (
                   <SettingsActionRow
                     icon="arrow.clockwise"
                     label="Retry saving"
-                    disabled={busy}
+                    disabled={busy || resultSaveRetryPending}
                     onPress={() => respond("retry_saving")}
                   />
                 ) : null}
