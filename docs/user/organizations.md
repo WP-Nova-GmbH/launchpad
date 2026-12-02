@@ -347,6 +347,12 @@ monorepo. On web or desktop, repository maintainers and organization admins mana
 **Workflow settings → Repository → Env files**. Add a file by its path from the repository root,
 such as `apps/web/.env`, then add its keys one by one or paste several lines at once.
 
+When this machine has a checkout of the repository, **Import** finds its `.env` files that git
+doesn't track, skipping templates such as `.env.example`, and shows what each one would add or
+update. Chosen files merge into the saved env files: keys from the checkout update or add, and saved
+keys the checkout doesn't have stay. An empty value in the checkout never replaces a saved one. After you register a repository from a checkout on this machine,
+**Import env files** offers the same.
+
 Mark credentials as secret. A saved secret can be replaced but never viewed, and run output hides
 it. Secrets shorter than 8 characters are saved but not hidden from run output, because such short
 text also appears in ordinary output. Pasted keys with names such as `DEPLOY_TOKEN`, or URLs that

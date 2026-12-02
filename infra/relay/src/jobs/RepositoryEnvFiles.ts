@@ -126,14 +126,28 @@ export const getRepositoryEnvFiles = Effect.fnUntraced(function* (
   return publicEnvFiles(scope, revision, files);
 });
 
-const draft = (entry: {
-  readonly kind: "variable" | "secret";
-  readonly name: string;
-  readonly value: string;
-}): DraftEntry =>
-  entry.kind === "variable"
-    ? { kind: "variable", name: entry.name, value: entry.value }
-    : { kind: "newSecret", name: entry.name, value: entry.value };
+/**
+ * A file's new entries, or undefined when one keeps a secret the file at that path does not
+ * have saved. Kept secrets stay sealed as they are.
+ */
+const draftEntries = (
+  saved: ReadonlyArray<DraftEntry>,
+  entries: Extract<RelayUpdateRepositoryEnvFiles["mutation"], { kind: "saveFile" }>["entries"],
+): ReadonlyArray<DraftEntry> | undefined => {
+  const next: Array<DraftEntry> = [];
+  for (const entry of entries) {
+    if (entry.kind === "variable")
+      next.push({ kind: "variable", name: entry.name, value: entry.value });
+    else if (entry.kind === "secret")
+      next.push({ kind: "newSecret", name: entry.name, value: entry.value });
+    else {
+      const kept = saved.find(({ kind, name }) => kind === "secret" && name === entry.name);
+      if (!kept) return undefined;
+      next.push(kept);
+    }
+  }
+  return next;
+};
 
 /** The caller holds maintainable-repository authority and the repository write lock. */
 export const updateRepositoryEnvFiles = Effect.fnUntraced(function* (
@@ -150,24 +164,17 @@ export const updateRepositoryEnvFiles = Effect.fnUntraced(function* (
   if (mutation.kind === "deleteFile") {
     if (!next.delete(mutation.path)) return yield* failure("invalid");
   } else if (mutation.kind === "saveFile") {
-    const saved = next.get(mutation.path)?.entries ?? [];
-    const entries: Array<DraftEntry> = [];
-    for (const entry of mutation.entries) {
-      if (entry.kind !== "keepSecret") {
-        entries.push(draft(entry));
-        continue;
-      }
-      const kept = saved.find(({ kind, name }) => kind === "secret" && name === entry.name);
-      if (!kept) return yield* failure("invalid");
-      entries.push(kept);
-    }
+    const entries = draftEntries(next.get(mutation.path)?.entries ?? [], mutation.entries);
+    if (!entries) return yield* failure("invalid");
     next.set(mutation.path, { path: mutation.path, entries });
   } else {
     if (new Set(mutation.files.map(({ path }) => path)).size !== mutation.files.length)
       return yield* failure("invalid");
     for (const file of mutation.files) {
       if (file.replace !== next.has(file.path)) return yield* failure("invalid");
-      next.set(file.path, { path: file.path, entries: file.entries.map(draft) });
+      const entries = draftEntries(next.get(file.path)?.entries ?? [], file.entries);
+      if (!entries) return yield* failure("invalid");
+      next.set(file.path, { path: file.path, entries });
     }
   }
 

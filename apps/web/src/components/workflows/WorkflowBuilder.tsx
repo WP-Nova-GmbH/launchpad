@@ -149,6 +149,8 @@ function matchesDiscardedDraft(current: WorkflowEditorDraft, confirmed: Workflow
 type WorkflowBuilderProps = {
   scope: WorkflowScope;
   repositoryName: string;
+  /** Lets the env files sheet import from a checkout of the repository on this machine. */
+  repositoryCanonicalKeys?: ReadonlyArray<string>;
   workflow: RepositoryWorkflow | undefined;
   workflowId?: string | undefined;
   openExecutionSettings?: boolean;
@@ -196,6 +198,7 @@ export function WorkflowBuilder(props: WorkflowBuilderProps) {
 function WorkflowBuilderEditor({
   scope,
   repositoryName,
+  repositoryCanonicalKeys,
   workflow,
   isNew,
   openExecutionSettings = false,
@@ -820,6 +823,7 @@ function WorkflowBuilderEditor({
   return (
     <WorkflowBuilderWorkspace
       repositoryName={repositoryName}
+      repositoryCanonicalKeys={repositoryCanonicalKeys}
       organizationAdmin={organizationAdmin}
       openExecutionSettings={openExecutionSettings}
       automationSupported={automationSupported}
@@ -874,6 +878,7 @@ type WorkflowFieldFocus = {
 
 function WorkflowBuilderWorkspace({
   repositoryName,
+  repositoryCanonicalKeys,
   organizationAdmin,
   openExecutionSettings,
   draft,
@@ -912,6 +917,7 @@ function WorkflowBuilderWorkspace({
   scope,
 }: {
   repositoryName: string;
+  repositoryCanonicalKeys: ReadonlyArray<string> | undefined;
   organizationAdmin: boolean;
   openExecutionSettings: boolean;
   draft: WorkflowEditorDraft;
@@ -3026,6 +3032,7 @@ function WorkflowBuilderWorkspace({
             organizationId: RelayOrganizationId.make(scope.organizationId),
             repositoryId: scope.repositoryId,
             repositoryName,
+            ...(repositoryCanonicalKeys ? { canonicalKeys: repositoryCanonicalKeys } : {}),
           }}
           open
           finalFocus={false}

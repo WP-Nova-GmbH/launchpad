@@ -563,6 +563,33 @@ describe.skipIf(!databaseUrl)("repository env files HTTP (Postgres)", () => {
           ],
           hasSecrets: true,
         });
+
+        // A merging import keeps a saved secret by name and adds keys from the checkout.
+        const merged = {
+          path: "apps/api/.env",
+          replace: true,
+          entries: [
+            { kind: "keepSecret" as const, name: "DEPLOY_TOKEN" },
+            variable("APP_MODE", "api"),
+          ],
+        };
+        expect(
+          yield* importFiles(2, [
+            { ...merged, entries: [{ kind: "keepSecret" as const, name: "NEVER_SAVED" }] },
+          ]),
+        ).toMatchObject(invalid);
+        expect((yield* importFiles(2, [merged])).status).toBe(200);
+        expect(yield* readEnvFilesForFreeze(sql, box, scope)).toMatchObject({
+          revision: 3,
+          files: [
+            {
+              path: "apps/api/.env",
+              entries: [secret("DEPLOY_TOKEN", "rotated-secret"), variable("APP_MODE", "api")],
+            },
+            {},
+            {},
+          ],
+        });
       }).pipe(Effect.scoped),
     );
 

@@ -20,6 +20,82 @@ const fixture = vi.hoisted(() => ({
   fetch: vi.fn<(request: Request) => Promise<Response>>(),
   pending: [] as Promise<unknown>[],
   enqueue: (_effect: Effect.Effect<void>) => {},
+  // Projects with a checkout of the repository, on this machine or elsewhere.
+  checkouts: [{ environmentId: "environment-local", cwd: "/work/repo" }],
+}));
+// This machine runs the primary backend and a WSL one; "environment-remote" is another machine.
+vi.mock("../../state/environments", () => {
+  const local = new Set(["environment-local", "environment-wsl"]);
+  return { useLocalEnvironmentIds: () => local };
+});
+vi.mock("../../state/entities", () => ({
+  useProjects: () =>
+    fixture.checkouts.map(({ environmentId, cwd }) => ({
+      environmentId,
+      workspaceRoot: cwd,
+      repositoryIdentity: { canonicalKey: "github.com/acme/repo" },
+    })),
+}));
+// What the checkout scan finds in each folder on this machine.
+vi.mock("~/state/projects", async () => {
+  const { Atom, AsyncResult } = await import("effect/unstable/reactivity");
+  const scan = (files: ReadonlyArray<{ path: string; contents: string }>) =>
+    Atom.make(AsyncResult.success({ files, truncated: false }));
+  const scans = new Map([
+    [
+      "/work/repo",
+      scan([
+        { path: "apps/api/.env", contents: "PORT=4100\nSENTRY_ENVIRONMENT=staging\n" },
+        { path: "apps/worker/.env", contents: "QUEUE=jobs\n" },
+      ]),
+    ],
+    ["/work/repo-feature", scan([{ path: "apps/feature/.env", contents: "FLAG=on\n" }])],
+    ["/home/dev/repo", scan([{ path: "apps/wsl/.env", contents: "IN_WSL=1\n" }])],
+  ]);
+  return {
+    projectEnvironment: {
+      findEnvFiles: ({ input }: { input: { cwd: string } }) => scans.get(input.cwd)!,
+    },
+  };
+});
+vi.mock("../ui/select", () => ({
+  Select: ({
+    value,
+    onValueChange,
+    children,
+  }: {
+    value: string;
+    onValueChange: (value: string) => void;
+    children: ReactNode;
+  }) => (
+    <select
+      aria-label="Checkout"
+      value={value}
+      onChange={(event) => onValueChange(event.currentTarget.value)}
+    >
+      {children}
+    </select>
+  ),
+  SelectTrigger: () => null,
+  SelectValue: () => null,
+  SelectPopup: ({ children }: { children: ReactNode }) => <>{children}</>,
+  SelectItem: ({ value, children }: { value: string; children: ReactNode }) => (
+    <option value={value}>{children}</option>
+  ),
+}));
+vi.mock("../ui/checkbox", () => ({
+  Checkbox: ({
+    checked,
+    onCheckedChange,
+    ...props
+  }: ComponentProps<"input"> & { onCheckedChange: (checked: boolean) => void }) => (
+    <input
+      type="checkbox"
+      checked={checked}
+      onChange={(event) => onCheckedChange(event.currentTarget.checked)}
+      {...props}
+    />
+  ),
 }));
 vi.mock("@clerk/react", () => {
   const getToken = async () => fixture.tokenAccountId ?? fixture.accountId;
@@ -159,6 +235,7 @@ let renderer: ReactTestRenderer;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.tokenAccountId = null;
+  fixture.checkouts = [{ environmentId: "environment-local", cwd: "/work/repo" }];
   fixture.fetch.mockReset();
   fixture.pending = [];
 });
@@ -189,18 +266,31 @@ function mockRelay(
 }
 
 /** What the relay would answer after a successful write, without secret values. */
-function afterWrite({ expectedRevision, mutation }: RelayUpdateRepositoryEnvFiles) {
-  if (mutation.kind === "importFiles") throw new Error("The editor does not import files.");
-  const files = initial.files.filter((file) => file.path !== mutation.path);
-  if (mutation.kind === "saveFile")
+function afterWrite(
+  { expectedRevision, mutation }: RelayUpdateRepositoryEnvFiles,
+  before: RelayRepositoryEnvFiles = initial,
+) {
+  const written =
+    mutation.kind === "importFiles"
+      ? mutation.files
+      : mutation.kind === "saveFile"
+        ? [{ path: mutation.path, entries: mutation.entries }]
+        : [];
+  const removed = new Set(
+    mutation.kind === "deleteFile" ? [mutation.path] : written.map(({ path }) => path),
+  );
+  const files = before.files.filter((file) => !removed.has(file.path));
+  for (const file of written)
     files.push({
-      path: mutation.path,
-      entries: mutation.entries.map((entry) =>
-        entry.kind === "variable" ? entry : { kind: "secret" as const, name: entry.name },
+      path: file.path,
+      entries: file.entries.map((entry) =>
+        entry.kind === "variable"
+          ? { kind: "variable" as const, name: entry.name, value: entry.value }
+          : { kind: "secret" as const, name: entry.name },
       ),
     });
   return {
-    ...initial,
+    ...before,
     revision: expectedRevision + 1,
     files: files.sort((a, b) => a.path.localeCompare(b.path)),
   };
@@ -249,6 +339,7 @@ const open = async () => {
         organizationId={organizationId}
         repositoryId={repositoryId}
         repositoryName="Example"
+        canonicalKeys={["github.com/acme/repo"]}
       />,
     );
   });
@@ -271,6 +362,133 @@ function withUi(test: () => Promise<void>) {
 }
 
 describe("env files settings", () => {
+  it.effect("imports this machine's env files, merging into saved ones", () =>
+    withUi(async () => {
+      const write = vi.fn(async (update: RelayUpdateRepositoryEnvFiles) =>
+        Response.json(afterWrite(update)),
+      );
+      mockRelay(() => initial, write);
+      await open();
+      await click("Import from checkout");
+      expect(visibleText(renderer.root)).toContain(
+        "Merges into the saved file: 1 updated, 1 new, keeps 1 saved.",
+      );
+      await click("Import 2 files");
+      expect(write).toHaveBeenCalledWith({
+        expectedRevision: 1,
+        mutation: {
+          kind: "importFiles",
+          files: [
+            {
+              path: "apps/api/.env",
+              replace: true,
+              entries: [
+                { kind: "variable", name: "PORT", value: "4100" },
+                { kind: "keepSecret", name: "DATABASE_URL" },
+                { kind: "variable", name: "SENTRY_ENVIRONMENT", value: "staging" },
+              ],
+            },
+            {
+              path: "apps/worker/.env",
+              replace: false,
+              entries: [{ kind: "variable", name: "QUEUE", value: "jobs" }],
+            },
+          ],
+        },
+      });
+      expect(visibleText(renderer.root)).toContain("Imported 2 env files.");
+    }),
+  );
+
+  it.effect("announces a first import and opens the first imported file", () =>
+    withUi(async () => {
+      const empty = { ...initial, files: [] };
+      mockRelay(
+        () => empty,
+        async (update) => Response.json(afterWrite(update, empty)),
+      );
+      await open();
+      await click("Import from checkout");
+      expect(visibleText(renderer.root)).toContain("New env file with 2 keys.");
+      await click("Import 2 files");
+      expect(visibleText(renderer.root)).toContain("Imported 2 env files.");
+      expect(control("Value for PORT").props.value).toBe("4100");
+    }),
+  );
+
+  it.effect("leaves the import for a file chosen in the tree", () =>
+    withUi(async () => {
+      mockRelay(() => initial);
+      await open();
+      await click("Import from checkout");
+      expect(hosts("section", "Import from checkout")).toHaveLength(1);
+      await click("apps/web/.env.local");
+      expect(hosts("section", "Import from checkout")).toHaveLength(0);
+      expect(control("Value for MODE").props.value).toBe("dev");
+    }),
+  );
+
+  it.effect("says to save or discard edits before importing", () =>
+    withUi(async () => {
+      mockRelay(() => initial);
+      await open();
+      await type("Value for PORT", "4100");
+      await click("Import from checkout");
+      expect(visibleText(renderer.root)).toContain("Save or discard your edits before importing.");
+      expect(hosts("section", "Import from checkout")).toHaveLength(0);
+      expect(control("Value for PORT").props.value).toBe("4100");
+      await click("Discard");
+      expect(visibleText(renderer.root)).not.toContain("Save or discard your edits");
+      await click("Import from checkout");
+      expect(hosts("section", "Import from checkout")).toHaveLength(1);
+    }),
+  );
+
+  it.effect("scans the checkout the user picks when this machine has several", () =>
+    withUi(async () => {
+      fixture.checkouts = [
+        { environmentId: "environment-local", cwd: "/work/repo-feature" },
+        { environmentId: "environment-local", cwd: "/work/repo" },
+      ];
+      mockRelay(() => initial);
+      await open();
+      await click("Import from checkout");
+      // The shorter folder, usually the main checkout, comes first.
+      expect(visibleText(renderer.root)).toContain("apps/worker/.env");
+      await act(() => {
+        hosts("select", "Checkout")[0]!.props.onChange({
+          currentTarget: { value: JSON.stringify(["environment-local", "/work/repo-feature"]) },
+        });
+      });
+      expect(visibleText(renderer.root)).toContain("apps/feature/.env");
+      expect(visibleText(renderer.root)).not.toContain("apps/worker/.env");
+    }),
+  );
+
+  it.effect("offers import only when this machine has a checkout", () =>
+    withUi(async () => {
+      fixture.checkouts = [{ environmentId: "environment-remote", cwd: "/srv/repo" }];
+      mockRelay(() => initial);
+      await open();
+      expect(hosts("button", "Import from checkout")).toHaveLength(0);
+    }),
+  );
+
+  it.effect("imports from a checkout in this machine's WSL backend", () =>
+    withUi(async () => {
+      fixture.checkouts = [
+        { environmentId: "environment-remote", cwd: "/srv/repo" },
+        { environmentId: "environment-wsl", cwd: "/home/dev/repo" },
+      ];
+      mockRelay(() => initial);
+      await open();
+      await click("Import from checkout");
+      expect(hosts("select", "Checkout")).toHaveLength(0);
+      expect(visibleText(renderer.root)).toContain("/home/dev/repo");
+      expect(visibleText(renderer.root)).toContain("apps/wsl/.env");
+    }),
+  );
+
   it.effect("saves one file and keeps its unchanged secrets by name", () =>
     withUi(async () => {
       const write = vi.fn(async (update: RelayUpdateRepositoryEnvFiles) =>

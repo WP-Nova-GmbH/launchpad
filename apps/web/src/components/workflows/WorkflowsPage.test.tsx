@@ -165,7 +165,10 @@ vi.mock("../../cloud/managedRelayState", () => ({
 vi.mock("../clerk/useT3ConnectAuthPrompt", () => ({
   useT3ConnectAuthPrompt: () => ({ openAuthPrompt: fixture.navigate }),
 }));
-vi.mock("../../lib/runtime", () => ({ runtime: {} }));
+vi.mock("../../lib/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/runtime")>()),
+  runtime: {},
+}));
 vi.mock("./workflowState", async () => ({
   ...(await vi.importActual("./workflowState")),
   useWorkflowClient: () => call,

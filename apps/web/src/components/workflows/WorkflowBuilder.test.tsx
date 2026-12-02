@@ -126,7 +126,10 @@ vi.mock("@clerk/react", () => {
   const getToken = async () => "token";
   return { useAuth: () => ({ userId: "account", getToken }) };
 });
-vi.mock("../../lib/runtime", () => ({ runtime: { runPromise: loadEnvFiles } }));
+vi.mock("../../lib/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/runtime")>()),
+  runtime: { runPromise: loadEnvFiles },
+}));
 vi.mock("../../confirmDialog", () => ({ requestConfirmDialog: confirmation }));
 vi.mock("./WorkflowCanvas", async () => ({
   ...(await vi.importActual("./WorkflowCanvas")),

@@ -9,7 +9,7 @@ import {
   type RelayUpdateRepositoryEnvFiles,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
-import { GitForkIcon, InfoIcon, PlusIcon, XIcon } from "lucide-react";
+import { DownloadIcon, GitForkIcon, InfoIcon, PlusIcon, XIcon } from "lucide-react";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { resolveRelayClerkTokenOptions } from "../../cloud/publicConfig";
 import { runtime } from "../../lib/runtime";
@@ -33,6 +33,9 @@ import {
   saveFileMutation,
   toggleSecret,
 } from "./envFileDraft";
+import { useLocalEnvironmentIds } from "../../state/environments";
+import { useProjects } from "../../state/entities";
+import { EnvFileImport, type EnvFileCheckout } from "./EnvFileImport";
 import { EnvFileTree } from "./EnvFileTree";
 import { parseEnvFileText } from "./envFileText";
 
@@ -41,13 +44,41 @@ interface Scope {
   readonly organizationId: RelayOrganizationId;
   readonly repositoryId: RelayRepositoryId;
   readonly repositoryName: string;
+  /** The repository's canonical keys; with them, a checkout on this machine can be imported. */
+  readonly canonicalKeys?: ReadonlyArray<string>;
 }
 
 type SheetState = {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly finalFocus?: React.ComponentProps<typeof SheetPopup>["finalFocus"];
+  /** Opens straight into importing from this machine's checkout, when there is one. */
+  readonly startWithImport?: boolean;
 };
+
+/**
+ * Projects for the repository on this client's own machine: its primary environment and
+ * desktop-local ones such as WSL. Shorter folders come first, so a main checkout precedes
+ * worktrees and subfolders inside it.
+ */
+function useLocalCheckouts(
+  canonicalKeys: ReadonlyArray<string> | undefined,
+): ReadonlyArray<EnvFileCheckout> {
+  const localEnvironmentIds = useLocalEnvironmentIds();
+  const projects = useProjects();
+  return useMemo(() => {
+    if (!canonicalKeys?.length) return [];
+    return projects
+      .filter(
+        (candidate) =>
+          localEnvironmentIds.has(candidate.environmentId) &&
+          candidate.repositoryIdentity &&
+          canonicalKeys.includes(candidate.repositoryIdentity.canonicalKey),
+      )
+      .map(({ environmentId, workspaceRoot }) => ({ environmentId, cwd: workspaceRoot }))
+      .toSorted((a, b) => a.cwd.length - b.cwd.length || a.cwd.localeCompare(b.cwd));
+  }, [canonicalKeys, localEnvironmentIds, projects]);
+}
 
 const scopeKey = (scope: Scope) =>
   JSON.stringify([scope.accountId, scope.organizationId, scope.repositoryId]);
@@ -93,6 +124,29 @@ export function EnvFilesButton(scope: Scope) {
   );
 }
 
+/** Offers importing a newly registered repository's env files from this machine's checkout. */
+export function EnvFilesImportButton(scope: Scope) {
+  const { getToken, userId } = useAuth();
+  const [open, setOpen] = useState(false);
+  const checkouts = useLocalCheckouts(scope.canonicalKeys);
+  if (scope.accountId !== userId || checkouts.length === 0) return null;
+  return (
+    <>
+      <Button type="button" variant="outline" size="sm" onClick={() => setOpen(true)}>
+        Import env files
+      </Button>
+      <ScopedEnvFilesSheet
+        key={scopeKey(scope)}
+        scope={scope}
+        getToken={getToken}
+        open={open}
+        onOpenChange={setOpen}
+        startWithImport
+      />
+    </>
+  );
+}
+
 export function EnvFilesSheet({ scope, ...state }: { readonly scope: Scope } & SheetState) {
   const { getToken, userId } = useAuth();
   if (scope.accountId !== userId) return null;
@@ -105,11 +159,13 @@ function ScopedEnvFilesSheet({
   open,
   onOpenChange,
   finalFocus,
+  startWithImport = false,
 }: {
   readonly scope: Scope;
   readonly getToken: ReturnType<typeof useAuth>["getToken"];
 } & SheetState) {
   const { accountId, organizationId, repositoryId, repositoryName } = scope;
+  const checkouts = useLocalCheckouts(scope.canonicalKeys);
   const request = useCallback<Request>(
     async (signal, update) => {
       const clerkToken = await getToken(resolveRelayClerkTokenOptions());
@@ -177,15 +233,30 @@ function ScopedEnvFilesSheet({
             <span className="ms-2 border-s ps-2">Workflow VMs</span>
           </SheetDescription>
         </SheetHeader>
-        {open ? <EnvFilesEditor request={request} /> : null}
+        {open ? (
+          <EnvFilesEditor
+            request={request}
+            checkouts={checkouts}
+            startWithImport={startWithImport}
+          />
+        ) : null}
       </SheetPopup>
     </Sheet>
   );
 }
 
-function EnvFilesEditor({ request }: { readonly request: Request }) {
+function EnvFilesEditor({
+  request,
+  checkouts,
+  startWithImport,
+}: {
+  readonly request: Request;
+  readonly checkouts: ReadonlyArray<EnvFileCheckout>;
+  readonly startWithImport: boolean;
+}) {
   const pathFieldId = useId();
   const [record, setRecord] = useState<RelayRepositoryEnvFiles | null>(null);
+  const [importing, setImporting] = useState(startWithImport);
   // Drafts are kept per file so switching files never loses edits; unchanged drafts are harmless.
   const [drafts, setDrafts] = useState<ReadonlyMap<string, EnvFileDraft>>(new Map());
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
@@ -221,6 +292,8 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
 
   const select = useCallback(
     (path: string, files: ReadonlyMap<string, RelayRepositoryEnvFiles["files"][number]>) => {
+      // Set now, so code later in the same update sees this selection.
+      selectedRef.current = path;
       setSelectedPath(path);
       setNotice(null);
       setDrafts((current) => {
@@ -248,10 +321,16 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
         setNeedsReload(false);
         const mutation = update?.mutation;
         const previous = new Map(record?.files.map((file) => [file.path, file]) ?? []);
+        const written =
+          mutation?.kind === "saveFile"
+            ? [mutation.path]
+            : mutation?.kind === "importFiles"
+              ? mutation.files.map(({ path }) => path)
+              : [];
         setDrafts((current) => {
           const next = new Map(current);
-          if (mutation?.kind === "saveFile" || mutation?.kind === "deleteFile")
-            next.delete(mutation.path);
+          for (const path of written) next.delete(path);
+          if (mutation?.kind === "deleteFile") next.delete(mutation.path);
           // Untouched files follow the relay; edited ones keep their edits across a reload.
           for (const [path, draft] of next) {
             const before = previous.get(path);
@@ -260,14 +339,22 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
             if (saved) next.set(path, draftFromFile(saved));
             else next.delete(path);
           }
-          if (mutation?.kind === "saveFile") {
-            const saved = files.get(mutation.path);
-            if (saved) next.set(mutation.path, draftFromFile(saved));
+          for (const path of written) {
+            const saved = files.get(path);
+            if (saved) next.set(path, draftFromFile(saved));
           }
           return next;
         });
         if (mutation?.kind === "saveFile") setNotice(`Saved ${mutation.path}.`);
         if (mutation?.kind === "deleteFile") setNotice(`Deleted ${mutation.path}.`);
+        if (mutation?.kind === "importFiles") {
+          setImporting(false);
+          // Selecting clears the notice, so open the first imported file before announcing.
+          if (written[0]) select(written[0], files);
+          setNotice(
+            `Imported ${written.length} ${written.length === 1 ? "env file" : "env files"}.`,
+          );
+        }
         const current = selectedRef.current;
         if (mutation?.kind === "deleteFile" ? current === mutation.path : current === null) {
           const first = result.files[0]?.path;
@@ -346,17 +433,42 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
         <div className="flex w-60 shrink-0 flex-col border-e max-sm:max-h-56 max-sm:w-full max-sm:border-e-0 max-sm:border-b">
           <div className="flex min-h-10 items-center justify-between gap-2 border-b px-3">
             <span className="text-xs font-medium">Files</span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              aria-label="Add env file"
-              disabled={disabled || record === null || newPath !== null}
-              onClick={() => setNewPath("")}
-            >
-              <PlusIcon aria-hidden />
-              File
-            </Button>
+            <div className="flex gap-1">
+              {checkouts.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Import from checkout"
+                  disabled={disabled || record === null || importing}
+                  onClick={() => {
+                    // Importing replaces the files it touches, so unsaved edits come first. A
+                    // disabled button could not say why, so the click explains it instead.
+                    if (statuses.length > 0) {
+                      setNotice("Save or discard your edits before importing.");
+                      return;
+                    }
+                    setImporting(true);
+                    setNewPath(null);
+                    setNotice(null);
+                  }}
+                >
+                  <DownloadIcon aria-hidden />
+                  Import
+                </Button>
+              ) : null}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                aria-label="Add env file"
+                disabled={disabled || record === null || newPath !== null || importing}
+                onClick={() => setNewPath("")}
+              >
+                <PlusIcon aria-hidden />
+                File
+              </Button>
+            </div>
           </div>
           {newPath !== null ? (
             <div className="space-y-1.5 border-b p-3">
@@ -412,7 +524,10 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
               paths={paths}
               statuses={statuses}
               selectedPath={selectedPath}
-              onSelect={(path) => select(path, savedByPath)}
+              onSelect={(path) => {
+                setImporting(false);
+                select(path, savedByPath);
+              }}
             />
           ) : record ? (
             <p className="p-3 text-sm text-muted-foreground">No env files yet.</p>
@@ -430,7 +545,16 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
             </p>
           ) : null}
           {recovery}
-          {draft ? (
+          {importing && checkouts.length > 0 && record ? (
+            <EnvFileImport
+              checkouts={checkouts}
+              record={record}
+              disabled={disabled}
+              saving={pending === "save"}
+              onImport={submit}
+              onCancel={() => setImporting(false)}
+            />
+          ) : draft ? (
             <EnvFileEditor
               key={draft.path}
               draft={draft}
@@ -447,6 +571,7 @@ function EnvFilesEditor({ request }: { readonly request: Request }) {
                   return next;
                 });
                 if (!saved) setSelectedPath(null);
+                setNotice(null);
               }}
               onSave={() => submit(saveFileMutation(draft))}
               onDelete={() => submit({ kind: "deleteFile", path: draft.path })}
@@ -586,8 +711,8 @@ function EnvFileEditor({
               disabled={paste.trim() === ""}
               onClick={() => {
                 const parsed = parseEnvFileText(paste);
-                if (!parsed.entries) {
-                  setPasteError(parsed.error);
+                if (!parsed.entries?.length) {
+                  setPasteError(parsed.error ?? "Paste at least one NAME=value entry.");
                   return;
                 }
                 onChange(mergePastedKeys(draft, parsed.entries));

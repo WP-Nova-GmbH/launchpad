@@ -50,7 +50,7 @@ function readValue(lines: ReadonlyArray<string>, index: number, raw: string) {
   return null;
 }
 
-/** Reads pasted dotenv text into keys. Errors name lines, never values. */
+/** Reads dotenv text into keys. Errors name lines, never values. */
 export function parseEnvFileText(input: string): ParseResult {
   // More than the repository's whole budget could never be saved.
   if (
@@ -94,7 +94,8 @@ export function parseEnvFileText(input: string): ParseResult {
     entries.push({ name, value: parsed.value });
     index = parsed.lastLine;
   }
-  return entries.length ? { entries } : { error: "Paste at least one NAME=value entry." };
+  // Text with only blank lines and comments has no entries; each caller says what that means.
+  return { entries };
 }
 
 /** Secret for credential-like names and for URLs that carry a password, such as DATABASE_URL. */

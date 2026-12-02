@@ -1657,29 +1657,35 @@ export const RelayEnvFileValueEntry = Schema.Struct({
 });
 export type RelayEnvFileValueEntry = typeof RelayEnvFileValueEntry.Type;
 
+/** A file's full new key list. `keepSecret` keeps the saved secret of that name in the same file. */
+const RelayEnvFileDraftEntries = Schema.Array(
+  Schema.Union([
+    RelayEnvFileValueEntry,
+    Schema.Struct({ kind: Schema.Literal("keepSecret"), name: RelayEnvFileKey }),
+  ]),
+).check(Schema.isMinLength(1));
+
 export const RelayUpdateRepositoryEnvFiles = Schema.Struct({
   expectedRevision: RelayEnvFilesRevision,
   mutation: Schema.Union([
-    /** Creates or replaces the file at `path`. `keepSecret` keeps that file's saved secret value. */
+    /** Creates or replaces the file at `path`. */
     Schema.Struct({
       kind: Schema.Literal("saveFile"),
       path: RelayEnvFilePath,
-      entries: Schema.Array(
-        Schema.Union([
-          RelayEnvFileValueEntry,
-          Schema.Struct({ kind: Schema.Literal("keepSecret"), name: RelayEnvFileKey }),
-        ]),
-      ).check(Schema.isMinLength(1)),
+      entries: RelayEnvFileDraftEntries,
     }),
     Schema.Struct({ kind: Schema.Literal("deleteFile"), path: RelayEnvFilePath }),
-    /** Adds files together. `replace` must match whether a file already exists at the path. */
+    /**
+     * Saves several files together. `replace` must match whether a file already exists at the
+     * path; an import that merges into one sends the merged keys and keeps its other secrets.
+     */
     Schema.Struct({
       kind: Schema.Literal("importFiles"),
       files: Schema.Array(
         Schema.Struct({
           path: RelayEnvFilePath,
           replace: Schema.Boolean,
-          entries: Schema.Array(RelayEnvFileValueEntry).check(Schema.isMinLength(1)),
+          entries: RelayEnvFileDraftEntries,
         }),
       ).check(Schema.isMinLength(1)),
     }),
