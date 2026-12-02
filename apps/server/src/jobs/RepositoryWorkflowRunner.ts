@@ -81,6 +81,7 @@ import {
   workflowRound,
   workflowSkillPass,
   workflowTurnPauseDetails,
+  withConversationAnswerSummaries,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
 import {
@@ -89,6 +90,7 @@ import {
   workflowClosingQuestion,
   workflowConversationProtocol,
   workflowQuestionSkipReason,
+  workflowQuestionText,
 } from "./workflowQuestion.ts";
 import { attachApprovalSupervisor, type SupervisorVerdict } from "./supervisor.ts";
 import {
@@ -160,12 +162,15 @@ function resolvedWorkflowTurnId(thread: OrchestrationThread | null, promptId: st
   return thread?.promptQueue?.finalizedTurnId === turnId ? turnId : null;
 }
 
-/** The final non-empty assistant message of one turn, which holds a Conversation question. */
-function lastAssistantText(thread: OrchestrationThread | null, turnId: string) {
-  return (
-    thread?.messages.findLast(
-      (message) => message.role === "assistant" && message.turnId === turnId && message.text.trim(),
-    )?.text ?? null
+/** The part of one turn's assistant messages that holds its Conversation question. */
+function conversationTurnText(thread: OrchestrationThread | null, turnId: string) {
+  return workflowQuestionText(
+    thread?.messages
+      .filter(
+        (message) =>
+          message.role === "assistant" && message.turnId === turnId && message.text.trim(),
+      )
+      .map((message) => message.text) ?? [],
   );
 }
 
@@ -1977,7 +1982,7 @@ export const make = Effect.gen(function* () {
       const result = next.progress.checkpoint;
       const asked =
         step?.kind === "agent" && step.conversation && result
-          ? parseWorkflowQuestion(lastAssistantText(thread, result.turnId))
+          ? parseWorkflowQuestion(conversationTurnText(thread, result.turnId))
           : null;
       const round = workflowRound(next);
       const skipped =
@@ -3059,7 +3064,7 @@ export const make = Effect.gen(function* () {
               sequence: {
                 ...sequence,
                 stepStartedAt: response.createdAt,
-                responses: [...sequence.responses, response],
+                responses: [...withConversationAnswerSummaries(run, sequence.responses), response],
               },
               progress: {
                 ...run.progress,
@@ -3079,7 +3084,7 @@ export const make = Effect.gen(function* () {
                 cursor: sequence.cursor + 1,
                 feedback: null,
                 stepStartedAt: response.createdAt,
-                responses: [...sequence.responses, response],
+                responses: withConversationAnswerSummaries(run, [...sequence.responses, response]),
                 completed: [
                   ...sequence.completed,
                   {

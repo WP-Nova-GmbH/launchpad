@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
-import { parseWorkflowQuestion, workflowQuestionSkipReason } from "./workflowQuestion.ts";
+import {
+  parseWorkflowQuestion,
+  workflowQuestionSkipReason,
+  workflowQuestionText,
+} from "./workflowQuestion.ts";
 
 const block = (json: string) => ["```workflow-question", json, "```"].join("\n");
 const question = JSON.stringify({
@@ -32,6 +36,12 @@ describe("parseWorkflowQuestion", () => {
       kind: "finished",
       details: "CSV only.",
     });
+  });
+
+  it("keeps text after the block with the details", () => {
+    expect(
+      parseWorkflowQuestion(`Context.\n${block(question)}\nOption 2 needs a migration.`),
+    ).toMatchObject({ kind: "question", details: "Context.\n\nOption 2 needs a migration." });
   });
 
   it("uses only the last block", () => {
@@ -75,6 +85,29 @@ describe("parseWorkflowQuestion", () => {
     const parsed = parseWorkflowQuestion(`${"a".repeat(9_000)}END\n${block(question)}`);
     expect(parsed.details).toHaveLength(8_000);
     expect(parsed.details?.endsWith("END")).toBe(true);
+  });
+});
+
+describe("workflowQuestionText", () => {
+  it("starts at the last message with a block and keeps later notes", () => {
+    const asked = `Archived rows are hidden.\n${block(question)}`;
+    const text = workflowQuestionText([
+      "Let me read the code.",
+      asked,
+      "Recorded it in CONTEXT.md.",
+    ]);
+    expect(text).toBe(`${asked}\n\nRecorded it in CONTEXT.md.`);
+    expect(parseWorkflowQuestion(text)).toMatchObject({
+      kind: "question",
+      details: "Archived rows are hidden.\n\nRecorded it in CONTEXT.md.",
+    });
+  });
+
+  it("falls back to the final message without any block", () => {
+    expect(workflowQuestionText(["Reading files.", "Which exports matter?"])).toBe(
+      "Which exports matter?",
+    );
+    expect(workflowQuestionText([])).toBeNull();
   });
 });
 

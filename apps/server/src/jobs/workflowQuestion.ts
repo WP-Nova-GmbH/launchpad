@@ -2,10 +2,10 @@
  * The question protocol of Conversation steps.
  *
  * A Conversation step is an Agent step that ends every turn with one fenced
- * `workflow-question` block. The runner reads the last block of the turn's
- * final message and parks the run at an input checkpoint. Reading a block works
- * the same for every provider; native question tools would block the turn or be
- * answered by the supervisor instead of a person.
+ * `workflow-question` block. The runner reads the turn's last block and parks
+ * the run at an input checkpoint. Reading a block works the same for every
+ * provider; native question tools would block the turn or be answered by the
+ * supervisor instead of a person.
  */
 import { NonNegativeInt, TrimmedNonEmptyString } from "@t3tools/contracts";
 import { Option, Schema } from "effect";
@@ -50,18 +50,36 @@ const tail = (text: string, limit: number) => {
   return trimmed.length <= limit ? trimmed : `…${trimmed.slice(-(limit - 1))}`;
 };
 
+const lastBlock = (text: string) => [...text.matchAll(blockPattern)].at(-1);
+
 /**
- * Read the question out of a Conversation turn's final message. Fails closed:
- * without a valid last block, the message is shown as free text and nobody
- * can mistake it for "planning is finished".
+ * The text a turn's question is read from: its assistant messages from the last one
+ * holding a question block on, so a note the agent adds after asking stays with the
+ * question. Without a block, only the final message is shown.
+ */
+export function workflowQuestionText(messages: ReadonlyArray<string>) {
+  const start = messages.findLastIndex((text) => lastBlock(text) !== undefined);
+  return messages.slice(start < 0 ? -1 : start).join("\n\n") || null;
+}
+
+/**
+ * Read the question out of a Conversation turn's text. Fails closed: without a
+ * valid last block, the text is shown as free text and nobody can mistake it for
+ * "planning is finished".
  */
 export function parseWorkflowQuestion(text: string | null): WorkflowQuestion {
   const message = text ?? "";
-  const block = [...message.matchAll(blockPattern)].at(-1);
+  const block = lastBlock(message);
   const decoded = block ? decodeQuestionBlock(block[1]) : Option.none();
   if (!block || Option.isNone(decoded))
     return { kind: "free_text", details: tail(message, WORKFLOW_CONVERSATION_DETAILS_LIMIT) };
-  const details = tail(message.slice(0, block.index), WORKFLOW_CONVERSATION_DETAILS_LIMIT);
+  const details = tail(
+    [message.slice(0, block.index), message.slice(block.index + block[0].length)]
+      .map((part) => part.trim())
+      .filter(Boolean)
+      .join("\n\n"),
+    WORKFLOW_CONVERSATION_DETAILS_LIMIT,
+  );
   const value = decoded.value;
   if ("finished" in value) return { kind: "finished", details };
   return {

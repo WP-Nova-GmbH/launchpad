@@ -14,7 +14,10 @@ export function workflowSkillPass(run: WorkflowRun) {
   const step = activeWorkflowStep(run);
   if (step?.kind !== "agent") return null;
   const sequence = run.sequence;
-  const feedback = sequence?.feedback ? sequence.responses.at(-1) : undefined;
+  // Conversation answers can follow the rework request, so search for it.
+  const feedback = sequence?.feedback
+    ? sequence.responses.findLast((response) => response.operation === "request_changes")
+    : undefined;
   const names = [
     ...new Set([
       ...(step.organizationSkills ?? []),
@@ -53,6 +56,26 @@ export function workflowRound(run: WorkflowRun) {
       response.stepId === step.id &&
       response.generation === sequence.generation,
   ).length;
+}
+
+/**
+ * Responses with earlier Conversation answers cut to their summary. The agent's thread
+ * keeps every answer in full, and a VM saves the whole run in a size-limited recovery
+ * record, so only the latest answer, which a capacity retry sends again, stays whole.
+ */
+export function withConversationAnswerSummaries(
+  run: WorkflowRun,
+  responses: NonNullable<WorkflowRun["sequence"]>["responses"],
+) {
+  const steps = run.workflow.definition.steps;
+  return responses.map((response) =>
+    response.operation === "input" &&
+    response.text !== null &&
+    response.text.length > WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT &&
+    steps.find((step) => step.id === response.stepId)?.kind === "agent"
+      ? { ...response, text: response.text.slice(0, WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT) }
+      : response,
+  );
 }
 
 export function workflowPromptId(run: WorkflowRun) {
@@ -172,7 +195,10 @@ export function workflowProgressStatus(
   return manuallyPaused && !isTerminalWorkflowJob(status) ? "paused" : status;
 }
 
-/** Summaries are bounded; full answers remain in the environment's durable record. */
+/**
+ * Summaries are bounded; full answers remain in the environment's durable record, and
+ * earlier Conversation answers in the agent's thread.
+ */
 export function workflowProgress(run: WorkflowRun): WorkflowRun["progress"] {
   const sequence = run.sequence;
   if (!sequence) return { ...run.progress, manualPauseSupported: false };

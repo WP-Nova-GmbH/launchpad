@@ -2,12 +2,14 @@ import { MessageId } from "@t3tools/contracts";
 import {
   WORKFLOW_CONVERSATION_FINISH,
   WORKFLOW_CONVERSATION_ROUND_LIMIT,
+  WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
   type RepositoryWorkflow,
   type WorkflowControlResult,
 } from "@t3tools/contracts/workflows";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import { OrganizationSkillDelivery } from "../relay/OrganizationSkillDelivery.ts";
 import type { WorkflowRequest } from "./RepositoryWorkflowRunner.ts";
 import * as Store from "./WorkflowRunStore.ts";
 import {
@@ -69,8 +71,11 @@ const respond = (
 const finish = { finish: true } as const;
 const answer = (text: string) => ({ operation: "input" as const, text });
 
-/** Completes the latest prompt with the agent's final message. */
-const agentSays = Effect.fn(function* (h: Effect.Success<typeof harness>, text: string) {
+/** Completes the latest prompt with the agent's messages in that turn. */
+const agentSays = Effect.fn(function* (
+  h: Effect.Success<typeof harness>,
+  ...texts: ReadonlyArray<string>
+) {
   yield* h.completeCurrent;
   yield* Ref.update(h.currentThread, (current) => {
     const turnId = current!.latestTurn!.turnId;
@@ -78,15 +83,15 @@ const agentSays = Effect.fn(function* (h: Effect.Success<typeof harness>, text: 
       ...current!,
       messages: [
         ...current!.messages,
-        {
-          id: MessageId.make(`assistant:${turnId}`),
+        ...texts.map((text, index) => ({
+          id: MessageId.make(`assistant:${turnId}:${index}`),
           role: "assistant" as const,
           text,
           turnId,
           streaming: false,
           createdAt: NOW,
           updatedAt: NOW,
-        },
+        })),
       ],
     };
   });
@@ -270,6 +275,104 @@ it.effect("refuses ending a plain Input step as if it were a conversation", () =
       assert.strictEqual(input.status, "awaiting_input");
       assert.strictEqual((yield* runner.handle(respond(input, finish))).outcome, "conflict");
       assert.lengthOf(yield* h.starts, 0);
+    }),
+  ),
+);
+
+it.effect("reads a question asked before the agent's last message in the turn", () =>
+  test(
+    Effect.gen(function* () {
+      const h = yield* harness;
+      const runner = yield* h.newRunner;
+      yield* runner.handle(start());
+      yield* agentSays(
+        h,
+        "Let me read the export code first.",
+        `Archived rows are hidden.\n\n${questionBlock("Include archived rows?")}`,
+        "Recorded the hidden rows in CONTEXT.md.",
+      );
+      const asked = (yield* runner.handle(control("status"))).progress!;
+      assert.deepInclude(asked.checkpoint, {
+        question: "Include archived rows?",
+        details: "Archived rows are hidden.\n\nRecorded the hidden rows in CONTEXT.md.",
+        options: [
+          { label: "Yes", description: "" },
+          { label: "No", description: "" },
+        ],
+      });
+    }),
+  ),
+);
+
+it.effect("keeps only the latest answer whole in the run record", () =>
+  test(
+    Effect.gen(function* () {
+      const h = yield* harness;
+      const runner = yield* h.newRunner;
+      const store = yield* Store.WorkflowRunStore;
+      const long = (label: string) =>
+        `${label} ${"x".repeat(WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT)}`;
+      const summary = (label: string) => long(label).slice(0, WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT);
+      const stored = store
+        .get("job-1")
+        .pipe(Effect.map((run) => run!.sequence!.responses.map((response) => response.text)));
+      yield* runner.handle(start());
+      yield* agentSays(h, questionBlock("Include archived rows?"));
+      const first = (yield* runner.handle(control("status"))).progress!;
+      yield* runner.handle(respond(first, answer(long("first"))));
+      assert.include((yield* h.starts)[1]!.message.text, long("first"));
+
+      yield* agentSays(h, questionBlock("Email exports too?"));
+      const second = (yield* runner.handle(control("status"))).progress!;
+      const reply = respond(second, answer(long("second")));
+      yield* runner.handle(reply);
+      // The agent's thread has the earlier answer; a retry of the latest still matches.
+      assert.deepStrictEqual(yield* stored, [summary("first"), long("second")]);
+      assert.strictEqual((yield* runner.handle(reply)).outcome, "accepted");
+
+      yield* agentSays(h, finishedBlock);
+      const closing = (yield* runner.handle(control("status"))).progress!;
+      yield* runner.handle(respond(closing, finish));
+      assert.deepStrictEqual(yield* stored, [summary("first"), summary("second"), null]);
+    }),
+  ),
+);
+
+it.effect("keeps skills from a rework request for every answer", () =>
+  test(
+    Effect.gen(function* () {
+      const h = yield* harness;
+      const runner = yield* h.newRunner.pipe(
+        Effect.provideService(OrganizationSkillDelivery, {
+          stage: ({ names }) =>
+            Effect.succeed(names.map((name) => ({ name, path: `/pinned/${name}/SKILL.md` }))),
+          authorizePaths: () => Effect.void,
+          canReadStagedFile: () => Effect.succeed(false),
+          release: () => Effect.void,
+          releaseThread: () => Effect.void,
+        }),
+      );
+      yield* runner.handle(start());
+      yield* agentSays(h, finishedBlock);
+      const closing = (yield* runner.handle(control("status"))).progress!;
+      yield* runner.handle(respond(closing, finish));
+      yield* h.completeCurrent;
+      const review = (yield* runner.handle(control("status"))).progress!;
+      const changes = respond(review, { operation: "request_changes", text: "Ask about email" });
+      assert(changes.control.operation === "request_changes");
+      yield* runner.handle({
+        ...changes,
+        control: { ...changes.control, organizationSkills: ["exports"] },
+      });
+      yield* agentSays(h, questionBlock("Email exports too?"));
+      const asked = (yield* runner.handle(control("status"))).progress!;
+      yield* runner.handle(respond(asked, answer("Yes")));
+      assert.deepStrictEqual(
+        (yield* h.starts).map((command) =>
+          command.message.organizationSkillPaths?.map((skill) => skill.name),
+        ),
+        [[], [], ["exports"], ["exports"]],
+      );
     }),
   ),
 );
