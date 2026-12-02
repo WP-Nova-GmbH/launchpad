@@ -304,7 +304,7 @@ it("opens attention rows for input, review, and specific blockers", async () => 
   expect(content()).toContain("Restoring workspace");
   expect(content()).toContain("Waiting for a VM slot");
 
-  await press("View input for Workflow run: Answer before preparing");
+  await press("Answer question for Workflow run: Answer before preparing");
   await press("Open review for Workflow run: Review the changes");
   await press("View blocker for Workflow run: Recover the workspace");
   await press("View blocker for Workflow run: Publish release notes");
@@ -357,7 +357,7 @@ it("shows pending manual controls in both active and attention views until the c
   fixture.call.mockResolvedValue({ jobs: [review, input], nextCursor: null });
   await press("Refresh runs");
   await press("Open review for Workflow run: Review held run");
-  await press("View input for Workflow run: Answer held run");
+  await press("Answer question for Workflow run: Answer held run");
 });
 
 it("opens cancellation blockers and shows a pending retry on the next attention refresh", async () => {
@@ -416,7 +416,7 @@ it("shows submitted checkpoints as pending until a refresh makes them actionable
   await press("View run for Workflow run: Review the saved workspace");
 
   await press("Refresh runs");
-  await press("View input for Workflow run: Answer during preparation");
+  await press("Answer question for Workflow run: Answer during preparation");
   await press("Open review for Workflow run: Review the result");
   await press("Open review for Workflow run: Review the saved workspace");
   expect(fixture.navigate.mock.calls.map(([route]) => route.params.jobId)).toEqual([

@@ -476,6 +476,8 @@ export function WorkflowJob({
   const retryPreparationButton = useRunActionFocus(key, runHeading);
   const runControlsTrigger = useRef<HTMLButtonElement>(null);
   const [cancelDialogKey, setCancelDialogKey] = useState<string | null>(null);
+  /** The run and Conversation question whose "End planning now?" confirmation is open. */
+  const [finishDialogFor, setFinishDialogFor] = useState<string | null>(null);
   const [checkpointAccessCheck, setCheckpointAccessCheck] = useState<{
     key: string;
     checkpointId: string;
@@ -1854,11 +1856,40 @@ export function WorkflowJob({
               type="button"
               variant={conversationAtLimit ? "default" : "ghost-muted"}
               size="sm"
-              onClick={() => void respond("input", true)}
+              onClick={() => setFinishDialogFor(`${key}:${conversation.checkpointId}`)}
             >
               <ChevronsRightIcon aria-hidden />
               End planning now
             </Button>
+            <AlertDialog
+              open={finishDialogFor === `${key}:${conversation.checkpointId}`}
+              onOpenChange={(open) => {
+                if (!open) setFinishDialogFor(null);
+              }}
+            >
+              <AlertDialogPopup>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>End planning now?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    The agent stops asking and the run carries on.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setFinishDialogFor(null)}>
+                    Keep planning
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setFinishDialogFor(null);
+                      void respond("input", true);
+                    }}
+                  >
+                    End planning
+                  </Button>
+                </AlertDialogFooter>
+              </AlertDialogPopup>
+            </AlertDialog>
           </div>
         ) : null}
         {conversationAtLimit ? null : (

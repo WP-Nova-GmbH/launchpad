@@ -10,7 +10,10 @@ import { initial } from "../jobs/WorkflowActions.test-fixture.ts";
 import { WorkflowRun, make as makeStore } from "../jobs/WorkflowRunStore.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 import { makeThreadExecutionFence } from "./ThreadExecutionFence.ts";
-import { requireWorkflowVmLifecycleCheckpoint } from "./WorkflowThreadOwnership.ts";
+import {
+  matchesWorkflowVmLifecycleCheckpoint,
+  requireWorkflowVmLifecycleCheckpoint,
+} from "./WorkflowThreadOwnership.ts";
 
 const encode = Schema.encodeSync(Schema.fromJsonString(WorkflowRun));
 const enrollment = {
@@ -240,6 +243,105 @@ it.effect("pauses and reopens the original placement at an acknowledged first In
     assert.equal(yield* fences.freeze({ ...move, workflowCheckpoint: descriptor }), 0);
     yield* fences.activate({ ...move, workflowCheckpoint: descriptor });
     assert.isTrue(yield* store.isVmFenceActive(binding));
+  }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistenceMemory, NodeServices.layer))),
+);
+
+it.effect("pauses at a Conversation question as an agent checkpoint, not before the agent", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const fences = makeThreadExecutionFence(sql);
+    yield* fences.prepare(enrollment);
+    yield* fences.activate(enrollment);
+    const initialRun = released();
+    const binding = {
+      jobId: initialRun.jobId,
+      organizationId: initialRun.workflow.organizationId,
+      repositoryId: initialRun.workflow.repositoryId,
+      threadId: ThreadId.make(enrollment.threadId),
+      projectId: ProjectId.make(enrollment.projectId),
+      environmentId: EnvironmentId.make(enrollment.environmentId),
+      generation: enrollment.generation,
+      operationId: enrollment.operationId,
+      allocationId: "allocation",
+    };
+    const checkpoint = {
+      checkpointId: "plan-question",
+      kind: "input" as const,
+      stepId: "plan",
+      generation: 0,
+      role: "member" as const,
+      question: "Which export formats?",
+      result: {
+        ...initialRun.sequence!.completed[0]!.checkpoint!,
+        checkpointId: "plan-result",
+        kind: "review" as const,
+        stepId: "plan",
+        generation: 0,
+        role: "member" as const,
+      },
+    };
+    const plan = {
+      id: "plan",
+      kind: "agent" as const,
+      title: "Plan",
+      instruction: "Interview the person about the issue",
+      modelSelection: null,
+      conversation: { role: "member" as const },
+    };
+    const run: WorkflowRun = {
+      ...initialRun,
+      runtime: { kind: "vm", ...binding },
+      providerContinuation: {
+        driver: ProviderDriverKind.make("codex"),
+        continuationKey: "codex:managed",
+      },
+      workflow: {
+        ...initialRun.workflow,
+        definition: {
+          ...initialRun.workflow.definition,
+          target: { kind: "vm", baseBranch: null },
+          steps: [plan, ...initialRun.workflow.definition.steps],
+        },
+      },
+      sequence: { ...initialRun.sequence!, cursor: 0, completed: [], started: true },
+      progress: { ...initialRun.progress, checkpoint, status: "awaiting_input", stepId: "plan" },
+    };
+    const store = yield* makeStore;
+    yield* store.save(run);
+    const intent = yield* makeWorkflowResultOutbox(sql).next(binding.threadId);
+    const descriptor = {
+      jobId: binding.jobId,
+      checkpointId: checkpoint.checkpointId,
+      checkpointGeneration: 0,
+      publicationId: intent!.publicationId,
+      publicationRevision: intent!.revision,
+    };
+    yield* sql`UPDATE workflow_result_outbox SET status='acknowledged' WHERE publication_id=${descriptor.publicationId}`;
+    // An input checkpoint on a plain Agent step is not a place a person can answer.
+    const { conversation: _, ...plainAgent } = plan;
+    assert.isFalse(
+      matchesWorkflowVmLifecycleCheckpoint(
+        {
+          ...run,
+          workflow: {
+            ...run.workflow,
+            definition: {
+              ...run.workflow.definition,
+              steps: [plainAgent, ...initialRun.workflow.definition.steps],
+            },
+          },
+        },
+        descriptor,
+      ),
+    );
+    const proof = yield* requireWorkflowVmLifecycleCheckpoint(sql, {
+      ...move,
+      workflowCheckpoint: descriptor,
+    });
+    // The question carries an agent turn, so restore must keep the conversation.
+    assert.isFalse(proof.beforeAgent);
+    yield* fences.beginDrain({ ...move, workflowCheckpoint: descriptor });
+    assert.equal((yield* fences.get(enrollment.threadId))?.phase, "draining");
   }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistenceMemory, NodeServices.layer))),
 );
 

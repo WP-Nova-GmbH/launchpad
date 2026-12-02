@@ -66,7 +66,8 @@ export function matchesWorkflowVmLifecycleCheckpoint(
           step?.kind === "review" &&
           run.progress.status === "awaiting_review") ||
           (checkpoint.kind === "input" &&
-            (step?.kind === "input" || (step?.kind === "agent" && step.conversation)) &&
+            (step?.kind === "input" ||
+              (step?.kind === "agent" && step.conversation !== undefined)) &&
             run.progress.status === "awaiting_input")))
   );
 }

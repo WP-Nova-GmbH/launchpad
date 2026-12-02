@@ -2766,6 +2766,10 @@ describe("workflow run presentation", () => {
       currentTask()
         .findAllByType("button")
         .find((button) => text(button).includes(label))!;
+    const endPlanning = async () => {
+      await press("End planning now");
+      await press("End planning");
+    };
     // The run stays at the same question, so the form remains for the next attempt.
     const expectPayload = async (
       active: RepositoryWorkflowJob,
@@ -2809,7 +2813,15 @@ describe("workflow run presentation", () => {
       );
       await expectPayload(question, submitCheckpoint, { text: "Only for admins" });
 
-      await expectPayload(question, () => press("End planning now"), { finish: true });
+      const beforeAsking = fixture.call.mock.calls.length;
+      await press("End planning now");
+      expect(text(renderer!.root.findByProps({ role: "alertdialog" }))).toContain(
+        "End planning now?",
+      );
+      await press("Keep planning");
+      expect(renderer!.root.findAllByProps({ role: "alertdialog" })).toHaveLength(0);
+      expect(fixture.call).toHaveBeenCalledTimes(beforeAsking);
+      await expectPayload(question, endPlanning, { finish: true });
     });
 
     it("carries on from the closing question and keeps planning on request", async () => {
@@ -2872,7 +2884,7 @@ describe("workflow run presentation", () => {
       expect(text(currentTask())).toContain("reached its answer limit");
       expect(currentTask().findAllByType("textarea")).toHaveLength(0);
       expect(findButton("Answer")).toBeUndefined();
-      await expectPayload(atLimit, () => press("End planning now"), { finish: true });
+      await expectPayload(atLimit, endPlanning, { finish: true });
     });
   });
 

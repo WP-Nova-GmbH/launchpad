@@ -37,7 +37,7 @@ const responseOutcomes = {
  * A Conversation step ends with an input that has no text, whether someone chose to carry
  * on at the closing question or ended planning early; the summary cannot tell them apart.
  */
-const endedConversation = { label: "Ended planning", Icon: ChevronsRightIcon, tone: "" };
+const endedConversation = { label: "Finished planning", Icon: ChevronsRightIcon, tone: "" };
 
 const responseTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",

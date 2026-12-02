@@ -1654,7 +1654,7 @@ function WorkflowJobsContent(props: Props) {
                   </View>
                   <Text className="text-foreground">
                     {response.operation === "input" && response.text === null
-                      ? "Ended planning"
+                      ? "Finished planning"
                       : response.operation.replaceAll("_", " ")}
                   </Text>
                   <View className="flex-row flex-wrap justify-between gap-x-4 gap-y-1">
