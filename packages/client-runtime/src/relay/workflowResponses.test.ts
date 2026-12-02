@@ -2,9 +2,10 @@ import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { WorkflowJobProgress, RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
-import { RespondToWorkflowJob } from "@t3tools/contracts/workflows";
+import { RespondToWorkflowJob, WORKFLOW_CONVERSATION_FINISH } from "@t3tools/contracts/workflows";
 import {
   clearAcknowledgedWorkflowDraft,
+  workflowConversationAnswer,
   workflowActionState,
   workflowCanWriteCheckpoint,
   workflowManualControlState,
@@ -452,4 +453,56 @@ it("offers publishing recovery only for the current uncertain action outside a m
       },
     }).canRetry,
   ).toBe(false);
+});
+
+describe("answering a Conversation question", () => {
+  const question = {
+    checkpointId: "workflow:job:checkpoint:plan:0:round:2",
+    kind: "input" as const,
+    stepId: "plan",
+    generation: 0,
+    role: "member" as const,
+    question: "Should the export include archived rows?",
+    options: [
+      { label: "No, export what the table shows", description: "" },
+      { label: "Yes, always include them", description: "" },
+    ],
+    recommended: 0,
+  };
+  const closing = {
+    ...question,
+    closing: true as const,
+    options: [
+      { label: "Yes, carry on", description: "", value: WORKFLOW_CONVERSATION_FINISH },
+      { label: "Not yet, keep planning", description: "" },
+    ],
+  };
+
+  it("sends the chosen option's label, and own text over any option", () => {
+    expect(workflowConversationAnswer(question, 1, "")).toEqual({
+      text: "Yes, always include them",
+    });
+    expect(workflowConversationAnswer(question, 1, "  Only for admins ")).toEqual({
+      text: "Only for admins",
+    });
+    expect(workflowConversationAnswer(question, null, "  ")).toBeNull();
+  });
+
+  it("ends the step only through the closing question's carry-on option", () => {
+    expect(workflowConversationAnswer(closing, 0, "")).toEqual({ finish: true });
+    expect(workflowConversationAnswer(closing, 1, "")).toEqual({ text: "Not yet, keep planning" });
+    expect(workflowConversationAnswer(closing, 0, "Also cover email exports")).toEqual({
+      text: "Also cover email exports",
+    });
+  });
+
+  it("encodes the finish variant for the relay", () => {
+    const finish = {
+      operation: "input" as const,
+      checkpointId: closing.checkpointId,
+      expectedRevision: 3,
+      finish: true as const,
+    };
+    expect(encodeWorkflowResponse(finish)).toEqual(finish);
+  });
 });

@@ -232,7 +232,8 @@
 .workflow-zone {
   position: relative;
 }
-.workflow-zone[data-kind="input"] {
+.workflow-zone[data-kind="input"],
+.workflow-zone[data-kind="conversation"] {
   background: color-mix(in srgb, var(--warning) 7%, transparent);
 }
 .workflow-zone[data-kind="review"] {
@@ -258,7 +259,8 @@
   border-top: 2px dashed color-mix(in srgb, var(--primary) 45%, transparent);
   pointer-events: none;
 }
-.workflow-zone[data-kind="input"] .workflow-canvas-row::before {
+.workflow-zone[data-kind="input"] .workflow-canvas-row::before,
+.workflow-zone[data-kind="conversation"] .workflow-canvas-row::before {
   border-color: color-mix(in srgb, var(--warning) 55%, transparent);
 }
 .workflow-zone-label {
@@ -291,7 +293,8 @@
   width: 13px;
   height: 13px;
 }
-.workflow-zone[data-kind="input"] .workflow-zone-label {
+.workflow-zone[data-kind="input"] .workflow-zone-label,
+.workflow-zone[data-kind="conversation"] .workflow-zone-label {
   color: var(--warning-foreground);
 }
 .workflow-zone[data-kind="review"] .workflow-zone-label {
@@ -363,7 +366,8 @@
   width: 16px;
   height: 16px;
 }
-.workflow-node-icon[data-kind="input"] {
+.workflow-node-icon[data-kind="input"],
+.workflow-node-icon[data-kind="conversation"] {
   background: var(--warning-surface);
   color: var(--warning-foreground);
 }

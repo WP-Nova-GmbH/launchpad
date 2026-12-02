@@ -102,6 +102,7 @@ export const readWorkflowAgentActivity = Effect.fn("relay.workflow_agent_activit
     job.progress.generation ?? 0,
     firstAgent?.id !== step.id,
     job.progress.agentRetryAttempt,
+    job.progress.round,
   );
   return yield* sql
     .withTransaction(

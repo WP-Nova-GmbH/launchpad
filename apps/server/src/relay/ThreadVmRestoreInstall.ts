@@ -44,6 +44,7 @@ import {
 import { materializeThreadVmIndependentHistory } from "./ThreadVmIndependentHistory.ts";
 import { inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import { prepareThreadVmWorkspace } from "./ThreadVmWorkspace.ts";
+import { isWorkflowBeforeAgent } from "../jobs/workflowSequence.ts";
 import { downloadThreadVmRepositoryUpload } from "./ThreadVmRepositoryUpload.ts";
 import { adoptThreadVmRestoreCheckout } from "./ThreadVmRestoreCheckout.ts";
 import { ThreadHistoryBaselineImporter } from "./ThreadHistoryBaseline.ts";
@@ -231,10 +232,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
       (capsule.run.worktreePath !== workspaceRoot ||
         (!finished &&
           (capsule.run.providerContinuation?.driver !== "codex" ||
-            (!point &&
-              (capsule.run.progress.checkpoint?.kind !== "input" ||
-                capsule.run.sequence?.completed.every((step) => step.checkpoint === null) !==
-                  true)))))
+            (!point && !isWorkflowBeforeAgent(capsule.run)))))
     )
       return yield* fail();
     const unrelated = yield* sql`SELECT 1 FROM projection_projects WHERE project_id!=${projectId}

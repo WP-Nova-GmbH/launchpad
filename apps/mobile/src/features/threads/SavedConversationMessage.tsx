@@ -6,6 +6,36 @@ import { AppText as Text } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 
+/** Markdown in the app theme, without selection, media or file links. */
+export function ReadOnlyMarkdown({
+  children,
+  muted = false,
+}: {
+  children: string;
+  /** Body text in the muted foreground, for context around the main content. */
+  muted?: boolean;
+}) {
+  const theme = useUniwindTheme();
+  return (
+    <Markdown
+      options={{ gfm: true }}
+      theme={{
+        colors: {
+          text: theme[muted ? "--color-foreground-muted" : "--color-foreground"],
+          heading: theme["--color-foreground"],
+          code: theme["--color-md-code-text"],
+          codeBackground: theme["--color-md-code-bg"],
+          link: theme["--color-md-link"],
+          border: theme["--color-border"],
+        },
+        fontSizes: { m: 14 },
+      }}
+    >
+      {children}
+    </Markdown>
+  );
+}
+
 /** Read-only Markdown uses retained attachments, never a connection to the VM. */
 export const SavedConversationMessage = memo(function SavedConversationMessage({
   message,
@@ -22,7 +52,6 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
   busy: boolean;
   onDownload: (file: ChatAttachment) => Promise<void>;
 }) {
-  const theme = useUniwindTheme();
   const user = message.role === "user";
   let author =
     message.author?.displayName ??
@@ -64,22 +93,7 @@ export const SavedConversationMessage = memo(function SavedConversationMessage({
       )}
       {(message.role !== "reasoning" || expanded) && (
         <>
-          <Markdown
-            options={{ gfm: true }}
-            theme={{
-              colors: {
-                text: theme["--color-foreground"],
-                heading: theme["--color-foreground"],
-                code: theme["--color-md-code-text"],
-                codeBackground: theme["--color-md-code-bg"],
-                link: theme["--color-md-link"],
-                border: theme["--color-border"],
-              },
-              fontSizes: { m: 14 },
-            }}
-          >
-            {message.text}
-          </Markdown>
+          <ReadOnlyMarkdown>{message.text}</ReadOnlyMarkdown>
           {message.attachments?.map((file) => (
             <Pressable
               accessibilityRole="button"

@@ -10,6 +10,7 @@ import {
 import { WorkflowOrigin, WorkflowOriginSummary } from "./workflowOrigin.ts";
 import { OrganizationSkillSelection } from "./organizationSkill.ts";
 import { ModelSelection } from "./orchestration.ts";
+import { UserInputQuestionOption } from "./providerRuntime.ts";
 import { ServerProviderModel } from "./server.ts";
 
 const Label = TrimmedNonEmptyString.check(Schema.isMaxLength(120));
@@ -24,6 +25,13 @@ export const WORKFLOW_VM_DEFAULT_CODEX_REASONING_EFFORT = "high";
 export const WORKFLOW_COMMIT_SUBJECT_LIMIT = 100;
 export const WORKFLOW_AGENT_ACTIVITY_MESSAGE_LIMIT = 500;
 export const WORKFLOW_AGENT_MESSAGE_PAGE_SIZE = 20;
+/** Answers per Conversation step generation; Done stays available past it. */
+export const WORKFLOW_CONVERSATION_ROUND_LIMIT = 50;
+export const WORKFLOW_CONVERSATION_DETAILS_LIMIT = 8_000;
+export const WORKFLOW_CONVERSATION_REASON_LIMIT = 500;
+export const WORKFLOW_CONVERSATION_OPTION_LIMIT = 4;
+/** The `value` of a Conversation option that ends the step instead of answering. */
+export const WORKFLOW_CONVERSATION_FINISH = "workflow:finish";
 
 // The relay journal stores each thread's cursor in a PostgreSQL integer.
 const MessageCursor = PositiveInt.check(Schema.isLessThanOrEqualTo(2_147_483_647));
@@ -61,14 +69,22 @@ export const WorkflowAgentMessagePage = Schema.Struct({
 });
 export type WorkflowAgentMessagePage = typeof WorkflowAgentMessagePage.Type;
 
-/** The first Agent prompt keeps its original ID even when an Input step precedes it. */
+/**
+ * The first Agent prompt keeps its original ID even when an Input step precedes it.
+ * Conversation rounds after the first get their own IDs so each answer starts a new turn.
+ */
 export function workflowAgentPromptId(
   jobId: string,
   stepId: string | undefined,
   generation: number,
   hasPreviousAgentResult: boolean,
   retryAttempt = 0,
+  round = 0,
 ) {
+  if (round > 0) {
+    const base = `workflow:${jobId}:step:${stepId}:${generation}:round:${round}`;
+    return retryAttempt > 0 ? `${base}:retry:${retryAttempt}:prompt` : `${base}:prompt`;
+  }
   if (retryAttempt > 0)
     return `workflow:${jobId}:step:${stepId}:${generation}:retry:${retryAttempt}:prompt`;
   return generation === 0 && !hasPreviousAgentResult
@@ -117,6 +133,13 @@ export function prepareWorkflowCommitSubject(
   return { subject };
 }
 
+/** An Agent step that asks a person questions until they carry on. */
+export const WorkflowConversation = Schema.Struct({
+  role: Schema.Literals(["maintainer", "member"]),
+  /** Finish without asking anyone when the agent's first turn has no questions. */
+  skipWhenNoQuestions: Schema.optional(Schema.Literal(true)),
+});
+export type WorkflowConversation = typeof WorkflowConversation.Type;
 export const WorkflowAgentStep = Schema.Struct({
   id: Label,
   kind: Schema.Literal("agent"),
@@ -125,6 +148,7 @@ export const WorkflowAgentStep = Schema.Struct({
   organizationSkills: Schema.optional(OrganizationSkillSelection),
   runtimeMode: Schema.optional(Schema.Literal("approval-required")),
   modelSelection: Schema.NullOr(ModelSelection),
+  conversation: Schema.optional(WorkflowConversation),
 });
 export const WorkflowReviewStep = Schema.Struct({
   id: Label,
@@ -484,6 +508,11 @@ export function workflowUsesOrganizationSkills(definition: WorkflowDefinition) {
   );
 }
 
+/** Older executors would run a Conversation step as a plain Agent step and skip the person. */
+export function workflowUsesConversationSteps(definition: WorkflowDefinition) {
+  return definition.steps.some((step) => step.kind === "agent" && !!step.conversation);
+}
+
 export function workflowCommitSubjectStartIssue(definition: WorkflowDefinition, issueKey?: string) {
   if (definition.target.kind !== "vm") return undefined;
   for (const step of definition.steps) {
@@ -626,7 +655,22 @@ export const WorkflowInputCheckpoint = Schema.Struct({
   generation: Revision,
   role: Schema.Literals(["maintainer", "member"]),
   question: Instruction,
+  /** Conversation steps only: the agent turn that asked this question. */
+  result: Schema.optional(WorkflowReviewCheckpoint),
+  /** The agent's message before its question, as markdown. */
+  details: Schema.optional(
+    Schema.String.check(Schema.isMaxLength(WORKFLOW_CONVERSATION_DETAILS_LIMIT)),
+  ),
+  options: Schema.optional(
+    Schema.Array(UserInputQuestionOption).check(
+      Schema.isMaxLength(WORKFLOW_CONVERSATION_OPTION_LIMIT),
+    ),
+  ),
+  recommended: Schema.optional(Revision),
+  /** The agent considers planning finished; choosing to carry on ends the step. */
+  closing: Schema.optional(Schema.Literal(true)),
 });
+export type WorkflowInputCheckpoint = typeof WorkflowInputCheckpoint.Type;
 export const WorkflowCheckpoint = Schema.Union([WorkflowReviewCheckpoint, WorkflowInputCheckpoint]);
 export type WorkflowCheckpoint = typeof WorkflowCheckpoint.Type;
 export const WorkflowResponseSummary = Schema.Struct({
@@ -643,6 +687,12 @@ export const WorkflowStepProgress = Schema.Struct({
   stepId: Label,
   generation: Revision,
   status: Schema.Literals(["completed", "waiting", "running", "pending"]),
+  /** A Conversation step that finished because the agent had nothing to ask. */
+  endedByAgent: Schema.optional(
+    Schema.Struct({
+      reason: Schema.String.check(Schema.isMaxLength(WORKFLOW_CONVERSATION_REASON_LIMIT)),
+    }),
+  ),
 });
 export const WorkflowManualControl = Schema.Struct({
   operation: Schema.Literals(["pause", "resume"]),
@@ -700,6 +750,8 @@ export const WorkflowJobProgress = Schema.Struct({
   checkpoint: Schema.NullOr(WorkflowCheckpoint),
   stepId: Schema.optional(Label),
   generation: Schema.optional(Revision),
+  /** Answers already given in the current Conversation step generation. */
+  round: Schema.optional(Revision),
   hasThread: Schema.optional(Schema.Boolean),
   steps: Schema.optional(Schema.Array(WorkflowStepProgress)),
   responses: Schema.optional(Schema.Array(WorkflowResponseSummary)),
@@ -962,6 +1014,16 @@ const ControlBinding = {
   repositoryId: TrimmedNonEmptyString,
   projectId: ProjectId,
 };
+/**
+ * Ends a Conversation step ("Yes, carry on" or "End planning now"). It has no text, so an
+ * executor without Conversation support rejects it instead of reading it as an answer.
+ */
+export const WorkflowConversationFinish = Schema.Struct({
+  operation: Schema.Literal("input"),
+  checkpointId: TrimmedNonEmptyString,
+  expectedRevision: Revision,
+  finish: Schema.Literal(true),
+});
 export const WorkflowControl = Schema.Union([
   Schema.Struct({
     ...ControlBinding,
@@ -1007,6 +1069,10 @@ export const WorkflowControl = Schema.Union([
   }),
   Schema.Struct({
     ...ControlBinding,
+    ...WorkflowConversationFinish.fields,
+  }),
+  Schema.Struct({
+    ...ControlBinding,
     operation: Schema.Literal("request_changes"),
     organizationSkills: Schema.optional(OrganizationSkillSelection),
     checkpointId: TrimmedNonEmptyString,
@@ -1017,6 +1083,7 @@ export const WorkflowControl = Schema.Union([
 export type WorkflowControl = typeof WorkflowControl.Type;
 export const WorkflowControlResult = Schema.Struct({
   organizationSkillPrompts: Schema.optional(Schema.Literal(true)),
+  conversationSteps: Schema.optional(Schema.Literal(true)),
   actions: Schema.optional(Schema.Array(Schema.Literals(["push", "open_pull_request"]))),
   protocol: Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8, 9]),
   vmPublishingProtocol: Schema.optional(WorkflowVmPublishingProtocol),
@@ -1076,6 +1143,7 @@ export const RespondToWorkflowJob = Schema.Union([
     expectedRevision: Revision,
     text: TrimmedNonEmptyString.check(Schema.isMaxLength(8_000)),
   }),
+  WorkflowConversationFinish,
   Schema.Struct({
     operation: Schema.Literal("request_changes"),
     organizationSkills: Schema.optional(OrganizationSkillSelection),
@@ -1141,8 +1209,9 @@ export function workflowZones(
   return zones;
 }
 
+/** Conversation steps wait for a person, so they form their own human zone. */
 export const isAutomaticWorkflowStep = (step: WorkflowStep) =>
-  step.kind === "agent" || step.kind === "action";
+  (step.kind === "agent" && !step.conversation) || step.kind === "action";
 
 /** Derived readiness is separate from the saved rule; absence means an older relay. */
 export const WorkflowAutomationSummary = Schema.Struct({

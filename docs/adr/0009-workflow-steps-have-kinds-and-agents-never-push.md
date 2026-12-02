@@ -18,6 +18,14 @@ access does not change workflow publishing approvals or result-bound runner acti
 | `action`           | a defined deterministic operation: push, open a pull request, provision a review app, notify |
 | `review` / `input` | wait for a human response, with a result-bound Review or contextual Input                    |
 
+An Agent step with `conversation` set is a Conversation step: after each turn it waits at an
+Input checkpoint for a person's answer, and the answer continues the same step. It is a human
+checkpoint, so the builder shows it as its own human zone. Its questions arrive as a structured
+block in the agent's final message rather than through native question tools, which the
+supervisor answers instead of a person ([ADR-0008](./0008-job-approvals-are-resolved-by-a-supervisor-model.md)).
+Only a person ends the conversation, except that the step may let an agent with no questions at
+all skip it before anyone was asked.
+
 ## Why not let agents do the tail
 
 An agent can run `git` and `gh`, so "push the branch and open a PR" is expressible as an agent

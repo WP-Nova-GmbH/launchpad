@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts/workflows";
 import { WorkflowRun, WorkflowRunRecovery } from "../jobs/WorkflowRunStore.ts";
 import { ownershipReleased } from "../jobs/workflowOwnership.ts";
-import { activeWorkflowStep } from "../jobs/workflowSequence.ts";
+import { activeWorkflowStep, isWorkflowBeforeAgent } from "../jobs/workflowSequence.ts";
 
 export class WorkflowThreadOwnershipError extends Schema.TaggedError<WorkflowThreadOwnershipError>()(
   "WorkflowThreadOwnershipError",
@@ -66,7 +66,7 @@ export function matchesWorkflowVmLifecycleCheckpoint(
           step?.kind === "review" &&
           run.progress.status === "awaiting_review") ||
           (checkpoint.kind === "input" &&
-            step?.kind === "input" &&
+            (step?.kind === "input" || (step?.kind === "agent" && step.conversation)) &&
             run.progress.status === "awaiting_input")))
   );
 }
@@ -137,11 +137,7 @@ export const requireWorkflowVmLifecycleCheckpoint = Effect.fn(
     sourceSequence: row.sourceSequence,
     cancelledWithoutNativeCheckpoint,
     cancelledBeforeNativeTurn,
-    beforeAgent:
-      !hasConversation ||
-      cancelledBeforeNativeTurn ||
-      (run.progress.checkpoint?.kind === "input" &&
-        run.sequence?.completed.every((step) => step.checkpoint === null) === true),
+    beforeAgent: !hasConversation || cancelledBeforeNativeTurn || isWorkflowBeforeAgent(run),
   };
 });
 

@@ -2,6 +2,8 @@ import type { WorkflowRun } from "./WorkflowRunStore.ts";
 
 export function workflowTask(run: WorkflowRun) {
   const step = run.workflow.definition.steps[run.sequence?.cursor ?? 0];
+  // Conversation answers stay in the shared thread; repeating them here would
+  // outgrow the supervisor's job context limit.
   const inputs =
     run.sequence?.responses.filter((response) => {
       const index = run.workflow.definition.steps.findIndex(
@@ -9,6 +11,7 @@ export function workflowTask(run: WorkflowRun) {
       );
       return (
         response.operation === "input" &&
+        run.workflow.definition.steps[index]?.kind === "input" &&
         index < (run.sequence?.cursor ?? 0) &&
         run.sequence?.completed.some(
           (completed) =>
@@ -39,7 +42,13 @@ export function workflowTask(run: WorkflowRun) {
         : []),
       ...(run.sequence?.feedback ? [`Requested changes: ${run.sequence.feedback}`] : []),
     ].join("\n\n"),
-    reviewConstraint:
+    reviewConstraint: [
       "Keep all changes local. Continue only the current workflow step; human review and input checkpoints are handled by the workflow.",
+      ...(step?.kind === "agent" && step.conversation
+        ? [
+            "This step talks with a person: ask questions only in your final message and never use interactive question tools.",
+          ]
+        : []),
+    ].join(" "),
   };
 }

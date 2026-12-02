@@ -66,7 +66,12 @@ import {
 } from "./workflowStepMove";
 import { WorkflowStepRemovalDialog } from "./WorkflowStepRemovalDialog";
 import { workflowStepRemovalImpacts, type WorkflowStepRemovalImpact } from "./workflowStepRemoval";
-import { WorkflowCanvas, workflowInsertionIndex, type WorkflowInsertion } from "./WorkflowCanvas";
+import {
+  WorkflowCanvas,
+  workflowInsertionIndex,
+  type WorkflowInsertion,
+  type WorkflowInsertKind,
+} from "./WorkflowCanvas";
 import { Sheet, SheetPopup, SheetTitle } from "../ui/sheet";
 import {
   Settings2Icon,
@@ -743,11 +748,7 @@ function WorkflowBuilderEditor({
     )
       refresh();
   };
-  const insert = (
-    anchor: WorkflowInsertion,
-    kind: WorkflowStep["kind"] | "open_pull_request",
-    repairOpenPrId?: string,
-  ) => {
+  const insert = (anchor: WorkflowInsertion, kind: WorkflowInsertKind, repairOpenPrId?: string) => {
     const stepId = randomUUID();
     const step: WorkflowStep =
       kind === "action" || kind === "open_pull_request"
@@ -765,15 +766,25 @@ function WorkflowBuilderEditor({
               instruction: "Implement the requested change and verify it.",
               modelSelection: null,
             }
-          : kind === "input"
+          : kind === "conversation"
             ? {
                 id: stepId,
-                kind,
-                title: "Human input",
-                question: "What should the agent know before continuing?",
-                role: "member",
+                kind: "agent",
+                title: "Conversation",
+                instruction:
+                  "Interview the person about this issue until you both share a clear understanding of what to build. Ask about scope, edge cases and unclear terms. Record decisions as you go.",
+                modelSelection: null,
+                conversation: { role: "member" },
               }
-            : { id: stepId, kind, title: "Review changes", role: "maintainer" };
+            : kind === "input"
+              ? {
+                  id: stepId,
+                  kind,
+                  title: "Human input",
+                  question: "What should the agent know before continuing?",
+                  role: "member",
+                }
+              : { id: stepId, kind, title: "Review changes", role: "maintainer" };
     let inserted = false;
     edit((draft) => {
       const steps = draft.definition.steps;
@@ -943,7 +954,7 @@ function WorkflowBuilderWorkspace({
   select: (id: string) => void;
   insert: (
     anchor: WorkflowInsertion,
-    kind: WorkflowStep["kind"] | "open_pull_request",
+    kind: WorkflowInsertKind,
     repairOpenPrId?: string,
   ) => string | null;
   save: (turnOffOnly?: boolean) => Promise<void>;

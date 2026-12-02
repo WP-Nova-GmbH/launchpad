@@ -1,9 +1,12 @@
 import { sameOrganizationSkills } from "../organizationSkillMentions.ts";
 import {
+  WORKFLOW_CONVERSATION_FINISH,
+  WORKFLOW_CONVERSATION_ROUND_LIMIT,
   WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT,
   isTerminalWorkflowJob,
   workflowIsFinishing,
   type WorkflowControl,
+  type WorkflowInputCheckpoint,
   type WorkflowJobProgress,
   type RepositoryWorkflowJob,
   type WorkflowManualControl,
@@ -140,6 +143,26 @@ export function clearAcknowledgedWorkflowDraft(
   delete next[checkpointId];
   return next;
 }
+
+/**
+ * What answering a Conversation question sends: own text wins over a chosen
+ * option, and the closing question's "carry on" option ends the step.
+ */
+export function workflowConversationAnswer(
+  checkpoint: WorkflowInputCheckpoint,
+  selectedOption: number | null,
+  customText: string,
+): { readonly finish: true } | { readonly text: string } | null {
+  const text = customText.trim();
+  if (text) return { text };
+  const option = selectedOption === null ? undefined : checkpoint.options?.[selectedOption];
+  if (!option) return null;
+  return option.value === WORKFLOW_CONVERSATION_FINISH ? { finish: true } : { text: option.label };
+}
+
+/** Past the answer limit, only ending the conversation is accepted. */
+export const workflowConversationAtLimit = (progress: WorkflowJobProgress | null | undefined) =>
+  (progress?.round ?? 0) >= WORKFLOW_CONVERSATION_ROUND_LIMIT;
 
 /** Derive shared actions from durable executor/relay state, including older environments. */
 export function workflowManualControlState(job: RepositoryWorkflowJob | null) {

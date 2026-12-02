@@ -2861,15 +2861,15 @@ function checkpointResponse(
   operation: "input" | "request_changes",
   text: string,
 ): WorkflowRequest {
+  const binding = {
+    ...control("status").control,
+    checkpointId: progress.checkpoint!.checkpointId,
+    expectedRevision: progress.revision,
+    text,
+  };
   return {
     ...request(),
-    control: {
-      ...control("status").control,
-      operation,
-      checkpointId: progress.checkpoint!.checkpointId,
-      expectedRevision: progress.revision,
-      text,
-    },
+    control: operation === "input" ? { ...binding, operation } : { ...binding, operation },
   };
 }
 it.effect(

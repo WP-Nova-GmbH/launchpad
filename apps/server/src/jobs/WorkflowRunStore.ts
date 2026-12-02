@@ -62,6 +62,8 @@ export const WorkflowSequence = Schema.Struct({
       generation: Schema.Int,
       checkpoint: Schema.NullOr(WorkflowReviewCheckpoint),
       head: Schema.NullOr(Schema.String),
+      /** A Conversation step the agent ended because it had no questions. */
+      endedByAgent: Schema.optional(Schema.Struct({ reason: Schema.String })),
     }),
   ),
   responses: Schema.Array(WorkflowResponseSummary),

@@ -1,5 +1,6 @@
 import { RequestActionButton } from "./RequestActionButton";
 import { QuestionAttachments } from "./QuestionAttachments";
+import { QuestionOptionRow } from "./QuestionOptionRow";
 import type { ApprovalRequestId, UserInputQuestion } from "@t3tools/contracts";
 import { useCallback, useRef } from "react";
 import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from "react-native";
@@ -19,7 +20,6 @@ import { USER_INPUT_TOGGLE_DURATION_MS } from "./pendingUserInputLayout";
 import { SymbolView } from "../../components/AppSymbol";
 import { AppText as Text } from "../../components/AppText";
 import { ControlPill } from "../../components/ControlPill";
-import { cn } from "../../lib/cn";
 import {
   isPendingUserInputOptionSelected,
   type PendingUserInput,
@@ -270,16 +270,12 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
               <View className="gap-2">
                 {question.options.map((option) => {
                   const optionValue = option.value ?? option.label.trim();
-                  const selected = isPendingUserInputOptionSelected(question, draft, optionValue);
-                  const description =
-                    option.description !== option.label ? option.description : undefined;
                   return (
-                    <Pressable
+                    <QuestionOptionRow
                       key={optionValue}
-                      className={cn(
-                        "min-h-12 w-full rounded-2xl border px-3.5 py-3",
-                        selected ? "border-primary bg-primary/10" : "border-border bg-input",
-                      )}
+                      label={option.label}
+                      description={option.description}
+                      selected={isPendingUserInputOptionSelected(question, draft, optionValue)}
                       onPress={() =>
                         props.onSelectOption(
                           props.pendingUserInput.requestId,
@@ -287,23 +283,7 @@ export function PendingUserInputCard(props: PendingUserInputCardProps) {
                           optionValue,
                         )
                       }
-                    >
-                      <View className="min-w-0 flex-1 gap-0.5">
-                        <Text
-                          className={cn(
-                            "font-t3-bold text-sm",
-                            selected ? "text-foreground" : "text-foreground-secondary",
-                          )}
-                        >
-                          {option.label}
-                        </Text>
-                        {description ? (
-                          <Text className="font-sans text-sm leading-5 text-foreground-muted">
-                            {description}
-                          </Text>
-                        ) : null}
-                      </View>
-                    </Pressable>
+                    />
                   );
                 })}
               </View>

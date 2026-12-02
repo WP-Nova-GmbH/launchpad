@@ -11,6 +11,8 @@ import {
   WorkflowRuntime,
   RespondToWorkflowJob,
   resolveWorkflowCommitSubject,
+  workflowAgentPromptId,
+  workflowUsesConversationSteps,
   workflowZones,
   type WorkflowStep,
 } from "./workflows.ts";
@@ -184,6 +186,44 @@ describe("workflow boundaries", () => {
     expect(
       workflowZones([agent, input, second, review]).map((zone) => zone.map((step) => step.id)),
     ).toEqual([["implement"], ["input"], ["verify"], ["review"]]);
+  });
+});
+
+describe("Conversation steps", () => {
+  const conversation: WorkflowStep = {
+    ...agent,
+    id: "plan",
+    conversation: { role: "member", skipWhenNoQuestions: true },
+  };
+
+  it("give every round its own prompt and keep round 0 unchanged", () => {
+    expect(workflowAgentPromptId("job", "plan", 0, false)).toBe("workflow:job:prompt");
+    expect(workflowAgentPromptId("job", "plan", 0, false, 0, 0)).toBe("workflow:job:prompt");
+    expect(workflowAgentPromptId("job", "plan", 2, true, 0, 3)).toBe(
+      "workflow:job:step:plan:2:round:3:prompt",
+    );
+    expect(workflowAgentPromptId("job", "plan", 2, true, 1, 3)).toBe(
+      "workflow:job:step:plan:2:round:3:retry:1:prompt",
+    );
+  });
+
+  it("form their own human zone between automatic steps", () => {
+    expect(isDefinition(definition([conversation, agent, review]))).toBe(true);
+    expect(workflowUsesConversationSteps(definition([conversation, agent]))).toBe(true);
+    expect(workflowUsesConversationSteps(definition([agent, review]))).toBe(false);
+    expect(
+      workflowZones([agent, conversation, { ...agent, id: "build" }]).map((zone) =>
+        zone.map((step) => step.id),
+      ),
+    ).toEqual([["implement"], ["plan"], ["build"]]);
+  });
+
+  it("accept Done only without answer text", () => {
+    const done = { operation: "input", checkpointId: "question", expectedRevision: 4 };
+    expect(isResponse({ ...done, finish: true })).toBe(true);
+    expect(isResponse({ ...done, text: "Yes" })).toBe(true);
+    expect(isResponse(done)).toBe(false);
+    expect(isResponse({ ...done, finish: false })).toBe(false);
   });
 });
 

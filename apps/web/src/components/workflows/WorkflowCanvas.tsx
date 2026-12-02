@@ -14,6 +14,7 @@ import {
   UploadIcon,
   GitBranchIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   UserRoundCheckIcon,
   GripVerticalIcon,
   PlayIcon,
@@ -47,6 +48,40 @@ import { Button } from "../ui/button";
 import { Menu, MenuTrigger, MenuPopup, MenuItem, MenuSeparator } from "../ui/menu";
 
 export type WorkflowInsertion = { edge: "start" | "end" } | { after: WorkflowStep };
+/** What the add-step menu offers; Conversation and Open PR are presets of Agent and Action. */
+export type WorkflowInsertKind = WorkflowStep["kind"] | "conversation" | "open_pull_request";
+
+/** Conversation steps are Agent steps, but they wait for a person like Input steps. */
+const canvasStepKind = (step: WorkflowStep) =>
+  step.kind === "agent" && step.conversation ? "conversation" : step.kind;
+const answeredBy = (role: "member" | "maintainer") =>
+  role === "member" ? "Repository members" : "Maintainers";
+const zoneCopy = {
+  agent: {
+    label: "Automatic",
+    name: "Automatic work",
+    description: "Automatic steps continue the work",
+    Icon: BotIcon,
+  },
+  conversation: {
+    label: "Conversation",
+    name: "Conversation",
+    description: "The agent asks until planning is done",
+    Icon: MessagesSquareIcon,
+  },
+  input: {
+    label: "Human input",
+    name: "Human input",
+    description: "Waits for an answer",
+    Icon: MessageSquareIcon,
+  },
+  review: {
+    label: "Human review",
+    name: "Human review",
+    description: "Waits for approval",
+    Icon: UserRoundCheckIcon,
+  },
+} as const;
 
 /** Resolve menu positions against the current sequence, never a captured array index. */
 export function workflowInsertionIndex(
@@ -88,7 +123,7 @@ export function WorkflowCanvas({
   pending: boolean;
   onSelect: (id: string) => void;
   onReorder: (steps: ReadonlyArray<WorkflowStep>) => boolean;
-  onInsert: (anchor: WorkflowInsertion, kind: WorkflowStep["kind"] | "open_pull_request") => void;
+  onInsert: (anchor: WorkflowInsertion, kind: WorkflowInsertKind) => void;
   onOverview: () => void;
   panelOpen: boolean;
   movementVersion?: number;
@@ -209,59 +244,36 @@ export function WorkflowCanvas({
               />
             </div>
             {workflowZones(definition.steps).map((zone) => {
-              const kind = isAutomaticWorkflowStep(zone[0]!) ? "agent" : zone[0]!.kind;
+              const kind = isAutomaticWorkflowStep(zone[0]!) ? "agent" : canvasStepKind(zone[0]!);
+              const copy = zoneCopy[kind === "action" ? "agent" : kind];
               return (
                 <section
                   key={zone[0]!.id}
                   className={styles["workflow-zone"]}
                   data-kind={kind}
-                  aria-label={
-                    kind === "agent"
-                      ? "Automatic work"
-                      : kind === "input"
-                        ? "Human input"
-                        : "Human review"
-                  }
+                  aria-label={copy.name}
                 >
                   {zone.map((step, zoneIndex) => {
                     const index = definition.steps.findIndex((entry) => entry.id === step.id);
                     const warning = models.issues.find((issue) => issue.stepId === step.id);
                     const summary =
                       step.kind === "agent"
-                        ? (models.triggerLabel(step) ??
-                          models.effectiveSelection(step)?.model ??
-                          "Project default")
+                        ? `${step.conversation ? `${answeredBy(step.conversation.role)} · ` : ""}${
+                            models.triggerLabel(step) ??
+                            models.effectiveSelection(step)?.model ??
+                            "Project default"
+                          }`
                         : step.kind === "action"
                           ? step.action === "push"
                             ? "Commit and push branch"
                             : "Open pull request"
-                          : step.role === "member"
-                            ? "Repository members"
-                            : "Maintainers";
+                          : answeredBy(step.role);
                     return (
                       <div key={step.id} className={styles["workflow-canvas-row"]}>
                         {zoneIndex === 0 ? (
-                          <CanvasBadge
-                            description={
-                              kind === "agent"
-                                ? "Automatic steps continue the work"
-                                : kind === "input"
-                                  ? "Waits for an answer"
-                                  : "Waits for approval"
-                            }
-                          >
-                            {kind === "agent" ? (
-                              <BotIcon aria-hidden />
-                            ) : kind === "input" ? (
-                              <MessageSquareIcon aria-hidden />
-                            ) : (
-                              <UserRoundCheckIcon aria-hidden />
-                            )}
-                            {kind === "agent"
-                              ? "Automatic"
-                              : kind === "input"
-                                ? "Human input"
-                                : "Human review"}
+                          <CanvasBadge description={copy.description}>
+                            <copy.Icon aria-hidden />
+                            {copy.label}
                           </CanvasBadge>
                         ) : null}
                         <CanvasNode
@@ -423,11 +435,15 @@ function CanvasNode({
             />
           }
         >
-          <span className={styles["workflow-node-icon"]} data-kind={step.kind}>
+          <span className={styles["workflow-node-icon"]} data-kind={canvasStepKind(step)}>
             {step.kind === "action" ? (
               <UploadIcon />
             ) : step.kind === "agent" ? (
-              <BotIcon />
+              step.conversation ? (
+                <MessagesSquareIcon />
+              ) : (
+                <BotIcon />
+              )
             ) : step.kind === "input" ? (
               <MessageSquareIcon />
             ) : (
@@ -477,7 +493,7 @@ function InsertMenu({
   definition: WorkflowDefinition;
   anchor: WorkflowInsertion;
   disabled: boolean;
-  onInsert: (anchor: WorkflowInsertion, kind: WorkflowStep["kind"] | "open_pull_request") => void;
+  onInsert: (anchor: WorkflowInsertion, kind: WorkflowInsertKind) => void;
   label: string;
   triggerRef?: Ref<HTMLButtonElement> | undefined;
   toolbar?: boolean;
@@ -549,7 +565,7 @@ function InsertStepOptions({
   steps: ReadonlyArray<WorkflowStep>;
   anchor: WorkflowInsertion;
   contextId: string;
-  onChoose: (kind: WorkflowStep["kind"] | "open_pull_request") => void;
+  onChoose: (kind: WorkflowInsertKind) => void;
 }) {
   const index = workflowInsertionIndex(steps, anchor);
   if (index === null) return null;
@@ -562,6 +578,13 @@ function InsertStepOptions({
       label: "Agent step",
       Icon: BotIcon,
       detail: "Run an agent with your instructions.",
+      advisory: null,
+    },
+    {
+      kind: "conversation",
+      label: "Conversation",
+      Icon: MessagesSquareIcon,
+      detail: "Agent asks a person questions until planning is done.",
       advisory: null,
     },
     {

@@ -15,6 +15,7 @@ import {
   CircleCheckIcon,
   EllipsisIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   PlusIcon,
   Settings2Icon,
   UserRoundCheckIcon,
@@ -32,6 +33,7 @@ import {
 import { workflowModelState, workflowVmModelState } from "../settings/workflowModels";
 import { WorkflowAgentModelPicker } from "./WorkflowAgentModelPicker";
 import { Button } from "../ui/button";
+import { Checkbox } from "../ui/checkbox";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Textarea } from "../ui/textarea";
@@ -249,6 +251,7 @@ export function WorkflowStepEditor({
   const skipMenuFocus = useRef(false);
   const index = definition.steps.findIndex((step) => step.id === selectedId);
   const step = definition.steps[index];
+  const conversation = step?.kind === "agent" ? step.conversation : undefined;
   const operationLabel =
     step?.kind === "action" ? (step.action === "push" ? "Push branch" : "Open PR") : null;
   const patch = (update: WorkflowStep) => {
@@ -260,6 +263,44 @@ export function WorkflowStepEditor({
     step?.kind === "action" && step.action === "push" && step.commitSubject
       ? workflowCommitSubjectError(step.commitSubject)
       : null;
+  const roleField = (
+    role: "member" | "maintainer",
+    onRole: (role: "member" | "maintainer") => void,
+    label: string,
+    help: string | null,
+  ) => (
+    <div className="space-y-1">
+      <p id={`${id}-role`} className="text-sm">
+        {label}
+      </p>
+      <Select
+        value={role}
+        onValueChange={(value) => {
+          if (value === "member" || value === "maintainer") onRole(value);
+        }}
+      >
+        <SelectTrigger
+          aria-labelledby={`${id}-role`}
+          aria-describedby={help ? `${id}-role-help` : undefined}
+          data-workflow-field="role"
+          ref={(node) => registerField("role", node)}
+        >
+          <SelectValue>
+            {role === "member" ? "Any repository member" : "Repository maintainers"}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          <SelectItem value="maintainer">Repository maintainers</SelectItem>
+          <SelectItem value="member">Any repository member</SelectItem>
+        </SelectPopup>
+      </Select>
+      {help ? (
+        <p id={`${id}-role-help`} className="text-xs text-muted-foreground">
+          {help}
+        </p>
+      ) : null}
+    </div>
+  );
   const promptError =
     step?.kind === "agent" && !step.instruction.trim()
       ? "Enter instructions for this Agent step."
@@ -271,13 +312,18 @@ export function WorkflowStepEditor({
       {step ? (
         <div>
           <header className={styles["workflow-inspector-header"]}>
-            <span className={styles["workflow-node-icon"]} data-kind={step.kind}>
+            <span
+              className={styles["workflow-node-icon"]}
+              data-kind={conversation ? "conversation" : step.kind}
+            >
               {step.kind === "action" ? (
                 step.action === "push" ? (
                   <UploadIcon aria-hidden />
                 ) : (
                   <PullRequestGlyph.pullRequest aria-hidden />
                 )
+              ) : conversation ? (
+                <MessagesSquareIcon />
               ) : step.kind === "agent" ? (
                 <BotIcon />
               ) : step.kind === "input" ? (
@@ -298,17 +344,20 @@ export function WorkflowStepEditor({
                 value={step.title}
                 onChange={(event) => patch({ ...step, title: event.target.value })}
               />
-              {step.kind !== "agent" || step.title.trim().toLowerCase() !== "agent" ? (
+              {step.kind !== "agent" ||
+              step.title.trim().toLowerCase() !== (conversation ? "conversation" : "agent") ? (
                 <p className="text-xs text-muted-foreground">
-                  {step.kind === "agent"
-                    ? "Agent"
-                    : step.kind === "input"
-                      ? "Human input"
-                      : operationLabel
-                        ? step.title === operationLabel
-                          ? "Publishing"
-                          : operationLabel
-                        : "Review"}
+                  {conversation
+                    ? "Conversation"
+                    : step.kind === "agent"
+                      ? "Agent"
+                      : step.kind === "input"
+                        ? "Human input"
+                        : operationLabel
+                          ? step.title === operationLabel
+                            ? "Publishing"
+                            : operationLabel
+                          : "Review"}
                 </p>
               ) : null}
             </div>
@@ -487,38 +536,46 @@ export function WorkflowStepEditor({
                 registerField={registerField}
               />
             ) : (
-              <div className="space-y-1">
-                <p id={`${id}-role`} className="text-sm">
-                  {step.kind === "review" ? "Who can review?" : "Who can answer?"}
-                </p>
-                <Select
-                  value={step.role}
-                  onValueChange={(role) => {
-                    if (role === "member" || role === "maintainer") patch({ ...step, role });
-                  }}
-                >
-                  <SelectTrigger
-                    aria-labelledby={`${id}-role`}
-                    aria-describedby={step.kind === "input" ? `${id}-role-help` : undefined}
-                    data-workflow-field="role"
-                    ref={(node) => registerField("role", node)}
-                  >
-                    <SelectValue>
-                      {step.role === "member" ? "Any repository member" : "Repository maintainers"}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    <SelectItem value="maintainer">Repository maintainers</SelectItem>
-                    <SelectItem value="member">Any repository member</SelectItem>
-                  </SelectPopup>
-                </Select>
-                {step.kind === "input" ? (
-                  <p id={`${id}-role-help`} className="text-xs text-muted-foreground">
-                    The run waits for an answer before continuing.
-                  </p>
-                ) : null}
-              </div>
+              roleField(
+                step.role,
+                (role) => patch({ ...step, role }),
+                step.kind === "review" ? "Who can review?" : "Who can answer?",
+                step.kind === "input" ? "The run waits for an answer before continuing." : null,
+              )
             )}
+            {step.kind === "agent" && conversation ? (
+              <>
+                {roleField(
+                  conversation.role,
+                  (role) => patch({ ...step, conversation: { ...conversation, role } }),
+                  "Who can answer?",
+                  "The run waits for each answer before the agent continues.",
+                )}
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={conversation.skipWhenNoQuestions === true}
+                    aria-describedby={`${id}-skip-help`}
+                    data-workflow-field="skipWhenNoQuestions"
+                    onCheckedChange={(checked) =>
+                      patch({
+                        ...step,
+                        conversation: {
+                          role: conversation.role,
+                          ...(checked ? { skipWhenNoQuestions: true } : {}),
+                        },
+                      })
+                    }
+                  />
+                  <span className="grid gap-0.5">
+                    Skip when the issue needs no questions
+                    <span id={`${id}-skip-help`} className="text-xs text-muted-foreground">
+                      The agent says why it skipped. Later review steps still wait for a person.
+                    </span>
+                  </span>
+                </label>
+              </>
+            ) : null}
             {vm && step.kind === "action" && step.action === "push" ? (
               <div className="space-y-1 text-sm">
                 <label className="block" htmlFor={`${id}-commit-subject`}>

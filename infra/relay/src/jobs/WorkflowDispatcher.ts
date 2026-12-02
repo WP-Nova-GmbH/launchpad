@@ -2,6 +2,7 @@ import { WorkflowOrigin } from "@t3tools/contracts";
 import { RelayJobId } from "@t3tools/contracts/relay";
 import {
   WORKFLOW_PROTOCOL,
+  workflowUsesConversationSteps,
   workflowUsesOrganizationSkills,
   WORKFLOW_VM_PUBLISHING_PROTOCOL,
   WorkflowInvalidError,
@@ -420,6 +421,8 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           probe.workflowResult.protocol < protocol ||
           (workflowUsesOrganizationSkills(workflow.definition) &&
             !probe.workflowResult.organizationSkillPrompts) ||
+          (workflowUsesConversationSteps(workflow.definition) &&
+            !probe.workflowResult.conversationSteps) ||
           publishing.some((step) => !probe.workflowResult?.actions?.includes(step.action))
         )
           return (yield* update(row!, {
@@ -742,14 +745,24 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     const vmPublishing =
       vm !== null && workflow.definition.steps.some((step) => step.kind === "action");
     const usesOrganizationSkills = workflowUsesOrganizationSkills(workflow.definition);
+    const usesConversationSteps = workflowUsesConversationSteps(workflow.definition);
     let knownStart: WorkflowControlResult | undefined;
     if (
-      (origin.kind === "automation" || vmPublishing || usesOrganizationSkills) &&
+      (origin.kind === "automation" ||
+        vmPublishing ||
+        usesOrganizationSkills ||
+        usesConversationSteps) &&
       control.operation === "start"
     ) {
       const { workflowResult: capability } = yield* dispatch({ ...binding, operation: "status" });
-      if (usesOrganizationSkills && !capability?.organizationSkillPrompts) {
-        const detail = "Update this environment before running workflows with organization skills.";
+      const missingCapability =
+        usesOrganizationSkills && !capability?.organizationSkillPrompts
+          ? "Update this environment before running workflows with organization skills."
+          : usesConversationSteps && !capability?.conversationSteps
+            ? "Update this environment before running workflows with Conversation steps."
+            : null;
+      if (missingCapability) {
+        const detail = missingCapability;
         if (
           capability?.outcome === "missing" &&
           !capability.progress &&

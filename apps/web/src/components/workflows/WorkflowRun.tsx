@@ -5,6 +5,7 @@ import {
   PlayIcon,
   BotIcon,
   HandIcon,
+  MessagesSquareIcon,
   UploadIcon,
   RefreshCwIcon,
   ArrowRightIcon,
@@ -885,7 +886,13 @@ function WorkflowRunForm({
           <ol className="mt-3 space-y-3">
             {workflow.definition.steps.map((step, index) => {
               const Icon =
-                step.kind === "agent" ? BotIcon : step.kind === "action" ? UploadIcon : HandIcon;
+                step.kind === "agent"
+                  ? step.conversation
+                    ? MessagesSquareIcon
+                    : BotIcon
+                  : step.kind === "action"
+                    ? UploadIcon
+                    : HandIcon;
               return (
                 <li key={step.id} className="flex items-start gap-3 text-sm">
                   <span className="w-5 shrink-0 text-xs text-muted-foreground">{index + 1}</span>
@@ -894,7 +901,11 @@ function WorkflowRunForm({
                     <p className="font-medium">{step.title}</p>
                     <p className="text-xs text-muted-foreground">
                       {step.kind === "agent"
-                        ? "Automatic work"
+                        ? step.conversation
+                          ? step.conversation.role === "member"
+                            ? "Conversation with a repository member"
+                            : "Conversation with a maintainer"
+                          : "Automatic work"
                         : step.kind === "action"
                           ? step.action === "push"
                             ? "Push branch"

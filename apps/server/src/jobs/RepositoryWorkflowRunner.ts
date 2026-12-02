@@ -23,6 +23,8 @@ import {
   type OrchestrationThread,
 } from "@t3tools/contracts";
 import {
+  WORKFLOW_CONVERSATION_FINISH,
+  WORKFLOW_CONVERSATION_ROUND_LIMIT,
   WORKFLOW_PROTOCOL,
   WORKFLOW_VM_PUBLISHING_PROTOCOL,
   isTerminalWorkflowJob,
@@ -76,10 +78,18 @@ import {
   workflowProgressStatus,
   workflowPromptId,
   workflowAllowsPrompt,
+  workflowRound,
   workflowSkillPass,
   workflowTurnPauseDetails,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
+import {
+  WORKFLOW_FREE_TEXT_QUESTION,
+  parseWorkflowQuestion,
+  workflowClosingQuestion,
+  workflowConversationProtocol,
+  workflowQuestionSkipReason,
+} from "./workflowQuestion.ts";
 import { attachApprovalSupervisor, type SupervisorVerdict } from "./supervisor.ts";
 import {
   WorkflowRunStore,
@@ -148,6 +158,15 @@ function currentWorkflowTurnId(thread: OrchestrationThread | null, promptId: str
 function resolvedWorkflowTurnId(thread: OrchestrationThread | null, promptId: string) {
   const turnId = currentWorkflowTurnId(thread, promptId);
   return thread?.promptQueue?.finalizedTurnId === turnId ? turnId : null;
+}
+
+/** The final non-empty assistant message of one turn, which holds a Conversation question. */
+function lastAssistantText(thread: OrchestrationThread | null, turnId: string) {
+  return (
+    thread?.messages.findLast(
+      (message) => message.role === "assistant" && message.turnId === turnId && message.text.trim(),
+    )?.text ?? null
+  );
 }
 
 function workflowPromptCommandId(run: WorkflowRun) {
@@ -784,6 +803,26 @@ export const make = Effect.gen(function* () {
           });
         }
         yield* supervise(run);
+        const step = activeWorkflowStep(run);
+        const round = workflowRound(run);
+        const conversation = step?.kind === "agent" && step.conversation !== undefined;
+        const answer = round
+          ? run.sequence?.responses.findLast(
+              (response) => response.operation === "input" && response.stepId === step?.id,
+            )
+          : undefined;
+        // Later rounds continue the same thread, so only the answer is new.
+        const prompt = answer
+          ? [
+              `Answer from ${answer.userId}:\n${answer.text ?? ""}`,
+              workflowConversationProtocol(round),
+            ]
+          : [
+              task.stepInstruction,
+              `Job context:\n${task.jobContext}`,
+              task.reviewConstraint,
+              ...(conversation ? [workflowConversationProtocol(0)] : []),
+            ];
         const acknowledgement = yield* engine
           .dispatch({
             type: "thread.prompt.enqueue",
@@ -798,9 +837,7 @@ export const make = Effect.gen(function* () {
                       "Continue the same Agent step after a model capacity error. Check the conversation and current files for work already done before repeating any action.",
                     ]
                   : []),
-                task.stepInstruction,
-                `Job context:\n${task.jobContext}`,
-                task.reviewConstraint,
+                ...prompt,
               ].join("\n\n"),
               attachments: [],
             },
@@ -1937,7 +1974,72 @@ export const make = Effect.gen(function* () {
           return next;
         }
       }
-      if (step?.kind === "agent")
+      const result = next.progress.checkpoint;
+      const asked =
+        step?.kind === "agent" && step.conversation && result
+          ? parseWorkflowQuestion(lastAssistantText(thread, result.turnId))
+          : null;
+      const round = workflowRound(next);
+      const skipped =
+        asked?.kind === "finished" &&
+        round === 0 &&
+        step?.kind === "agent" &&
+        step.conversation?.skipWhenNoQuestions === true;
+      if (step?.kind === "agent" && step.conversation && result && asked && !skipped) {
+        const nextStep = next.workflow.definition.steps[next.sequence.cursor + 1];
+        const closing = asked.kind === "finished";
+        next = {
+          ...next,
+          capacityRetry: undefined,
+          promptDispatched: false,
+          executionReserved: false,
+          progress: {
+            ...next.progress,
+            revision: next.progress.revision + 1,
+            status: "awaiting_input",
+            detail: null,
+            checkpoint: {
+              checkpointId: `workflow:${next.jobId}:checkpoint:${step.id}:${next.sequence.generation}${round ? `:round:${round}` : ""}`,
+              kind: "input",
+              stepId: step.id,
+              generation: next.sequence.generation,
+              role: step.conversation.role,
+              question:
+                asked.kind === "question"
+                  ? asked.question
+                  : closing
+                    ? workflowClosingQuestion(nextStep?.title)
+                    : WORKFLOW_FREE_TEXT_QUESTION,
+              result,
+              ...(asked.details ? { details: asked.details } : {}),
+              ...(asked.kind === "question"
+                ? {
+                    options: asked.options,
+                    ...(asked.recommended !== null ? { recommended: asked.recommended } : {}),
+                  }
+                : closing
+                  ? {
+                      options: [
+                        {
+                          label: "Yes, carry on",
+                          description: nextStep
+                            ? "Ends the conversation and starts the next step."
+                            : "Ends the conversation.",
+                          value: WORKFLOW_CONVERSATION_FINISH,
+                        },
+                        {
+                          label: "Not yet, keep planning",
+                          description: "The agent asks what is still open.",
+                        },
+                      ],
+                      recommended: 0,
+                      closing: true as const,
+                    }
+                  : {}),
+            },
+          },
+        };
+      } else if (step?.kind === "agent")
         next = advanceWorkflow({
           ...next,
           sequence: {
@@ -1950,8 +2052,11 @@ export const make = Effect.gen(function* () {
               {
                 stepId: step.id,
                 generation: next.sequence.generation,
-                checkpoint: next.progress.checkpoint,
+                checkpoint: result,
                 head: next.preparedHead,
+                ...(skipped
+                  ? { endedByAgent: { reason: workflowQuestionSkipReason(asked.details) } }
+                  : {}),
               },
             ],
           },
@@ -2101,6 +2206,7 @@ export const make = Effect.gen(function* () {
       ): WorkflowControlResult => ({
         protocol: WORKFLOW_PROTOCOL,
         organizationSkillPrompts: true,
+        conversationSteps: true,
         ...(vm ? { vmPublishingProtocol: WORKFLOW_VM_PUBLISHING_PROTOCOL } : {}),
         actions: (vm ? vmPublishingSupported : publishingSupported)
           ? actions.canOpenPullRequest
@@ -2860,6 +2966,8 @@ export const make = Effect.gen(function* () {
           control.operation !== "request_changes"
         )
           return result(run, "conflict");
+        const finish = control.operation === "input" && "finish" in control;
+        const text = control.operation === "approve" || "finish" in control ? null : control.text;
         const previous = run.sequence.responses.find(
           (response) => response.checkpointId === control.checkpointId,
         );
@@ -2869,7 +2977,7 @@ export const make = Effect.gen(function* () {
             run,
             previous.operation === control.operation &&
               previous.userId === requestedBy &&
-              previous.text === (control.operation === "approve" ? null : control.text) &&
+              previous.text === text &&
               (control.operation !== "request_changes" ||
                 sameOrganizationSkills(previous.organizationSkills, control.organizationSkills))
               ? "accepted"
@@ -2879,16 +2987,24 @@ export const make = Effect.gen(function* () {
         if (!(control.operation === "approve" && retryableApproval)) {
           const checkpoint = run.progress.checkpoint;
           const step = activeWorkflowStep(run);
+          const conversation = step?.kind === "agent" ? step.conversation : undefined;
           if (
             !checkpoint ||
             checkpoint.checkpointId !== control.checkpointId ||
             run.progress.revision !== control.expectedRevision ||
             run.approvalAttempt ||
             (control.operation === "input"
-              ? step?.kind !== "input" || run.progress.status !== "awaiting_input"
+              ? (finish ? !conversation : step?.kind !== "input" && !conversation) ||
+                run.progress.status !== "awaiting_input"
               : step?.kind !== "review" || run.progress.status !== "awaiting_review")
           )
             return result(run, "conflict", "This checkpoint changed. Refresh before responding.");
+          if (conversation && !finish && workflowRound(run) >= WORKFLOW_CONVERSATION_ROUND_LIMIT)
+            return result(
+              run,
+              "conflict",
+              "This conversation reached its answer limit. End planning to carry on.",
+            );
           if (control.operation === "approve") {
             if (!run.worktreePath || !run.preparedHead)
               return result(run, "conflict", "The saved result is unavailable. Cancel the run.");
@@ -2931,10 +3047,51 @@ export const make = Effect.gen(function* () {
               ? { organizationSkills: control.organizationSkills }
               : {}),
             userId: requestedBy!,
-            text: control.text,
+            text,
             createdAt: yield* timestamp,
           };
-          if (control.operation === "request_changes" && step?.kind === "review") {
+          if (conversation && !finish) {
+            // An answer starts the next round of the same Agent step.
+            run = {
+              ...run,
+              capacityRetry: undefined,
+              promptDispatched: false,
+              sequence: {
+                ...sequence,
+                stepStartedAt: response.createdAt,
+                responses: [...sequence.responses, response],
+              },
+              progress: {
+                ...run.progress,
+                revision: run.progress.revision + 1,
+                status: "waiting_capacity",
+                checkpoint: null,
+                detail: "Waiting for executor capacity.",
+              },
+            };
+          } else if (conversation) {
+            if (checkpoint.kind !== "input" || !checkpoint.result)
+              return result(run, "conflict", "The conversation result is unavailable.");
+            run = advanceWorkflow({
+              ...run,
+              sequence: {
+                ...sequence,
+                cursor: sequence.cursor + 1,
+                feedback: null,
+                stepStartedAt: response.createdAt,
+                responses: [...sequence.responses, response],
+                completed: [
+                  ...sequence.completed,
+                  {
+                    stepId: step!.id,
+                    generation: sequence.generation,
+                    checkpoint: checkpoint.result,
+                    head: run.preparedHead,
+                  },
+                ],
+              },
+            });
+          } else if (control.operation === "request_changes" && step?.kind === "review") {
             if (
               !run.worktreePath ||
               !run.preparedHead ||
