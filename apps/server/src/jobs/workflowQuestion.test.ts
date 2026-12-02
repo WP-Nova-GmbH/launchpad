@@ -63,6 +63,10 @@ describe("parseWorkflowQuestion", () => {
     ["malformed JSON", block('{"question": "Which?", "options": [')],
     ["one option", block('{"question": "Which?", "options": [{"label": "Only"}]}')],
     [
+      "repeated labels",
+      block('{"question": "Which?", "options": [{"label": "Yes"}, {"label": "Yes"}]}'),
+    ],
+    [
       "too many options",
       block(
         JSON.stringify({

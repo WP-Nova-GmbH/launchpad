@@ -818,10 +818,7 @@ export const make = Effect.gen(function* () {
           : undefined;
         // Later rounds continue the same thread, so only the answer is new.
         const prompt = answer
-          ? [
-              `Answer from ${answer.userId}:\n${answer.text ?? ""}`,
-              workflowConversationProtocol(round),
-            ]
+          ? [`Answer:\n${answer.text ?? ""}`, workflowConversationProtocol(round)]
           : [
               task.stepInstruction,
               `Job context:\n${task.jobContext}`,

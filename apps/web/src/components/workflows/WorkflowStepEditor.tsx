@@ -552,21 +552,22 @@ export function WorkflowStepEditor({
                   "The run waits for each answer before the agent continues.",
                 )}
                 <label className="flex items-start gap-2 text-sm">
-                  <Checkbox
-                    className="mt-0.5"
-                    checked={conversation.skipWhenNoQuestions === true}
-                    aria-describedby={`${id}-skip-help`}
-                    data-workflow-field="skipWhenNoQuestions"
-                    onCheckedChange={(checked) =>
-                      patch({
-                        ...step,
-                        conversation: {
-                          role: conversation.role,
-                          ...(checked ? { skipWhenNoQuestions: true } : {}),
-                        },
-                      })
-                    }
-                  />
+                  <span className="flex pt-0.5">
+                    <Checkbox
+                      checked={conversation.skipWhenNoQuestions === true}
+                      aria-describedby={`${id}-skip-help`}
+                      data-workflow-field="skipWhenNoQuestions"
+                      onCheckedChange={(checked) =>
+                        patch({
+                          ...step,
+                          conversation: {
+                            role: conversation.role,
+                            ...(checked ? { skipWhenNoQuestions: true } : {}),
+                          },
+                        })
+                      }
+                    />
+                  </span>
                   <span className="grid gap-0.5">
                     Skip when the issue needs no questions
                     <span id={`${id}-skip-help`} className="text-xs text-muted-foreground">

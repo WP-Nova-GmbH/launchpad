@@ -138,7 +138,9 @@ it.effect("asks one question per round and carries on after the closing question
       const starts = yield* h.starts;
       assert.lengthOf(starts, 2);
       assert.strictEqual(starts[1]!.message.messageId, "workflow:job-1:step:plan:0:round:1:prompt");
-      assert.include(starts[1]!.message.text, "Exclude archived rows");
+      assert.include(starts[1]!.message.text, "Answer:\nExclude archived rows");
+      // Account IDs mean nothing to the agent.
+      assert.notInclude(starts[1]!.message.text, "user-1");
       assert.notInclude(starts[1]!.message.text, "Interview the person about the issue");
       assert.isUndefined(starts[1]!.bootstrap);
 

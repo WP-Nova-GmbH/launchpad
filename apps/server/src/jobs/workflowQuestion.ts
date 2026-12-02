@@ -24,7 +24,14 @@ const QuestionBlock = Schema.Union([
         label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
         description: Schema.optional(Schema.String.check(Schema.isMaxLength(1_000))),
       }),
-    ).check(Schema.isMinLength(2), Schema.isMaxLength(WORKFLOW_CONVERSATION_OPTION_LIMIT)),
+    ).check(
+      Schema.isMinLength(2),
+      Schema.isMaxLength(WORKFLOW_CONVERSATION_OPTION_LIMIT),
+      // An answer is sent as the chosen label, so labels must tell options apart.
+      Schema.makeFilter(
+        (options) => new Set(options.map((option) => option.label)).size === options.length,
+      ),
+    ),
     recommended: Schema.optional(NonNegativeInt),
   }),
 ]);
@@ -116,11 +123,11 @@ export function workflowConversationProtocol(round: number) {
     round === 0
       ? "This step is a conversation with a person. Ask one question per turn, then stop and wait for the answer. Never use interactive question tools; they cannot reach anyone here."
       : "Continue the conversation. If the person wants to keep planning, find out what is still open.",
-    "End every message with exactly one fenced block like this:",
+    "End your final message of the turn with exactly one fenced block like this, and put it in no other message:",
     block(
       '{"question": "Should the export include archived rows?", "options": [{"label": "No, export what the table shows", "description": "Totals match the table."}, {"label": "Yes, always include them", "description": "Complete, but totals differ."}], "recommended": 0}',
     ),
-    "Give 2 to 4 short options and the index of the one you recommend. The person can also write their own answer.",
+    "Give 2 to 4 short options with different labels and the index of the one you recommend. The person can also write their own answer.",
     "When nothing is left to ask, summarize what was decided above the block and end with:",
     block('{"finished": true}'),
     "The person then decides whether planning is finished.",
