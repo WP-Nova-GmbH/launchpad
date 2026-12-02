@@ -551,7 +551,7 @@ export function usePrivateVmStartup({
                 !relayLaunchConfiguration.moveEnvironmentFiles
               )
                 throw new Error(
-                  "Update Launchpad Connect before moving this chat to a private VM.",
+                  "Update Launchpad Connect before moving this thread to a private VM.",
                 );
               save({ moveDispatched: true });
               const accepted = commandValue(

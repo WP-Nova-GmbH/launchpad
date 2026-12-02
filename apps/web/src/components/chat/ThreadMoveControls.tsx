@@ -410,7 +410,7 @@ function ConnectForMoves({ environmentId }: { environmentId: EnvironmentId }) {
   const reconnect = useAtomCommand(environmentCatalog.retryNow);
   const [busy, setBusy] = useState(false);
   if (controller.linkState.target?.environmentId !== environmentId)
-    return <p>Open Launchpad Connect on this thread’s host to connect it.</p>;
+    return <p>Open Launchpad on this thread’s machine to connect it.</p>;
   const update = async () => {
     if (busy) return;
     setBusy(true);
@@ -833,7 +833,7 @@ function RunOnPicker({
   const workflowBlocker = threadWorkflowMoveBlocker(thread);
   const blocker =
     !relayUrl || !hasCloudPublicConfig()
-      ? "Launchpad Connect isn’t set up on this machine."
+      ? threadRunOnText.noRelayInBuild
       : !session
         ? threadRunOnText.signIn
         : !thread || !config || !source
@@ -1170,7 +1170,9 @@ function RunOnPicker({
                 (choosingVm && !vmRepositorySetupRequired ? vmRepositoryBlocker : null) ??
                 (!blocker && !status && !movePending && !movedAway && !vmSupported && codexSupported
                   ? threadRunOnText.vmRequiresDefaultCodex
-                  : privateVmOptionDetail(label))
+                  : privateVmOptionDetail(
+                      currentConfig?.environment.label ?? currentEnvironment?.label,
+                    ))
               }
               machine="cloud"
               disabled={vmRowDisabled}

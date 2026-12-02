@@ -791,7 +791,7 @@ describe("simplified VM controls", () => {
     expect(button("Open preview…")).toBeDefined();
     expect(button("Recover from backup…")).toBeDefined();
     expect(button("Reset VM…")).toBeUndefined();
-    expect(button("Permanently delete thread")).toBeUndefined();
+    expect(button("Permanently delete thread")).toBeDefined();
   });
   it("shows the relay's reopening state in Run on over a retired machine's old move", async () => {
     fixture.signedIn = true;
@@ -1840,7 +1840,9 @@ describe("simplified VM controls", () => {
     await act(async () => renderer!.update(view(true)));
     expect(dialogText()).not.toContain("Account connected");
     expect(accountPicker().props.value).toBeNull();
-    expect(dialogText()).toContain("Choose an account for this chat.");
+    expect(dialogText()).toContain(
+      "Choose personal sign-in or a connected organization account to continue.",
+    );
   });
   it("consumes Change account through saving, a form remount, and an unknown reply", async () => {
     fixture.local = true;
@@ -1877,7 +1879,9 @@ describe("simplified VM controls", () => {
     await openRunOn();
     await act(async () => button("Change Codex account…").props.onClick());
     expect(accountPicker()).toBeDefined();
-    expect(dialogText()).toContain("Choose an account for this chat.");
+    expect(dialogText()).toContain(
+      "Choose personal sign-in or a connected organization account to continue.",
+    );
     await act(async () => accountPicker().props.onValueChange("organization:org-codex"));
     expect(dialogText()).toContain("Saving choice…");
     fixture.authTransitionKey = "new-selection";
@@ -1900,7 +1904,9 @@ describe("simplified VM controls", () => {
     };
     await act(async () => renderer!.update(view(true)));
     expect(dialogText()).toContain("Account connected");
-    expect(dialogText()).not.toContain("Choose an account for this chat.");
+    expect(dialogText()).not.toContain(
+      "Choose personal sign-in or a connected organization account to continue.",
+    );
     expect(accountPicker()).toBeUndefined();
   });
   it("does not reopen a closed account dialog when its old selection reply arrives", async () => {
@@ -2594,7 +2600,7 @@ describe("VM focused dialog recovery", () => {
   it.each(["reset", "delete", "backup"] as const)(
     "keeps failed %s requests retryable after the menu closes",
     async (kind) => {
-      await openConfirmation(kind, kind !== "delete");
+      await openConfirmation(kind, true);
       expect(renderer!.root.findAllByType("section")).toHaveLength(0);
       fixture.run.mockImplementationOnce(async (request: ThreadVmActionSubmission) => {
         fixture.lifecycle.entries = [request];
@@ -2610,7 +2616,7 @@ describe("VM focused dialog recovery", () => {
               : "Restore this backup",
         ).props.onClick(),
       );
-      await act(async () => renderer!.update(view(kind !== "delete")));
+      await act(async () => renderer!.update(view(true)));
       expect(dialogs()[0]!.findByProps({ role: "alert" }).children).toEqual([
         "Relay did not confirm the request",
       ]);

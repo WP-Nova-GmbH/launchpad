@@ -315,9 +315,7 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
         const previous = await read(scope);
         if (previous) {
           if (options?.allowExisting === false)
-            throw new Error(
-              "Another move isn’t confirmed yet. Check it before choosing a destination.",
-            );
+            throw new Error("Resolve the current move before choosing a destination.");
           if (
             !previous.accepted &&
             !previous.rejection &&
@@ -354,7 +352,7 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
           "relay" in accepted ? accepted : { status: "accepted", sequence: accepted.sequence };
       } catch (cause) {
         if (!isCurrent())
-          throw new Error("Your account changed before the move was sent.", { cause });
+          throw new Error("Your account changed. Reopen this thread to check the move.", { cause });
         if (isThreadMovePreflightError(cause) && firstAttempt) {
           const rejected = await storage.withLock(storageKey(scope), async () => {
             const current = await read(scope);

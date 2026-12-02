@@ -190,7 +190,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
           normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
         )
           return yield* new OrchestrationDispatchCommandError({
-            message: "Connect to this thread’s Launchpad Connect account before changing it.",
+            message: "This thread isn’t connected through this app’s Launchpad Connect.",
           });
         // Do not send a token to a relay selected by an environment snapshot.
         const session = registry.get(managedRelaySessionAtom);
@@ -223,7 +223,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
           );
           if (health.threadVmCapabilities?.moveEnvironmentFiles !== true)
             return yield* new ThreadMovePreflightError({
-              message: "Update Launchpad Connect before moving this chat to a private VM.",
+              message: "Update Launchpad Connect before moving this thread to a private VM.",
             });
         }
         const clerkToken = yield* session.readClerkToken().pipe(
@@ -315,8 +315,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
             )
               return yield* new OrchestrationDispatchCommandError({
-                message:
-                  "Connect to this thread’s Launchpad Connect account before reading the request’s result.",
+                message: "This thread isn’t connected through this app’s Launchpad Connect.",
               });
             const session = registry.get(managedRelaySessionAtom);
             if (!session)
@@ -436,7 +435,7 @@ export function createPortableThreadCommandAtoms<R, E>(
             normalizeSecureRelayUrl(relay.relayUrl) !== normalizeSecureRelayUrl(route.relayUrl)
           )
             return yield* new OrchestrationDispatchCommandError({
-              message: "Connect to this thread’s Launchpad Connect account to read queued changes.",
+              message: "This thread isn’t connected through this app’s Launchpad Connect.",
             });
           const clerkToken = yield* session.readClerkToken();
           if (!clerkToken)

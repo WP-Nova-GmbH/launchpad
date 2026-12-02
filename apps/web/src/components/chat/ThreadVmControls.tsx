@@ -507,9 +507,7 @@ function VmCodexSignIn({
   };
   return (
     <section aria-label="VM Codex sign-in" className="grid w-full gap-4">
-      {accountSelectionRequired || forceChoice ? (
-        <Note>Choose an account for this chat.</Note>
-      ) : null}
+      {accountSelectionRequired || forceChoice ? <Note>{threadVmText.chooseAccount}</Note> : null}
       {!sourceData?.unsupported ? (
         <RadioGroup
           aria-label="Codex account for this VM"
@@ -1002,12 +1000,12 @@ function ThreadVmControlPanel({
           )}
         />
       ) : null}
-      {standalone && presentation.canDelete ? (
+      {presentation.canDelete ? (
         <MenuAction
           label="Permanently delete thread"
           danger
           disabled={disabled}
-          onPress={() => openConfirmation("delete")}
+          onPress={perform(close, () => openConfirmation("delete"))}
         />
       ) : null}
     </div>

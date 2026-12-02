@@ -144,7 +144,7 @@ export const configureThreadVmRepository = Effect.fn("ThreadVmRepositoryBinding.
     const url = normalizeSecureRelayUrl(vm.relayUrl),
       issuer = normalizeSecureRelayUrl(vm.relayIssuer);
     if (!url || !issuer)
-      return yield* workspaceFailure("The VM configuration in Launchpad Connect is invalid.");
+      return yield* workspaceFailure("This VM’s connection settings are invalid.");
     const prior = yield* readThreadVmRepositoryBinding();
     const client = yield* makeExecutorRelayApiClient({
       url,

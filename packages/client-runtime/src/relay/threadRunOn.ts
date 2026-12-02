@@ -25,7 +25,9 @@ export const threadRunOnText = {
   vmRepositoryUnavailable:
     "The VM’s repository isn’t available yet. Reconnect to its machine and try again.",
   vmRequiresDefaultCodex: "Private VMs currently require the default Codex provider.",
-  vmAccountPending: "Confirm the saved VM account choice before moving.",
+  vmAccountPending:
+    "Your VM account choice isn’t confirmed yet. Check it under VM account… before moving.",
+  noRelayInBuild: "Launchpad Connect isn’t available in this build of the app.",
   storageUnreadable:
     "Could not read the last move from this device. Fix storage before sending another.",
   checkFailed: "Could not check whether the move went through.",
@@ -36,8 +38,8 @@ export const threadRunOnText = {
 } as const;
 
 /** Describes the Private VM option wherever a thread can be placed in one. */
-export function privateVmOptionDetail(machineLabel: string) {
-  return `Its own VM, with a copy of ${machineLabel}’s checkout`;
+export function privateVmOptionDetail(machineLabel: string | undefined) {
+  return `Its own VM, with a copy of ${machineLabel ? `${machineLabel}’s` : "this"} checkout`;
 }
 
 /** Relay placement owns an admitted move. Before admission the queue controls order and status. */

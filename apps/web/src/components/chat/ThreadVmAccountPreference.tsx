@@ -67,7 +67,8 @@ export function ThreadVmAccountPreference({
         <DialogHeader>
           <DialogTitle>Account for the next VM</DialogTitle>
           <DialogDescription>
-            Remember a Codex account for this chat. Your current machine’s account stays unchanged.
+            Remember a Codex account for this thread. Your current machine’s account stays
+            unchanged.
           </DialogDescription>
         </DialogHeader>
         <DialogPanel>

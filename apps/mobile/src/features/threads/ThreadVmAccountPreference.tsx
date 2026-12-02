@@ -115,7 +115,7 @@ export function ThreadVmAccountPreference({
               Account for the next VM
             </Text>
             <Text className="text-sm text-muted-foreground">
-              Remember a Codex account for this chat. Your current machine’s account stays
+              Remember a Codex account for this thread. Your current machine’s account stays
               unchanged.
             </Text>
             <View accessibilityRole="radiogroup" accessibilityLabel="Codex account for the next VM">

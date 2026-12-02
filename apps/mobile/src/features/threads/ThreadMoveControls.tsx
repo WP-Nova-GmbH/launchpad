@@ -915,11 +915,10 @@ function ThreadMachinePicker({
   ]);
 
   const currentIsVm = currentConfig?.environment.threadVm?.threadId === threadId;
-  const currentLabel = currentIsVm
-    ? "Private VM"
-    : (currentConfig?.environment.label ??
-      environments.find((item) => item.environmentId === currentEnvironmentId)?.label ??
-      "Current machine");
+  const currentMachineName =
+    currentConfig?.environment.label ??
+    environments.find((item) => item.environmentId === currentEnvironmentId)?.label;
+  const currentLabel = currentIsVm ? "Private VM" : (currentMachineName ?? "Current machine");
   const selectedProvider = config?.providers.find(
     // Composer settings can name a draft provider that has not run on this thread.
     (provider) => provider.instanceId === providerInstanceId,
@@ -933,7 +932,7 @@ function ThreadMachinePicker({
   );
   const workflowBlocker = threadWorkflowMoveBlocker(thread);
   const setupBlocker = !relayUrl
-    ? "Set up Launchpad Connect on this thread’s machine to move threads."
+    ? threadRunOnText.noRelayInBuild
     : !session
       ? threadRunOnText.signIn
       : workflowBlocker
@@ -1179,7 +1178,8 @@ function ThreadMachinePicker({
                 { allowExisting: destination === undefined },
               );
         ensureCurrent();
-        if (outcome.status === "unknown") setError(threadRunOnText.sendUnconfirmed);
+        // The status box already explains an unknown outcome and offers Send again.
+        if (outcome.status === "unknown") setError(null);
         else if (outcome.status === "rejected")
           setError(outcome.detail ?? threadRunOnText.rejected);
         else setOpenedLocation(null);
@@ -1374,8 +1374,8 @@ function ThreadMachinePicker({
                       title="Private VM"
                       subtitle={
                         setupBlocker
-                          ? privateVmOptionDetail(currentLabel)
-                          : (vmBlocker ?? privateVmOptionDetail(currentLabel))
+                          ? privateVmOptionDetail(currentMachineName)
+                          : (vmBlocker ?? privateVmOptionDetail(currentMachineName))
                       }
                       accessibilityRole="radio"
                       accessibilityState={{ checked: false }}
@@ -1492,7 +1492,7 @@ function ThreadMachinePicker({
                       !session && hasCloudPublicConfig()
                         ? "Sign in to Launchpad Connect"
                         : unavailable
-                          ? "Reconnect environment"
+                          ? "Reconnect"
                           : "View setup instructions"
                     }
                     onPress={setup}

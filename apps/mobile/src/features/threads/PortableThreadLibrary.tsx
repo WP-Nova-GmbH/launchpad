@@ -689,7 +689,7 @@ function SavedConversation({
                   {queueDraft.rejection ??
                     (queueDraft.accepted
                       ? "Updating queue… Refresh to check its current state."
-                      : "This queue request is saved until the environment confirms it.")}
+                      : "This queue request isn’t confirmed yet.")}
                 </Text>
                 {(!queueDraft.accepted || queueDraft.rejection) && (
                   <Action
@@ -700,9 +700,7 @@ function SavedConversation({
                         : void changeQueue(queueDraft.command.type === "thread.queue.resume")
                     }
                   >
-                    {queueDraft.rejection
-                      ? "Dismiss rejected request"
-                      : "Retry saved queue request"}
+                    {queueDraft.rejection ? "Dismiss rejected request" : "Send again"}
                   </Action>
                 )}
               </View>

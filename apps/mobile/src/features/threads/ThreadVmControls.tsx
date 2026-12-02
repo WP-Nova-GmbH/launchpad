@@ -338,7 +338,7 @@ function VmCodexAccountDialog({
           ? `This VM request changed. ${threadVmText.requestChanged}`
           : display.error
             ? threadVmText.signInCheckFailed
-            : `${threadVmText.checkingSignIn}…`}
+            : threadVmText.checkingSignIn}
       </Text>
       <VmCodexAccountIdentity source={display.source} />
       {display.error ? (
@@ -506,7 +506,7 @@ function VmCodexSignIn({
         {unknownChoice
           ? threadVmText.choiceUnconfirmed
           : display.phase === "checking"
-            ? `${threadVmText.checkingSignIn}…`
+            ? threadVmText.checkingSignIn
             : threadVmText.chooseAccount}
       </Text>
       {!sourceData?.unsupported ? (
@@ -972,12 +972,12 @@ function ThreadVmControlPanel({
           }
         />
       ) : null}
-      {standalone && presentation.canDelete ? (
+      {presentation.canDelete ? (
         <ActionButton
           label="Permanently delete thread"
           danger
           disabled={disabled}
-          onPress={() => openConfirmation("delete")}
+          onPress={() => open(() => openConfirmation("delete"))}
         />
       ) : null}
     </VmActionList>

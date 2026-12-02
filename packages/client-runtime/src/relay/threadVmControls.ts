@@ -380,7 +380,9 @@ export function withPortableThreadDeletion<
             },
           });
         if (registry.get(managedRelaySessionAtom) !== session)
-          throw new Error("Your account changed before the deletion was sent.");
+          throw new Error(
+            "Your account changed. Check whether the deletion went through before trying again.",
+          );
         const result = await action.run(registry, { ...saved, ...scope });
         if (result._tag === "Failure") throw squashAtomCommandFailure(result);
         if (registry.get(managedRelaySessionAtom) !== session)
@@ -691,7 +693,7 @@ export function threadVmPresentation(input: {
       : status?.setupPhase === "failed" && !status.pendingProviderAuth
         ? "Preparation stopped. Cancel this setup before trying another move. Your conversation is kept."
         : status?.restore?.errorCode || status?.reset?.errorCode || status?.finalSave?.errorCode
-          ? "Couldn’t confirm the last step. Your data is kept. Check status, or cancel the step."
+          ? `Couldn’t confirm the last step. Your data is kept. Check status${status?.restore?.canCancel === true || ["pending", "creating"].includes(status?.reset?.phase ?? "") ? ", or cancel the step" : ""}.`
           : status?.allocation?.state === "paused"
             ? "The conversation is available. Resume the VM when you need to continue working."
             : awaitingSourceActivation
@@ -718,7 +720,7 @@ export function threadVmPresentation(input: {
   const disabledReason =
     capability && input.capabilities !== undefined
       ? input.capabilities === null
-        ? "Couldn’t check what Launchpad Connect supports. Check status before continuing."
+        ? "The available VM actions aren’t known yet. Check status before continuing."
         : !input.capabilities[capability]
           ? "This VM action isn’t available right now."
           : null
