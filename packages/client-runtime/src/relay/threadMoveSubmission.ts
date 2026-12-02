@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   OrchestrationDispatchCommandError,
+  OrchestrationGetSnapshotError,
   ProjectId,
   type ThreadId,
   type ThreadMoveDestination,
@@ -12,6 +13,8 @@ import {
 } from "@t3tools/contracts";
 import type { RelayPortableThreadPlacement, RelayThreadVmStatus } from "@t3tools/contracts/relay";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { threadCommandAcceptance, type CommandSubmission } from "../operations/commands.ts";
 import type { EnvironmentProject } from "../state/models.ts";
@@ -47,6 +50,70 @@ export type ThreadMoveSubmission = typeof Submission.Type;
 /** This client rejected a scoped move before it sent the command. */
 export class ThreadMovePreflightError extends OrchestrationDispatchCommandError {}
 const isThreadMovePreflightError = Schema.is(Schema.instanceOf(ThreadMovePreflightError));
+
+const isSnapshotError = Schema.is(OrchestrationGetSnapshotError);
+/**
+ * Explains a failed ignored .env listing. Only a server that understands file selection
+ * returns a typed error, so only then can a move skip the files and keep them local.
+ * Older servers fail with a defect and would copy every file.
+ */
+export function threadVmMoveEnvironmentFileListingFailure(cause: Cause.Cause<unknown> | undefined) {
+  const error = cause ? Option.getOrUndefined(Cause.findErrorOption(cause)) : undefined;
+  return isSnapshotError(error)
+    ? { message: error.message, canMoveWithoutFiles: true }
+    : {
+        message: "Couldn’t list .env files. Retry the check or update the source machine’s server.",
+        canMoveWithoutFiles: false,
+      };
+}
+
+/** Remembers, per project, which ignored .env files were last copied to a private VM. */
+export function createVmEnvironmentFileMemory(
+  storage: Pick<ThreadMoveSubmissionStorage, "read" | "write">,
+) {
+  const key = (environmentId: string, projectId: string) =>
+    `t3code.vm-environment-files.${JSON.stringify([environmentId, projectId])}`;
+  return {
+    /** The remembered names that this checkout still offers, or `[]`. */
+    read: async (environmentId: string, projectId: string, offered: readonly string[]) => {
+      try {
+        const remembered: unknown = JSON.parse(
+          (await storage.read(key(environmentId, projectId))) ?? "[]",
+        );
+        return Array.isArray(remembered) ? offered.filter((file) => remembered.includes(file)) : [];
+      } catch {
+        return [];
+      }
+    },
+    write: (environmentId: string, projectId: string, files: readonly string[]) =>
+      storage.write(key(environmentId, projectId), JSON.stringify(files)).catch(() => undefined),
+  };
+}
+
+/**
+ * A request to reopen the private VM file picker for a thread once its current move is gone.
+ * "Choose files again" cancels a move whose file choice went stale; the Run on picker
+ * honors the request when the Private VM destination becomes available again.
+ */
+export function createVmFileChoiceRequests() {
+  let request: { threadId: string; operationId: string } | null = null;
+  const listeners = new Set<() => void>();
+  const set = (next: typeof request) => {
+    request = next;
+    for (const listener of listeners) listener();
+  };
+  return {
+    get: () => request,
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    request: (threadId: string, operationId: string) => set({ threadId, operationId }),
+    clear: (threadId: string) => {
+      if (request?.threadId === threadId) set(null);
+    },
+  };
+}
 export interface ThreadMoveSubmissionScope {
   readonly accountId: string;
   readonly relayUrl: string;

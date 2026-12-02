@@ -1934,6 +1934,9 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       yield* fs.writeFileString(path.join(worktree, ".env.preview"), "WORKTREE_SECRET=fixture\n");
       const deniedThreadId = ThreadId.make("hidden-env-thread");
       const deniedProjectId = ProjectId.make("hidden-env-project");
+      const nestedProjectId = ProjectId.make("nested-env-project");
+      const nested = path.join(checkout, "packages");
+      yield* fs.makeDirectory(nested);
       const deletedThreadId = ThreadId.make("deleted-env-thread");
       const createdAt = "2026-11-19T10:00:00.000Z";
       const modelJson = encodeModelSelection(defaultModelSelection);
@@ -1945,10 +1948,14 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
       yield* buildAppUnderTest({
         onDatabase: (sql) =>
           Effect.gen(function* () {
-            for (const id of [defaultProjectId, deniedProjectId]) {
+            for (const [id, root] of [
+              [defaultProjectId, checkout],
+              [deniedProjectId, checkout],
+              [nestedProjectId, nested],
+            ] as const) {
               yield* sql`INSERT INTO projection_projects
                 (project_id,title,workspace_root,scripts_json,created_at,updated_at)
-                VALUES(${id},'Project',${checkout},'[]',${createdAt},${createdAt})`;
+                VALUES(${id},'Project',${root},'[]',${createdAt},${createdAt})`;
             }
             for (const [id, projectId, deletedAt] of [
               [defaultThreadId, defaultProjectId, null],
@@ -1986,6 +1993,13 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
           }
           const deleted = yield* Effect.flip(discover({ threadId: deletedThreadId }));
           assert.equal(deleted._tag, "OrchestrationGetSnapshotError");
+          // Clients show this reason, so it must survive the RPC boundary.
+          const nestedFailure = yield* Effect.flip(discover({ projectId: nestedProjectId }));
+          assert.deepInclude(nestedFailure, {
+            _tag: "OrchestrationGetSnapshotError",
+            message:
+              "This project isn’t at the root of its Git checkout, so its .env files can’t be listed.",
+          });
         }),
       );
     }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),

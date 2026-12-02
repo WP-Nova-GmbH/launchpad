@@ -2634,13 +2634,18 @@ const makeWsRpcLayer = (
                 }),
               )
               .pipe(
+                // Clients show this reason and may continue without copying any files.
                 Effect.mapError((cause) =>
                   cause._tag === "EnvironmentAuthorizationError" ||
                   cause._tag === "OrchestrationGetSnapshotError"
                     ? cause
                     : new OrchestrationGetSnapshotError({
                         message:
-                          "Could not check the source checkout for ignored environment files.",
+                          cause._tag === "ThreadWorkspaceTransferError"
+                            ? cause.message
+                            : cause._tag === "TimeoutError"
+                              ? "Listing ignored .env files took longer than 15 seconds."
+                              : "Could not check the source checkout for ignored .env files.",
                       }),
                 ),
               ),

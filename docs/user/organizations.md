@@ -422,8 +422,8 @@ ask us to raise it when you hit it.
 ## Thread VM policy
 
 To start a new thread in a dedicated VM, choose **Run on → New private VM** before sending
-your first message. Launchpad copies your current checkout, including uncommitted changes,
-and sends the message when the VM is ready. Cancelling setup keeps your draft.
+your first message. Launchpad copies your current checkout, including uncommitted changes and
+the ignored `.env` files you choose, and sends the message when the VM is ready. Cancelling setup keeps your draft.
 
 Start a thread with the default Codex provider on your machine, then use **Run on → Private VM**
 to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
@@ -437,8 +437,10 @@ The move also waits for active threads, checkpoints, setup tasks and open termin
 same checkout. Worktrees outside the selected checkout can keep working. Pending prompts wait
 until the snapshot is ready. Manually paused queues stay paused. A move to a private VM includes
 tracked files and new files Git has not ignored, including staged and unstaged changes in that
-checkout. Expand **Copy ignored .env files** to choose the files the VM needs.
-Git-ignored data and generated dependencies stay on the machine. With Git 2.36 or later, linked
+checkout. If the checkout has Git-ignored `.env` files, Launchpad lists them first: check the
+ones the VM needs. Launchpad remembers the choice for the project. Other Git-ignored data and
+generated dependencies stay on the machine. If the checkout changes after you choose, the move
+stops; use **Choose files again** to cancel it and pick again. With Git 2.36 or later, linked
 worktrees nested inside that checkout stay on the machine too. If Codex needs a file left on the
 machine to resume the conversation, Launchpad identifies the file and stops the move.
 When the thread moves back, Launchpad uses a separate worktree if the original checkout contains

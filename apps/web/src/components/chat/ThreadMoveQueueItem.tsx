@@ -21,7 +21,7 @@ import type { RelayPortableThreadPlacement } from "@t3tools/contracts/relay";
 import { ArrowRightIcon, CheckIcon, LaptopIcon, ServerIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useReducer, useState, type ReactNode } from "react";
 import { useEnvironments } from "../../state/environments";
-import { threadMoveRelayUrl } from "../../state/thread-move-submissions";
+import { threadMoveRelayUrl, vmFileChoiceRequests } from "../../state/thread-move-submissions";
 import { portableThreadLibrary, threadVmControls } from "../../state/threads";
 import { Button } from "../ui/button";
 import { useThreadVmUi, useThreadMovePlacement } from "./ThreadVmControls";
@@ -168,6 +168,17 @@ function ThreadMoveQueueItemContent({
     (entry?.destination.kind === "environment" ? entry.destination.environmentId : undefined);
   const destination =
     entry || activeMove ? (outbound ? "Private VM" : machineLabel(destinationId)) : "New location";
+  // A stale .env choice cannot be retried: cancel, then reopen the picker once the source is back.
+  const chooseFilesAction =
+    presentation.needsFileChoice && activeMove && activeCancellationAction
+      ? {
+          pending: activeCancellationAction.pending,
+          onPress: () => {
+            vmFileChoiceRequests.request(threadId, activeMove.operationId);
+            activeCancellationAction.onPress();
+          },
+        }
+      : undefined;
   const SourceIcon = sourceIsVm ? ServerIcon : LaptopIcon;
   const DestinationIcon = outbound ? ServerIcon : LaptopIcon;
   const cancelAction =
@@ -230,15 +241,26 @@ function ThreadMoveQueueItemContent({
             </p>
           )}
         </div>
-        {retryAction && (
+        {chooseFilesAction ? (
           <Button
             size="xs"
             variant="secondary"
-            disabled={disabled || retryAction.pending}
-            onClick={retryAction.onPress}
+            disabled={disabled || chooseFilesAction.pending}
+            onClick={chooseFilesAction.onPress}
           >
-            {retryAction.label}
+            Choose files again
           </Button>
+        ) : (
+          retryAction && (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={disabled || retryAction.pending}
+              onClick={retryAction.onPress}
+            >
+              {retryAction.label}
+            </Button>
+          )
         )}
         {presentation.ownsNotice &&
           !waiting &&

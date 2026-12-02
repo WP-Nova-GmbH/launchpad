@@ -18,6 +18,7 @@ import {
   threadMoveOriginalLocationBlocker,
   threadMoveRepositoryCanonicalKey,
   threadMoveProviderSupported,
+  threadVmMoveEnvironmentFileListingFailure,
   threadWorkflowMoveBlocker,
   type ThreadMoveSubmission,
 } from "@t3tools/client-runtime/relay/threadMoveSubmission";
@@ -39,7 +40,15 @@ import {
   type ThreadMoveDestination,
   type ThreadVmMoveEnvironmentFilesResult,
 } from "@t3tools/contracts";
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { Alert, Keyboard, Modal, Platform, Pressable, ScrollView, View } from "react-native";
 import * as Crypto from "expo-crypto";
 import * as Option from "effect/Option";
@@ -50,7 +59,12 @@ import { ComposerInlineControl } from "../../components/ComposerToolbar";
 import { ContextSheetSize } from "../../components/ContextSheetSize";
 import { EnvironmentMachineSymbol } from "../../components/EnvironmentMachineSymbol";
 import { MaterialListRow } from "../../components/MaterialListRow";
-import { threadMoveSubmissions, threadMoveRelayUrl } from "../../state/thread-move-submissions";
+import {
+  threadMoveSubmissions,
+  threadMoveRelayUrl,
+  vmEnvironmentFileMemory,
+  vmFileChoiceRequests,
+} from "../../state/thread-move-submissions";
 import {
   environmentThreadDetails,
   openPortableThreadChat,
@@ -450,35 +464,66 @@ function EnvironmentFileCheckbox({ checked }: { checked: boolean | "mixed" }) {
 function PrivateVmEnvironmentFiles({
   environmentId,
   threadId,
+  projectId,
+  sourceLabel,
   onCancel,
   onConfirm,
 }: {
   environmentId: EnvironmentId;
   threadId: ThreadId;
+  /** Remembers the choice for this project. */
+  projectId: string | undefined;
+  /** The machine that keeps every file the user leaves unchecked. */
+  sourceLabel: string;
   onCancel: () => void;
-  onConfirm: (selection: ThreadVmMoveEnvironmentFilesResult) => void;
+  /**
+   * Called right away when the checkout has no ignored .env files.
+   * `null` moves without a file selection; the server then keeps every ignored file local.
+   */
+  onConfirm: (selection: ThreadVmMoveEnvironmentFilesResult | null) => void;
 }) {
   const listFiles = useAtomCommand(threadVmControls.listMoveEnvironmentFiles, {
     reportFailure: false,
   });
   const [listing, setListing] = useState<ThreadVmMoveEnvironmentFilesResult | null>();
-  const [expanded, setExpanded] = useState(false);
+  const [failure, setFailure] =
+    useState<ReturnType<typeof threadVmMoveEnvironmentFileListingFailure>>();
   const [checked, setChecked] = useState(() => new Set<string>());
   const loading = listing === undefined;
+  const confirm = useEffectEvent(onConfirm);
   useEffect(() => {
     if (!loading) return;
     let active = true;
-    void listFiles({ environmentId, input: { threadId } })
-      .then((result) => {
-        if (active) setListing(result._tag === "Success" ? result.value : null);
-      })
-      .catch(() => {
-        if (active) setListing(null);
-      });
+    void (async () => {
+      const result = await listFiles({ environmentId, input: { threadId } });
+      if (result._tag === "Failure") {
+        if (!active) return;
+        setFailure(threadVmMoveEnvironmentFileListingFailure(result.cause));
+        setListing(null);
+        return;
+      }
+      const next = result.value;
+      // Nothing to choose: continue as if the user confirmed an empty choice.
+      if (next.files.length === 0) {
+        if (active) confirm(next);
+        return;
+      }
+      const remembered = projectId
+        ? await vmEnvironmentFileMemory.read(environmentId, projectId, next.files)
+        : [];
+      if (!active) return;
+      setChecked(new Set(remembered));
+      setFailure(undefined);
+      setListing(next);
+    })().catch(() => {
+      if (!active) return;
+      setFailure(threadVmMoveEnvironmentFileListingFailure(undefined));
+      setListing(null);
+    });
     return () => {
       active = false;
     };
-  }, [environmentId, listFiles, loading, threadId]);
+  }, [environmentId, listFiles, loading, projectId, threadId]);
 
   const selectedFiles = listing?.files.filter((file) => checked.has(file)) ?? [];
   const allSelected = selectedFiles.length === listing?.files.length;
@@ -486,76 +531,78 @@ function PrivateVmEnvironmentFiles({
 
   return (
     <View className="gap-3">
-      {listing?.files.length ? (
-        <View className="overflow-hidden rounded-2xl">
-          <MaterialListRow
-            title="Copy ignored .env files"
-            subtitle={
-              selectedFiles.length > 0
-                ? `${selectedFiles.length} of ${listing.files.length} selected`
-                : "Keep on source"
-            }
-            accessibilityState={{ expanded }}
-            trailing={
-              <SymbolView
-                name={expanded ? "chevron.down" : "chevron.right"}
-                size={16}
-                tintColorClassName="accent-chevron"
-              />
-            }
-            onPress={() => setExpanded((current) => !current)}
-          />
-          {expanded ? (
-            <>
+      {listing ? (
+        <>
+          <View className="gap-1">
+            <View className="flex-row items-baseline justify-between gap-2">
+              <Text className="text-sm font-t3-medium text-foreground">
+                Copy ignored .env files
+              </Text>
+              <Text accessibilityLiveRegion="polite" className="text-xs text-foreground-muted">
+                {selectedFiles.length > 0
+                  ? `${selectedFiles.length} of ${listing.files.length} selected`
+                  : `Stays on ${sourceLabel}`}
+              </Text>
+            </View>
+            <Text className="text-xs text-foreground-muted">
+              Other Git-ignored files, like dependencies and build output, stay on {sourceLabel}.
+            </Text>
+          </View>
+          <View className="overflow-hidden rounded-2xl">
+            {listing.files.length > 1 ? (
               <MaterialListRow
-                title="Select all"
+                title={`Select all ${listing.files.length} files`}
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: bulkSelection }}
                 trailing={<EnvironmentFileCheckbox checked={bulkSelection} />}
                 onPress={() => setChecked(new Set(allSelected ? [] : listing.files))}
               />
-              {listing.files.map((file) => (
-                <MaterialListRow
-                  key={file}
-                  title={file}
-                  titleNumberOfLines={0}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: checked.has(file) }}
-                  trailing={<EnvironmentFileCheckbox checked={checked.has(file)} />}
-                  onPress={() =>
-                    setChecked((previous) => {
-                      const next = new Set(previous);
-                      if (next.has(file)) next.delete(file);
-                      else next.add(file);
-                      return next;
-                    })
-                  }
-                />
-              ))}
-            </>
-          ) : null}
-        </View>
+            ) : null}
+            {listing.files.map((file) => (
+              <MaterialListRow
+                key={file}
+                title={file}
+                titleNumberOfLines={0}
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: checked.has(file) }}
+                trailing={<EnvironmentFileCheckbox checked={checked.has(file)} />}
+                onPress={() =>
+                  setChecked((previous) => {
+                    const next = new Set(previous);
+                    if (next.has(file)) next.delete(file);
+                    else next.add(file);
+                    return next;
+                  })
+                }
+              />
+            ))}
+          </View>
+        </>
       ) : (
         <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
-          {listing === undefined
-            ? "Looking for .env files…"
-            : listing === null
-              ? "Couldn’t list .env files. Retry the check or update the source machine’s server."
-              : "No ignored .env files found in this checkout."}
+          {listing === undefined ? "Looking for .env files…" : failure?.message}
         </Text>
       )}
       {listing === null ? (
-        <Action label="Retry file check" onPress={() => setListing(undefined)} />
+        <>
+          <Action label="Retry file check" onPress={() => setListing(undefined)} />
+          {failure?.canMoveWithoutFiles ? (
+            <Action label="Continue without .env files" onPress={() => onConfirm(null)} />
+          ) : null}
+        </>
       ) : (
         <Action
           label="Move to VM"
           disabled={listing === undefined}
           onPress={() => {
-            if (listing) onConfirm({ ...listing, files: selectedFiles });
+            if (!listing) return;
+            if (projectId)
+              void vmEnvironmentFileMemory.write(environmentId, projectId, selectedFiles);
+            onConfirm({ ...listing, files: selectedFiles });
           }}
         />
       )}
-      <Action label="Cancel" onPress={onCancel} />
+      <Action label="Back" onPress={onCancel} />
     </View>
   );
 }
@@ -1003,6 +1050,29 @@ function ThreadMachinePicker({
   if (vmFilePicker !== null && vmFilePicker !== vmFilePickerKey) setVmFilePicker(null);
   const choosingVmFiles =
     pickerVisible && !disabled && vmBlocker === null && vmFilePicker === vmFilePickerKey;
+  const fileChoiceRequest = useSyncExternalStore(
+    vmFileChoiceRequests.subscribe,
+    vmFileChoiceRequests.get,
+  );
+  const fileChoiceOperation =
+    fileChoiceRequest?.threadId === threadId ? fileChoiceRequest.operationId : null;
+  const canChooseVm = !currentIsVm && currentEnvironmentId === environmentId;
+  // "Choose files again" opens Run on once its cancelled move is gone. The file step
+  // follows when the Private VM row is usable; its repository check runs only while open.
+  const fileChoiceReady =
+    fileChoiceOperation !== null &&
+    activeThreadMove(movePlacement)?.operationId !== fileChoiceOperation &&
+    canChooseVm &&
+    !outstanding &&
+    setupBlocker === null;
+  if (fileChoiceReady && (!pickerVisible || vmFilePicker !== vmFilePickerKey)) {
+    setOpenedLocation(locationKey);
+    setVmFilePicker(vmFilePickerKey);
+  }
+  const fileChoiceSettled = fileChoiceReady || !canChooseVm;
+  useEffect(() => {
+    if (fileChoiceOperation !== null && fileChoiceSettled) vmFileChoiceRequests.clear(threadId);
+  }, [fileChoiceOperation, fileChoiceSettled, threadId]);
   const destinationLabel = (destination: ThreadMoveDestination) => {
     if (destination.kind === "vm") return "Private VM";
     const target = projects.find(
@@ -1171,7 +1241,7 @@ function ThreadMachinePicker({
       tintColorClassName="accent-icon-muted"
     />
   );
-  const pickerTitle = choosingVmFiles ? "Move to Private VM" : "Run on";
+  const pickerTitle = choosingVmFiles ? "Move to private VM" : "Run on";
   return (
     <View className="gap-1 px-3 py-1">
       <ComposerInlineControl
@@ -1262,20 +1332,27 @@ function ThreadMachinePicker({
                     key={vmFilePickerKey}
                     environmentId={environmentId}
                     threadId={threadId}
+                    projectId={source?.id}
+                    sourceLabel={currentLabel}
                     onCancel={() => setVmFilePicker(null)}
-                    onConfirm={({ files, checkoutKey }) => {
+                    onConfirm={(selection) => {
                       setVmFilePicker(null);
-                      void run("send", {
-                        kind: "vm",
-                        environmentFiles: files,
-                        environmentFileSource: {
-                          environmentId,
-                          checkoutKey,
-                          ...(vmFileSourceGeneration === undefined
-                            ? {}
-                            : { generation: vmFileSourceGeneration }),
-                        },
-                      });
+                      void run(
+                        "send",
+                        selection
+                          ? {
+                              kind: "vm",
+                              environmentFiles: selection.files,
+                              environmentFileSource: {
+                                environmentId,
+                                checkoutKey: selection.checkoutKey,
+                                ...(vmFileSourceGeneration === undefined
+                                  ? {}
+                                  : { generation: vmFileSourceGeneration }),
+                              },
+                            }
+                          : { kind: "vm" },
+                      );
                     }}
                   />
                 </View>

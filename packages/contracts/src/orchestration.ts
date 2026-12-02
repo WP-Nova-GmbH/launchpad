@@ -998,6 +998,13 @@ export const ThreadVmMoveEnvironmentFilesResult = Schema.Struct({
   checkoutKey: ThreadVmMoveCheckoutKey,
 });
 export type ThreadVmMoveEnvironmentFilesResult = typeof ThreadVmMoveEnvironmentFilesResult.Type;
+/**
+ * Ends the failure detail of a VM move that needs a new .env file choice. Retrying cannot
+ * fix it, so clients offer to cancel the move and open the file picker again.
+ */
+export const THREAD_VM_MOVE_CHOOSE_FILES_AGAIN = "Choose files again to continue.";
+export const threadVmMoveNeedsFileChoice = (detail: string | null | undefined) =>
+  detail?.endsWith(THREAD_VM_MOVE_CHOOSE_FILES_AGAIN) === true;
 const ThreadMoveVmDestination = Schema.Struct({
   kind: Schema.Literal("vm"),
   environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),

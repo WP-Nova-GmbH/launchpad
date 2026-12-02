@@ -2,7 +2,11 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 export const threadMoveRelayUrl = () =>
   normalizeSecureRelayUrl(resolveCloudPublicConfig().relayUrl ?? "");
-import { createThreadMoveSubmissionJournal } from "@t3tools/client-runtime/relay/threadMoveSubmission";
+import {
+  createThreadMoveSubmissionJournal,
+  createVmEnvironmentFileMemory,
+  createVmFileChoiceRequests,
+} from "@t3tools/client-runtime/relay/threadMoveSubmission";
 
 export const portableThreadIntentStorage = {
   read: async (key) => localStorage.getItem(key),
@@ -22,3 +26,5 @@ export const portableThreadIntentStorage = {
 } satisfies import("@t3tools/client-runtime/relay/threadMoveSubmission").ThreadMoveSubmissionStorage;
 
 export const threadMoveSubmissions = createThreadMoveSubmissionJournal(portableThreadIntentStorage);
+export const vmEnvironmentFileMemory = createVmEnvironmentFileMemory(portableThreadIntentStorage);
+export const vmFileChoiceRequests = createVmFileChoiceRequests();

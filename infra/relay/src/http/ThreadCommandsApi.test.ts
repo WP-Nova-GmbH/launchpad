@@ -83,7 +83,7 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           const rejected = yield* journal.command(threadId, command.commandId);
           expect(rejected?.receipt).toMatchObject({
             status: "rejected",
-            detail: expect.stringContaining("selection changed"),
+            detail: expect.stringContaining("changed location after you chose .env files"),
           });
           yield* sql`UPDATE relay_thread_placements SET environment_id='source', generation=3
             WHERE thread_id=${threadId}`;

@@ -9,6 +9,7 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import {
+  THREAD_VM_MOVE_CHOOSE_FILES_AGAIN,
   ThreadVmMoveEnvironmentFilePath,
   ThreadVmMoveEnvironmentFilePaths,
 } from "@t3tools/contracts";
@@ -198,6 +199,10 @@ const listTrackedPaths = Effect.fnUntraced(function* (root: string) {
 
 const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
 const isEnvironmentSelection = Schema.is(ThreadVmMoveEnvironmentFilePaths);
+const isEnvironmentName = (entry: string) => {
+  const name = entry.split("/").at(-1);
+  return name === ".env" || name?.startsWith(".env.") === true;
+};
 
 const privateVmIgnoreConfig = Effect.fnUntraced(function* (root: string) {
   // Read just the ignore settings from normal Git configuration. Other
@@ -241,7 +246,7 @@ const checkIgnored = Effect.fnUntraced(function* (
     },
   );
   if (code !== 0 && code !== 1)
-    return yield* workspaceFailure("Git could not verify the ignored environment files.");
+    return yield* workspaceFailure("Git could not check which .env files are ignored.");
   return new Set(stdout.split("\0").filter(Boolean));
 });
 
@@ -250,10 +255,7 @@ export const findIgnoredPrivateVmEnvironmentFiles = Effect.fnUntraced(function* 
   root: string,
   entries: ReadonlyArray<string>,
 ) {
-  const paths = entries.filter((entry) => {
-    const name = entry.split("/").at(-1);
-    return safeWorkspacePath(entry) && (name === ".env" || name?.startsWith(".env."));
-  });
+  const paths = entries.filter((entry) => safeWorkspacePath(entry) && isEnvironmentName(entry));
   if (!paths.length) return new Set<string>();
   return yield* checkIgnored(root, paths, yield* privateVmIgnoreConfig(root));
 });
@@ -285,19 +287,28 @@ const validEnvironmentFile = Effect.fnUntraced(function* (root: string, entry: s
 
 const staleEnvironmentChoices = () =>
   new ThreadWorkspaceTransferError({
-    message:
-      "The source checkout or its ignored environment files changed. Cancel this move and choose the files again.",
+    message: `This checkout changed after you chose .env files. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
     requiresRetry: true,
   });
+
+const keyHalf = (value: string) =>
+  NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 32);
+// The first half binds the checkout directory, the second half the files offered from it.
+const checkoutKeyHalf = (key: string) => key.slice(0, 32);
+const offeredFilesKeyHalf = (key: string) => key.slice(32);
+
+const checkoutChangedWhileListing = () =>
+  workspaceFailure("The checkout changed while listing .env files. Retry the check.");
 
 const discoverPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
   checkout: string,
   ignoreConfig: ReadonlyArray<string>,
+  checkoutChanged: () => ThreadWorkspaceTransferError,
 ) {
   const fs = yield* workspaceFileSystem;
   const before = yield* lstat(checkout);
   if (!before.isDirectory() || (yield* fs.realPath(checkout)) !== checkout)
-    return yield* staleEnvironmentChoices();
+    return yield* checkoutChanged();
   const { stdout } = yield* workspaceGit(checkout, [
     ...ignoreConfig,
     "ls-files",
@@ -319,13 +330,10 @@ const discoverPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
   }
   const files = [...offered].sort();
   if (!isEnvironmentSelection(files))
-    return yield* workspaceFailure("Too many ignored environment files to list for this checkout.");
+    return yield* workspaceFailure("This checkout has too many ignored .env files to list.");
   const identity = filesystemIdentity(before);
-  if (filesystemIdentity(yield* lstat(checkout)) !== identity)
-    return yield* staleEnvironmentChoices();
-  const checkoutKey = NodeCrypto.createHash("sha256")
-    .update(`${checkout}\0${identity}\0${files.join("\0")}`)
-    .digest("hex");
+  if (filesystemIdentity(yield* lstat(checkout)) !== identity) return yield* checkoutChanged();
+  const checkoutKey = keyHalf(`${checkout}\0${identity}`) + keyHalf(files.join("\0"));
   return { files, checkoutKey, identity };
 });
 
@@ -337,12 +345,15 @@ export const listPrivateVmEnvironmentFiles = Effect.fn("listPrivateVmEnvironment
   const checkout = yield* fs.realPath(root);
   const { stdout: top } = yield* workspaceGit(checkout, ["rev-parse", "--show-toplevel"]);
   if ((yield* fs.realPath(top.replace(/\n$/u, ""))) !== checkout)
-    return yield* workspaceFailure("Select a Git checkout root to list ignored environment files.");
+    return yield* workspaceFailure(
+      "This project isn’t at the root of its Git checkout, so its .env files can’t be listed.",
+    );
   const { files, checkoutKey } = yield* discoverPrivateVmEnvironmentFiles(
     checkout,
     yield* privateVmIgnoreConfig(checkout),
+    checkoutChangedWhileListing,
   );
-  if ((yield* fs.realPath(root)) !== checkout) return yield* staleEnvironmentChoices();
+  if ((yield* fs.realPath(root)) !== checkout) return yield* checkoutChangedWhileListing();
   return { files, checkoutKey };
 });
 
@@ -466,14 +477,24 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   let ignoredEnvironmentFiles: Set<string> | undefined;
   let uncheckedEnvironmentFiles: Set<string> | undefined;
   let intendedCheckoutIdentity: string | undefined;
+  let offeredFilesChanged = false;
   if (environmentFiles !== undefined) {
     if (!isEnvironmentSelection(environmentFiles))
-      return yield* workspaceFailure("The environment file selection is invalid.");
+      return yield* workspaceFailure("The .env file selection is invalid.");
     selectedEnvironmentFiles = new Set(environmentFiles);
     const ignoreConfig = yield* privateVmIgnoreConfig(root);
     if (checkoutKey !== undefined) {
-      const offered = yield* discoverPrivateVmEnvironmentFiles(root, ignoreConfig);
-      if (offered.checkoutKey !== checkoutKey) return yield* staleEnvironmentChoices();
+      const offered = yield* discoverPrivateVmEnvironmentFiles(
+        root,
+        ignoreConfig,
+        staleEnvironmentChoices,
+      );
+      if (checkoutKeyHalf(offered.checkoutKey) !== checkoutKeyHalf(checkoutKey))
+        return yield* staleEnvironmentChoices();
+      // Ignored files that appeared or disappeared since the picker stay local. Only a
+      // file that Git stopped ignoring could travel against the user's choice.
+      offeredFilesChanged =
+        offeredFilesKeyHalf(offered.checkoutKey) !== offeredFilesKeyHalf(checkoutKey);
       intendedCheckoutIdentity = offered.identity;
       ignoredEnvironmentFiles = new Set(offered.files);
       uncheckedEnvironmentFiles = new Set(
@@ -492,7 +513,7 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
           )
         )
           return yield* new ThreadWorkspaceTransferError({
-            message: `Selected environment file ${quoteWorkspacePath(entry)} is no longer an ignored regular file in this checkout.`,
+            message: `Selected .env file ${quoteWorkspacePath(entry)} was deleted or changed since you chose it. Restore it and retry, or cancel the move.`,
             requiresRetry: true,
           });
       }
@@ -509,6 +530,12 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
       addPathAndParents(selected, entry);
     for (const entry of stdout.split("\0").filter(Boolean)) {
       if (uncheckedEnvironmentFiles?.has(entry)) continue;
+      // The picker's file list changed, so this file may have been offered and left unchecked.
+      if (offeredFilesChanged && isEnvironmentName(entry) && !selectedEnvironmentFiles.has(entry))
+        return yield* new ThreadWorkspaceTransferError({
+          message: `Git no longer ignores ${quoteWorkspacePath(entry)}, so it would be copied to the VM. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
+          requiresRetry: true,
+        });
       // Git emits an untracked nested repository as a directory, which the scan checks for .git.
       addPathAndParents(selected, entry.replace(/\/$/u, ""));
     }

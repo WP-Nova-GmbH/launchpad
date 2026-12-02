@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import {
   CommandId,
   MessageId,
   EnvironmentId,
+  OrchestrationGetSnapshotError,
   ThreadId,
   ProjectId,
   ThreadMoveEnqueueCommand,
@@ -16,6 +18,7 @@ import {
   threadMoveOriginalLocationBlocker,
   threadMoveRepositoryCanonicalKey,
   threadMoveProviderSupported,
+  threadVmMoveEnvironmentFileListingFailure,
   threadWorkflowMoveBlocker,
   type ThreadMoveSubmissionStorage,
 } from "./threadMoveSubmission.ts";
@@ -64,6 +67,23 @@ function storage() {
   };
   return { values, storage: result };
 }
+describe("private VM .env listing failures", () => {
+  it("offers a move without files only when the source server reported the failure", () => {
+    const reason = "Listing ignored .env files took longer than 15 seconds.";
+    expect(
+      threadVmMoveEnvironmentFileListingFailure(
+        Cause.fail(new OrchestrationGetSnapshotError({ message: reason })),
+      ),
+    ).toEqual({ message: reason, canMoveWithoutFiles: true });
+    // An older server has no handler and would copy every file with a plain VM move.
+    for (const cause of [Cause.die("Unknown request tag"), undefined])
+      expect(threadVmMoveEnvironmentFileListingFailure(cause)).toMatchObject({
+        message: expect.stringContaining("update the source machine’s server"),
+        canMoveWithoutFiles: false,
+      });
+  });
+});
+
 describe("durable queued move submission", () => {
   const scopedMove = () => ({
     ...command(),

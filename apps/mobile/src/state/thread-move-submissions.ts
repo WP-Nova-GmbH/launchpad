@@ -1,4 +1,8 @@
-import { createThreadMoveSubmissionJournal } from "@t3tools/client-runtime/relay/threadMoveSubmission";
+import {
+  createThreadMoveSubmissionJournal,
+  createVmEnvironmentFileMemory,
+  createVmFileChoiceRequests,
+} from "@t3tools/client-runtime/relay/threadMoveSubmission";
 import { writeFileAtomically } from "../lib/atomic-file";
 import { resolveConfiguredRelayUrl } from "../lib/relayConfig";
 
@@ -36,3 +40,5 @@ export const portableThreadIntentStorage = {
 } satisfies import("@t3tools/client-runtime/relay/threadMoveSubmission").ThreadMoveSubmissionStorage;
 
 export const threadMoveSubmissions = createThreadMoveSubmissionJournal(portableThreadIntentStorage);
+export const vmEnvironmentFileMemory = createVmEnvironmentFileMemory(portableThreadIntentStorage);
+export const vmFileChoiceRequests = createVmFileChoiceRequests();

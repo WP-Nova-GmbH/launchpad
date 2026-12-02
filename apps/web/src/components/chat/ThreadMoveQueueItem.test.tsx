@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   MessageId,
   ProjectId,
+  THREAD_VM_MOVE_CHOOSE_FILES_AGAIN,
   ThreadId,
   type ThreadMoveQueueEntry,
   type ThreadPromptQueue,
@@ -41,7 +42,18 @@ const fixture = vi.hoisted(() => ({
   refresh: vi.fn(),
   signIn: vi.fn(),
   uuid: vi.fn(),
+  fileChoice: null as { get: () => { threadId: string; operationId: string } | null } | null,
 }));
+async function submissionsModule() {
+  const { createVmFileChoiceRequests } =
+    await import("@t3tools/client-runtime/relay/threadMoveSubmission");
+  const vmFileChoiceRequests = createVmFileChoiceRequests();
+  fixture.fileChoice ??= vmFileChoiceRequests;
+  return {
+    threadMoveRelayUrl: () => fixture.relayUrl,
+    vmFileChoiceRequests: fixture.fileChoice as typeof vmFileChoiceRequests,
+  };
+}
 function read(atom: unknown) {
   if (atom === "session") return fixture.session;
   if (atom === "view")
@@ -102,9 +114,7 @@ vi.mock("@t3tools/client-runtime/relay/portableThreadPresentation", () => ({
 vi.mock("../../state/threads", threads);
 vi.mock("../../state/use-atom-command", () => ({ useAtomCommand: commands }));
 vi.mock("../../state/environments", () => ({ useEnvironments: environments }));
-vi.mock("../../state/thread-move-submissions", () => ({
-  threadMoveRelayUrl: () => fixture.relayUrl,
-}));
+vi.mock("../../state/thread-move-submissions", submissionsModule);
 vi.mock("../../lib/utils", () => ({ randomUUID: fixture.uuid }));
 vi.mock("./ThreadVmControls", () => ({ useThreadVmUi: vmUi, useThreadMovePlacement: () => null }));
 vi.mock("../ui/button", () => ({ Button: "button" }));
@@ -118,9 +128,7 @@ vi.mock("../../../../mobile/node_modules/expo-crypto", () => ({ randomUUID: fixt
 vi.mock("../../../../mobile/src/state/threads", threads);
 vi.mock("../../../../mobile/src/state/use-atom-command", () => ({ useAtomCommand: commands }));
 vi.mock("../../../../mobile/src/state/environments", () => ({ useEnvironments: environments }));
-vi.mock("../../../../mobile/src/state/thread-move-submissions", () => ({
-  threadMoveRelayUrl: () => fixture.relayUrl,
-}));
+vi.mock("../../../../mobile/src/state/thread-move-submissions", submissionsModule);
 vi.mock("../../../../mobile/src/components/AppText", () => ({ AppText: "span" }));
 vi.mock("../../../../mobile/src/components/AppSymbol", () => ({ SymbolView: () => null }));
 vi.mock("../../../../mobile/src/features/threads/ThreadVmControls", () => ({
@@ -589,6 +597,32 @@ for (const [surface, Component, useCancellation, MoveItem] of [
       expect(button("Retry move")).toBeUndefined();
       expect(button("Cancel move")).toBeDefined();
       expect(fixture.dispatch).not.toHaveBeenCalled();
+    });
+    it("offers to choose files again instead of a retry that cannot fix a stale .env choice", async () => {
+      const detail = `This checkout changed after you chose .env files. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`;
+      await render(initialQueue, environmentId, threadId, {
+        ...activeReturnPlacement,
+        activeMove: { ...activeReturnMove, retryRequiredAttempt: 4 },
+        moveFailures: [
+          {
+            environmentId: "vm",
+            generation: 3,
+            attempt: 4,
+            active: true,
+            detail,
+            reportedAt: "2026-10-26T09:01:00.000Z",
+          },
+        ],
+      });
+      expect(JSON.stringify(renderer!.toJSON())).toContain(detail);
+      expect(button("Retry move")).toBeUndefined();
+      await click("Choose files again");
+      expect(fixture.cancelActive).toHaveBeenCalledWith(
+        expect.objectContaining({ operationId: "return", sourceGeneration: 3 }),
+      );
+      expect(fixture.retryActive).not.toHaveBeenCalled();
+      // The Run on picker reopens the file step once this move is gone.
+      expect(fixture.fileChoice?.get()).toEqual({ threadId, operationId: "return" });
     });
     it("cancels a relay move while the source socket is unavailable", async () => {
       await act(async () => {

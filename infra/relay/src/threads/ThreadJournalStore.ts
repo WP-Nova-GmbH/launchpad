@@ -5,6 +5,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import {
   AuthSessionUser,
   ClientOrchestrationCommand,
+  THREAD_VM_MOVE_CHOOSE_FILES_AGAIN,
   OrchestrationEvent,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -39,8 +40,7 @@ const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(OrchestrationEvent
 
 export const RELAY_VM_PROMPT_PLACEMENT_REJECTION = "private_vm_placement_changed";
 export const RELAY_VM_MOVE_WITHDRAWAL = "private_vm_move_withdrawn";
-const moveSourceChanged =
-  "The source of the environment file selection changed. Choose files again.";
+const moveSourceChanged = `This thread changed location after you chose .env files. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`;
 const moveEnvironmentSource = (command: ClientOrchestrationCommand) =>
   (command.type === "thread.move.enqueue" || command.type === "thread.move.edit") &&
   command.destination.kind === "vm"

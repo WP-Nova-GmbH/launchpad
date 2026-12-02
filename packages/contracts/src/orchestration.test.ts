@@ -96,7 +96,7 @@ it.effect("keeps selected private VM environment files in the portable move comm
         destination,
       });
       if (move.type !== type) throw new Error("Different move command decoded");
-      assert.deepStrictEqual(move.destination, destination);
+      assert.deepStrictEqual<unknown>(move.destination, destination);
     }
   }),
 );

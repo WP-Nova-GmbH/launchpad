@@ -324,9 +324,7 @@ it.layer(layer)("whole thread transfer archive", (it) => {
           );
           expect(error).toMatchObject({
             _tag: "ThreadWorkspaceOmittedFileError",
-            message: expect.stringContaining(
-              "Codex history references a file in a linked worktree",
-            ),
+            message: expect.stringContaining("Codex history refers to a file in a linked worktree"),
           });
           expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
           expect(yield* f.fs.exists(image)).toBe(true);

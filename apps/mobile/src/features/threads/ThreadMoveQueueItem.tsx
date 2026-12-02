@@ -26,7 +26,7 @@ import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { useEnvironments } from "../../state/environments";
-import { threadMoveRelayUrl } from "../../state/thread-move-submissions";
+import { threadMoveRelayUrl, vmFileChoiceRequests } from "../../state/thread-move-submissions";
 import { portableThreadLibrary, threadVmControls } from "../../state/threads";
 import { useThreadVmUi, useThreadMovePlacement } from "./ThreadVmControls";
 export { useThreadMovePlacement } from "./ThreadVmControls";
@@ -214,6 +214,17 @@ function ThreadMoveQueueItemContent({
     (entry?.destination.kind === "environment" ? entry.destination.environmentId : undefined);
   const destination =
     entry || activeMove ? (outbound ? "Private VM" : machineLabel(destinationId)) : "New location";
+  // A stale .env choice cannot be retried: cancel, then reopen the picker once the source is back.
+  const chooseFilesAction =
+    presentation.needsFileChoice && activeMove && activeCancellationAction
+      ? {
+          pending: activeCancellationAction.pending,
+          onPress: () => {
+            vmFileChoiceRequests.request(threadId, activeMove.operationId);
+            activeCancellationAction.onPress();
+          },
+        }
+      : undefined;
   const cancelAction =
     activeCancellationAction ??
     (onCancel
@@ -268,12 +279,20 @@ function ThreadMoveQueueItemContent({
             </Text>
           )}
         </View>
-        {retryAction && (
+        {chooseFilesAction ? (
           <Action
-            label={retryAction.label}
-            disabled={disabled || retryAction.pending}
-            onPress={retryAction.onPress}
+            label="Choose files again"
+            disabled={disabled || chooseFilesAction.pending}
+            onPress={chooseFilesAction.onPress}
           />
+        ) : (
+          retryAction && (
+            <Action
+              label={retryAction.label}
+              disabled={disabled || retryAction.pending}
+              onPress={retryAction.onPress}
+            />
+          )
         )}
         {presentation.ownsNotice &&
           !waiting &&

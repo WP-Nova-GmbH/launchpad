@@ -6,6 +6,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeUtil from "node:util";
 import {
   CommandId,
+  THREAD_VM_MOVE_CHOOSE_FILES_AGAIN,
   ModelSelection,
   ThreadId,
   type ThreadMoveDestination,
@@ -269,7 +270,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       )
         return yield* fail(
           owner.threadId,
-          "The source of the environment file selection changed. Cancel this move and choose files again.",
+          `This thread changed location after you chose .env files. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
           true,
         );
     }

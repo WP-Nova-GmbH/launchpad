@@ -1070,7 +1070,9 @@ for (const lost of [
             if (moveNestedWorktree) {
               if (toPrivateVm) {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
-                  message: expect.stringContaining("ignored environment files changed"),
+                  message: expect.stringContaining(
+                    'Selected .env file ".env" was deleted or changed',
+                  ),
                 });
                 expect(manualFailures).toHaveLength(1);
                 expect(uploadStarts).toBe(0);

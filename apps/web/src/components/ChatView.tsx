@@ -2584,7 +2584,8 @@ export default function ChatView(props: ChatViewProps) {
   const privateVmFilePickerRevisionRef = useRef(0);
   const [privateVmFileSelection, setPrivateVmFileSelectionState] = useState<{
     scope: string;
-    selection: ThreadVmMoveEnvironmentFilesResult;
+    /** `null` starts the VM without copying ignored files. */
+    selection: ThreadVmMoveEnvironmentFilesResult | null;
   } | null>(null);
   const privateVmFileSelectionRef = useRef<typeof privateVmFileSelection>(null);
   const setPrivateVmFileSelection = useCallback((selection: typeof privateVmFileSelection) => {
@@ -6183,6 +6184,8 @@ export default function ChatView(props: ChatViewProps) {
     gitStatusQuery.data?.refName,
     envMode,
   ]);
+  const privateVmSourceLabel =
+    activeEnvironmentOption?.label ?? activeEnvironment?.label ?? "the source machine";
   const openPrivateVmFilePicker = () => {
     // Opening the picker supersedes a send still waiting for attachments.
     privateVmFilePickerRevisionRef.current += 1;
@@ -8281,7 +8284,7 @@ export default function ChatView(props: ChatViewProps) {
         openPrivateVmFilePicker();
         return;
       }
-      const { files, checkoutKey } = privateVmFileSelection.selection;
+      const fileSelection = privateVmFileSelection.selection;
       const filePickerRevision = privateVmFilePickerRevisionRef.current;
 
       sendInFlightRef.current = true;
@@ -8339,11 +8342,16 @@ export default function ChatView(props: ChatViewProps) {
               commandId: CommandId.make(randomUUID()),
               messageId: newMessageId(),
               threadId: threadIdForSend,
-              destination: {
-                kind: "vm",
-                environmentFiles: files,
-                environmentFileSource: { environmentId, checkoutKey },
-              },
+              destination: fileSelection
+                ? {
+                    kind: "vm",
+                    environmentFiles: fileSelection.files,
+                    environmentFileSource: {
+                      environmentId,
+                      checkoutKey: fileSelection.checkoutKey,
+                    },
+                  }
+                : { kind: "vm" },
               position: "next",
               createdAt,
             },
@@ -11088,10 +11096,7 @@ export default function ChatView(props: ChatViewProps) {
                                     showPrivateVmOption
                                       ? {
                                           selected: privateVmSelected,
-                                          sourceLabel:
-                                            activeEnvironmentOption?.label ??
-                                            activeEnvironment?.label ??
-                                            "the source machine",
+                                          sourceLabel: privateVmSourceLabel,
                                           disabledReason: privateVmDisabledReason,
                                           onOpenChange: setPrivateVmPickerOpen,
                                           onSelect: openPrivateVmFilePicker,
@@ -11175,7 +11180,8 @@ export default function ChatView(props: ChatViewProps) {
                 key={privateVmFileScope}
                 environmentId={environmentId}
                 target={{ projectId: activeProject.id }}
-                {...(privateVmFileSelection
+                sourceLabel={privateVmSourceLabel}
+                {...(privateVmFileSelection?.selection
                   ? { initialSelection: privateVmFileSelection.selection }
                   : {})}
                 disabled={privateVmDisabledReason !== null}

@@ -58,7 +58,7 @@ it.layer(testLayer)("Private VM workspace selection", (it) => {
         yield* Effect.flip(scanWorkspaceFiles(f.checkout, true, [], checkoutKey)),
       ).toMatchObject({
         requiresRetry: true,
-        message: expect.stringContaining("ignored environment files changed"),
+        message: expect.stringContaining(`Git no longer ignores "${f.ignored}"`),
       });
 
       yield* f.fs.rename(f.checkout, f.path.join(f.root, "previous"));
@@ -67,6 +67,23 @@ it.layer(testLayer)("Private VM workspace selection", (it) => {
       expect(replacement.files).toEqual(files);
       expect(replacement.checkoutKey).not.toBe(checkoutKey);
       yield* Effect.flip(scanWorkspaceFiles(f.checkout, true, files, checkoutKey));
+    }),
+  );
+  it.effect("keeps ignored files created or removed after the picker local", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const created = ".env.created";
+      const { checkoutKey } = yield* listPrivateVmEnvironmentFiles(f.checkout);
+      yield* f.fs.writeFileString(f.ignoreFile, `${f.ignored}\n${created}\n`);
+      yield* f.fs.writeFileString(f.path.join(f.checkout, created), "CREATED=1\n");
+      const paths = (selection: ReadonlyArray<string>) =>
+        scanWorkspaceFiles(f.checkout, true, selection, checkoutKey).pipe(
+          Effect.map(({ files }) => files.map(({ path }) => path)),
+        );
+      expect(yield* paths([f.ignored])).toEqual([f.ignored, ".gitignore"]);
+
+      yield* f.fs.remove(f.path.join(f.checkout, f.ignored));
+      expect(yield* paths([])).toEqual([".gitignore"]);
     }),
   );
   it.effect(

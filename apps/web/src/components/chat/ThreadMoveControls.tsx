@@ -40,9 +40,13 @@ import {
   RefreshCwIcon,
   TriangleAlertIcon,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import * as Option from "effect/Option";
-import { threadMoveSubmissions, threadMoveRelayUrl } from "../../state/thread-move-submissions";
+import {
+  threadMoveSubmissions,
+  threadMoveRelayUrl,
+  vmFileChoiceRequests,
+} from "../../state/thread-move-submissions";
 import {
   openPortableThreadChat,
   threadEnvironment,
@@ -886,6 +890,26 @@ function RunOnPicker({
   useEffect(() => {
     if (choosingVmFiles) vmFilePickerHeading.current?.focus();
   }, [choosingVmFiles]);
+  const fileChoiceRequest = useSyncExternalStore(
+    vmFileChoiceRequests.subscribe,
+    vmFileChoiceRequests.get,
+  );
+  const fileChoiceOperation =
+    fileChoiceRequest?.threadId === threadId ? fileChoiceRequest.operationId : null;
+  // "Choose files again" opens Run on once its cancelled move is gone. The file step
+  // follows when the Private VM row is usable; its repository check runs only while open.
+  const fileChoiceReady =
+    fileChoiceOperation !== null &&
+    activeThreadMove(movePlacement)?.operationId !== fileChoiceOperation &&
+    choosingVm;
+  if (fileChoiceReady && (!open || vmFilePicker !== vmFilePickerKey)) {
+    setVmFilePicker(vmFilePickerKey);
+    setOpen(true);
+  }
+  const fileChoiceSettled = fileChoiceReady || isVm || movedAway;
+  useEffect(() => {
+    if (fileChoiceOperation !== null && fileChoiceSettled) vmFileChoiceRequests.clear(threadId);
+  }, [fileChoiceOperation, fileChoiceSettled, threadId]);
   const canChooseVmAccount =
     session !== null && route?.phase === "active" && vmSupported && !isVm && !movedAway;
   const originalLocationAttempted = useRef(false);
@@ -1076,7 +1100,7 @@ function RunOnPicker({
         >
           <div className="flex items-center justify-between gap-2 px-1 pb-2 pt-1">
             <PopoverTitle ref={vmFilePickerHeading} tabIndex={choosingVmFiles ? -1 : undefined}>
-              {choosingVmFiles ? "Move to Private VM" : "Run on"}
+              {choosingVmFiles ? "Move to private VM" : "Run on"}
             </PopoverTitle>
             {!choosingVmFiles && <ThreadVmRefreshButton />}
           </div>
@@ -1097,25 +1121,30 @@ function RunOnPicker({
                 key={vmFilePickerKey}
                 environmentId={environmentId}
                 target={{ threadId }}
+                projectId={source?.id}
+                sourceLabel={label}
                 actionLabel="Move to VM"
+                cancelLabel="Back"
                 disabled={vmRowDisabled}
-                onCancel={() => {
+                onCancel={() => setVmFilePicker(null)}
+                onConfirm={(selection) => {
                   setVmFilePicker(null);
-                  setOpen(false);
-                }}
-                onConfirm={({ files, checkoutKey }) => {
-                  setVmFilePicker(null);
-                  void run("send", {
-                    kind: "vm",
-                    environmentFiles: files,
-                    environmentFileSource: {
-                      environmentId,
-                      checkoutKey,
-                      ...(vmFileSourceGeneration === undefined
-                        ? {}
-                        : { generation: vmFileSourceGeneration }),
-                    },
-                  });
+                  void run(
+                    "send",
+                    selection
+                      ? {
+                          kind: "vm",
+                          environmentFiles: selection.files,
+                          environmentFileSource: {
+                            environmentId,
+                            checkoutKey: selection.checkoutKey,
+                            ...(vmFileSourceGeneration === undefined
+                              ? {}
+                              : { generation: vmFileSourceGeneration }),
+                          },
+                        }
+                      : { kind: "vm" },
+                  );
                 }}
               />
             </div>

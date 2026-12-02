@@ -3,7 +3,10 @@ import * as Encoding from "effect/Encoding";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { ThreadVmMoveEnvironmentFilePath } from "@t3tools/contracts";
+import {
+  THREAD_VM_MOVE_CHOOSE_FILES_AGAIN,
+  ThreadVmMoveEnvironmentFilePath,
+} from "@t3tools/contracts";
 import { syncThreadArtifactPath } from "./ThreadArtifactDurability.ts";
 import { workspaceGit as git, workspaceGitText as gitText } from "./ThreadWorkspaceGit.ts";
 import { workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
@@ -144,15 +147,14 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
       if ((name !== ".env" && !name.startsWith(".env.")) || tracked.has(file)) continue;
       if (!safeWorkspacePath(file))
         return yield* new ThreadWorkspaceOmittedFileError({
-          message: `A saved Git checkpoint contains excluded environment file ${quoteWorkspacePath(file)}. Cancel the move to continue here.`,
+          message: `A saved turn in this thread includes ${quoteWorkspacePath(file)}, which can’t be copied to a VM. Cancel the move to keep working here.`,
         });
       if (!selectedPaths.has(file)) {
         candidates.add(file);
         continue;
       }
       const digest = copied.get(file);
-      if (!digest)
-        return yield* workspaceFailure("A selected environment file is missing from the copy.");
+      if (!digest) return yield* workspaceFailure("A selected .env file is missing from the copy.");
       let blob = blobs.get(digest);
       if (!blob) {
         blob = yield* gitText(root, [
@@ -165,7 +167,7 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
       }
       if (entry !== `100644 blob ${blob}\t${file}` && entry !== `100755 blob ${blob}\t${file}`)
         return yield* new ThreadWorkspaceOmittedFileError({
-          message: `A saved Git checkpoint contains a different version of ${quoteWorkspacePath(file)}. Cancel the move to keep that version on this machine.`,
+          message: `A saved turn in this thread includes a different version of ${quoteWorkspacePath(file)}. Cancel the move to keep that version on this machine.`,
         });
     }
   }
@@ -175,7 +177,7 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
     (yield* findIgnoredPrivateVmEnvironmentFiles(root, [...candidates])).values().next().value;
   if (file !== undefined)
     return yield* new ThreadWorkspaceOmittedFileError({
-      message: `A saved Git checkpoint contains ignored environment file ${quoteWorkspacePath(file)}. Cancel the move to continue here, or start a new move and select that file if it is available.`,
+      message: `A saved turn in this thread includes ${quoteWorkspacePath(file)}, which you didn’t choose to copy. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
     });
 });
 
@@ -232,14 +234,13 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       if (omitted.some((entry) => folded === entry || folded.startsWith(`${entry}/`)))
         return yield* new ThreadWorkspaceOmittedFileError({
           message:
-            "Codex history references a file in a linked worktree that stays on this machine. Cancel the move to continue here.",
+            "Codex history refers to a file in a linked worktree that stays on this machine. Cancel the move to keep working here.",
         });
       if (selected && !selected.has(source)) {
-        const detail = isEnvironmentPath(source)
-          ? "Cancel this move. Start a new move and select that environment file if it is available."
-          : "Cancel this move to continue here.";
         return yield* new ThreadWorkspaceOmittedFileError({
-          message: `Codex history references ${quoteWorkspacePath(source)}, which stays on this machine. ${detail}`,
+          message: isEnvironmentPath(source)
+            ? `Codex history refers to ${quoteWorkspacePath(source)}, which you didn’t choose to copy. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`
+            : `Codex history refers to ${quoteWorkspacePath(source)}, which stays on this machine. Cancel the move to keep working here.`,
         });
       }
     }
@@ -358,7 +359,7 @@ const excludeImportedEnvironmentFiles = Effect.fnUntraced(function* (
   for (const file of environmentFiles)
     if (!ignored.has(file))
       return yield* workspaceFailure(
-        `Could not keep copied environment file ${quoteWorkspacePath(file)} ignored by Git in the destination checkout.`,
+        `Could not keep the copied .env file ${quoteWorkspacePath(file)} ignored by Git on the VM.`,
       );
   yield* syncThreadArtifactPath(exclude);
   yield* syncThreadArtifactPath(info);
@@ -382,7 +383,7 @@ export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function
       manifest.files.filter((file) => file.kind === "file").map((file) => file.path),
     );
     if (manifest.environmentFiles.some((file) => !regularFiles.has(file)))
-      return yield* workspaceFailure("A copied environment file is missing from this workspace.");
+      return yield* workspaceFailure("A copied .env file is missing from this workspace.");
   }
   const prefix = checkpointPrefix(input.threadId);
   if (

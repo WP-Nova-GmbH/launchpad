@@ -1,4 +1,8 @@
-import type { ThreadMoveQueueEntry, ThreadQueueEntry } from "@t3tools/contracts";
+import {
+  threadVmMoveNeedsFileChoice,
+  type ThreadMoveQueueEntry,
+  type ThreadQueueEntry,
+} from "@t3tools/contracts";
 import type {
   RelayPortableThreadPlacement,
   RelayThreadVmProviderAuth,
@@ -220,6 +224,7 @@ export function threadMoveQueuePresentation(input: {
   let detail: string | null = null;
   let step: number | null = null;
   let tone: "neutral" | "attention" | "danger" = "neutral";
+  let needsFileChoice = false;
   const relayCancelling = activeMove?.phase === "aborting" || activeMove?.phase === "reopening";
   if (activeMove?.phase === "reopening") {
     label = "Reopening source…";
@@ -261,6 +266,8 @@ export function threadMoveQueuePresentation(input: {
           failure.attempt === activeMove.retryRequiredAttempt,
       )?.detail ?? "Retry the save or cancel the move.";
     tone = "danger";
+    needsFileChoice = threadVmMoveNeedsFileChoice(detail);
+    if (needsFileChoice) label = ".env files changed";
   } else if (activeMove?.retryRequestedAttempt !== undefined) {
     label = "Retry requested";
     detail = "Waiting for the source to try saving again.";
@@ -323,12 +330,15 @@ export function threadMoveQueuePresentation(input: {
     detail = "Retry cancellation to send the same request.";
     tone = "attention";
     step = null;
+    needsFileChoice = false;
   }
   return {
     previousErrors: matching?.moveFailures?.filter((failure) => !failure.active).slice(0, 2) ?? [],
     ownsNotice: ownership.ownsNotice,
     label,
     detail,
+    /** Retrying this failed save cannot help; the move needs a new .env file choice. */
+    needsFileChoice,
     tone,
     steps,
     step,
