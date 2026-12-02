@@ -60,7 +60,7 @@ import {
   type CodexSessionRuntimeShape,
   type CodexThreadSnapshot,
 } from "./CodexSessionRuntime.ts";
-import { makeCodexAdapter } from "./CodexAdapter.ts";
+import { CODEX_SHARED_SUBSCRIPTION_UNSUPPORTED, makeCodexAdapter } from "./CodexAdapter.ts";
 import { ThreadVmCodexAuthSourceError } from "../../relay/ThreadVmCodexAuthSource.ts";
 const encodeUnknownJson = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeCodexSettings = Schema.decodeSync(CodexSettings);
@@ -3506,6 +3506,36 @@ usageLimitLayer("CodexAdapterLive usage limits", (it) => {
           .filter((event) => event.payload.failureReason === "model-capacity")
           .map((event) => event.turnId),
         ["overloaded", "generic", "unclassified", "capacity429", "terminal"],
+      );
+    }),
+  );
+
+  it.effect("explains a shared-subscription rejection instead of relaying its JSON", () =>
+    Effect.gen(function* () {
+      const { adapter, runtime } = yield* startUsageLimitRuntime();
+      const raw =
+        '{\n  "error": {\n    "code": "subscription_sharing_unsupported_capability",\n    "message": "User subscription sharing currently supports only text, image, and file messages.",\n    "param": "input",\n    "type": "invalid_request_error"\n  }\n}';
+      const events = yield* adapter.streamEvents.pipe(
+        Stream.filter((event) => event.type === "runtime.error" || event.type === "turn.completed"),
+        Stream.take(2),
+        Stream.runCollect,
+        Effect.forkChild,
+      );
+      yield* runtime.emit(codexErrorNotification({ id: "shared", turnId: "shared", message: raw }));
+      yield* runtime.emit({
+        ...codexTurnEvent("turn/completed", "shared"),
+        payload: {
+          threadId: "thread-1",
+          turn: { id: "shared", status: "failed", items: [], error: { message: raw } },
+        },
+      });
+      const [error, completed] = Array.from(yield* Fiber.join(events));
+      NodeAssert.deepStrictEqual(
+        [
+          error?.type === "runtime.error" ? error.payload.message : undefined,
+          completed?.type === "turn.completed" ? completed.payload.errorMessage : undefined,
+        ],
+        [CODEX_SHARED_SUBSCRIPTION_UNSUPPORTED, CODEX_SHARED_SUBSCRIPTION_UNSUPPORTED],
       );
     }),
   );

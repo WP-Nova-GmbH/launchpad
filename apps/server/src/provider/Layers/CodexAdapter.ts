@@ -720,6 +720,16 @@ function isCodexModelCapacityError(
   );
 }
 
+export const CODEX_SHARED_SUBSCRIPTION_UNSUPPORTED =
+  "OpenAI doesn’t accept part of this conversation on a shared Codex subscription, so every new message here will fail the same way. Start a new thread to continue.";
+
+/** OpenAI rejects some saved history items on a shared ChatGPT subscription. Codex resends
+ * the whole history every turn, so a retry or resume repeats the rejection; say so plainly. */
+const codexErrorMessage = (message: string) =>
+  message.includes("subscription_sharing_unsupported_capability")
+    ? CODEX_SHARED_SUBSCRIPTION_UNSUPPORTED
+    : message;
+
 function normalizeItemType(raw: string | undefined | null): string {
   const type = trimText(raw);
   if (!type) return "item";
@@ -1705,7 +1715,8 @@ function mapToRuntimeEvents(
     if (!payload) {
       return [];
     }
-    const errorMessage = trimText(payload.turn.error?.message);
+    const rawErrorMessage = trimText(payload.turn.error?.message);
+    const errorMessage = rawErrorMessage ? codexErrorMessage(rawErrorMessage) : undefined;
     return [
       {
         ...runtimeEventBase(event, canonicalThreadId),
@@ -2217,7 +2228,9 @@ function mapToRuntimeEvents(
 
   if (event.method === "error") {
     const payload = readPayload(EffectCodexSchema.V2ErrorNotification, event.payload);
-    const message = payload?.error.message ?? event.message ?? "Provider runtime error";
+    const message = codexErrorMessage(
+      payload?.error.message ?? event.message ?? "Provider runtime error",
+    );
     const willRetry = payload?.willRetry === true;
     return [
       {
