@@ -1201,9 +1201,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                 <ThreadRunOnControl
                   environmentId={props.environmentId}
                   thread={props.selectedThread}
-                  unavailable={
-                    props.connectionStateLabel !== "connected" || props.threadSyncStatus !== "live"
-                  }
+                  unavailable={props.connectionStateLabel !== "connected"}
                   onReconnect={props.onReconnectEnvironment}
                 />
                 {/* Hidden (not unmounted) while a user-input request owns the

@@ -931,24 +931,39 @@ function ThreadMachinePicker({
     error ?? location?.error,
   );
   const workflowBlocker = threadWorkflowMoveBlocker(thread);
-  const setupBlocker = !relayUrl
+  const accessBlocker = !relayUrl
     ? threadRunOnText.noRelayInBuild
     : !session
       ? threadRunOnText.signIn
-      : workflowBlocker
-        ? workflowBlocker
-        : thread.archivedAt
+      : (workflowBlocker ??
+        (thread.archivedAt
           ? threadRunOnText.archived
-          : unavailable || !config || !source || !detailReady
+          : unavailable
             ? threadRunOnText.reconnect
-            : !codexSupported
-              ? threadRunOnText.codexOnly
-              : config.environment.capabilities.threadMoves !== true
-                ? config.environment.capabilities.threadMoves === false
-                  ? "Open Launchpad on this thread’s machine to connect it for thread moves."
-                  : threadRunOnText.updateMachine
-                : (originalLocationBlocker ??
-                  (currentIsVm && !canonicalKey ? threadRunOnText.vmRepositoryUnavailable : null));
+            : null));
+  // While the thread's machine or queue is still loading there is nothing to set up yet.
+  const loadingBlocker =
+    accessBlocker !== null
+      ? null
+      : !config || !source
+        ? threadRunOnText.checkingMachine
+        : !detailReady
+          ? threadRunOnText.syncingQueue
+          : null;
+  const setupBlocker =
+    accessBlocker ??
+    loadingBlocker ??
+    (!config
+      ? null
+      : !codexSupported
+        ? threadRunOnText.codexOnly
+        : config.environment.capabilities.threadMoves !== true
+          ? config.environment.capabilities.threadMoves === false
+            ? "Open Launchpad on this thread’s machine to connect it for thread moves."
+            : threadRunOnText.updateMachine
+          : (originalLocationBlocker ??
+            (currentIsVm && !canonicalKey ? threadRunOnText.vmRepositoryUnavailable : null)));
+  const hostNotConfigured = !host.isPending && !host.error && host.data !== true;
   const presentation = threadRunOnStatus({
     queue,
     saved,
@@ -1229,9 +1244,9 @@ function ThreadMachinePicker({
       Alert.alert(
         "Set up thread moves",
         setupBlocker ??
-          (vmBlocker
-            ? `${vmBlocker}\n\nSet up the VM host in Launchpad Connect on your computer, then reopen Run on.`
-            : "Set this up in Launchpad on this thread’s machine."),
+          (hostNotConfigured
+            ? "The VM host isn’t set up yet. Set it up in Launchpad Connect on your computer, then reopen Run on."
+            : (vmBlocker ?? "Set this up in Launchpad on this thread’s machine.")),
       );
   };
   const currentIcon = (
@@ -1487,16 +1502,18 @@ function ThreadMachinePicker({
               {!outstanding && setupBlocker ? (
                 <View className="gap-2 rounded-2xl bg-subtle p-3">
                   <Text className="text-sm text-foreground">{setupBlocker}</Text>
-                  <Action
-                    label={
-                      !session && hasCloudPublicConfig()
-                        ? "Sign in to Launchpad Connect"
-                        : unavailable
-                          ? "Reconnect"
-                          : "View setup instructions"
-                    }
-                    onPress={setup}
-                  />
+                  {loadingBlocker ? null : (
+                    <Action
+                      label={
+                        !session && hasCloudPublicConfig()
+                          ? "Sign in to Launchpad Connect"
+                          : unavailable
+                            ? "Reconnect"
+                            : "View setup instructions"
+                      }
+                      onPress={setup}
+                    />
+                  )}
                 </View>
               ) : !outstanding &&
                 !currentIsVm &&

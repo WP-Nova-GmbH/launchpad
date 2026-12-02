@@ -975,15 +975,17 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
     const session = registry.get(managedRelaySessionAtom),
       route = registry.get(routeAtom(key)) ?? (recoveryRelay ? { relayUrl: recoveryRelay } : null),
       relay = yield* ManagedRelayTenancyClient;
+    if (!session || (expectedAccount !== undefined && session.accountId !== expectedAccount))
+      return yield* new OrchestrationDispatchCommandError({
+        message: "Connect to this thread’s Launchpad Connect account first.",
+      });
     if (
-      !session ||
-      (expectedAccount !== undefined && session.accountId !== expectedAccount) ||
       !route ||
       !normalizeSecureRelayUrl(relay.relayUrl) ||
       normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
     )
       return yield* new OrchestrationDispatchCommandError({
-        message: "Connect to this thread’s Launchpad Connect account first.",
+        message: "This thread isn’t connected through this app’s Launchpad Connect.",
       });
     const clerkToken = yield* session.readClerkToken();
     if (!clerkToken || registry.get(managedRelaySessionAtom) !== session)

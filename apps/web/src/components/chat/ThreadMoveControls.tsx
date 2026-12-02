@@ -837,7 +837,7 @@ function RunOnPicker({
       : !session
         ? threadRunOnText.signIn
         : !thread || !config || !source
-          ? "Checking this thread’s machine…"
+          ? threadRunOnText.checkingMachine
           : workflowBlocker
             ? workflowBlocker
             : thread.archivedAt
@@ -851,7 +851,7 @@ function RunOnPicker({
                     : config.environment.capabilities.threadMoves !== true
                       ? threadRunOnText.updateMachine
                       : !detailReady
-                        ? "Syncing this thread’s queue…"
+                        ? threadRunOnText.syncingQueue
                         : (originalLocationBlocker ??
                           (isVm && !canonicalKey ? threadRunOnText.vmRepositoryUnavailable : null));
   const disabled =

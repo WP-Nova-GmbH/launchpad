@@ -20,6 +20,8 @@ export const threadRunOnText = {
   signIn: "Sign in to Launchpad Connect to move this thread.",
   archived: "Unarchive this thread before moving it.",
   reconnect: "Reconnect to this thread’s machine before moving it.",
+  checkingMachine: "Checking this thread’s machine…",
+  syncingQueue: "Syncing this thread’s queue…",
   codexOnly: "Thread moves currently require Codex.",
   updateMachine: "Update Launchpad on this thread’s machine to support queued moves.",
   vmRepositoryUnavailable:
