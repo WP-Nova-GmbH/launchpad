@@ -587,7 +587,7 @@ describe("mobile VM recovery", () => {
     ).toHaveLength(0);
     expect(anyButton("Manage VM")).toBeUndefined();
     expect(anyButton("Open preview…")).toBeDefined();
-    expect(anyButton("Permanently delete thread")).toBeUndefined();
+    expect(anyButton("Permanently delete thread")).toBeDefined();
   });
 
   it("omits the empty preparation actions section and shows it when the VM becomes ready", async () => {
