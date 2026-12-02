@@ -15,6 +15,7 @@ import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -526,6 +527,65 @@ const make = Effect.gen(function* () {
         (yield* workflows.getSaveResult(run.jobId, turnId))
       )
         return existing.status;
+
+      const captureGit = Effect.gen(function* () {
+        // A replay must finalize with the result already saved for this turn.
+        // Runtime placeholders still require real Git capture.
+        if (existing && existing.status !== "missing") {
+          // The turn failed, but its files may already have been captured before a restart.
+          if (
+            existing.status === "error" &&
+            event.type === "turn.completed" &&
+            event.payload.state === "failed" &&
+            event.payload.failureReason === "model-capacity" &&
+            run?.runtime.kind === "vm" &&
+            existing.checkpointRef ===
+              checkpointRefForThreadTurn(event.threadId, existing.checkpointTurnCount) &&
+            (yield* workflows.getCheckpointPinForRun(run.runtime, turnId, existing.checkpointRef))
+          )
+            return "ready" as const;
+          return existing.status;
+        }
+
+        const projects = yield* resolveThreadProjects(thread.projectId);
+        const checkpointCwd = yield* resolveCheckpointCwd({
+          threadId: thread.id,
+          thread,
+          projects,
+          preferSessionRuntime: true,
+        });
+        if (!checkpointCwd) {
+          return "skipped" as const;
+        }
+
+        // If a placeholder checkpoint exists for this turn, reuse its turn count
+        // instead of incrementing past it.
+        const existingPlaceholder = thread.checkpoints.find(
+          (checkpoint) => checkpoint.turnId === turnId && checkpoint.status === "missing",
+        );
+        const currentTurnCount = thread.checkpoints.reduce(
+          (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
+          0,
+        );
+        const nextTurnCount = existingPlaceholder
+          ? existingPlaceholder.checkpointTurnCount
+          : currentTurnCount + 1;
+
+        return yield* captureAndDispatchCheckpoint({
+          threadId: thread.id,
+          turnId,
+          thread,
+          cwd: checkpointCwd,
+          turnCount: nextTurnCount,
+          status:
+            event.type === "turn.aborted"
+              ? "ready"
+              : checkpointStatusFromRuntime(event.payload.state),
+          assistantMessageId: existingPlaceholder?.assistantMessageId ?? undefined,
+          createdAt: event.createdAt,
+        });
+      });
+
       // A Git checkpoint alone does not prove the independently retained native state exists.
       if (run?.runtime.kind === "vm") {
         const proof = yield* providerService.checkpointWorkflowConversation({
@@ -543,67 +603,17 @@ const make = Effect.gen(function* () {
           });
       } else if (yield* workflows.isWorkflowVmThread(event.threadId)) {
         return "skipped" as const;
-      } else
-        yield* (
+      } else {
+        const native = yield* Effect.exit(
           providerService.checkpointConversation?.({ threadId: event.threadId, turnId }) ??
-            Effect.void
+            Effect.void,
         );
-
-      // A replay must finalize with the result already saved for this turn.
-      // Runtime placeholders still require real Git capture.
-      if (existing && existing.status !== "missing") {
-        // The turn failed, but its files may already have been captured before a restart.
-        if (
-          existing.status === "error" &&
-          event.type === "turn.completed" &&
-          event.payload.state === "failed" &&
-          event.payload.failureReason === "model-capacity" &&
-          run?.runtime.kind === "vm" &&
-          existing.checkpointRef ===
-            checkpointRefForThreadTurn(event.threadId, existing.checkpointTurnCount) &&
-          (yield* workflows.getCheckpointPinForRun(run.runtime, turnId, existing.checkpointRef))
-        )
-          return "ready" as const;
-        return existing.status;
+        // Revert derives the provider rollback depth from checkpoint turn counts, so a
+        // failed native capture still records this turn before the capture fails.
+        if (Exit.isFailure(native))
+          return yield* captureGit.pipe(Effect.andThen(Effect.failCause(native.cause)));
       }
-
-      const projects = yield* resolveThreadProjects(thread.projectId);
-      const checkpointCwd = yield* resolveCheckpointCwd({
-        threadId: thread.id,
-        thread,
-        projects,
-        preferSessionRuntime: true,
-      });
-      if (!checkpointCwd) {
-        return "skipped" as const;
-      }
-
-      // If a placeholder checkpoint exists for this turn, reuse its turn count
-      // instead of incrementing past it.
-      const existingPlaceholder = thread.checkpoints.find(
-        (checkpoint) => checkpoint.turnId === turnId && checkpoint.status === "missing",
-      );
-      const currentTurnCount = thread.checkpoints.reduce(
-        (maxTurnCount, checkpoint) => Math.max(maxTurnCount, checkpoint.checkpointTurnCount),
-        0,
-      );
-      const nextTurnCount = existingPlaceholder
-        ? existingPlaceholder.checkpointTurnCount
-        : currentTurnCount + 1;
-
-      return yield* captureAndDispatchCheckpoint({
-        threadId: thread.id,
-        turnId,
-        thread,
-        cwd: checkpointCwd,
-        turnCount: nextTurnCount,
-        status:
-          event.type === "turn.aborted"
-            ? "ready"
-            : checkpointStatusFromRuntime(event.payload.state),
-        assistantMessageId: existingPlaceholder?.assistantMessageId ?? undefined,
-        createdAt: event.createdAt,
-      });
+      return yield* captureGit;
     },
   );
 

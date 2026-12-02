@@ -1297,13 +1297,13 @@ describe("CheckpointReactor", () => {
       }),
   );
 
-  effectIt.effect(
-    "native checkpoint failure pauses the queue after a completed provider turn",
-    () =>
+  effectIt.effect.each([false, true])(
+    "native checkpoint failure pauses the queue after a completed provider turn (git: %s)",
+    (git) =>
       Effect.gen(function* () {
         const harness = yield* Effect.promise(() =>
           createHarness({
-            initializeGit: false,
+            initializeGit: git,
             seedFilesystemCheckpoints: false,
             hasSession: false,
             nativeCheckpoint: () =>
@@ -1367,6 +1367,13 @@ describe("CheckpointReactor", () => {
         expect(
           thread.activities.some((activity) => activity.kind === "checkpoint.capture.failed"),
         ).toBe(true);
+        // Revert counts provider turns from checkpoints, so the turn must still be recorded.
+        expect(
+          thread.checkpoints.map(({ turnId, checkpointTurnCount }) => ({
+            turnId,
+            checkpointTurnCount,
+          })),
+        ).toEqual(git ? [{ turnId, checkpointTurnCount: 1 }] : []);
       }),
   );
 
