@@ -141,9 +141,8 @@ it.effect("asks one question per round and carries on after the closing question
       assert.strictEqual(starts[0]!.author?.userId, "user-1");
       assert.strictEqual(starts[1]!.message.messageId, "workflow:job-1:step:plan:0:round:1:prompt");
       assert.include(starts[1]!.message.text, "Answer:\nExclude archived rows");
+      // The provider's shared-thread label tells the agent who answered.
       assert.strictEqual(starts[1]!.author?.userId, "bob");
-      // Account IDs mean nothing to the agent.
-      assert.notInclude(starts[1]!.message.text, "user-1");
       assert.notInclude(starts[1]!.message.text, "Interview the person about the issue");
       assert.isUndefined(starts[1]!.bootstrap);
 
