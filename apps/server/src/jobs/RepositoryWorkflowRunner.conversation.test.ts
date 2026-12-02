@@ -132,13 +132,16 @@ it.effect("asks one question per round and carries on after the closing question
         ],
       });
 
-      const reply = respond(asked, answer("Exclude archived rows"));
+      // Someone other than the run's starter answers.
+      const reply = { ...respond(asked, answer("Exclude archived rows")), requestedBy: "bob" };
       assert.strictEqual((yield* runner.handle(reply)).outcome, "accepted");
       assert.strictEqual((yield* runner.handle(reply)).outcome, "accepted");
       const starts = yield* h.starts;
       assert.lengthOf(starts, 2);
+      assert.strictEqual(starts[0]!.author?.userId, "user-1");
       assert.strictEqual(starts[1]!.message.messageId, "workflow:job-1:step:plan:0:round:1:prompt");
       assert.include(starts[1]!.message.text, "Answer:\nExclude archived rows");
+      assert.strictEqual(starts[1]!.author?.userId, "bob");
       // Account IDs mean nothing to the agent.
       assert.notInclude(starts[1]!.message.text, "user-1");
       assert.notInclude(starts[1]!.message.text, "Interview the person about the issue");

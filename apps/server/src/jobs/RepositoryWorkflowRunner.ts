@@ -855,16 +855,19 @@ export const make = Effect.gen(function* () {
                   },
                 }
               : {}),
-            ...(workflowRunOrigin(run).kind === "automation"
-              ? {
-                  workflowOrigin: {
-                    kind: "automation" as const,
-                    jobId: run.jobId,
-                    workflowId: run.workflow.workflowId,
-                    workflowName: run.workflow.definition.name,
-                  },
-                }
-              : { author: { userId: run.userId!, displayName: null, imageUrl: null } }),
+            // A Conversation answer is the person's own message, not the workflow's.
+            ...(answer
+              ? { author: { userId: answer.userId, displayName: null, imageUrl: null } }
+              : workflowRunOrigin(run).kind === "automation"
+                ? {
+                    workflowOrigin: {
+                      kind: "automation" as const,
+                      jobId: run.jobId,
+                      workflowId: run.workflow.workflowId,
+                      workflowName: run.workflow.definition.name,
+                    },
+                  }
+                : { author: { userId: run.userId!, displayName: null, imageUrl: null } }),
             ...(!run.sequence?.started && run.runtime.kind === "vm"
               ? { bootstrap: { runSetupScript: true } }
               : !run.sequence?.started

@@ -164,7 +164,7 @@ function runAttentionPresentation(
   if (job.status === "awaiting_input") {
     return {
       status: label,
-      action: "Answer question",
+      action: "View question",
       icon: MessageSquareIcon,
     };
   }
