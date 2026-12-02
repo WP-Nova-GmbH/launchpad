@@ -243,7 +243,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           true,
         );
       if (!gitBackedFiles && saved.manifest.workspace.format === "launchpad-workspace-v3")
-        return yield* fail(owner.threadId, "The saved move archive uses a different format.", true);
+        return yield* fail(owner.threadId, "The move archive uses a different format.", true);
       yield* syncArchiveParent(target);
       return saved;
     }
@@ -680,7 +680,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     const move = yield* transport.sourceReopened(owner);
     yield* assertThreadMoveIdentity(owner, move);
     if (move.phase !== "aborted" || move.sourceReopened !== true)
-      return yield* fail(owner.threadId, "The relay did not confirm source reopening.");
+      return yield* fail(owner.threadId, "Reopening the source wasn’t confirmed.");
     const [binding] = hold
       ? []
       : yield* sql<{
@@ -897,10 +897,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           move.destinationProjectId !== head.destination.projectId)
       ) {
         attempt = yield* attempts.begin(owner, move);
-        return yield* fail(
-          threadId,
-          "The relay returned a different destination for the queued move.",
-        );
+        return yield* fail(threadId, "A different destination was returned for the queued move.");
       }
       if (needsDrain) {
         const cancelling =
@@ -1064,16 +1061,14 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         yield* assertThreadMoveIdentity(owner, move);
         if (move.transferEncodingPolicy === null) return;
         if (move.transferEncodingPolicy === undefined) {
-          const error = fail(threadId, "The relay did not confirm this move's transfer encoding.");
+          const error = fail(threadId, "This move’s transfer encoding wasn’t confirmed.");
           return yield* error;
         }
       }
       const encodingPolicy = yield* decodeEncodingPolicy(
         move.transferEncodingPolicy === undefined ? "v1-64MiB" : move.transferEncodingPolicy,
       ).pipe(
-        Effect.mapError(() =>
-          fail(threadId, "The relay selected an unsupported transfer encoding."),
-        ),
+        Effect.mapError(() => fail(threadId, "An unsupported transfer encoding was selected.")),
       );
       if (
         intent.transferEncodingPolicy !== null &&
@@ -1257,7 +1252,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           receipt.manifestArtifactId !== packed.artifactId ||
           receipt.artifactCount !== packed.uploads.length
         )
-          return yield* fail(threadId, "The relay did not verify this complete move archive.");
+          return yield* fail(threadId, "The complete move archive wasn’t verified.");
       }).pipe(
         Effect.ensuring(fs.remove(packed.directory, { recursive: true }).pipe(Effect.ignore)),
       );
@@ -1480,11 +1475,14 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         const committed = move.phase === "committed" ? move : yield* transport.commit(owner);
         yield* assertThreadMoveIdentity(owner, committed);
         if (!["committed", "completed"].includes(committed.phase))
-          return yield* fail(owner.threadId, "The relay has not committed destination ownership.");
+          return yield* fail(owner.threadId, "The destination doesn’t own the thread yet.");
         const activated = yield* transport.activate(owner);
         yield* assertThreadMoveIdentity(owner, activated);
         if (activated.phase !== "completed")
-          return yield* fail(owner.threadId, "The relay has not confirmed destination activation.");
+          return yield* fail(
+            owner.threadId,
+            "Opening the thread at the destination isn’t confirmed yet.",
+          );
         yield* fences.activate(owner);
         yield* finish(owner, "completed");
       });
@@ -1618,10 +1616,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           );
         const repository = yield* repositories.resolve(projectRoot, { refresh: true });
         if (!move.repositoryCanonicalKeys?.length)
-          return yield* fail(
-            owner.threadId,
-            "The relay did not confirm the transferred repository.",
-          );
+          return yield* fail(owner.threadId, "The transferred repository wasn’t confirmed.");
         if (!repository || !move.repositoryCanonicalKeys.includes(repository.canonicalKey))
           return yield* fail(
             owner.threadId,

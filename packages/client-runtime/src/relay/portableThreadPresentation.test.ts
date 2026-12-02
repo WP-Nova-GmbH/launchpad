@@ -288,7 +288,7 @@ describe("portable move progress", () => {
         rememberPortableThreadPlacement(registry, session, relay, detailed);
         const expected = {
           label: stage === "uploading" ? "Uploading files" : "Downloading files",
-          detail: "1 KB of 2 KB verified",
+          detail: "1 KB of 2 KB",
         };
         expect(
           threadMoveQueuePresentation({ entry: moveEntry, placement: detailed }),
@@ -314,7 +314,7 @@ describe("portable move progress", () => {
             entry: moveEntry,
             placement: registry.get(portableThreadPlacementsAtom)?.placements.get("thread"),
           }),
-        ).toMatchObject({ ...expected, detail: "2 KB of 2 KB verified" });
+        ).toMatchObject({ ...expected, detail: "2 KB of 2 KB" });
       } finally {
         registry.dispose();
       }

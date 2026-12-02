@@ -901,7 +901,7 @@ export function usePrivateVmStartup({
           if (!isCurrent()) return;
           if (previous && !previous.receipt)
             throw new Error(
-              "The relay is still confirming the first message. Check again before opening the draft.",
+              "The first message isn’t confirmed yet. Check again before opening the draft.",
             );
           openedDestination.current = null;
           writePrivateVmLaunch(threadId, {

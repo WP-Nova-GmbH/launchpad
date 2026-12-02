@@ -52,8 +52,7 @@ export function makeThreadLocalEnrollmentTransport<E, R>(
         const detail = describeRejection?.(error);
         return new ThreadMoveError({
           threadId: owner.threadId,
-          detail:
-            detail ?? "Local enrollment is waiting for relay confirmation. Its source is retained.",
+          detail: detail ?? "Local enrollment is waiting for confirmation. Its source is kept.",
           ...(detail === undefined ? {} : { requiresRetry: true as const }),
         });
       }),

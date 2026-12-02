@@ -27,7 +27,11 @@ import {
   threadMoveObservation,
   threadMoveSnapshotReached,
 } from "@t3tools/client-runtime/relay/threadMoveRecovery";
-import { threadRunOnStatus } from "@t3tools/client-runtime/relay/threadRunOn";
+import {
+  privateVmOptionDetail,
+  threadRunOnStatus,
+  threadRunOnText,
+} from "@t3tools/client-runtime/relay/threadRunOn";
 import { activeThreadMove } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -812,8 +816,7 @@ function ThreadMachinePicker({
         }
       },
       () => {
-        if (!cancelled && isCurrent())
-          setError("Could not read the saved move. Resolve storage before sending another.");
+        if (!cancelled && isCurrent()) setError(threadRunOnText.storageUnreadable);
       },
     );
     return () => {
@@ -840,8 +843,7 @@ function ThreadMachinePicker({
           if (!cancelled && isCurrent()) setSaved(value);
         },
         () => {
-          if (!cancelled && isCurrent())
-            setError("Could not update the saved move. Check its outcome before retrying.");
+          if (!cancelled && isCurrent()) setError(threadRunOnText.checkFailed);
         },
       );
     return () => {
@@ -892,8 +894,7 @@ function ThreadMachinePicker({
           if (!cancelled && isCurrent()) setSaved(value);
         },
         () => {
-          if (!cancelled && isCurrent())
-            setError("Could not confirm this move. Check its outcome to try again.");
+          if (!cancelled && isCurrent()) setError(threadRunOnText.checkFailed);
         },
       );
     return () => {
@@ -918,7 +919,7 @@ function ThreadMachinePicker({
     ? "Private VM"
     : (currentConfig?.environment.label ??
       environments.find((item) => item.environmentId === currentEnvironmentId)?.label ??
-      "Environment");
+      "Current machine");
   const selectedProvider = config?.providers.find(
     // Composer settings can name a draft provider that has not run on this thread.
     (provider) => provider.instanceId === providerInstanceId,
@@ -932,25 +933,23 @@ function ThreadMachinePicker({
   );
   const workflowBlocker = threadWorkflowMoveBlocker(thread);
   const setupBlocker = !relayUrl
-    ? "Configure Launchpad Connect in the host app to move threads."
+    ? "Set up Launchpad Connect on this thread’s machine to move threads."
     : !session
-      ? "Sign in to Launchpad Connect to move this thread."
+      ? threadRunOnText.signIn
       : workflowBlocker
         ? workflowBlocker
         : thread.archivedAt
-          ? "Unarchive this thread before moving it."
+          ? threadRunOnText.archived
           : unavailable || !config || !source || !detailReady
-            ? "Reconnect this environment to choose another machine."
+            ? threadRunOnText.reconnect
             : !codexSupported
-              ? "Thread moves currently require Codex."
+              ? threadRunOnText.codexOnly
               : config.environment.capabilities.threadMoves !== true
                 ? config.environment.capabilities.threadMoves === false
-                  ? "Open Launchpad on the host machine to connect this environment for thread moves."
-                  : "Update this environment’s server to support queued moves."
+                  ? "Open Launchpad on this thread’s machine to connect it for thread moves."
+                  : threadRunOnText.updateMachine
                 : (originalLocationBlocker ??
-                  (currentIsVm && !canonicalKey
-                    ? "The VM’s repository is not available yet. Reconnect to its host and try again."
-                    : null));
+                  (currentIsVm && !canonicalKey ? threadRunOnText.vmRepositoryUnavailable : null));
   const presentation = threadRunOnStatus({
     queue,
     saved,
@@ -1033,9 +1032,9 @@ function ThreadMachinePicker({
     isCurrent,
   ]);
   const vmBlocker = !vmSupported
-    ? "Private VMs currently require the default Codex provider."
+    ? threadRunOnText.vmRequiresDefaultCodex
     : vmAccountPending
-      ? "Confirm the saved VM account choice before moving"
+      ? threadRunOnText.vmAccountPending
       : (host.unavailableReason ?? vmRepositoryBlocker);
   const vmFileSourceGeneration = route?.generation ?? thread.relayRouting?.generation;
   const vmFilePickerKey = JSON.stringify([
@@ -1073,16 +1072,20 @@ function ThreadMachinePicker({
   useEffect(() => {
     if (fileChoiceOperation !== null && fileChoiceSettled) vmFileChoiceRequests.clear(threadId);
   }, [fileChoiceOperation, fileChoiceSettled, threadId]);
+  const destinationMachine = (destination: ThreadMoveDestination) => {
+    if (destination.kind === "vm") return "Private VM";
+    const environment = environments.find(
+      (item) => item.environmentId === destination.environmentId,
+    );
+    return environment?.serverConfig?.environment.label ?? environment?.label ?? "Machine";
+  };
   const destinationLabel = (destination: ThreadMoveDestination) => {
     if (destination.kind === "vm") return "Private VM";
     const target = projects.find(
       (project) =>
         project.environmentId === destination.environmentId && project.id === destination.projectId,
     );
-    const environment = environments.find(
-      (item) => item.environmentId === destination.environmentId,
-    );
-    const label = environment?.serverConfig?.environment.label ?? environment?.label ?? "Machine";
+    const label = destinationMachine(destination);
     return target
       ? `${label} / ${target.title} (${target.workspaceRoot})`
       : `${label} / Unavailable project`;
@@ -1091,7 +1094,8 @@ function ThreadMachinePicker({
     presentation?.source === "relay" ? null : (error ?? location?.moveFailureDetail ?? null);
   const detailedProgress =
     presentation?.source === "relay" ? null : threadMoveProgressPresentation(location?.placement);
-  const progress =
+  // The line under Run on names only the machine; the sheet adds the project and path.
+  const progressText = (describe: (destination: ThreadMoveDestination) => string) =>
     location?.moveFailureDetail && presentation?.source !== "relay"
       ? "Move needs attention"
       : location?.destination
@@ -1099,13 +1103,14 @@ function ThreadMachinePicker({
         : detailedProgress && !presentation?.warning
           ? `${detailedProgress.label}${detailedProgress.detail ? ` · ${detailedProgress.detail}` : ""}`
           : presentation
-            ? `${presentation.title}${presentation.destination ? ` → ${destinationLabel(presentation.destination)}` : ""}`
+            ? `${presentation.title}${presentation.destination ? ` → ${describe(presentation.destination)}` : ""}`
             : location?.movePending
               ? "Moving thread…"
               : null;
+  const progress = progressText(destinationLabel);
+  const triggerProgress = progressText(destinationMachine);
   const ensureCurrent = () => {
-    if (!isCurrent())
-      throw new Error("Your account changed. Reopen this thread to check the move.");
+    if (!isCurrent()) throw new Error(threadRunOnText.accountChanged);
   };
   const lookup = async (command: ThreadMoveSubmission["command"]) => {
     const result = await receipt({
@@ -1174,10 +1179,9 @@ function ThreadMachinePicker({
                 { allowExisting: destination === undefined },
               );
         ensureCurrent();
-        if (outcome.status === "unknown")
-          setError("Acceptance is unknown. This move remains saved; retry uses the same IDs.");
+        if (outcome.status === "unknown") setError(threadRunOnText.sendUnconfirmed);
         else if (outcome.status === "rejected")
-          setError(outcome.detail ?? "The move was rejected.");
+          setError(outcome.detail ?? threadRunOnText.rejected);
         else setOpenedLocation(null);
         if (kind === "check" && saved && outcome.status !== "rejected") await recoverSaved(saved);
       }
@@ -1191,11 +1195,7 @@ function ThreadMachinePicker({
       }
     } catch (cause) {
       if (!isCurrent()) return;
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Could not confirm this move. The saved request is retained.",
-      );
+      setError(cause instanceof Error ? cause.message : threadRunOnText.sendUnconfirmed);
       try {
         const value = await threadMoveSubmissions.read(scope);
         if (isCurrent()) setSaved(value);
@@ -1230,8 +1230,8 @@ function ThreadMachinePicker({
         "Set up thread moves",
         setupBlocker ??
           (vmBlocker
-            ? `${vmBlocker}. Configure the VM host in the relay on your computer, then reopen Run on.`
-            : "Manage this environment from Launchpad on its host machine."),
+            ? `${vmBlocker}\n\nSet up the VM host in Launchpad Connect on your computer, then reopen Run on.`
+            : "Set this up in Launchpad on this thread’s machine."),
       );
   };
   const currentIcon = (
@@ -1256,9 +1256,9 @@ function ThreadMachinePicker({
           setOpenedLocation(locationKey);
         }}
       />
-      {progress ? (
+      {triggerProgress ? (
         <Text accessibilityLiveRegion="polite" className="px-2 text-xs text-foreground-muted">
-          {progress}
+          {triggerProgress}
         </Text>
       ) : null}
       <Modal
@@ -1374,8 +1374,8 @@ function ThreadMachinePicker({
                       title="Private VM"
                       subtitle={
                         setupBlocker
-                          ? "Dedicated to this thread"
-                          : (vmBlocker ?? "Dedicated to this thread")
+                          ? privateVmOptionDetail(currentLabel)
+                          : (vmBlocker ?? privateVmOptionDetail(currentLabel))
                       }
                       accessibilityRole="radio"
                       accessibilityState={{ checked: false }}
@@ -1443,9 +1443,7 @@ function ThreadMachinePicker({
               )}
               {!choosingVmFiles ? (
                 <Text className="text-sm text-foreground-muted">
-                  {outstanding
-                    ? "Resolve the current move before choosing another machine."
-                    : "Choose a machine to move this thread. It runs after the current turn, ahead of waiting prompts."}
+                  {outstanding ? threadRunOnText.resolveCurrentMove : threadRunOnText.chooseMachine}
                 </Text>
               ) : null}
               {presentation || location?.movePending || location?.destination ? (
@@ -1466,19 +1464,19 @@ function ThreadMachinePicker({
                     <View className="gap-2">
                       {saved.rejection ? (
                         <Action
-                          label="Discard rejected request"
+                          label="Discard rejected move"
                           disabled={busy}
                           onPress={() => void run("discard")}
                         />
                       ) : !saved.accepted ? (
                         <Action
-                          label="Retry saved move"
+                          label="Send again"
                           disabled={busy || !ready}
                           onPress={() => void run("send")}
                         />
                       ) : null}
                       <Action
-                        label="Check outcome"
+                        label="Check again"
                         disabled={busy || !ready}
                         onPress={() => void run("check")}
                       />

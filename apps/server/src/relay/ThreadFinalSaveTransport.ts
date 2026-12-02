@@ -42,7 +42,7 @@ export function makeThreadFinalSaveTransport<E, R>(clientFor: ThreadLifecycleCli
     (owner) =>
       new ThreadFinalSaveError({
         threadId: owner.threadId,
-        detail: "Final saving is waiting for relay confirmation. The VM is retained.",
+        detail: "Final saving is waiting for confirmation. The VM is kept.",
       }),
   );
   const get = Effect.fn("ThreadFinalSaveTransport.get")(function* (owner: ThreadHistoryOwner) {

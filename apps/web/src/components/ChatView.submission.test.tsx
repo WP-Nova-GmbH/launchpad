@@ -888,7 +888,7 @@ for (const layout of ["wide", "narrow"] as const) {
     expect(choices()[1]?.props.disabled).toBe(true);
 
     await act(() => renderer!.update(view(null)));
-    expect(renderedText()).toContain("Copies Akina’s checkout on Send");
+    expect(renderedText()).toContain("Its own VM, with a copy of Akina’s checkout");
     await act(() => choices()[1]!.props.onClick());
     expect(choices()[1]?.props[selected]).toBe(true);
     await act(() => choices()[0]!.props.onClick());

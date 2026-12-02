@@ -63,7 +63,8 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
       new ThreadExecutionRelayError({
         threadId: work.threadId,
         operation,
-        detail: "The thread's relay connection is unavailable or belongs to another environment.",
+        detail:
+          "This thread’s Launchpad Connect connection is unavailable or belongs to another machine.",
       });
     const vm = yield* readInstalledThreadVm().pipe(
       Effect.provideService(ServerSecretStore, secrets),
@@ -132,8 +133,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
               new ThreadExecutionRelayError({
                 threadId: work.threadId,
                 operation: "admit",
-                detail:
-                  "The relay did not confirm permission to start this work. It has not been started.",
+                detail: "Permission to start this work wasn’t confirmed. It has not been started.",
                 ...(isTemporaryAdmissionFailure(error) ? { retryableAdmission: true } : {}),
               }),
           ),
@@ -160,7 +160,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
               new ThreadExecutionRelayError({
                 threadId: work.threadId,
                 operation: "complete",
-                detail: "Work has stopped here, but its completion has not reached the relay yet.",
+                detail: "Work has stopped here, but its completion isn’t confirmed yet.",
               }),
           ),
         );
@@ -183,7 +183,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
           () =>
             new ThreadHistorySyncError({
               threadId: owner.threadId,
-              detail: "Thread history has not reached the relay yet. Its local copy is retained.",
+              detail: "Thread history isn’t synced yet. Its local copy is kept.",
             }),
         ),
       );
@@ -205,7 +205,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
             () =>
               new ThreadHistorySyncError({
                 threadId: owner.threadId,
-                detail: "Thread history scan is waiting for relay confirmation.",
+                detail: "Thread history scan is waiting for confirmation.",
               }),
           ),
         );
@@ -288,7 +288,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
   const checkpointFailure = (threadId: string) =>
     new ThreadCheckpointPublishError({
       threadId,
-      detail: "The relay has not confirmed this checkpoint; its local copy is retained.",
+      detail: "This checkpoint isn’t confirmed yet; its local copy is kept.",
     });
   const checkpoints: ThreadCheckpointTransport = {
     upload: Effect.fn("ThreadExecutionAuthority.uploadCheckpointArtifact")(
@@ -413,7 +413,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
       Effect.mapError(
         () =>
           new WorkflowResultSaveError({
-            detail: "The relay has not acknowledged this saved result.",
+            detail: "This saved result isn’t confirmed yet.",
             permanent: false,
           }),
       ),

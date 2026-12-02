@@ -94,7 +94,8 @@ The current VM's account can be changed while preparation is pending; active and
 their current source without changing it or starting the VM. Organization Codex offers a smaller model list;
 choose a supported model on the source thread before moving it. If preparation reports an
 unsupported model, cancel the move and change the source thread's model before trying again.
-The conversation is kept.
+The conversation is kept. Organization Codex doesn't run subagents; use **Personal sign-in** for
+chats that need them.
 Project setup runs once per preparation. If cleanup cannot be confirmed, preparation stays
 blocked; use the available VM cancellation or recovery controls.
 
@@ -454,9 +455,9 @@ GitHub App. New commits use its bot identity; moving the checkout itself still w
 Unsent drafts follow the thread on the device making the move. If both locations have a draft,
 choose which one to continue; Launchpad keeps the other copy. Reattach any files whose original
 machine is no longer reachable before sending them.
-After a saved workspace expires, **Reset VM** preserves the conversation and recreates the workspace
-at the Git commit uploaded during the move. Changes made inside the VM are discarded, and queued
-prompts stay paused until you resume them.
+After a saved workspace expires, **Reset VM** keeps the conversation and rebuilds the workspace
+from the Git commit the VM started from. Everything else in the VM is lost, including uncommitted
+changes and `.env` files, and queued prompts stay paused until you resume them.
 
 If a VM becomes unavailable, open its controls and choose **Recover from backup…**.
 Recovery restores the selected workspace backup and the independently saved conversation;
@@ -469,4 +470,4 @@ the VM only when you want to work in it. Restoring a workspace keeps the prompt 
 Admins can configure the organization's VM limits and inactivity policy in
 **Settings → Organization → Thread VMs**. The timezone controls which days count toward
 idle deletion; Saturdays and Sundays are excluded. Saved workspace retention uses calendar days.
-Settings show which automatic actions the relay has enabled. Other members can view the current policy.
+Settings show which automatic actions Launchpad Connect has enabled. Other members can view the current policy.

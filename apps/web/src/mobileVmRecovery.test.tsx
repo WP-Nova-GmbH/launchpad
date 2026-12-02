@@ -684,10 +684,10 @@ describe("mobile VM recovery", () => {
       await act(async () => renderer!.update(vmView()));
       const saved = fixture.vmLifecycle.entries[0]!;
       expect(modalText()).toContain("Relay admission failed. The request is saved.");
-      expect(modalButton("Retry saved VM request").props.disabled).toBe(false);
+      expect(modalButton("Send again").props.disabled).toBe(false);
       if (kind === "backup") {
         fixture.vmLifecycle.run.mockResolvedValueOnce(false);
-        await press("Cancel saved recovery request", true);
+        await press("Cancel recovery request", true);
         expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith({
           environmentId: "vm",
           threadId: "thread",
@@ -698,7 +698,7 @@ describe("mobile VM recovery", () => {
         });
       }
       fixture.vmLifecycle.run.mockResolvedValueOnce(true);
-      await press("Retry saved VM request", true);
+      await press("Send again", true);
       expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved);
       expect(renderer!.root.findAllByType("dialog")).toHaveLength(0);
     },
@@ -745,10 +745,10 @@ describe("mobile VM recovery", () => {
       });
     });
     expect(renderer!.root.findAllByType("dialog")).toHaveLength(0);
-    expect(anyButton("Retry saved VM request").props.disabled).toBe(false);
-    expect(anyButton("Cancel saved recovery request").props.disabled).toBe(false);
+    expect(anyButton("Send again").props.disabled).toBe(false);
+    expect(anyButton("Cancel recovery request").props.disabled).toBe(false);
     const saved = fixture.vmLifecycle.entries[0]!;
-    await press("Retry saved VM request");
+    await press("Send again");
     expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved);
   });
 
@@ -899,7 +899,7 @@ describe("mobile VM recovery", () => {
       });
     });
     expect(renderer!.root.findAllByType("dialog")).toHaveLength(1);
-    expect(modalText()).toContain("Checking the selected account");
+    expect(modalText()).toContain("Checking Codex sign-in");
     expect(modalText()).not.toContain("VM preparation continues automatically.");
     expect(modalText().includes("OLD-MOBILE-CODE")).toBe(false);
     expect(modalText().includes("Earlier sign-in read failed.")).toBe(false);
@@ -968,7 +968,7 @@ describe("mobile VM recovery", () => {
       await act(async () =>
         appAtomRegistry.set(vmViewAtom, { ...verifying, providerAuthError: null }),
       );
-      expect(modalText()).toContain("Checking the selected account");
+      expect(modalText()).toContain("Checking Codex sign-in");
       expect(modalButton("Check status")).toBeUndefined();
     },
   );

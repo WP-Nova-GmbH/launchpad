@@ -380,11 +380,13 @@ export function withPortableThreadDeletion<
             },
           });
         if (registry.get(managedRelaySessionAtom) !== session)
-          throw new Error("Your account changed. The deletion remains saved.");
+          throw new Error("Your account changed before the deletion was sent.");
         const result = await action.run(registry, { ...saved, ...scope });
         if (result._tag === "Failure") throw squashAtomCommandFailure(result);
         if (registry.get(managedRelaySessionAtom) !== session)
-          throw new Error("Your account changed. Check the saved deletion before retrying.");
+          throw new Error(
+            "Your account changed. Check whether the deletion went through before trying again.",
+          );
         await journal.acknowledge(scope, saved, result.value);
         return result.value;
       });
@@ -505,10 +507,39 @@ export function threadVmCapabilityLabel(
       : "Inactive";
 }
 
+/** Sentences the web and mobile VM controls show in the same situations. */
+export const threadVmText = {
+  chooseAccount: "Choose personal sign-in or a connected organization account to continue.",
+  checkingSignIn: "Checking Codex sign-in",
+  signInCheckFailed: "Could not check Codex sign-in",
+  requestChanged: "Close this dialog to check its current status.",
+  choiceUnconfirmed: "Check whether your account choice went through before choosing another.",
+  deletionUnconfirmed: "This deletion isn’t confirmed yet.",
+  requestUnconfirmed: "This VM request isn’t confirmed yet.",
+} as const;
+
+/** Body of the VM confirmation dialog the controls opened, keyed by its `confirm` state. */
+export function threadVmConfirmationDetail(confirm: string | null) {
+  switch (confirm) {
+    case "preview":
+      return "Enter the port your application is listening on inside this VM.";
+    case "replacement":
+      return "Your VM allowance is full. Choose a VM to save and stop. The least recently active choice is listed first.";
+    case "delete":
+      return "This removes the conversation, attachments, VM and all saved workspaces. This cannot be undone.";
+    case "reset":
+      return "Keeps the conversation and rebuilds the workspace from the Git commit this VM started from. Everything else in the VM is lost, including uncommitted changes and .env files. Queued prompts stay paused until you resume them.";
+    case "backup":
+      return "The conversation is kept. Workspace changes after the selected backup may be lost. Queued prompts stay paused until you resume them.";
+    default:
+      return "Save and stop the selected VM before using its slot. Replacement waits until its backup is verified and stopping is confirmed.";
+  }
+}
+
 const authWaitPresentation = {
   account_selection: {
     label: "Choose a Codex account",
-    detail: "Choose personal sign-in or the organization’s Codex account to continue.",
+    detail: threadVmText.chooseAccount,
   },
   personal_sign_in: {
     label: "Waiting for Codex sign-in",
@@ -660,7 +691,7 @@ export function threadVmPresentation(input: {
       : status?.setupPhase === "failed" && !status.pendingProviderAuth
         ? "Preparation stopped. Cancel this setup before trying another move. Your conversation is kept."
         : status?.restore?.errorCode || status?.reset?.errorCode || status?.finalSave?.errorCode
-          ? "The last step could not be confirmed. Your saved data is kept; check status or use the available cancellation."
+          ? "Couldn’t confirm the last step. Your data is kept. Check status, or cancel the step."
           : status?.allocation?.state === "paused"
             ? "The conversation is available. Resume the VM when you need to continue working."
             : awaitingSourceActivation
@@ -668,11 +699,11 @@ export function threadVmPresentation(input: {
               : status?.savedDisk?.phase === "available"
                 ? "The VM is stopped. Restore its saved workspace to continue."
                 : status?.savedDisk?.phase === "expired"
-                  ? "The saved workspace expired. Reset from the original uploaded commit; the conversation is kept."
+                  ? "The saved workspace expired. Reset the VM to rebuild it from the Git commit it started from; the conversation is kept."
                   : ready && input.queuePaused
                     ? "The VM is ready. Queued messages stay paused until you resume the queue."
                     : status?.resumePhase && status.resumePhase !== "completed"
-                      ? "The relay accepted your request. Waiting for the VM to confirm it is ready."
+                      ? "Request accepted. Waiting for the VM to be ready."
                       : null);
   const capability =
     primary?.type === "restore"
@@ -687,9 +718,9 @@ export function threadVmPresentation(input: {
   const disabledReason =
     capability && input.capabilities !== undefined
       ? input.capabilities === null
-        ? "Relay capability status is unknown. Check status before continuing."
+        ? "Couldn’t check what Launchpad Connect supports. Check status before continuing."
         : !input.capabilities[capability]
-          ? "This VM action is inactive on the relay."
+          ? "This VM action isn’t available right now."
           : null
       : null;
   return {
@@ -810,7 +841,7 @@ export function threadMoveProgressPresentation(
       authWait?.detail ??
       (progress.totalBytes === null
         ? null
-        : `${bytes(progress.completedBytes)} of ${bytes(progress.totalBytes)} verified`),
+        : `${bytes(progress.completedBytes)} of ${bytes(progress.totalBytes)}`),
     stage: progress.stage,
   };
 }
@@ -1061,7 +1092,8 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
       (recoveryRelay && normalizeSecureRelayUrl(recoveryRelay) !== relayUrl)
     )
       return yield* new OrchestrationDispatchCommandError({
-        message: "The Launchpad Connect relay changed. Reopen this thread before checking it.",
+        message:
+          "Your Launchpad Connect connection changed. Reopen this thread before checking it.",
       });
     const [environmentId, threadId] = decodeKey(key),
       route = registry.get(routeAtom(key)),
@@ -2151,7 +2183,8 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
       }
       if (registry.get(managedRelaySessionAtom) !== session)
         return yield* new OrchestrationDispatchCommandError({
-          message: "Your account changed. Check the saved request before retrying.",
+          message:
+            "Your account changed. Check whether the request went through before trying again.",
         });
       return result;
     }),
@@ -2408,7 +2441,7 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
           refresh();
           return yield* reply.failure;
         }
-        feedback("unknown", "The relay returned a different account choice. Check selection.");
+        feedback("unknown", "A different account choice was recorded. Check selection.");
         refresh();
         return null;
       }

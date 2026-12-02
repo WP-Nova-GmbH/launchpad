@@ -42,7 +42,7 @@ export function makeThreadBackupSourceTransport<E, R>(clientFor: ThreadLifecycle
     (owner) =>
       new ThreadBackupSourceError({
         threadId: owner.threadId,
-        detail: "VM backup is waiting for retained recovery and relay confirmation.",
+        detail: "VM backup is waiting for confirmation that its recovery copy is kept.",
       }),
   );
   const get = Effect.fn("ThreadBackupSourceTransport.get")(function* (owner: ThreadHistoryOwner) {

@@ -2175,7 +2175,7 @@ for (const lost of [
             }
             if (lost === "encoding-missing") {
               expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
-                detail: expect.stringContaining("did not confirm"),
+                detail: expect.stringContaining("wasn’t confirmed"),
               });
               expect(uploadStarts).toBe(0);
               expect(yield* captures.active).toEqual([]);

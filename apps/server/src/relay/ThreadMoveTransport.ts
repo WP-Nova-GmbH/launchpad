@@ -67,7 +67,7 @@ export function makeThreadMoveTransport<E, R>(
   const fail = (threadId: string) =>
     new ThreadMoveError({
       threadId,
-      detail: "The move is waiting for relay confirmation. The source is retained.",
+      detail: "The move is waiting for confirmation. The source is kept.",
     });
   const request = <A, E1>(
     owner: ThreadMoveOwner,
@@ -280,6 +280,6 @@ export const assertThreadMoveIdentity = (owner: ThreadMoveOwner, move: RelayThre
     : Effect.fail(
         new ThreadMoveError({
           threadId: owner.threadId,
-          detail: "The relay returned a different move or participant.",
+          detail: "A different move or participant was returned.",
         }),
       );

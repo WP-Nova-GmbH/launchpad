@@ -34,7 +34,7 @@ export function createThreadQueueControlJournal(storage: ThreadMoveSubmissionSto
     const raw = await storage.read(keyFor(scope));
     const draft = raw === null ? null : decode(raw);
     if (draft && draft.command.threadId !== scope.threadId)
-      throw new Error("The saved queue request belongs to another thread.");
+      throw new Error("This queue request belongs to another thread.");
     return draft;
   };
   const observe = (scope: ThreadQueueControlScope, current: RelayThreadCurrentQueue) =>
@@ -57,16 +57,16 @@ export function createThreadQueueControlJournal(storage: ThreadMoveSubmissionSto
   ) =>
     storage.withLock(keyFor(scope), async () => {
       if (command.threadId !== scope.threadId || receipt.commandId !== command.commandId)
-        throw new Error("The relay acknowledged another queue request.");
+        throw new Error("A different queue request was confirmed.");
       const prior = await read(scope);
       if (prior && prior.command.commandId !== command.commandId)
-        throw new Error("The saved queue request changed.");
+        throw new Error("The queue request changed.");
       // Admission does not settle a command, and a late admission response must not undo acceptance.
       if (receipt.receipt === null || prior?.accepted) return prior;
       const outcome = receipt.receipt;
       if (prior === null && outcome.status === "accepted") return null;
       if (prior?.command.commandId !== command.commandId)
-        throw new Error("The saved queue request changed.");
+        throw new Error("The queue request changed.");
       const next =
         outcome.status === "accepted"
           ? { ...prior, accepted: true }

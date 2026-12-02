@@ -46,7 +46,8 @@ export function createThreadVmActionController(
       if (active && started === epoch && version === readRevision)
         update({
           ready: false,
-          error: "Could not read saved VM requests. Resolve storage before changing the VM.",
+          error:
+            "Could not read the last VM request from this device. Fix storage before changing the VM.",
         });
     }
   };

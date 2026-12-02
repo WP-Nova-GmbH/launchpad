@@ -208,7 +208,7 @@ export function makeThreadVmPauseRecoveryStore(
         Effect.gen(function* () {
           const pause = yield* get(input);
           if (!pause || pause.operationId !== input.operationId || !pause.canActivate)
-            return yield* conflict("Pause activation has not been confirmed by the relay.");
+            return yield* conflict("Pause activation isn’t confirmed yet.");
           if (!pause.sourceReopened && pause.nativeCheckpointOperationId)
             yield* natives.releaseOperation({
               threadId: input.threadId,

@@ -101,7 +101,7 @@ describe("durable VM lifecycle requests", () => {
         },
         { threadId: selected.threadId, operationId: allocationId, phase: "cancelled" },
       ),
-    ).rejects.toThrow("not cancelled");
+    ).rejects.toThrow("isn’t cancelled");
     expect(await restarted.list(scope)).toEqual([selected]);
     await restarted.acknowledgeBackupCancellation(
       scope,
@@ -192,14 +192,14 @@ describe("durable VM lifecycle requests", () => {
     ).toBe(false);
     await expect(
       journal.acknowledgeReplacementCancellation(scope, request.threadId, replacement),
-    ).rejects.toThrow("not cancelled");
+    ).rejects.toThrow("isn’t cancelled");
     await expect(
       journal.acknowledgeReplacementCancellation(scope, request.threadId, {
         ...replacement,
         phase: "cancelled",
         requestId: "wrong",
       }),
-    ).rejects.toThrow("not cancelled");
+    ).rejects.toThrow("isn’t cancelled");
     await journal.acknowledgeReplacementCancellation(scope, request.threadId, {
       ...replacement,
       phase: "cancelled",

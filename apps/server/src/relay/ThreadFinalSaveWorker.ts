@@ -114,7 +114,7 @@ export const makeThreadFinalSaveWorker = Effect.fn("ThreadFinalSaveWorker.make")
       receipt.nativeCheckpointOperationId !== nativeCheckpointOperationId ||
       !["frozen", "saving", "deleting", "completed"].includes(receipt.phase)
     )
-      return yield* fail(threadId, "The relay returned a different final-save checkpoint.");
+      return yield* fail(threadId, "A different final-save checkpoint was returned.");
   });
   return { synchronize };
 });

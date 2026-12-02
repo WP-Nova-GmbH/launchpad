@@ -19,7 +19,7 @@ export class ThreadVmManagedEndpointError extends Schema.TaggedError<ThreadVmMan
   {},
 ) {
   override get message() {
-    return "The private VM tunnel is waiting for relay authorization.";
+    return "The private VM tunnel is waiting for authorization.";
   }
 }
 

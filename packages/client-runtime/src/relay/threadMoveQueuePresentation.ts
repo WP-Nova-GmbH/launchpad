@@ -153,8 +153,8 @@ export function threadMoveQueuePresentation(input: {
     ? activeMove.destinationKind === "vm"
     : entry?.destination.kind === "vm";
   const steps = outbound
-    ? ["Upload", "Prepare VM", "Switch"]
-    : ["Save", entry ? "Restore" : "Prepare", "Switch"];
+    ? ["Upload", "Prepare VM", "Open"]
+    : ["Save", entry ? "Restore" : "Prepare", "Open"];
   const waiting = entry?.state === "pending";
   const matching =
     !ownership.lifecycle &&

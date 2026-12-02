@@ -42,7 +42,7 @@ export function makeThreadPauseTransport<E, R>(clientFor: ThreadLifecycleClientF
     (owner) =>
       new ThreadPauseError({
         threadId: owner.threadId,
-        detail: "VM pause is waiting for retained recovery and relay confirmation.",
+        detail: "VM pause is waiting for confirmation that its recovery copy is kept.",
       }),
   );
   const get = Effect.fn("ThreadPauseTransport.get")(function* (owner: ThreadHistoryOwner) {

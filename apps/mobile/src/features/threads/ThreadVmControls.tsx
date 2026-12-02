@@ -26,6 +26,8 @@ import {
   threadVmAuthSourcePresentation,
   threadVmAuthSourceChoice,
   threadVmBackupRecoveryUnavailable,
+  threadVmConfirmationDetail,
+  threadVmText,
   type ThreadVmProviderAuthDialogView,
   type ThreadVmControlAction,
 } from "@t3tools/client-runtime/relay/threadVmControls";
@@ -333,10 +335,10 @@ function VmCodexAccountDialog({
     <View className="gap-4 py-3">
       <Text accessibilityLiveRegion="polite" className="text-sm font-t3-medium text-foreground">
         {display.phase === "changed"
-          ? "This VM request changed. Close this dialog to check its current status."
+          ? `This VM request changed. ${threadVmText.requestChanged}`
           : display.error
-            ? "Could not check the selected account"
-            : "Checking the selected account…"}
+            ? threadVmText.signInCheckFailed
+            : `${threadVmText.checkingSignIn}…`}
       </Text>
       <VmCodexAccountIdentity source={display.source} />
       {display.error ? (
@@ -502,10 +504,10 @@ function VmCodexSignIn({
     <View accessibilityLabel="VM Codex sign-in" className="gap-4">
       <Text className="text-sm text-muted-foreground">
         {unknownChoice
-          ? "Check the saved choice before selecting another account."
+          ? threadVmText.choiceUnconfirmed
           : display.phase === "checking"
-            ? "Checking the selected account…"
-            : "Choose an account for this chat."}
+            ? `${threadVmText.checkingSignIn}…`
+            : threadVmText.chooseAccount}
       </Text>
       {!sourceData?.unsupported ? (
         <View
@@ -843,11 +845,11 @@ function ThreadVmControlPanel({
         <Panel>
           <Note>
             {pending.action.type === "delete"
-              ? "Deletion is saved until cleanup is confirmed."
-              : "This VM request is saved until admission is confirmed."}
+              ? threadVmText.deletionUnconfirmed
+              : threadVmText.requestUnconfirmed}
           </Note>
           <ActionButton
-            label="Retry saved VM request"
+            label="Send again"
             disabled={disabled}
             onPress={() => {
               void lifecycle.run(pending).then((accepted) => {
@@ -857,7 +859,7 @@ function ThreadVmControlPanel({
           />
           {pending.action.type === "restore_backup" ? (
             <ActionButton
-              label="Cancel saved recovery request"
+              label="Cancel recovery request"
               disabled={disabled}
               onPress={() => {
                 if (pending.action.type === "restore_backup")
@@ -1120,21 +1122,7 @@ function ThreadVmControlPanel({
                   <ActionButton label="Close" disabled={false} onPress={closeConfirmation} />
                 )}
               </View>
-              {!isAccountDialog ? (
-                <Note>
-                  {confirm === "preview"
-                    ? "Enter the port your application is listening on inside this VM."
-                    : confirm === "replacement"
-                      ? "Your VM allowance is full. Choose a VM to save and stop. The least recently active choice is listed first."
-                      : confirm === "delete"
-                        ? "This removes the conversation, attachments, VM and all saved workspaces. This cannot be undone."
-                        : confirm === "reset"
-                          ? "Keep the conversation and rebuild from the original uploaded Git commit. Workspace changes inside the VM are discarded. The queue stays paused."
-                          : confirm === "backup"
-                            ? "The conversation is kept. Workspace changes after the selected backup may be lost. The queue stays paused."
-                            : "Save and stop the selected VM before using its slot. Replacement waits until its backup is verified and stopping is confirmed."}
-                </Note>
-              ) : null}
+              {!isAccountDialog ? <Note>{threadVmConfirmationDetail(confirm)}</Note> : null}
               <Panel>
                 {confirm === "preview" ? (
                   <>

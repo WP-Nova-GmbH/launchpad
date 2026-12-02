@@ -763,7 +763,9 @@ describe("simplified VM controls", () => {
     await openRunOn();
     expect(
       renderer!.root.findAllByProps({ role: "alert" }).map((node) => node.children.join("")),
-    ).toContain("Could not read the saved move. Resolve storage before sending another.");
+    ).toContain(
+      "Could not read the last move from this device. Fix storage before sending another.",
+    );
     expect(fixture.checkLocation).not.toHaveBeenCalled();
   });
   it("shows a failed original-project lookup and retries when Run on is reopened", async () => {
@@ -2519,10 +2521,10 @@ describe("VM focused dialog recovery", () => {
     fixture.status = { allocation: null };
     await act(async () => renderer!.update(view(true)));
     expect(dialogs()).toHaveLength(0);
-    expect(button("Retry saved VM request").props.disabled).toBe(false);
-    expect(button("Cancel saved recovery request").props.disabled).toBe(false);
+    expect(button("Send again").props.disabled).toBe(false);
+    expect(button("Cancel recovery request").props.disabled).toBe(false);
     const saved = fixture.run.mock.calls[0]![0];
-    await act(async () => button("Retry saved VM request").props.onClick());
+    await act(async () => button("Send again").props.onClick());
     expect(fixture.run.mock.calls[1]![0]).toBe(saved);
   });
 
@@ -2613,7 +2615,7 @@ describe("VM focused dialog recovery", () => {
         "Relay did not confirm the request",
       ]);
       const saved = fixture.run.mock.calls[0]![0];
-      await act(async () => button("Retry saved VM request").props.onClick());
+      await act(async () => button("Send again").props.onClick());
       expect(fixture.run.mock.calls[1]![0]).toBe(saved);
       expect(dialogs()).toHaveLength(0);
     },

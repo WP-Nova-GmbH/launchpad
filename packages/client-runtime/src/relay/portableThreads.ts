@@ -167,7 +167,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               cause._tag === "OrchestrationDispatchCommandError"
                 ? cause
                 : new OrchestrationDispatchCommandError({
-                    message: "Could not verify this thread's relay connection.",
+                    message: "Could not check this thread’s Launchpad Connect connection.",
                     cause,
                   }),
             ),
@@ -190,7 +190,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
           normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
         )
           return yield* new OrchestrationDispatchCommandError({
-            message: "Connect to this thread's relay before changing it.",
+            message: "Connect to this thread’s Launchpad Connect account before changing it.",
           });
         // Do not send a token to a relay selected by an environment snapshot.
         const session = registry.get(managedRelaySessionAtom);
@@ -216,8 +216,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
             Effect.mapError(
               (cause) =>
                 new ThreadMovePreflightError({
-                  message:
-                    "Could not verify that Launchpad Connect supports moving environment files.",
+                  message: "Could not verify that Launchpad Connect supports moving .env files.",
                   cause,
                 }),
             ),
@@ -285,8 +284,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
             Effect.mapError(
               (cause) =>
                 new OrchestrationDispatchCommandError({
-                  message:
-                    "Could not confirm relay acceptance. Retry this command with the same ID.",
+                  message: "Could not confirm the request was received. Try again.",
                   cause,
                 }),
             ),
@@ -299,7 +297,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
           receipt.receipt?.status === "rejected"
         )
           return yield* new OrchestrationDispatchCommandError({
-            message: receipt.receipt.detail ?? "The environment rejected this command.",
+            message: receipt.receipt.detail ?? "The machine rejected this command.",
           });
         return { relay: receipt };
       });
@@ -317,7 +315,8 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
             )
               return yield* new OrchestrationDispatchCommandError({
-                message: "Connect to this thread's relay before reading its command result.",
+                message:
+                  "Connect to this thread’s Launchpad Connect account before reading the request’s result.",
               });
             const session = registry.get(managedRelaySessionAtom);
             if (!session)
@@ -335,7 +334,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               Effect.mapError(
                 (cause) =>
                   new OrchestrationDispatchCommandError({
-                    message: "Could not read the relay command result.",
+                    message: "Could not read the request’s result.",
                     cause,
                   }),
               ),
@@ -437,7 +436,7 @@ export function createPortableThreadCommandAtoms<R, E>(
             normalizeSecureRelayUrl(relay.relayUrl) !== normalizeSecureRelayUrl(route.relayUrl)
           )
             return yield* new OrchestrationDispatchCommandError({
-              message: "Connect to this thread's relay to read queued changes.",
+              message: "Connect to this thread’s Launchpad Connect account to read queued changes.",
             });
           const clerkToken = yield* session.readClerkToken();
           if (!clerkToken)
@@ -553,7 +552,7 @@ export function createPortableThreadCommandAtoms<R, E>(
             ? [
                 {
                   commandId: state.commandId,
-                  detail: state.receipt.receipt.detail ?? "The environment rejected a change.",
+                  detail: state.receipt.receipt.detail ?? "The machine rejected a change.",
                 },
               ]
             : [],

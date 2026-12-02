@@ -76,7 +76,9 @@ environment, which owns execution. The design lives in [tenancy.md](./tenancy.md
 The cloud control plane, in `infra/relay`. Users know it as **Launchpad Connect**. It brokers
 connectivity between clients and environments, and is becoming the owner of
 organization-scoped data. _Avoid_: "the backend", "the server" — [server](#server) already
-means something else.
+means something else. In user-facing text, also avoid "the relay": leave the subject out when
+naming it tells the user nothing ("Request accepted"), and say Launchpad Connect only when the
+user must act on it, such as signing in, reconnecting or updating it.
 
 ### Server
 
@@ -149,7 +151,17 @@ what access control and jobs actually reference.
 
 A thread running in a project on an [executor](#executor) versus one on a user's
 own machine. Not distinct types — the same thread concept, distinguished only by which
-[environment](#environment) hosts it. Moving one to the other is deferred; see [ADR-0004][adr4].
+[environment](#environment) hosts it. **Run on** moves a thread between environments and into
+a [private VM](#private-vm); see [ADR-0019][adr19].
+
+### Private VM
+
+A VM the [relay](#relay) provisions for one thread, started from a copy of the source
+machine's checkout. When it stops, its disk is kept for a while; user-facing text calls that
+the **saved workspace** ([ADR-0018][adr18]). "Saved" means stored like this, or the
+conversation being saved during a move. A request whose outcome is not confirmed yet is "the
+move" or "the request", and the text says it is unconfirmed. _Avoid_: "saved move", "saved
+request".
 
 ### Executor
 
@@ -373,7 +385,6 @@ a thread; the session is what churns underneath.
 [adr1]: ../adr/0001-executors-are-long-lived-environments.md
 [adr2]: ../adr/0002-executor-enrollment-and-tenancy.md
 [adr3]: ../adr/0003-provider-credentials-are-fetched-by-executors-not-pushed.md
-[adr4]: ../adr/0004-thread-portability-is-deferred-not-designed-away.md
 [adr5]: ../adr/0005-relay-owns-jobs-environments-own-threads.md
 [adr6]: ../adr/0006-repositories-own-a-set-of-canonical-keys.md
 [adr7]: ../adr/0007-the-org-layer-is-defaults-not-enforcement.md
@@ -385,3 +396,5 @@ a thread; the session is what churns underneath.
 [adr14]: ../adr/0014-managed-projects-publish-a-redacted-organization-catalog.md
 [adr15]: ../adr/0015-executors-borrow-the-organizations-github-installation.md
 [adr16]: ../adr/0016-organization-skills-are-held-by-the-relay-and-placed-by-executors.md
+[adr18]: ../adr/0018-thread-vm-restoration-preserves-the-disk.md
+[adr19]: ../adr/0019-thread-moves-preserve-destination-access-boundaries.md

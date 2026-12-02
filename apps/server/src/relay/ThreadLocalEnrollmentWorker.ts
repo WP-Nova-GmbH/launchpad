@@ -127,7 +127,7 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
         if (!repository)
           return yield* fail(
             threadId,
-            "Register this repository with your relay before moving its thread.",
+            "Register this repository in Launchpad Connect before moving its thread.",
           );
         yield* assertWorkflowThreadReleased(sql, threadId).pipe(
           Effect.mapError((error) => fail(threadId, error.message)),
@@ -164,7 +164,7 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
         intent.environmentId !== discovery.environmentId ||
         intent.relayUrl !== discovery.relayUrl
       )
-        return yield* fail(threadId, "The enrollment relay or source environment changed.");
+        return yield* fail(threadId, "The connection or source machine changed during enrollment.");
       const owner = { ...intent, generation: 1 },
         request = {
           operationId: intent.operationId,
@@ -211,7 +211,7 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
             aborted.canonicalKey !== intent.canonicalKey ||
             aborted.actorUserId !== intent.actorUserId)
         )
-          return yield* fail(threadId, "The relay did not confirm this enrollment cancellation.");
+          return yield* fail(threadId, "This enrollment cancellation wasn’t confirmed.");
         if (certificate || aborted?.outcome === "aborted") {
           // The relay has retained an immutable abort certificate and cannot admit this enrollment again.
           // Remove only this never-activated local fence. History, provider state and workspace stay intact.
@@ -292,7 +292,7 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
         prepared.placement.ownerUserId !== intent.actorUserId ||
         prepared.placement.generation !== 1
       )
-        return yield* fail(threadId, "The relay did not confirm this local enrollment.");
+        return yield* fail(threadId, "This local enrollment wasn’t confirmed.");
       if (!fence) {
         yield* sql.withTransaction(
           Effect.gen(function* () {
@@ -386,7 +386,7 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
           confirmed.placement.generation !== 1 ||
           confirmed.placement.operationId !== null
         )
-          return yield* fail(threadId, "The relay did not confirm the complete local baseline.");
+          return yield* fail(threadId, "The complete local baseline wasn’t confirmed.");
         yield* fences.activate(owner);
       }
       yield* sql`UPDATE thread_local_enrollments SET phase='active' WHERE thread_id=${threadId} AND operation_id=${intent.operationId}`;

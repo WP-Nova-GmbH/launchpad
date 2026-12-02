@@ -28,6 +28,8 @@ import {
   threadVmAuthSourcePresentation,
   threadVmAuthSourceChoice,
   threadVmBackupRecoveryUnavailable,
+  threadVmConfirmationDetail,
+  threadVmText,
   type ThreadVmControlAction,
   type ThreadVmProviderAuthDialogView,
 } from "@t3tools/client-runtime/relay/threadVmControls";
@@ -330,13 +332,13 @@ function VmCodexAccountDialog({
             {display.phase === "changed"
               ? "This VM request changed"
               : display.error
-                ? "Could not check Codex sign-in"
-                : "Checking Codex sign-in"}
+                ? threadVmText.signInCheckFailed
+                : threadVmText.checkingSignIn}
           </p>
           <VmCodexAccountIdentity source={display.source} />
           <Note>
             {display.phase === "changed"
-              ? "Close this dialog to check the thread’s current VM request."
+              ? threadVmText.requestChanged
               : "Checking whether Codex is ready in this VM."}
           </Note>
           {display.error ? (
@@ -593,9 +595,9 @@ function VmCodexSignIn({
             {savingChoice
               ? "Saving the account selected for this VM."
               : unknownChoice
-                ? "Check the saved choice before selecting another account."
+                ? threadVmText.choiceUnconfirmed
                 : accountSelectionRequired
-                  ? "Choose personal sign-in or a connected organization account to continue."
+                  ? threadVmText.chooseAccount
                   : selection.phase === "confirmed" && !presentation
                     ? readError
                       ? "Your account choice is saved. Check sign-in status to try again."
@@ -872,11 +874,11 @@ function ThreadVmControlPanel({
         <Panel>
           <Note>
             {pending.action.type === "delete"
-              ? "Deletion is saved until cleanup is confirmed."
-              : "This VM request is saved until admission is confirmed."}
+              ? threadVmText.deletionUnconfirmed
+              : threadVmText.requestUnconfirmed}
           </Note>
           <ActionButton
-            label="Retry saved VM request"
+            label="Send again"
             disabled={disabled}
             onPress={() => {
               void lifecycle.run(pending).then((accepted) => {
@@ -886,7 +888,7 @@ function ThreadVmControlPanel({
           />
           {pending.action.type === "restore_backup" ? (
             <ActionButton
-              label="Cancel saved recovery request"
+              label="Cancel recovery request"
               disabled={disabled}
               onPress={() => {
                 if (pending.action.type === "restore_backup")
@@ -1122,17 +1124,7 @@ function ThreadVmControlPanel({
               </AlertDialogTitle>
               {!isAccountDialog ? (
                 <AlertDialogDescription>
-                  {confirm === "preview"
-                    ? "Enter the port your application is listening on inside this VM."
-                    : confirm === "replacement"
-                      ? "Your VM allowance is full. Choose a VM to save and stop. The least recently active choice is listed first."
-                      : confirm === "delete"
-                        ? "This removes the conversation, attachments, VM and all saved workspaces. This cannot be undone."
-                        : confirm === "reset"
-                          ? "Keep the conversation and rebuild from the original uploaded Git commit. Workspace changes inside the VM are discarded. The queue stays paused."
-                          : confirm === "backup"
-                            ? "The conversation is kept. Workspace changes after the selected backup may be lost. The queue stays paused."
-                            : "Save and stop the selected VM before using its slot. Replacement waits until its backup is verified and stopping is confirmed."}
+                  {threadVmConfirmationDetail(confirm)}
                 </AlertDialogDescription>
               ) : null}
             </AlertDialogHeader>

@@ -94,7 +94,7 @@ it.effect(
 
       const outage = yield* prepare(new Response(null, { status: 503 }));
       expect(outage.requiresRetry).toBeUndefined();
-      expect(outage.detail).toContain("waiting for relay confirmation");
+      expect(outage.detail).toContain("waiting for confirmation");
     }),
 );
 

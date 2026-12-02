@@ -13,7 +13,7 @@ export class ThreadVmActivationError extends Schema.TaggedError<ThreadVmActivati
   {},
 ) {
   override get message() {
-    return "VM execution is waiting for relay confirmation.";
+    return "VM execution is waiting for confirmation.";
   }
 }
 

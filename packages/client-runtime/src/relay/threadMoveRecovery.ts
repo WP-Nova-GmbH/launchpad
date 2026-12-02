@@ -92,7 +92,7 @@ export async function recoverThreadMove(
 ) {
   const ensureCurrent = () => {
     if (!options.isCurrent())
-      throw new Error("The thread or account changed. The move remains saved.");
+      throw new Error("The thread or account changed. Reopen this thread to check the move.");
   };
   ensureCurrent();
   const local = options.readObservation();

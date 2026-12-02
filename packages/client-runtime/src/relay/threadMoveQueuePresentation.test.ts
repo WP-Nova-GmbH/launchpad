@@ -427,9 +427,9 @@ describe("move queue presentation", () => {
   it("shows verified transfer receipts, without a total percentage or premature finished steps", () => {
     expect(threadMoveQueuePresentation({ entry, placement, status })).toMatchObject({
       label: "Uploading files",
-      detail: "1 KB of 2 KB verified",
+      detail: "1 KB of 2 KB",
       step: 0,
-      steps: ["Upload", "Prepare VM", "Switch"],
+      steps: ["Upload", "Prepare VM", "Open"],
     });
     const uploaded = {
       ...placement,
@@ -661,7 +661,7 @@ describe("move queue presentation", () => {
       ).toMatchObject({
         label: "Restoring files and conversation",
         step: 1,
-        steps: ["Save", "Restore", "Switch"],
+        steps: ["Save", "Restore", "Open"],
         sourceEnvironmentId: "mac",
       });
   });

@@ -381,7 +381,7 @@ describe("durable queued move submission", () => {
           () => true,
           { allowExisting: false },
         ),
-      ).rejects.toThrow("Another move is already saved");
+      ).rejects.toThrow("Another move isn’t confirmed yet");
       expect(sent).toEqual(["original"]);
       expect(await firstTab.read(scope)).toEqual(first);
     },
@@ -498,7 +498,7 @@ describe("durable queued move submission", () => {
           () => true,
           { allowExisting: false },
         ),
-      ).rejects.toThrow("Another move is already saved");
+      ).rejects.toThrow("Another move isn’t confirmed yet");
       expect(saved.originEnvironmentId).toBe(source.environmentId);
       expect(saved.sourceGeneration).toBe(4);
       expect(

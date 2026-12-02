@@ -215,7 +215,7 @@ export function createSavedMoveActions(randomUUID: () => string, changed: () => 
             if (result._tag !== "Success") throw squashAtomCommandFailure(result);
             if (!result.value) return;
             if (result.value.commandId !== command.commandId)
-              throw new Error("The relay acknowledged another cancellation request.");
+              throw new Error("A different cancellation request was confirmed.");
             // Admission without a receipt says nothing about acceptance, including during an active send.
             if (!result.value.receipt) return;
             const outcome = cancellation.acknowledge(scope, command, result.value.receipt);
@@ -252,7 +252,7 @@ export function createSavedMoveActions(randomUUID: () => string, changed: () => 
       if (!command) return;
       error = null;
       changed();
-      let refreshFailure = "The cancellation request is saved. Refresh to check the queue.";
+      let refreshFailure = "Cancellation requested. Refresh to check the queue.";
       try {
         const result = await dispatch({
           accountId,

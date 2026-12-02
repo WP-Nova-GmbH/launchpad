@@ -316,7 +316,7 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
         if (previous) {
           if (options?.allowExisting === false)
             throw new Error(
-              "Another move is already saved. Check it before choosing a destination.",
+              "Another move isn’t confirmed yet. Check it before choosing a destination.",
             );
           if (
             !previous.accepted &&
@@ -343,7 +343,7 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
         await storage.write(storageKey(scope), encode(next));
         return { submission: next, firstAttempt: true };
       });
-      if (!isCurrent()) throw new Error("Sign in again before sending this saved move.");
+      if (!isCurrent()) throw new Error("Sign in again before sending this move.");
       if (submission.rejection)
         return { status: "rejected" as const, detail: submission.rejection };
       if (submission.accepted) return { status: "accepted" as const };
@@ -354,7 +354,7 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
           "relay" in accepted ? accepted : { status: "accepted", sequence: accepted.sequence };
       } catch (cause) {
         if (!isCurrent())
-          throw new Error("Your account changed. The move remains saved.", { cause });
+          throw new Error("Your account changed before the move was sent.", { cause });
         if (isThreadMovePreflightError(cause) && firstAttempt) {
           const rejected = await storage.withLock(storageKey(scope), async () => {
             const current = await read(scope);

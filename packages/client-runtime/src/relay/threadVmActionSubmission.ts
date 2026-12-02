@@ -69,7 +69,9 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
         prior = entries.find((e) => e.threadId === incoming.threadId);
       if (prior) {
         if (prior.action.type !== incoming.action.type)
-          throw new Error("Confirm the saved VM request before choosing another action.");
+          throw new Error(
+            "Check whether the last VM request went through before choosing another action.",
+          );
         return prior;
       }
       await save(scope, [...entries, incoming]);
@@ -84,7 +86,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
       const entries = await list(scope),
         prior = entries.find((e) => e.threadId === submitted.threadId);
       if (!prior || encode([prior]) !== encode([submitted]))
-        throw new Error("The saved VM request changed while confirming it.");
+        throw new Error("The VM request changed while confirming it.");
       const { action, threadId } = prior,
         request = action.payload;
       let finished: boolean;
@@ -95,7 +97,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
           receipt.operationId !== request.operationId ||
           receipt.generation !== request.expectedGeneration
         )
-          throw new Error("The relay acknowledged a different deletion.");
+          throw new Error("A different deletion was confirmed.");
         finished = receipt.phase === "completed";
       } else {
         const reply = action.type === "reset" ? decodeReset(response) : decodeRestore(response);
@@ -104,7 +106,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
             reply.replacement?.threadId !== threadId ||
             reply.replacement.requestId !== request.operationId
           )
-            throw new Error("The relay did not retain this VM replacement request.");
+            throw new Error("This VM replacement request was not kept.");
           finished = false;
         } else {
           const receipt = "restore" in reply ? reply.restore : reply.reset;
@@ -114,7 +116,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
             receipt.allocationId !== action.payload.allocationId ||
             receipt.generation !== request.expectedGeneration + 1
           )
-            throw new Error("The relay acknowledged a different VM operation.");
+            throw new Error("A different VM operation was confirmed.");
           finished = true;
         }
       }
@@ -140,7 +142,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
         receipt.requestId !== prior.action.payload.operationId ||
         receipt.phase !== "cancelled"
       )
-        throw new Error("The relay has not cancelled this saved VM replacement.");
+        throw new Error("This VM replacement isn’t cancelled yet.");
       await save(
         scope,
         entries.filter((e) => e.threadId !== threadId),
@@ -162,7 +164,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
         receipt.operationId !== submitted.operationId ||
         receipt.threadId !== submitted.threadId
       )
-        throw new Error("The relay has not cancelled this saved backup recovery request.");
+        throw new Error("This backup recovery request isn’t cancelled yet.");
       await save(
         scope,
         entries.filter((entry) => entry.threadId !== submitted.threadId),

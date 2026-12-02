@@ -194,7 +194,7 @@ export function makeThreadJournalStore(sql: PgClient) {
         }>`
           SELECT thread_id AS "threadId",receipt_json AS receipt FROM relay_thread_local_receipts WHERE command_id=${input.command.commandId}`;
         if (baselineReceipt && (expectedVmPlacement || baselineReceipt.threadId !== input.threadId))
-          return yield* conflict("Command ID was already used before relay delivery");
+          return yield* conflict("This command ID was already used before it was delivered");
         if (withdrawal && baselineReceipt?.receipt.status === "accepted") {
           const [event] = yield* sql`SELECT 1 FROM relay_thread_history h
             JOIN relay_thread_history_watermarks w

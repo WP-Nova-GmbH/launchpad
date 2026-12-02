@@ -1,3 +1,4 @@
+import { privateVmOptionDetail } from "@t3tools/client-runtime/relay/threadRunOn";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ScaleIcon } from "lucide-react";
 import { memo, useMemo } from "react";
@@ -37,7 +38,7 @@ export function PrivateVmDraftOptionContent({
       <span className="min-w-0">
         <span className="block">{PRIVATE_VM_DRAFT_LABEL}</span>
         <span className="block max-w-56 whitespace-normal text-xs text-muted-foreground">
-          {disabledReason ?? `Copies ${sourceLabel}’s checkout on Send`}
+          {disabledReason ?? privateVmOptionDetail(sourceLabel)}
         </span>
       </span>
     </span>

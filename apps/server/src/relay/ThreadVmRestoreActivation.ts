@@ -29,7 +29,7 @@ export class ThreadVmRestoreActivationError extends Schema.TaggedError<ThreadVmR
   {},
 ) {
   override get message() {
-    return "Restored VM execution is waiting for verified setup and current relay ownership.";
+    return "The restored VM is waiting for its setup to be verified and its ownership to be confirmed.";
   }
 }
 /** Only the server coordinator runs readiness. Uncertain setup is never replayed,

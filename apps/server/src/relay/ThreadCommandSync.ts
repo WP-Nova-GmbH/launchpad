@@ -131,7 +131,7 @@ export function makeThreadCommandSync(
         entry.receipt !== null ||
         entry.acceptedGeneration > owner.generation
       )
-        return yield* fail(threadId, "The relay returned an invalid command identity.");
+        return yield* fail(threadId, "An invalid command identity was returned.");
       const encoded = yield* encodeEntry(entry);
       yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -155,7 +155,7 @@ export function makeThreadCommandSync(
           if (Option.isSome(collision))
             yield* saveReceipt(entry.commandId, {
               status: "rejected",
-              detail: "Command ID was already used before relay delivery.",
+              detail: "This command ID was already used before it was delivered.",
             });
           if ("bootstrap" in command && command.bootstrap !== undefined)
             yield* saveReceipt(entry.commandId, {

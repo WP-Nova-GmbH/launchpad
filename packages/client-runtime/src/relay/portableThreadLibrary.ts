@@ -133,7 +133,8 @@ const authorize = Effect.fnUntraced(function* (
       relayUrl !== normalizeSecureRelayUrl(expected.relayUrl))
   )
     return yield* new OrchestrationDispatchCommandError({
-      message: "Your account or relay changed. Refresh the move before trying again.",
+      message:
+        "Your account or Launchpad Connect connection changed. Refresh the move before trying again.",
     });
   const request = beginPortableThreadPlacementRead(registry, session, relay.relayUrl);
   const clerkToken = yield* session.readClerkToken();
@@ -689,7 +690,7 @@ export function createPortableThreadLibraryAtoms<R, E>(
       const { relay, clerkToken, session } = yield* authorize(registry);
       if (session.accountId !== input.accountId)
         return yield* new OrchestrationDispatchCommandError({
-          message: "This saved queue request belongs to another account.",
+          message: "This queue request belongs to another account.",
         });
       const command = input.command;
       const receipt = yield* relay.stagePortableThreadCommand({
@@ -703,7 +704,7 @@ export function createPortableThreadLibraryAtoms<R, E>(
         });
       if (receipt.commandId !== command.commandId)
         return yield* new OrchestrationDispatchCommandError({
-          message: "The relay acknowledged a different queue request.",
+          message: "A different queue request was confirmed.",
         });
       return receipt;
     }),

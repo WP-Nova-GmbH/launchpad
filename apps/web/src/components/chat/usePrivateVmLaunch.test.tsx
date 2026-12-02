@@ -475,7 +475,7 @@ describe("starting a private VM from a draft", () => {
     fixtures.actions.queueReceipt.mockResolvedValue(success(pendingPromptReceipt));
     await act(async () => startup.recoverDraft());
     expect(fixtures.navigate).not.toHaveBeenCalled();
-    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/still confirming/i);
+    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/isn’t confirmed yet/i);
 
     fixtures.actions.queueReceipt.mockResolvedValue(success(null));
     fixtures.actions.openPortableThreadChat.mockResolvedValue(success(restoredTarget));

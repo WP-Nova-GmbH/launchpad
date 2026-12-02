@@ -119,7 +119,7 @@ export function makeThreadCheckpointPublisher(
           )
             return yield* new ThreadCheckpointPublishError({
               threadId,
-              detail: "The relay artifact receipt does not match this checkpoint.",
+              detail: "The uploaded checkpoint’s receipt doesn’t match this checkpoint.",
             });
         }
       });

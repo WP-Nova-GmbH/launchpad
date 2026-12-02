@@ -173,7 +173,7 @@ export function makeThreadExecutionRelay(
         yield* recheckScope(input.threadId, scope);
         if (yield* threadMoveSourceReopening(sql, input.threadId))
           return yield* new CheckoutCaptureError({
-            message: "Waiting for the relay to confirm the thread reopened after cancellation.",
+            message: "Waiting for confirmation that the thread reopened after cancellation.",
             waitingForCheckout: true,
           });
         const admitted = yield* captures.admit({

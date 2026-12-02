@@ -387,7 +387,7 @@ describe("VM presentation uses confirmed runtime state", () => {
     expect(
       threadVmPresentation({ status: { ...status, allocation: null, savedDisk }, capabilities })
         .disabledReason,
-    ).toBe("This VM action is inactive on the relay.");
+    ).toBe("This VM action isn’t available right now.");
   });
   it("rejects stale lifecycle generations and prevents resetting a running VM", () => {
     const reset = {
@@ -515,7 +515,7 @@ describe("move transfer progress", () => {
   it("uses verified bytes without inventing an overall percent", () => {
     expect(threadMoveProgressPresentation(placement)).toEqual({
       label: "Uploading files",
-      detail: "1 KB of 2 KB verified",
+      detail: "1 KB of 2 KB",
       stage: "uploading",
     });
     expect(
@@ -536,7 +536,7 @@ describe("move transfer progress", () => {
           completedBytes: 0,
         })),
       })?.detail,
-    ).toBe("0 B of 0 B verified");
+    ).toBe("0 B of 0 B");
   });
   it("describes an exact destination auth wait instead of its synthetic download stage", () => {
     const progress = {

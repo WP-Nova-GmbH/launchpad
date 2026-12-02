@@ -98,10 +98,7 @@ export const makeThreadVmSourceRecovery = Effect.fn("ThreadVmSourceRecovery.make
           "Save the pending workflow result before freezing or discarding this workspace.",
         );
       if (owner.operationId !== input.previousOperationId)
-        return yield* fail(
-          threadId,
-          "Source ownership changed while the relay recovery state was read.",
-        );
+        return yield* fail(threadId, "Source ownership changed while reading the recovery state.");
       yield* fences.beginDrain(input);
       owner = (yield* fences.get(threadId))!;
     }

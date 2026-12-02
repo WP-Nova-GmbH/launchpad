@@ -12,6 +12,34 @@ import {
 } from "./threadMoveQueuePresentation.ts";
 import type { ThreadMoveSubmission } from "./threadMoveSubmission.ts";
 
+/** Run on sentences shared by web and mobile. Each client decides when one applies. */
+export const threadRunOnText = {
+  chooseMachine:
+    "Choose a machine to move this thread. It runs after the current turn, ahead of waiting prompts.",
+  resolveCurrentMove: "Resolve the current move before choosing another machine.",
+  signIn: "Sign in to Launchpad Connect to move this thread.",
+  archived: "Unarchive this thread before moving it.",
+  reconnect: "Reconnect to this thread’s machine before moving it.",
+  codexOnly: "Thread moves currently require Codex.",
+  updateMachine: "Update Launchpad on this thread’s machine to support queued moves.",
+  vmRepositoryUnavailable:
+    "The VM’s repository isn’t available yet. Reconnect to its machine and try again.",
+  vmRequiresDefaultCodex: "Private VMs currently require the default Codex provider.",
+  vmAccountPending: "Confirm the saved VM account choice before moving.",
+  storageUnreadable:
+    "Could not read the last move from this device. Fix storage before sending another.",
+  checkFailed: "Could not check whether the move went through.",
+  sendUnconfirmed:
+    "Could not confirm the move was received. Check again, or send it again to the same destination.",
+  rejected: "The move was rejected.",
+  accountChanged: "Your account changed. Reopen this thread to check the move.",
+} as const;
+
+/** Describes the Private VM option wherever a thread can be placed in one. */
+export function privateVmOptionDetail(machineLabel: string) {
+  return `Its own VM, with a copy of ${machineLabel}’s checkout`;
+}
+
 /** Relay placement owns an admitted move. Before admission the queue controls order and status. */
 export function threadRunOnStatus({
   queue,
@@ -138,15 +166,14 @@ export function threadRunOnStatus({
       ...common,
       phase: "accepted",
       title: "Move accepted",
-      detail: "Waiting for the queue to confirm the move. Do not submit another destination.",
+      detail: "Waiting for the queue to add the move. Don’t choose another destination yet.",
       warning: false,
     } as const;
   return {
     ...common,
     phase: "unknown",
     title: "Checking move",
-    detail:
-      "The reply is unknown. Check its outcome or retry the saved move; its destination stays unchanged.",
+    detail: threadRunOnText.sendUnconfirmed,
     warning: true,
   } as const;
 }
@@ -170,7 +197,10 @@ export function threadRunOnTargetAvailability(input: {
     case "offline":
       return { action: null, detail: "Offline" } as const;
     case "unsupported":
-      return { action: null, detail: "Update this environment before moving a thread" } as const;
+      return {
+        action: null,
+        detail: "Update Launchpad on this machine before moving a thread",
+      } as const;
     case "available":
       return { action: "check", detail: "Not connected · Check connection" } as const;
     default:

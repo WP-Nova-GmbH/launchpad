@@ -143,7 +143,8 @@ export const configureThreadVmRepository = Effect.fn("ThreadVmRepositoryBinding.
     yield* assertOwner;
     const url = normalizeSecureRelayUrl(vm.relayUrl),
       issuer = normalizeSecureRelayUrl(vm.relayIssuer);
-    if (!url || !issuer) return yield* workspaceFailure("The VM relay configuration is invalid.");
+    if (!url || !issuer)
+      return yield* workspaceFailure("The VM configuration in Launchpad Connect is invalid.");
     const prior = yield* readThreadVmRepositoryBinding();
     const client = yield* makeExecutorRelayApiClient({
       url,
@@ -169,7 +170,7 @@ export const configureThreadVmRepository = Effect.fn("ThreadVmRepositoryBinding.
         remote.generation !== vm.scope.generation ||
         !/^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/u.test(remote.canonicalKey))
     )
-      return yield* workspaceFailure("The relay did not confirm this VM repository.");
+      return yield* workspaceFailure("This VM repository wasn’t confirmed.");
     let canonicalKey = remote?.canonicalKey ?? prior?.canonicalKey;
     if (!canonicalKey && vm.scope.generation === 1 && mode === "active") {
       const initial = yield* readThreadVmInitialState(),

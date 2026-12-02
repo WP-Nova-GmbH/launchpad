@@ -234,7 +234,7 @@ describe("durable saved queue controls", () => {
           receipt: { status: "accepted", sequence: 42 },
         },
       ),
-    ).rejects.toThrow("another queue request");
+    ).rejects.toThrow("different queue request");
     await expect(
       journal.acknowledge(
         scope,
@@ -245,7 +245,7 @@ describe("durable saved queue controls", () => {
           receipt: { status: "accepted", sequence: 42 },
         },
       ),
-    ).rejects.toThrow("saved queue request changed");
+    ).rejects.toThrow("queue request changed");
     expect((await journal.read(scope))?.command.commandId).toBe(commandId);
   });
 
@@ -325,7 +325,7 @@ describe("durable saved queue controls", () => {
     await journal.prepare(scope, current, () => command);
     await expect(
       journal.acknowledge(scope, command, { commandId: "wrong", position: 4, receipt: null }),
-    ).rejects.toThrow("another");
+    ).rejects.toThrow("different");
     const raw = JSON.stringify({
       command: { ...command, threadId: "foreign" },
       rejection: null,

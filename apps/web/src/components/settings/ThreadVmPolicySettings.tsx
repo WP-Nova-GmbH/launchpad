@@ -187,7 +187,7 @@ function ThreadVmPolicyEditor({
         </summary>
         <div className="grid gap-2 px-3 pb-3 sm:px-4">
           <p className="text-sm text-muted-foreground">
-            The relay controls which automations are active.
+            Launchpad Connect controls which automations are active.
           </p>
           {(
             [
