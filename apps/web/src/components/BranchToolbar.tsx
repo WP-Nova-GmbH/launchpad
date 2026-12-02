@@ -302,6 +302,10 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
                     value={PRIVATE_VM_DRAFT_TARGET}
                     disabled={envLocked || privateVmOption.disabledReason !== null}
                     closeOnClick
+                    onClick={() => {
+                      if (privateVmSelected && privateVmOption.disabledReason === null)
+                        privateVmOption.onSelect();
+                    }}
                   >
                     <PrivateVmDraftOptionContent {...privateVmOption} />
                   </MenuRadioItem>

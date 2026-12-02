@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import {
   createThreadMoveSubmissionJournal,
+  ThreadMovePreflightError,
   threadMoveProjectTargets,
   threadMoveProjectTargetAvailability,
   threadMoveOriginalLocationBlocker,
@@ -64,6 +65,99 @@ function storage() {
   return { values, storage: result };
 }
 describe("durable queued move submission", () => {
+  const scopedMove = () => ({
+    ...command(),
+    destination: {
+      kind: "vm" as const,
+      environmentFiles: [],
+      environmentFileSource: { environmentId: scope.environmentId, checkoutKey: "a".repeat(64) },
+    },
+  });
+  const preflightError = new ThreadMovePreflightError({ message: "Update Launchpad Connect." });
+  it("retains a definitive first-attempt preflight rejection without asking for a receipt", async () => {
+    const journal = createThreadMoveSubmissionJournal(storage().storage);
+    expect(
+      await journal.submit(
+        scope,
+        scopedMove,
+        async () => {
+          throw preflightError;
+        },
+        async () => {
+          throw new Error("An unsent request has no receipt");
+        },
+        () => true,
+      ),
+    ).toEqual({ status: "rejected", detail: preflightError.message });
+    expect((await journal.read(scope))?.rejection).toBe(preflightError.message);
+    await journal.discardRejected(scope);
+    expect(await journal.read(scope)).toBeNull();
+  });
+  it("keeps an uncertain saved request when a later attempt fails during preflight", async () => {
+    const journal = createThreadMoveSubmissionJournal(storage().storage);
+    const receipt = async () => ({ status: "unknown" as const });
+    await journal.submit(
+      scope,
+      scopedMove,
+      async () => {
+        throw new Error("Lost reply");
+      },
+      receipt,
+      () => true,
+    );
+    await expect(
+      journal.submit(
+        scope,
+        scopedMove,
+        async () => {
+          throw preflightError;
+        },
+        receipt,
+        () => true,
+      ),
+    ).rejects.toThrow(preflightError.message);
+    expect((await journal.read(scope))?.rejection).toBeUndefined();
+    await expect(journal.discardRejected(scope)).rejects.toThrow("uncertain");
+  });
+  it("keeps a second tab's in-flight request after the first tab fails preflight", async () => {
+    const shared = storage().storage;
+    const first = createThreadMoveSubmissionJournal(shared);
+    const second = createThreadMoveSubmissionJournal(shared);
+    const enteredPreflight = Promise.withResolvers<void>();
+    const failPreflight = Promise.withResolvers<void>();
+    const submissionStarted = Promise.withResolvers<void>();
+    const acceptSubmission = Promise.withResolvers<void>();
+    const receipt = async () => ({ status: "unknown" as const });
+    const pendingPreflight = first.submit(
+      scope,
+      scopedMove,
+      async () => {
+        enteredPreflight.resolve();
+        await failPreflight.promise;
+        throw preflightError;
+      },
+      receipt,
+      () => true,
+    );
+    await enteredPreflight.promise;
+    const pendingSubmission = second.submit(
+      scope,
+      scopedMove,
+      async () => {
+        submissionStarted.resolve();
+        await acceptSubmission.promise;
+        return { sequence: 10 };
+      },
+      receipt,
+      () => true,
+    );
+    await submissionStarted.promise;
+    failPreflight.resolve();
+    await expect(pendingPreflight).rejects.toThrow(preflightError.message);
+    expect((await first.read(scope))?.rejection).toBeUndefined();
+    acceptSubmission.resolve();
+    expect(await pendingSubmission).toEqual({ status: "accepted", sequence: 10 });
+  });
   it("recovers a lost reply after restart with the same IDs and selected timing", async () => {
     const f = storage(),
       sent: string[] = [];

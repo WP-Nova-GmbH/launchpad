@@ -134,6 +134,8 @@ import * as OrchestrationEngine from "./orchestration/Services/OrchestrationEngi
 import * as ProjectionSnapshotQuery from "./orchestration/Services/ProjectionSnapshotQuery.ts";
 import { CurrentWorkflowVmFollowUpActor } from "./relay/ThreadExecutionRelay.ts";
 import { ThreadExecution } from "./relay/ThreadExecution.ts";
+import { listPrivateVmEnvironmentFiles } from "./relay/ThreadWorkspaceFiles.ts";
+import * as ProcessRunner from "./processRunner.ts";
 import { makeThreadExecutionFence } from "./persistence/ThreadExecutionFence.ts";
 import { CheckoutAdmission, makeCheckoutCapture } from "./persistence/CheckoutCapture.ts";
 import { resolveCheckoutPath } from "./workspace/CheckoutAccess.ts";
@@ -783,6 +785,7 @@ const makeWsRpcLayer = (
       const checkoutCaptures = makeCheckoutCapture(sql);
       const bootstrapFileSystem = yield* FileSystem.FileSystem;
       const bootstrapPath = yield* Path.Path;
+      const processRunner = yield* ProcessRunner.ProcessRunner;
       const projectionSnapshotQuery = yield* ProjectionSnapshotQuery.ProjectionSnapshotQuery;
       /** A reference's host-level link key; the project's own host where the ref names none. */
       const resolvePullRequestSyncKey = (reference: PullRequestRef) =>
@@ -2597,6 +2600,47 @@ const makeWsRpcLayer = (
                     : new OrchestrationGetSnapshotError({
                         message: "Could not identify this thread’s Git repository.",
                         cause,
+                      }),
+                ),
+              ),
+            { "rpc.aggregate": "orchestration" },
+          ),
+        [ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles]: (input) =>
+          observeRpcEffect(
+            ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles,
+            access
+              .withFence(
+                Effect.gen(function* () {
+                  yield* authorizeRepositoryInput(input);
+                  const [source] =
+                    "threadId" in input
+                      ? yield* sql<{ checkout: string }>`SELECT
+                      COALESCE(t.worktree_path,p.workspace_root) AS checkout
+                      FROM projection_threads t JOIN projection_projects p USING(project_id)
+                      WHERE t.thread_id=${input.threadId} AND t.deleted_at IS NULL AND p.deleted_at IS NULL`
+                      : yield* sql<{ checkout: string }>`SELECT workspace_root AS checkout
+                      FROM projection_projects WHERE project_id=${input.projectId} AND deleted_at IS NULL`;
+                  if (!source) {
+                    return yield* new OrchestrationGetSnapshotError({
+                      message: "The source checkout for this VM move is unavailable.",
+                    });
+                  }
+                  return yield* listPrivateVmEnvironmentFiles(source.checkout).pipe(
+                    Effect.provideService(ProcessRunner.ProcessRunner, processRunner),
+                    Effect.provideService(FileSystem.FileSystem, bootstrapFileSystem),
+                    Effect.provideService(Path.Path, bootstrapPath),
+                    Effect.timeout("15 seconds"),
+                  );
+                }),
+              )
+              .pipe(
+                Effect.mapError((cause) =>
+                  cause._tag === "EnvironmentAuthorizationError" ||
+                  cause._tag === "OrchestrationGetSnapshotError"
+                    ? cause
+                    : new OrchestrationGetSnapshotError({
+                        message:
+                          "Could not check the source checkout for ignored environment files.",
                       }),
                 ),
               ),
@@ -5467,6 +5511,7 @@ export const websocketRpcRouteLayer = Layer.unwrap(
               request.headers.origin,
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
+              Layer.provide(ProcessRunner.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
               Layer.provide(AgentSessionScanner.layer),
               Layer.provide(ProviderMaintenanceRunner.layer),

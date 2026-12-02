@@ -4,6 +4,7 @@ import {
 } from "@t3tools/client-runtime/organizationSkillMentions";
 import { ThreadVmControlsProvider, ThreadVmNotice } from "./chat/ThreadVmControls";
 import { usePrivateVmStartup, PrivateVmStartupPanel } from "./chat/usePrivateVmLaunch";
+import { DraftPrivateVmEnvironmentFilesDialog } from "./chat/PrivateVmEnvironmentFiles";
 import { useNewPrivateVmEligibility } from "../cloud/newPrivateVmEligibility";
 import {
   readPrivateVmLaunch,
@@ -46,6 +47,7 @@ import {
   type ServerProvider,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
+  type ThreadVmMoveEnvironmentFilesResult,
   type ThreadId,
   type ThreadLinkedPullRequest,
   type TurnId,
@@ -2578,6 +2580,18 @@ export default function ChatView(props: ChatViewProps) {
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
   const privateVmSelected = routeKind === "draft" && draftThread?.startInPrivateVm === true;
   const [privateVmPickerOpen, setPrivateVmPickerOpen] = useState(false);
+  const [privateVmFilePicker, setPrivateVmFilePicker] = useState<string | null>(null);
+  const privateVmFilePickerRevisionRef = useRef(0);
+  const [privateVmFileSelection, setPrivateVmFileSelectionState] = useState<{
+    scope: string;
+    selection: ThreadVmMoveEnvironmentFilesResult;
+  } | null>(null);
+  const privateVmFileSelectionRef = useRef<typeof privateVmFileSelection>(null);
+  const setPrivateVmFileSelection = useCallback((selection: typeof privateVmFileSelection) => {
+    privateVmFileSelectionRef.current = selection;
+    setPrivateVmFileSelectionState(selection);
+  }, []);
+  const privateVmAccountId = useAtomValue(managedRelaySessionAtom, (session) => session?.accountId);
   const showPrivateVmOption = routeKind === "draft" && !draftNeedsNewProject;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
@@ -3975,7 +3989,9 @@ export default function ChatView(props: ChatViewProps) {
     queue: activeThread?.promptQueue,
   });
   const privateVmEligibility = useNewPrivateVmEligibility({
-    enabled: showPrivateVmOption && (privateVmPickerOpen || privateVmSelected),
+    enabled:
+      showPrivateVmOption &&
+      (privateVmPickerOpen || privateVmSelected || privateVmFilePicker !== null),
     project: activeProject,
     provider: activeProviderInstanceId
       ? { instanceId: activeProviderInstanceId, driver: selectedProvider }
@@ -4110,6 +4126,7 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing.refresh(
       logicalProjectEnvironments.map((environment) => environment.environmentId),
     );
+    setPrivateVmFileSelection(null);
     setDraftThreadContext(draftId, {
       environmentSelection: "auto",
       startInPrivateVm: false,
@@ -4124,6 +4141,7 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing.refresh,
     logicalProjectEnvironments,
     composerHasAttachments,
+    setPrivateVmFileSelection,
   ]);
   const autoEnvironmentLabel = automaticEnvironment
     ? draftThread?.loadBalancedEnvironmentId
@@ -4145,6 +4163,7 @@ export default function ChatView(props: ChatViewProps) {
         (env) => env.environmentId === nextEnvironmentId,
       );
       if (!target) return;
+      setPrivateVmFileSelection(null);
       setDraftThreadContext(draftId, {
         projectRef: scopeProjectRef(target.environmentId, target.projectId),
         environmentSelection: "manual",
@@ -4152,7 +4171,13 @@ export default function ChatView(props: ChatViewProps) {
         loadBalancedEnvironmentId: null,
       });
     },
-    [draftId, envLocked, logicalProjectEnvironments, setDraftThreadContext],
+    [
+      draftId,
+      envLocked,
+      logicalProjectEnvironments,
+      setDraftThreadContext,
+      setPrivateVmFileSelection,
+    ],
   );
 
   const activeTerminalGroup =
@@ -6147,6 +6172,32 @@ export default function ChatView(props: ChatViewProps) {
       : multipleModelSelections !== null
         ? "Choose one Codex model to start in a private VM."
         : privateVmEligibility;
+  const privateVmFileScope = JSON.stringify([
+    draftId,
+    privateVmAccountId,
+    threadMoveRelayUrl(),
+    environmentId,
+    activeProject?.id,
+    activeProject?.workspaceRoot,
+    activeWorktreePath,
+    gitStatusQuery.data?.refName,
+    envMode,
+  ]);
+  const openPrivateVmFilePicker = () => {
+    // Opening the picker supersedes a send still waiting for attachments.
+    privateVmFilePickerRevisionRef.current += 1;
+    setPrivateVmFilePicker(privateVmFileScope);
+  };
+  if (privateVmFilePicker !== null && privateVmFilePicker !== privateVmFileScope)
+    setPrivateVmFilePicker(null);
+  if (privateVmFileSelection !== null && privateVmFileSelection.scope !== privateVmFileScope)
+    setPrivateVmFileSelectionState(null);
+  const privateVmFileScopeRef = useRef(privateVmFileScope);
+  useLayoutEffect(() => {
+    privateVmFileScopeRef.current = privateVmFileScope;
+    if (privateVmFileSelectionRef.current?.scope !== privateVmFileScope)
+      privateVmFileSelectionRef.current = null;
+  }, [privateVmFileScope]);
   const localCheckoutBranchMismatch = useMemo(
     () =>
       isServerThread
@@ -8226,6 +8277,12 @@ export default function ChatView(props: ChatViewProps) {
         setThreadError(threadIdForSend, blocker);
         return;
       }
+      if (privateVmFileSelection?.scope !== privateVmFileScope) {
+        openPrivateVmFilePicker();
+        return;
+      }
+      const { files, checkoutKey } = privateVmFileSelection.selection;
+      const filePickerRevision = privateVmFilePickerRevisionRef.current;
 
       sendInFlightRef.current = true;
       try {
@@ -8238,20 +8295,29 @@ export default function ChatView(props: ChatViewProps) {
               draftTarget: composerDraftTarget,
             });
           await awaitAttachmentUploads(composerAttachmentsSnapshot.map(({ id }) => id));
+          const currentDraft = draftId && useComposerDraftStore.getState().getDraftSession(draftId);
+          if (
+            !currentDraft ||
+            currentRouteThreadKeyRef.current !== routeThreadKey ||
+            privateVmFileScopeRef.current !== privateVmFileScope ||
+            appAtomRegistry.get(managedRelaySessionAtom)?.accountId !== expectedAccountId ||
+            threadMoveRelayUrl() !== relayUrl
+          )
+            return;
+          if (
+            !currentDraft.startInPrivateVm ||
+            privateVmFileSelectionRef.current !== privateVmFileSelection ||
+            privateVmFilePickerRevisionRef.current !== filePickerRevision
+          ) {
+            setThreadError(threadIdForSend, "Private VM settings changed. Send again to use them.");
+            return;
+          }
           const attachments = getUploadedAttachments({
             environmentId,
             images: composerAttachmentsSnapshot,
           });
           if (!attachments)
             throw new Error("Retry or remove failed attachments before starting the private VM.");
-          if (
-            !draftId ||
-            !useComposerDraftStore.getState().getDraftSession(draftId) ||
-            currentRouteThreadKeyRef.current !== routeThreadKey ||
-            appAtomRegistry.get(managedRelaySessionAtom)?.accountId !== expectedAccountId ||
-            threadMoveRelayUrl() !== relayUrl
-          )
-            return;
           const title = truncate(
             assistantCitationsToPlainText(stripInlineContextReferences(trimmed)).trim() ||
               composerAttachmentsSnapshot[0]?.name ||
@@ -8273,7 +8339,11 @@ export default function ChatView(props: ChatViewProps) {
               commandId: CommandId.make(randomUUID()),
               messageId: newMessageId(),
               threadId: threadIdForSend,
-              destination: { kind: "vm" },
+              destination: {
+                kind: "vm",
+                environmentFiles: files,
+                environmentFileSource: { environmentId, checkoutKey },
+              },
               position: "next",
               createdAt,
             },
@@ -11024,14 +11094,7 @@ export default function ChatView(props: ChatViewProps) {
                                             "the source machine",
                                           disabledReason: privateVmDisabledReason,
                                           onOpenChange: setPrivateVmPickerOpen,
-                                          onSelect: () => {
-                                            if (draftId)
-                                              setDraftThreadContext(draftId, {
-                                                environmentSelection: "manual",
-                                                startInPrivateVm: true,
-                                                loadBalancedEnvironmentId: null,
-                                              });
-                                          },
+                                          onSelect: openPrivateVmFilePicker,
                                         }
                                       : undefined
                                   }
@@ -11103,6 +11166,31 @@ export default function ChatView(props: ChatViewProps) {
                 </AlertDialogFooter>
               </AlertDialogPopup>
             </AlertDialog>
+
+            {showPrivateVmOption &&
+            draftId &&
+            activeProject &&
+            privateVmFilePicker === privateVmFileScope ? (
+              <DraftPrivateVmEnvironmentFilesDialog
+                key={privateVmFileScope}
+                environmentId={environmentId}
+                target={{ projectId: activeProject.id }}
+                {...(privateVmFileSelection
+                  ? { initialSelection: privateVmFileSelection.selection }
+                  : {})}
+                disabled={privateVmDisabledReason !== null}
+                onCancel={() => setPrivateVmFilePicker(null)}
+                onConfirm={(selection) => {
+                  setPrivateVmFileSelection({ scope: privateVmFileScope, selection });
+                  setPrivateVmFilePicker(null);
+                  setDraftThreadContext(draftId, {
+                    environmentSelection: "manual",
+                    startInPrivateVm: true,
+                    loadBalancedEnvironmentId: null,
+                  });
+                }}
+              />
+            ) : null}
 
             {pullRequestDialogState ? (
               <PullRequestThreadDialog

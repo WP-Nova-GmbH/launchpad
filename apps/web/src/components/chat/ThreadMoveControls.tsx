@@ -71,6 +71,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ComposerControl } from "./ComposerControl";
 import { ThreadVmMenuActions, ThreadVmRefreshButton, useThreadVmUi } from "./ThreadVmControls";
 import { ThreadVmAccountPreference } from "./ThreadVmAccountPreference";
+import { PrivateVmEnvironmentFiles } from "./PrivateVmEnvironmentFiles";
 import { useComposerMenuProps } from "./composerEventScope";
 
 import { ThreadMoveQueueItem, useThreadMovePlacement } from "./ThreadMoveQueueItem";
@@ -565,12 +566,14 @@ function RunOnPicker({
   const reconnect = useAtomCommand(environmentCatalog.retryNow, { reportFailure: false });
   const checkLocation = useAtomCommand(threadVmControls.checkLocation, { reportFailure: false });
   const [open, setOpen] = useState(false),
+    [vmFilePicker, setVmFilePicker] = useState<string | null>(null),
     [accountEditorGeneration, setAccountEditorGeneration] = useState<number | null>(null),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState<ThreadMoveSubmission | null>(null),
     [ready, setReady] = useState(!session || !relayUrl),
     [error, setError] = useState<string | null>(null);
   const runOnTrigger = useRef<HTMLButtonElement | null>(null);
+  const vmFilePickerHeading = useRef<HTMLHeadingElement | null>(null);
   const vmUi = useThreadVmUi();
   const submitting = useRef(false);
   const mounted = useRef(true);
@@ -862,6 +865,27 @@ function RunOnPicker({
   const vmRepositoryBlocker = threadVmRepositoryBlocker(vmRepository);
   const vmRepositorySetupRequired =
     vmRepository._tag === "Success" && !vmRepository.waiting && !vmRepository.value;
+  const vmRowDisabled =
+    disabled ||
+    !vmSupported ||
+    vmAccountPending ||
+    host.unavailableReason !== null ||
+    vmRepositoryBlocker !== null;
+  const vmFileSourceGeneration = route?.generation ?? thread?.relayRouting?.generation;
+  const vmFilePickerKey = JSON.stringify([
+    session?.accountId,
+    relayUrl,
+    environmentId,
+    threadId,
+    source?.id,
+    thread?.worktreePath ?? source?.workspaceRoot,
+    vmFileSourceGeneration,
+  ]);
+  if (vmFilePicker !== null && vmFilePicker !== vmFilePickerKey) setVmFilePicker(null);
+  const choosingVmFiles = open && !vmRowDisabled && vmFilePicker === vmFilePickerKey;
+  useEffect(() => {
+    if (choosingVmFiles) vmFilePickerHeading.current?.focus();
+  }, [choosingVmFiles]);
   const canChooseVmAccount =
     session !== null && route?.phase === "active" && vmSupported && !isVm && !movedAway;
   const originalLocationAttempted = useRef(false);
@@ -1008,6 +1032,7 @@ function RunOnPicker({
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
+          if (!next) setVmFilePicker(null);
           if (next && !host.isPending)
             appAtomRegistry.refresh(threadVmControls.hostConfigurationQueryAtom);
         }}
@@ -1045,16 +1070,61 @@ function RunOnPicker({
         <PopoverPopup
           side="top"
           align="start"
-          width="md"
-          padding="compact"
+          width={choosingVmFiles ? "lg" : "md"}
+          padding={choosingVmFiles ? "default" : "compact"}
           {...composerFloatingLayerProps}
         >
           <div className="flex items-center justify-between gap-2 px-1 pb-2 pt-1">
-            <PopoverTitle>Run on</PopoverTitle>
-            <ThreadVmRefreshButton />
+            <PopoverTitle ref={vmFilePickerHeading} tabIndex={choosingVmFiles ? -1 : undefined}>
+              {choosingVmFiles ? "Move to Private VM" : "Run on"}
+            </PopoverTitle>
+            {!choosingVmFiles && <ThreadVmRefreshButton />}
           </div>
-          <DestinationRow label={label} detail="Current location" machine={machine} current />
-          {!isVm && currentConfig?.environment.threadVm?.threadId !== threadId ? (
+          {choosingVmFiles ? (
+            <div className="space-y-4 px-1">
+              <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                <EnvironmentMachineIcon
+                  kind={machine}
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 wrap-anywhere">
+                  {label}
+                  {source ? ` / ${source.title}` : null}
+                </span>
+              </p>
+              <PrivateVmEnvironmentFiles
+                key={vmFilePickerKey}
+                environmentId={environmentId}
+                target={{ threadId }}
+                actionLabel="Move to VM"
+                disabled={vmRowDisabled}
+                onCancel={() => {
+                  setVmFilePicker(null);
+                  setOpen(false);
+                }}
+                onConfirm={({ files, checkoutKey }) => {
+                  setVmFilePicker(null);
+                  void run("send", {
+                    kind: "vm",
+                    environmentFiles: files,
+                    environmentFileSource: {
+                      environmentId,
+                      checkoutKey,
+                      ...(vmFileSourceGeneration === undefined
+                        ? {}
+                        : { generation: vmFileSourceGeneration }),
+                    },
+                  });
+                }}
+              />
+            </div>
+          ) : (
+            <DestinationRow label={label} detail="Current location" machine={machine} current />
+          )}
+          {!choosingVmFiles &&
+          !isVm &&
+          currentConfig?.environment.threadVm?.threadId !== threadId ? (
             <DestinationRow
               label="Private VM"
               detail={
@@ -1075,41 +1145,38 @@ function RunOnPicker({
                   : "Dedicated to this thread")
               }
               machine="cloud"
-              disabled={
-                disabled ||
-                !vmSupported ||
-                vmAccountPending ||
-                host.unavailableReason !== null ||
-                vmRepositoryBlocker !== null
-              }
-              onClick={() => void run("send", { kind: "vm" })}
+              disabled={vmRowDisabled}
+              onClick={() => {
+                if (!vmRowDisabled) setVmFilePicker(vmFilePickerKey);
+              }}
             />
           ) : null}
-          {targets
-            .filter((target) => target.destination.environmentId !== currentEnvironmentId)
-            .map((target) => {
-              const targetEnvironment = environments.find(
-                (item) => item.environmentId === target.destination.environmentId,
-              );
-              return (
-                <MachineDestinationRow
-                  key={target.key}
-                  target={target}
-                  environment={targetEnvironment}
-                  disabled={disabled}
-                  onMove={() => void run("send", target.destination)}
-                  onCheck={() => {
-                    void reconnect(target.destination.environmentId).then((result) => {
-                      if (result._tag === "Failure")
-                        setError(
-                          "Could not connect to this machine. Check its connection settings.",
-                        );
-                    });
-                  }}
-                />
-              );
-            })}
-          {canChooseVmAccount ? (
+          {!choosingVmFiles &&
+            targets
+              .filter((target) => target.destination.environmentId !== currentEnvironmentId)
+              .map((target) => {
+                const targetEnvironment = environments.find(
+                  (item) => item.environmentId === target.destination.environmentId,
+                );
+                return (
+                  <MachineDestinationRow
+                    key={target.key}
+                    target={target}
+                    environment={targetEnvironment}
+                    disabled={disabled}
+                    onMove={() => void run("send", target.destination)}
+                    onCheck={() => {
+                      void reconnect(target.destination.environmentId).then((result) => {
+                        if (result._tag === "Failure")
+                          setError(
+                            "Could not connect to this machine. Check its connection settings.",
+                          );
+                      });
+                    }}
+                  />
+                );
+              })}
+          {!choosingVmFiles && canChooseVmAccount ? (
             <div className="border-t border-border pt-2">
               <Button
                 variant="ghost"
@@ -1124,8 +1191,11 @@ function RunOnPicker({
               </Button>
             </div>
           ) : null}
-          <ThreadVmMenuActions onAction={() => setOpen(false)} />
-          <div className="mt-2 space-y-2 border-t border-border px-1 pb-1 pt-3 text-xs text-muted-foreground">
+          {!choosingVmFiles && <ThreadVmMenuActions onAction={() => setOpen(false)} />}
+          <div
+            hidden={choosingVmFiles}
+            className="mt-2 space-y-2 border-t border-border px-1 pb-1 pt-3 text-xs text-muted-foreground"
+          >
             {movedAway ? (
               <p role="status">
                 This thread moved to {label}. Use Open thread above if it does not open

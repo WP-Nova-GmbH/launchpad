@@ -1,6 +1,10 @@
 import * as Schema from "effect/Schema";
 import { CommandId, IsoDateTime, NonNegativeInt, ProjectId, ThreadId } from "./baseSchemas.ts";
-import { OrchestrationAggregateKind, OrchestrationCommandReceiptStatus } from "./orchestration.ts";
+import {
+  OrchestrationAggregateKind,
+  OrchestrationCommandReceiptStatus,
+  ThreadVmMoveEnvironmentFilePaths,
+} from "./orchestration.ts";
 import { CodexConversationManifest } from "./codexConversation.ts";
 import { ThreadAttachmentManifest } from "./threadVm.ts";
 
@@ -28,7 +32,7 @@ const ObjectDigest = Schema.Struct({
   size: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
 });
 export const ThreadWorkspaceManifest = Schema.Struct({
-  format: Schema.Literal("launchpad-workspace-v1"),
+  format: Schema.Literals(["launchpad-workspace-v1", "launchpad-workspace-v2"]),
   threadId: Schema.NonEmptyString,
   objectFormat: Schema.Literals(["sha1", "sha256"]),
   head: ObjectId,
@@ -39,7 +43,14 @@ export const ThreadWorkspaceManifest = Schema.Struct({
   bundle: ObjectDigest,
   index: ObjectDigest,
   files: Schema.Array(WorkspaceFile),
-});
+  environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+}).check(
+  Schema.makeFilter((manifest) =>
+    manifest.format === "launchpad-workspace-v2"
+      ? Boolean(manifest.environmentFiles?.length)
+      : manifest.environmentFiles === undefined,
+  ),
+);
 export type ThreadWorkspaceManifest = typeof ThreadWorkspaceManifest.Type;
 
 export const ThreadTransferArchiveManifest = Schema.Struct({

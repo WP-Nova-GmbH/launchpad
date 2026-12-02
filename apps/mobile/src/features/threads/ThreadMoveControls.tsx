@@ -37,6 +37,7 @@ import {
   type OrchestrationThreadShell,
   type ThreadId,
   type ThreadMoveDestination,
+  type ThreadVmMoveEnvironmentFilesResult,
 } from "@t3tools/contracts";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Keyboard, Modal, Platform, Pressable, ScrollView, View } from "react-native";
@@ -429,6 +430,136 @@ function Action({
   );
 }
 
+function EnvironmentFileCheckbox({ checked }: { checked: boolean | "mixed" }) {
+  return (
+    <View
+      className={`size-5 items-center justify-center rounded-sm ${checked ? "bg-primary" : "border border-input-border"}`}
+    >
+      {checked ? (
+        <SymbolView
+          name={checked === "mixed" ? "minus" : "checkmark"}
+          size={16}
+          tintColorClassName="accent-primary-foreground"
+          type="monochrome"
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function PrivateVmEnvironmentFiles({
+  environmentId,
+  threadId,
+  onCancel,
+  onConfirm,
+}: {
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  onCancel: () => void;
+  onConfirm: (selection: ThreadVmMoveEnvironmentFilesResult) => void;
+}) {
+  const listFiles = useAtomCommand(threadVmControls.listMoveEnvironmentFiles, {
+    reportFailure: false,
+  });
+  const [listing, setListing] = useState<ThreadVmMoveEnvironmentFilesResult | null>();
+  const [expanded, setExpanded] = useState(false);
+  const [checked, setChecked] = useState(() => new Set<string>());
+  const loading = listing === undefined;
+  useEffect(() => {
+    if (!loading) return;
+    let active = true;
+    void listFiles({ environmentId, input: { threadId } })
+      .then((result) => {
+        if (active) setListing(result._tag === "Success" ? result.value : null);
+      })
+      .catch(() => {
+        if (active) setListing(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [environmentId, listFiles, loading, threadId]);
+
+  const selectedFiles = listing?.files.filter((file) => checked.has(file)) ?? [];
+  const allSelected = selectedFiles.length === listing?.files.length;
+  const bulkSelection = allSelected || (selectedFiles.length > 0 ? "mixed" : false);
+
+  return (
+    <View className="gap-3">
+      {listing?.files.length ? (
+        <View className="overflow-hidden rounded-2xl">
+          <MaterialListRow
+            title="Copy ignored .env files"
+            subtitle={
+              selectedFiles.length > 0
+                ? `${selectedFiles.length} of ${listing.files.length} selected`
+                : "Keep on source"
+            }
+            accessibilityState={{ expanded }}
+            trailing={
+              <SymbolView
+                name={expanded ? "chevron.down" : "chevron.right"}
+                size={16}
+                tintColorClassName="accent-chevron"
+              />
+            }
+            onPress={() => setExpanded((current) => !current)}
+          />
+          {expanded ? (
+            <>
+              <MaterialListRow
+                title="Select all"
+                accessibilityRole="checkbox"
+                accessibilityState={{ checked: bulkSelection }}
+                trailing={<EnvironmentFileCheckbox checked={bulkSelection} />}
+                onPress={() => setChecked(new Set(allSelected ? [] : listing.files))}
+              />
+              {listing.files.map((file) => (
+                <MaterialListRow
+                  key={file}
+                  title={file}
+                  titleNumberOfLines={0}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: checked.has(file) }}
+                  trailing={<EnvironmentFileCheckbox checked={checked.has(file)} />}
+                  onPress={() =>
+                    setChecked((previous) => {
+                      const next = new Set(previous);
+                      if (next.has(file)) next.delete(file);
+                      else next.add(file);
+                      return next;
+                    })
+                  }
+                />
+              ))}
+            </>
+          ) : null}
+        </View>
+      ) : (
+        <Text accessibilityLiveRegion="polite" className="text-sm text-foreground-muted">
+          {listing === undefined
+            ? "Looking for .env files…"
+            : listing === null
+              ? "Couldn’t list .env files. Retry the check or update the source machine’s server."
+              : "No ignored .env files found in this checkout."}
+        </Text>
+      )}
+      {listing === null ? (
+        <Action label="Retry file check" onPress={() => setListing(undefined)} />
+      ) : (
+        <Action
+          label="Move to VM"
+          disabled={listing === undefined}
+          onPress={() => {
+            if (listing) onConfirm({ ...listing, files: selectedFiles });
+          }}
+        />
+      )}
+      <Action label="Cancel" onPress={onCancel} />
+    </View>
+  );
+}
+
 function MachineDestinationRow({
   target,
   environment,
@@ -548,6 +679,7 @@ function ThreadMachinePicker({
   });
   const checkLocation = useAtomCommand(threadVmControls.checkLocation, { reportFailure: false });
   const [openedLocation, setOpenedLocation] = useState<string | null>(null),
+    [vmFilePicker, setVmFilePicker] = useState<string | null>(null),
     [accountEditorGeneration, setAccountEditorGeneration] = useState<number | null>(null),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState<ThreadMoveSubmission | null>(null),
@@ -858,6 +990,19 @@ function ThreadMachinePicker({
     : vmAccountPending
       ? "Confirm the saved VM account choice before moving"
       : (host.unavailableReason ?? vmRepositoryBlocker);
+  const vmFileSourceGeneration = route?.generation ?? thread.relayRouting?.generation;
+  const vmFilePickerKey = JSON.stringify([
+    accountId,
+    relayUrl,
+    environmentId,
+    threadId,
+    source?.id,
+    thread.worktreePath ?? source?.workspaceRoot,
+    vmFileSourceGeneration,
+  ]);
+  if (vmFilePicker !== null && vmFilePicker !== vmFilePickerKey) setVmFilePicker(null);
+  const choosingVmFiles =
+    pickerVisible && !disabled && vmBlocker === null && vmFilePicker === vmFilePickerKey;
   const destinationLabel = (destination: ThreadMoveDestination) => {
     if (destination.kind === "vm") return "Private VM";
     const target = projects.find(
@@ -994,7 +1139,10 @@ function ThreadMachinePicker({
   };
   const vmUi = useThreadVmUi();
   const pendingVmAction = useRef<(() => void) | null>(null);
-  const close = () => setOpenedLocation(null);
+  const close = () => {
+    setVmFilePicker(null);
+    setOpenedLocation(null);
+  };
   const openSignIn = () =>
     navigation.navigate("SettingsSheet", {
       screen: "SettingsAuth",
@@ -1023,6 +1171,7 @@ function ThreadMachinePicker({
       tintColorClassName="accent-icon-muted"
     />
   );
+  const pickerTitle = choosingVmFiles ? "Move to Private VM" : "Run on";
   return (
     <View className="gap-1 px-3 py-1">
       <ComposerInlineControl
@@ -1062,7 +1211,7 @@ function ThreadMachinePicker({
           {Platform.OS === "android" ? (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Close Run on"
+              accessibilityLabel={`Close ${pickerTitle}`}
               onPress={close}
               style={{ position: "absolute", inset: 0 }}
             />
@@ -1084,15 +1233,15 @@ function ThreadMachinePicker({
               <View className="flex-row items-center justify-between">
                 <Text
                   accessibilityRole="header"
-                  className="text-lg font-t3-semibold text-foreground"
+                  className="flex-1 text-lg font-t3-semibold text-foreground"
                 >
-                  Run on
+                  {pickerTitle}
                 </Text>
                 <View className="flex-row items-center">
-                  <ThreadVmRefreshButton />
+                  {!choosingVmFiles && <ThreadVmRefreshButton />}
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityLabel="Close Run on"
+                    accessibilityLabel={`Close ${pickerTitle}`}
                     onPress={close}
                     className="min-h-11 min-w-11 items-center justify-center"
                   >
@@ -1100,62 +1249,96 @@ function ThreadMachinePicker({
                   </Pressable>
                 </View>
               </View>
-              <View className="overflow-hidden rounded-2xl">
-                <MaterialListRow
-                  title={currentLabel}
-                  subtitle="Current location"
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: true }}
-                  leading={currentIcon}
-                  trailing={
-                    <SymbolView name="checkmark" size={20} tintColorClassName="accent-focus" />
-                  }
-                  onPress={() => {}}
-                />
-                {!currentIsVm ? (
-                  <MaterialListRow
-                    title="Private VM"
-                    subtitle={
-                      setupBlocker
-                        ? "Dedicated to this thread"
-                        : (vmBlocker ?? "Dedicated to this thread")
-                    }
-                    accessibilityRole="radio"
-                    accessibilityState={{ checked: false }}
-                    leading={
-                      <SymbolView name="cube" size={20} tintColorClassName="accent-icon-muted" />
-                    }
-                    trailing={null}
-                    disabled={disabled || vmBlocker !== null}
-                    onPress={() => void run("send", { kind: "vm" })}
+              {choosingVmFiles ? (
+                <View className="gap-4">
+                  <View className="flex-row items-center gap-2">
+                    {currentIcon}
+                    <Text className="flex-1 text-sm text-foreground-muted">
+                      {currentLabel}
+                      {source ? ` / ${source.title}` : null}
+                    </Text>
+                  </View>
+                  <PrivateVmEnvironmentFiles
+                    key={vmFilePickerKey}
+                    environmentId={environmentId}
+                    threadId={threadId}
+                    onCancel={() => setVmFilePicker(null)}
+                    onConfirm={({ files, checkoutKey }) => {
+                      setVmFilePicker(null);
+                      void run("send", {
+                        kind: "vm",
+                        environmentFiles: files,
+                        environmentFileSource: {
+                          environmentId,
+                          checkoutKey,
+                          ...(vmFileSourceGeneration === undefined
+                            ? {}
+                            : { generation: vmFileSourceGeneration }),
+                        },
+                      });
+                    }}
                   />
-                ) : null}
-                {targets
-                  .filter((target) => target.destination.environmentId !== currentEnvironmentId)
-                  .map((target) => {
-                    const environment = environments.find(
-                      (item) => item.environmentId === target.destination.environmentId,
-                    );
-                    return (
-                      <MachineDestinationRow
-                        key={target.key}
-                        target={target}
-                        environment={environment}
-                        disabled={disabled}
-                        onMove={() => void run("send", target.destination)}
-                        onCheck={() => {
-                          void reconnect(target.destination.environmentId).then((result) => {
-                            if (result._tag === "Failure")
-                              setError(
-                                "Could not connect to this machine. Check its connection settings.",
-                              );
-                          });
-                        }}
-                      />
-                    );
-                  })}
-              </View>
-              {canChooseVmAccount ? (
+                </View>
+              ) : (
+                <View className="overflow-hidden rounded-2xl">
+                  <MaterialListRow
+                    title={currentLabel}
+                    subtitle="Current location"
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: true }}
+                    leading={currentIcon}
+                    trailing={
+                      <SymbolView name="checkmark" size={20} tintColorClassName="accent-focus" />
+                    }
+                    onPress={() => {}}
+                  />
+                  {!currentIsVm ? (
+                    <MaterialListRow
+                      title="Private VM"
+                      subtitle={
+                        setupBlocker
+                          ? "Dedicated to this thread"
+                          : (vmBlocker ?? "Dedicated to this thread")
+                      }
+                      accessibilityRole="radio"
+                      accessibilityState={{ checked: false }}
+                      leading={
+                        <SymbolView name="cube" size={20} tintColorClassName="accent-icon-muted" />
+                      }
+                      trailing={null}
+                      disabled={disabled || vmBlocker !== null}
+                      onPress={() => {
+                        if (!disabled && vmBlocker === null) setVmFilePicker(vmFilePickerKey);
+                      }}
+                    />
+                  ) : null}
+                  {targets
+                    .filter((target) => target.destination.environmentId !== currentEnvironmentId)
+                    .map((target) => {
+                      const environment = environments.find(
+                        (item) => item.environmentId === target.destination.environmentId,
+                      );
+                      return (
+                        <MachineDestinationRow
+                          key={target.key}
+                          target={target}
+                          environment={environment}
+                          disabled={disabled}
+                          onMove={() => void run("send", target.destination)}
+                          onCheck={() => {
+                            void reconnect(target.destination.environmentId).then((result) => {
+                              if (result._tag === "Failure")
+                                setError(
+                                  "Could not connect to this machine. Check its connection settings.",
+                                );
+                            });
+                          }}
+                        />
+                      );
+                    })}
+                </View>
+              )}
+              {!choosingVmFiles && canChooseVmAccount ? (
                 <Action
                   label="VM account…"
                   disabled={disabled}
@@ -1169,21 +1352,25 @@ function ThreadMachinePicker({
                   }}
                 />
               ) : null}
-              <ThreadVmMenuActions
-                onAction={(action) => {
-                  close();
-                  if (Platform.OS === "ios")
-                    pendingVmAction.current = () => {
-                      if (isCurrent()) action();
-                    };
-                  else action();
-                }}
-              />
-              <Text className="text-sm text-foreground-muted">
-                {outstanding
-                  ? "Resolve the current move before choosing another machine."
-                  : "Choose a machine to move this thread. It runs after the current turn, ahead of waiting prompts."}
-              </Text>
+              {!choosingVmFiles && (
+                <ThreadVmMenuActions
+                  onAction={(action) => {
+                    close();
+                    if (Platform.OS === "ios")
+                      pendingVmAction.current = () => {
+                        if (isCurrent()) action();
+                      };
+                    else action();
+                  }}
+                />
+              )}
+              {!choosingVmFiles ? (
+                <Text className="text-sm text-foreground-muted">
+                  {outstanding
+                    ? "Resolve the current move before choosing another machine."
+                    : "Choose a machine to move this thread. It runs after the current turn, ahead of waiting prompts."}
+                </Text>
+              ) : null}
               {presentation || location?.movePending || location?.destination ? (
                 <View accessibilityLiveRegion="polite" className="gap-2 rounded-2xl bg-subtle p-3">
                   <Text className="text-sm font-t3-medium text-foreground">{progress}</Text>

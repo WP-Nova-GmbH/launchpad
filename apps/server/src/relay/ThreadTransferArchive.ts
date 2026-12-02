@@ -71,7 +71,9 @@ export function makeThreadTransferArchive(
     readonly serverDataRoot: string;
     readonly native: { readonly codexHome: string; readonly rolloutPath: string } | null;
     readonly nativeCheckpointTurnId?: string;
-    readonly skipNestedWorktrees?: true;
+    readonly skipLocalDirectories?: true;
+    readonly environmentFiles?: ReadonlyArray<string>;
+    readonly environmentFileCheckoutKey?: string;
   }) {
     yield* assertWorkflowThreadReleased(sql, input.threadId).pipe(
       Effect.mapError((error) => fail(error.message)),
@@ -223,6 +225,21 @@ export function makeThreadTransferArchive(
         yield* verify;
         return { directory: target, manifest, verify };
       });
+      const attachmentFiles = new Map<string, string>();
+      if (savedAttachments.manifest.files.length) {
+        const attachmentRoot = yield* fs.realPath(input.attachmentsDir).pipe(
+          // A frozen retry already owns the attachment bytes; the live store may be gone.
+          Effect.catchIf(
+            () => input.nativeCheckpointTurnId !== undefined,
+            () => Effect.succeed(path.resolve(input.attachmentsDir)),
+          ),
+        );
+        for (const file of savedAttachments.manifest.files) {
+          const name = attachmentRelativePath(file.attachment);
+          if (!name) return yield* fail("A saved attachment has no storage path.");
+          attachmentFiles.set(path.join(attachmentRoot, name), file.sha256);
+        }
+      }
       let native: CodexConversationManifest | null = null;
       let nativeSources: ReadonlyArray<{ readonly rolloutPath: string; readonly sha256: string }> =
         [];
@@ -240,19 +257,12 @@ export function makeThreadTransferArchive(
         native = copied.native;
         verifyFrozenNative = copied.verify;
       } else if (input.native && nativeThreadId) {
-        const attachmentRoot = savedAttachments.manifest.files.length
-          ? yield* fs.realPath(input.attachmentsDir)
-          : input.attachmentsDir;
         const saved = yield* exportCodexConversation({
           ...input.native,
           threadId: nativeThreadId,
           artifactRoot: directory,
           referencedFileRoots: [workspaceRoot],
-          referencedFiles: savedAttachments.manifest.files.length
-            ? savedAttachments.manifest.files.map((file) =>
-                path.join(attachmentRoot, attachmentRelativePath(file.attachment)!),
-              )
-            : [],
+          referencedFiles: [...attachmentFiles.keys()],
         });
         native = saved.manifest;
         nativeSources = saved.sourceRollouts;
@@ -270,10 +280,17 @@ export function makeThreadTransferArchive(
         threadId: input.threadId,
         workspaceRoot,
         artifactRoot: directory,
-        ...(input.skipNestedWorktrees
+        ...(input.skipLocalDirectories
           ? {
-              skipNestedWorktrees: true,
-              requiredFiles: native?.files?.map((file) => file.sourcePath) ?? [],
+              skipLocalDirectories: true,
+              ...(input.environmentFiles ? { environmentFiles: input.environmentFiles } : {}),
+              ...(input.environmentFileCheckoutKey
+                ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
+                : {}),
+              requiredFiles:
+                native?.files
+                  ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
+                  .map((file) => file.sourcePath) ?? [],
             }
           : {}),
       });

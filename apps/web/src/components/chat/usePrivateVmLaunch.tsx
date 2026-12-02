@@ -70,6 +70,7 @@ function commandValue<A, E>(result: AtomCommandResult<A, E>): A {
 const inactiveLaunchConfiguration = Atom.make({
   isPending: true,
   unavailableReason: null as string | null,
+  moveEnvironmentFiles: false,
 });
 
 function errorText(cause: unknown) {
@@ -544,13 +545,32 @@ export function usePrivateVmStartup({
                 );
               if (relayLaunchConfiguration.unavailableReason)
                 throw new Error(relayLaunchConfiguration.unavailableReason);
+              if (
+                current.move.destination.kind === "vm" &&
+                current.move.destination.environmentFileSource !== undefined &&
+                !relayLaunchConfiguration.moveEnvironmentFiles
+              )
+                throw new Error(
+                  "Update Launchpad Connect before moving this chat to a private VM.",
+                );
               save({ moveDispatched: true });
               const accepted = commandValue(
                 await enqueue({ environmentId: source, input: current.move }),
               );
-              if ("relay" in accepted && accepted.relay.receipt === null) {
-                later();
-                break;
+              if (!isCurrent()) return;
+              if ("relay" in accepted) {
+                if (accepted.relay.commandId !== current.move.commandId)
+                  throw new Error("Could not confirm the original private VM move.");
+                if (accepted.relay.receipt?.status === "rejected") {
+                  if (cancelled()) returnToDraft();
+                  else
+                    failedMove(accepted.relay.receipt.detail ?? "Could not start the private VM.");
+                  break;
+                }
+                if (accepted.relay.receipt === null) {
+                  later();
+                  break;
+                }
               }
             }
             save({ moveAccepted: true });
@@ -766,6 +786,7 @@ export function usePrivateVmStartup({
     sourceSharesMoveIdentity,
     relayLaunchConfiguration.isPending,
     relayLaunchConfiguration.unavailableReason,
+    relayLaunchConfiguration.moveEnvironmentFiles,
     start,
     navigate,
     session,

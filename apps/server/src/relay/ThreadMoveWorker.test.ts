@@ -64,6 +64,7 @@ import { SetupProcessAdapter } from "../terminal/SetupProcessAdapter.ts";
 import { makeThreadAttachmentCheckpoint } from "./ThreadAttachmentCheckpoint.ts";
 import { makeThreadHistorySync } from "./ThreadHistorySync.ts";
 import { ThreadTransferArchiveManifest } from "./ThreadTransferArchive.ts";
+import { listPrivateVmEnvironmentFiles } from "./ThreadWorkspaceFiles.ts";
 import { ThreadMoveError, type ThreadMoveTransport } from "./ThreadMoveTransport.ts";
 import { makeThreadMoveWorker as makeWorker } from "./ThreadMoveWorker.ts";
 import { makeThreadMoveSweep } from "./ThreadRelayCoordinator.ts";
@@ -256,6 +257,8 @@ for (const lost of [
   "enroll-cancel-prepare",
   "nested-worktree-private-vm",
   "nested-worktree-machine",
+  "unsafe-symlink-private-vm",
+  "unreadable-source-vm-identity",
   "source-retargeted-project",
   "destination-wrong-repository",
   "destination-repointed-project",
@@ -313,10 +316,14 @@ for (const lost of [
                                             : lost === "frozen-checkpoint-receipts"
                                               ? "waits for both exact frozen checkpoint receipts before publishing or repairing a move"
                                               : lost === "nested-worktree-private-vm"
-                                                ? "uploads the selected checkout while leaving nested worktrees on the source machine"
+                                                ? "uploads the selected checkout and environment files after a source retry"
                                                 : lost === "nested-worktree-machine"
                                                   ? "preserves strict export for nested worktrees in ordinary machine moves"
-                                                  : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                                  : lost === "unsafe-symlink-private-vm"
+                                                    ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                    : lost === "unreadable-source-vm-identity"
+                                                      ? "stops an unscoped VM move when it cannot read the source identity"
+                                                      : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -330,7 +337,10 @@ for (const lost of [
             dst = path.join(root, "destination");
           const nestedWorktree = path.join(src, "nested");
           const moveNestedWorktree = lost.startsWith("nested-worktree-");
-          const toPrivateVm = lost === "nested-worktree-private-vm";
+          const unsafeSymlink = lost === "unsafe-symlink-private-vm";
+          const invalidIdentity = lost === "unreadable-source-vm-identity";
+          const toPrivateVm =
+            lost === "nested-worktree-private-vm" || unsafeSymlink || invalidIdentity;
           const postInstallAuthLoss = lost.startsWith("vm-auth-");
           const targetProjectId =
             postInstallAuthLoss || toPrivateVm ? ProjectId.make(`vm:${threadId}`) : projectId;
@@ -361,6 +371,8 @@ for (const lost of [
           yield* git(src, ["init", "-b", "main"]);
           yield* git(src, ["remote", "add", "origin", "https://github.com/test/enrollment.git"]);
           yield* fs.writeFileString(path.join(src, "README"), "committed\n");
+          if (toPrivateVm && moveNestedWorktree)
+            yield* fs.writeFileString(path.join(src, ".gitignore"), ".env*\n/dgraph/\n");
           if (lost.startsWith("cancel-"))
             yield* fs.writeFileString(
               path.join(src, "t3.json"),
@@ -389,6 +401,17 @@ for (const lost of [
           if (moveNestedWorktree) {
             yield* git(src, ["worktree", "add", "--detach", nestedWorktree]);
             yield* fs.writeFileString(path.join(nestedWorktree, "README"), "separate edits\n");
+            if (toPrivateVm) {
+              yield* fs.writeFileString(path.join(src, ".env.other"), "IGNORED=fixture\n");
+              yield* fs.writeFileString(path.join(src, "new.ts"), "export const value = 1;\n");
+              yield* fs.makeDirectory(path.join(src, "dgraph"));
+              yield* fs.writeFileString(path.join(src, "dgraph", "db.wal"), "local data\n");
+            }
+          }
+          if (unsafeSymlink) {
+            yield* fs.makeDirectory(path.join(src, "config"));
+            yield* fs.writeFileString(path.join(root, "outside"), "local only\n");
+            yield* fs.symlink("../../outside", path.join(src, "config", "local-settings"));
           }
           if (lost === "parallel-transfer")
             for (let i = 0; i < 8; i++)
@@ -775,6 +798,17 @@ for (const lost of [
               worktreePath: null,
               createdAt: at,
             });
+            let environmentFileSelection;
+            if (toPrivateVm && moveNestedWorktree) {
+              const file = path.join(src, ".env");
+              yield* fs.writeFileString(file, "SELECTED=fixture\n");
+              const { checkoutKey } = yield* listPrivateVmEnvironmentFiles(src);
+              environmentFileSelection = {
+                environmentFiles: [".env"],
+                environmentFileSource: { environmentId: sourceId, checkoutKey },
+              };
+              yield* fs.remove(file);
+            }
             yield* engine.dispatch({
               type: "thread.move.enqueue",
               commandId: CommandId.make("queue-move"),
@@ -782,7 +816,7 @@ for (const lost of [
               messageId: MessageId.make("move"),
               destination:
                 lost.startsWith("encoding-cancel-") || toPrivateVm
-                  ? { kind: "vm" }
+                  ? { kind: "vm", ...environmentFileSelection }
                   : {
                       kind: "environment",
                       environmentId: destinationId,
@@ -984,9 +1018,73 @@ for (const lost of [
                 "prompt",
               ]);
             }
+            if (invalidIdentity) {
+              const identity = yield* ServerSecretStore;
+              const source = yield* makeThreadMoveWorker(transport, history, commands).pipe(
+                Effect.provideService(ServerSecretStore, {
+                  ...identity,
+                  get: (name) =>
+                    name === THREAD_VM_IDENTITY_SECRET
+                      ? Effect.succeed(Option.some(new TextEncoder().encode("invalid identity")))
+                      : identity.get(name),
+                }),
+              );
+              expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
+                detail: "Could not verify the source machine for this VM move.",
+                requiresRetry: true,
+              });
+              expect(uploadStarts).toBe(0);
+              return;
+            }
             let source = yield* makeThreadMoveWorker(transport, history, commands);
+            if (unsafeSymlink) {
+              const detail =
+                'Workspace symlink "config/local-settings" points outside the transferable repository.';
+              expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
+                message: detail,
+              });
+              expect(remote?.participantStates?.[0]?.failure).toMatchObject({
+                detail,
+                requiresRetry: true,
+              });
+              expect(manualFailures).toHaveLength(1);
+
+              const restarted = yield* makeThreadMoveWorker(transport, history, commands);
+              yield* restarted.source(threadId);
+              expect(manualFailures).toHaveLength(1);
+              expect(uploadStarts).toBe(0);
+
+              remote = { ...remote!, phase: "aborting", sourceReopenRequired: true };
+              yield* restarted.source(threadId);
+              expect(reopenAcks).toBe(0);
+              remote = { ...remote, phase: "aborted" };
+              yield* restarted.source(threadId);
+              expect(reopenAcks).toBe(1);
+              expect((yield* fences.get(threadId))?.phase).toBe("active");
+              expect((yield* queue).entries.map((entry) => entry.messageId)).toEqual(["prompt"]);
+              expect(yield* fs.readLink(path.join(src, "config", "local-settings"))).toBe(
+                "../../outside",
+              );
+              return;
+            }
             if (moveNestedWorktree) {
               if (toPrivateVm) {
+                expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
+                  message: expect.stringContaining("ignored environment files changed"),
+                });
+                expect(manualFailures).toHaveLength(1);
+                expect(uploadStarts).toBe(0);
+                yield* fs.writeFileString(path.join(src, ".env"), "SELECTED=fixture\n");
+                source = yield* makeThreadMoveWorker(transport, history, commands);
+                yield* source.source(threadId);
+                expect(uploadStarts).toBe(0);
+                remote = {
+                  ...remote!,
+                  participantStates: remote!.participantStates!.map((participant) => ({
+                    ...participant,
+                    resolvedBeforeAttempt: manualFailures[0]! + 1,
+                  })),
+                };
                 yield* source.source(threadId);
                 expect(remote?.manifestArtifactId).toEqual(expect.any(String));
                 const file = path.join(
@@ -997,7 +1095,12 @@ for (const lost of [
                   "manifest.json",
                 );
                 const manifest = yield* decodeMoveArchive(yield* fs.readFileString(file));
-                expect(manifest.workspace.files.map((entry) => entry.path)).toEqual(["README"]);
+                expect(manifest.workspace.files.map((entry) => entry.path)).toEqual([
+                  ".env",
+                  ".gitignore",
+                  "README",
+                  "new.ts",
+                ]);
               } else {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
                   message: expect.stringContaining("Nested repositories and submodules"),

@@ -887,7 +887,11 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
       !state.isPending && state.error === null && state.data?.startFromDraft !== true
         ? "Update Launchpad Connect to start new threads in private VMs."
         : threadVmHostUnavailableReason({ ...state, data: state.data?.configured ?? null });
-    return { unavailableReason, isPending: state.isPending };
+    return {
+      unavailableReason,
+      isPending: state.isPending,
+      moveEnvironmentFiles: state.data?.moveEnvironmentFiles === true,
+    };
   }).pipe(Atom.setIdleTTL(0));
   const hostConfigurationQueryAtom = runtime
     .atom(

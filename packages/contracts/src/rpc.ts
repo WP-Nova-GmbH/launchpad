@@ -107,6 +107,8 @@ import {
   OrchestrationGetWorkflowScriptError,
   ThreadPresenceReportInput,
   ThreadPresenceSnapshot,
+  ThreadVmMoveEnvironmentFilesInput,
+  ThreadVmMoveEnvironmentFilesResult,
 } from "./orchestration.ts";
 import {
   ProviderUploadFeedbackError,
@@ -1402,6 +1404,15 @@ const WsOrchestrationGetThreadRepositoryKeyRpc = Rpc.make(
   },
 );
 
+const WsOrchestrationGetThreadVmMoveEnvironmentFilesRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles,
+  {
+    payload: ThreadVmMoveEnvironmentFilesInput,
+    success: ThreadVmMoveEnvironmentFilesResult,
+    error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationDispatchCommandRpc = Rpc.make(ORCHESTRATION_WS_METHODS.dispatchCommand, {
   payload: ClientOrchestrationCommand,
   success: OrchestrationRpcSchemas.dispatchCommand.output,
@@ -1679,6 +1690,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationGetCommandReceiptRpc,
   WsOrchestrationGetThreadRepositoryKeyRpc,
+  WsOrchestrationGetThreadVmMoveEnvironmentFilesRpc,
   WsOrchestrationDispatchCommandRpc,
   WsOrchestrationGetWorkflowScriptRpc,
   WsOrchestrationGetTurnDiffRpc,

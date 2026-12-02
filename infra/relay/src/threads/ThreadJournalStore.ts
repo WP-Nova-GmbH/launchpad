@@ -39,6 +39,19 @@ const encodeEvent = Schema.encodeEffect(Schema.fromJsonString(OrchestrationEvent
 
 export const RELAY_VM_PROMPT_PLACEMENT_REJECTION = "private_vm_placement_changed";
 export const RELAY_VM_MOVE_WITHDRAWAL = "private_vm_move_withdrawn";
+const moveSourceChanged =
+  "The source of the environment file selection changed. Choose files again.";
+const moveEnvironmentSource = (command: ClientOrchestrationCommand) =>
+  (command.type === "thread.move.enqueue" || command.type === "thread.move.edit") &&
+  command.destination.kind === "vm"
+    ? command.destination.environmentFileSource
+    : undefined;
+const matchesMoveSource = (
+  source: NonNullable<ReturnType<typeof moveEnvironmentSource>>,
+  placement: Pick<Owner, "environmentId" | "generation">,
+) =>
+  source.environmentId === placement.environmentId &&
+  (source.generation ?? 1) === placement.generation;
 
 /** Admission is pending until the environment reports a persisted command receipt. */
 export function makeThreadJournalStore(sql: PgClient) {
@@ -227,6 +240,13 @@ export function makeThreadJournalStore(sql: PgClient) {
           );
           return yield* command(input.threadId, original.commandId);
         }
+        const moveSource = moveEnvironmentSource(original);
+        if (baselineResult === null && moveSource && !matchesMoveSource(moveSource, placement)) {
+          yield* persist(
+            sql`jsonb_build_object('status','rejected','detail',${moveSourceChanged}::text)`,
+          );
+          return yield* command(input.threadId, original.commandId);
+        }
         const [pausing] = yield* sql<{
           operationId: string;
           kind: "pause" | "backup";
@@ -312,8 +332,7 @@ export function makeThreadJournalStore(sql: PgClient) {
           JOIN relay_thread_vm_allocations a ON a.allocation_id = r.allocation_id
           WHERE a.thread_id = ${input.threadId} AND r.phase IN ('waiting','resuming')`;
         if (resuming.length) return null;
-        // Never hand a moved VM-only prompt to another owner, even one whose
-        // runner predates the placement field.
+        // A command tied to a placement cannot follow the thread to its next owner.
         for (;;) {
           const [pending] = yield* sql<{
             commandId: string;
@@ -321,21 +340,23 @@ export function makeThreadJournalStore(sql: PgClient) {
           WHERE thread_id = ${input.threadId} AND receipt_json IS NULL ORDER BY position LIMIT 1`;
           if (!pending) return null;
           const entry = yield* command(input.threadId, pending.commandId);
-          const expected =
+          const promptPlacement =
             entry?.command.type === "thread.prompt.enqueue"
               ? entry.command.expectedVmPlacement
               : undefined;
-          if (
-            !expected ||
-            (input.environmentId === expected.environmentId &&
-              input.generation === expected.generation)
-          )
-            return entry;
-          yield* sql`UPDATE relay_thread_commands SET receipt_json=jsonb_build_object(
-            'status','rejected',
-            'detail','This prompt can only run in the private VM it was sent to.',
-            'relayRejection',${RELAY_VM_PROMPT_PLACEMENT_REJECTION}::text
-          )
+          const moveSource = entry ? moveEnvironmentSource(entry.command) : undefined;
+          const rejection =
+            promptPlacement &&
+            (input.environmentId !== promptPlacement.environmentId ||
+              input.generation !== promptPlacement.generation)
+              ? sql`jsonb_build_object('status','rejected',
+                  'detail','This prompt can only run in the private VM it was sent to.',
+                  'relayRejection',${RELAY_VM_PROMPT_PLACEMENT_REJECTION}::text)`
+              : moveSource && !matchesMoveSource(moveSource, input)
+                ? sql`jsonb_build_object('status','rejected','detail',${moveSourceChanged}::text)`
+                : undefined;
+          if (!rejection) return entry;
+          yield* sql`UPDATE relay_thread_commands SET receipt_json=${rejection}
             WHERE thread_id=${input.threadId} AND command_id=${pending.commandId} AND receipt_json IS NULL`;
         }
       }),

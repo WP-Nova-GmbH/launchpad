@@ -6,14 +6,20 @@ import * as NodeSqlite from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import {
+  ThreadVmMoveEnvironmentFilePath,
+  ThreadVmMoveEnvironmentFilePaths,
+} from "@t3tools/contracts";
 import type { ProcessRunner } from "../processRunner.ts";
 import { decodeUtf8 } from "../stream/collectUint8StreamText.ts";
 import { workspaceGit } from "./ThreadWorkspaceGit.ts";
 import { physicalFs, workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
+  quoteWorkspacePath,
   workspaceFailure,
-  type ThreadWorkspaceTransferError,
+  ThreadWorkspaceTransferError,
 } from "./ThreadWorkspaceTransferError.ts";
 
 import { WorkspaceFile } from "@t3tools/contracts/threadTransfer";
@@ -190,6 +196,179 @@ const listTrackedPaths = Effect.fnUntraced(function* (root: string) {
   return stdout.split("\0").filter(Boolean);
 });
 
+const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
+const isEnvironmentSelection = Schema.is(ThreadVmMoveEnvironmentFilePaths);
+
+const privateVmIgnoreConfig = Effect.fnUntraced(function* (root: string) {
+  // Read just the ignore settings from normal Git configuration. Other
+  // transfer commands keep the hardened configuration.
+  const args: string[] = [];
+  for (const [type, key] of [
+    ["--path", "core.excludesFile"],
+    ["--bool", "core.ignoreCase"],
+    ["--bool", "core.precomposeUnicode"],
+  ] as const) {
+    const { code, stdout } = yield* workspaceGit(root, ["config", "--null", type, "--get", key], {
+      allowFailure: true,
+      env: {
+        // Unlike ls-files and check-ignore, git config treats this as a config-file override.
+        GIT_CONFIG: undefined,
+        GIT_CONFIG_COUNT: process.env.GIT_CONFIG_COUNT,
+        GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL,
+        GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM,
+      },
+    });
+    if (code === 1) continue;
+    if (code !== 0 || !stdout.endsWith("\0"))
+      return yield* workspaceFailure("Git could not read the checkout's ignore configuration.");
+    args.push("-c", `${key}=${stdout.slice(0, -1)}`);
+  }
+  return args;
+});
+
+const checkIgnored = Effect.fnUntraced(function* (
+  root: string,
+  paths: ReadonlyArray<string>,
+  ignoreConfig: ReadonlyArray<string>,
+) {
+  if (!paths.length) return new Set<string>();
+  const { stdout, code } = yield* workspaceGit(
+    root,
+    [...ignoreConfig, "check-ignore", "-z", "--stdin"],
+    {
+      stdin: `${paths.join("\0")}\0`,
+      allowFailure: true,
+    },
+  );
+  if (code !== 0 && code !== 1)
+    return yield* workspaceFailure("Git could not verify the ignored environment files.");
+  return new Set(stdout.split("\0").filter(Boolean));
+});
+
+/** Git can classify a file from a saved checkpoint even if it is now absent on disk. */
+export const findIgnoredPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
+  root: string,
+  entries: ReadonlyArray<string>,
+) {
+  const paths = entries.filter((entry) => {
+    const name = entry.split("/").at(-1);
+    return safeWorkspacePath(entry) && (name === ".env" || name?.startsWith(".env."));
+  });
+  if (!paths.length) return new Set<string>();
+  return yield* checkIgnored(root, paths, yield* privateVmIgnoreConfig(root));
+});
+
+const validEnvironmentFile = Effect.fnUntraced(function* (root: string, entry: string) {
+  const fs = yield* workspaceFileSystem;
+  const path = yield* Path.Path;
+  if (!isEnvironmentPath(entry)) return null;
+  const parents = entry.split("/").slice(0, -1);
+  return yield* Effect.gen(function* () {
+    let directory = root;
+    for (const name of parents) {
+      directory = path.join(directory, name);
+      if (
+        !(yield* lstat(directory)).isDirectory() ||
+        (yield* fs.exists(path.join(directory, ".git")))
+      )
+        return null;
+    }
+    const file = path.join(root, entry);
+    if (!(yield* lstat(file)).isFile()) return null;
+    const relative = path
+      .relative(root, yield* fs.realPath(file))
+      .split(path.sep)
+      .join("/");
+    return isEnvironmentPath(relative) ? relative : null;
+  }).pipe(Effect.orElseSucceed(() => null));
+});
+
+const staleEnvironmentChoices = () =>
+  new ThreadWorkspaceTransferError({
+    message:
+      "The source checkout or its ignored environment files changed. Cancel this move and choose the files again.",
+    requiresRetry: true,
+  });
+
+const discoverPrivateVmEnvironmentFiles = Effect.fnUntraced(function* (
+  checkout: string,
+  ignoreConfig: ReadonlyArray<string>,
+) {
+  const fs = yield* workspaceFileSystem;
+  const before = yield* lstat(checkout);
+  if (!before.isDirectory() || (yield* fs.realPath(checkout)) !== checkout)
+    return yield* staleEnvironmentChoices();
+  const { stdout } = yield* workspaceGit(checkout, [
+    ...ignoreConfig,
+    "ls-files",
+    "-z",
+    "--others",
+    "--ignored",
+    "--exclude-standard",
+    "--",
+    ":(top,glob)**/.env",
+    ":(top,glob)**/.env.*",
+    ":(exclude,icase,glob)**/node_modules/**",
+    ":(exclude,icase,glob)**/.venv/**",
+    ":(exclude,icase,glob)**/.t3/**",
+  ]);
+  const offered = new Set<string>();
+  for (const entry of stdout.split("\0")) {
+    const file = yield* validEnvironmentFile(checkout, entry);
+    if (file !== null) offered.add(file);
+  }
+  const files = [...offered].sort();
+  if (!isEnvironmentSelection(files))
+    return yield* workspaceFailure("Too many ignored environment files to list for this checkout.");
+  const identity = filesystemIdentity(before);
+  if (filesystemIdentity(yield* lstat(checkout)) !== identity)
+    return yield* staleEnvironmentChoices();
+  const checkoutKey = NodeCrypto.createHash("sha256")
+    .update(`${checkout}\0${identity}\0${files.join("\0")}`)
+    .digest("hex");
+  return { files, checkoutKey, identity };
+});
+
+/** List the available paths and identify the checkout and exact set offered to the user. */
+export const listPrivateVmEnvironmentFiles = Effect.fn("listPrivateVmEnvironmentFiles")(function* (
+  root: string,
+) {
+  const fs = yield* workspaceFileSystem;
+  const checkout = yield* fs.realPath(root);
+  const { stdout: top } = yield* workspaceGit(checkout, ["rev-parse", "--show-toplevel"]);
+  if ((yield* fs.realPath(top.replace(/\n$/u, ""))) !== checkout)
+    return yield* workspaceFailure("Select a Git checkout root to list ignored environment files.");
+  const { files, checkoutKey } = yield* discoverPrivateVmEnvironmentFiles(
+    checkout,
+    yield* privateVmIgnoreConfig(checkout),
+  );
+  if ((yield* fs.realPath(root)) !== checkout) return yield* staleEnvironmentChoices();
+  return { files, checkoutKey };
+});
+
+const pathIncludes = (entry: string, root: string) =>
+  entry === root || entry.startsWith(`${root}/`);
+
+function addPathAndParents(paths: Set<string>, entry: string) {
+  for (let end = entry.length; end > 0; end = entry.lastIndexOf("/", end - 1))
+    paths.add(entry.slice(0, end));
+}
+
+const changedFile = (entry: string) =>
+  new ThreadWorkspaceTransferError({
+    message: `Workspace file ${quoteWorkspacePath(entry)} changed during transfer. Stop its writer and retry.`,
+    requiresRetry: true,
+  });
+
+const unsafeWorkspaceSymlink = (
+  path: string,
+  reason = "points outside the transferable repository",
+) =>
+  new ThreadWorkspaceTransferError({
+    message: `Workspace symlink ${quoteWorkspacePath(path)} ${reason}.`,
+    requiresRetry: true,
+  });
+
 export const validateWorkspaceFiles = Effect.fnUntraced(function* (
   files: ReadonlyArray<WorkspaceFile>,
   skippedWorktrees?: Iterable<string>,
@@ -215,10 +394,7 @@ export const validateWorkspaceFiles = Effect.fnUntraced(function* (
       return yield* workspaceFailure("Workspace entries have a missing or non-directory parent.");
     if (file.kind === "symlink") {
       const remaining = targetParts(file.target);
-      if (remaining === null)
-        return yield* workspaceFailure(
-          "A workspace symlink points outside the transferable repository.",
-        );
+      if (remaining === null) return yield* unsafeWorkspaceSymlink(file.path);
       const resolved = [...parent];
       let followed = 1;
       // Expand links before processing later '..' components, as the filesystem does.
@@ -226,35 +402,28 @@ export const validateWorkspaceFiles = Effect.fnUntraced(function* (
         const part = remaining.pop()!;
         if (!part || part === ".") continue;
         if (part === "..") {
-          if (!resolved.length)
-            return yield* workspaceFailure(
-              "A workspace symlink points outside the transferable repository.",
-            );
+          if (!resolved.length) return yield* unsafeWorkspaceSymlink(file.path);
           resolved.pop();
           continue;
         }
-        if (!safeWorkspacePath(part))
-          return yield* workspaceFailure(
-            "A workspace symlink points outside the transferable repository.",
-          );
+        if (!safeWorkspacePath(part)) return yield* unsafeWorkspaceSymlink(file.path);
         resolved.push(part);
         // Treat case/Unicode aliases conservatively for the supported Mac filesystem.
         const key = foldPath(resolved.join("/"));
         if (skipped.has(key))
-          return yield* workspaceFailure(
-            `Workspace symlink ${file.path} points into a linked worktree left on the source machine.`,
+          return yield* unsafeWorkspaceSymlink(
+            file.path,
+            "points into a linked worktree left on the source machine",
           );
         const next = folded.get(key);
         if (next?.kind !== "symlink") continue;
         if (++followed > 40)
-          return yield* workspaceFailure(
-            "A workspace symlink contains a cycle or exceeds the supported link depth.",
+          return yield* unsafeWorkspaceSymlink(
+            file.path,
+            "contains a cycle or exceeds the supported link depth",
           );
         const target = targetParts(next.target);
-        if (target === null)
-          return yield* workspaceFailure(
-            "A workspace symlink points outside the transferable repository.",
-          );
+        if (target === null) return yield* unsafeWorkspaceSymlink(next.path);
         resolved.pop();
         for (const component of target) remaining.push(component);
       }
@@ -265,22 +434,25 @@ export const validateWorkspaceFiles = Effect.fnUntraced(function* (
 /** Writers must already be stopped. Repeated signatures/hashes detect changes; they cannot freeze external writers. */
 export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   root: string,
-  skipNestedWorktrees?: true,
+  skipLocalDirectories?: true,
+  environmentFiles?: ReadonlyArray<string>,
+  checkoutKey?: string,
 ) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
   const files: WorkspaceFile[] = [];
   const sqlite = new Set<string>();
   const excludedPaths: string[] = [];
-  const skippedWorktrees = skipNestedWorktrees ? yield* listNestedWorktrees(root) : undefined;
-  let trackedPaths = skippedWorktrees?.size ? yield* listTrackedPaths(root) : undefined;
-  if (trackedPaths && skippedWorktrees) {
+  const gitAware = environmentFiles !== undefined;
+  const skipLocal = skipLocalDirectories || gitAware;
+  const skippedWorktrees = skipLocal ? yield* listNestedWorktrees(root) : undefined;
+  let trackedPaths = gitAware || skippedWorktrees?.size ? yield* listTrackedPaths(root) : undefined;
+  if (trackedPaths && skippedWorktrees?.size) {
     const foldedTracked = trackedPaths.map((file) => ({ file, key: foldPath(file) }));
     for (const entry of skippedWorktrees.keys()) {
       const key = foldPath(entry);
       const overlap = foldedTracked.find(
-        ({ key: tracked }) =>
-          key === tracked || key.startsWith(`${tracked}/`) || tracked.startsWith(`${key}/`),
+        ({ key: tracked }) => pathIncludes(key, tracked) || pathIncludes(tracked, key),
       );
       if (overlap)
         return yield* workspaceFailure(
@@ -288,7 +460,69 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
         );
     }
   }
+  let selected: Set<string> | undefined;
+  let selectedAliases: Map<string, string> | undefined;
+  let selectedEnvironmentFiles: Set<string> | undefined;
+  let ignoredEnvironmentFiles: Set<string> | undefined;
+  let uncheckedEnvironmentFiles: Set<string> | undefined;
+  let intendedCheckoutIdentity: string | undefined;
+  if (environmentFiles !== undefined) {
+    if (!isEnvironmentSelection(environmentFiles))
+      return yield* workspaceFailure("The environment file selection is invalid.");
+    selectedEnvironmentFiles = new Set(environmentFiles);
+    const ignoreConfig = yield* privateVmIgnoreConfig(root);
+    if (checkoutKey !== undefined) {
+      const offered = yield* discoverPrivateVmEnvironmentFiles(root, ignoreConfig);
+      if (offered.checkoutKey !== checkoutKey) return yield* staleEnvironmentChoices();
+      intendedCheckoutIdentity = offered.identity;
+      ignoredEnvironmentFiles = new Set(offered.files);
+      uncheckedEnvironmentFiles = new Set(
+        offered.files.filter((file) => !selectedEnvironmentFiles?.has(file)),
+      );
+    }
+    if (environmentFiles.length > 0) {
+      const ignored = yield* checkIgnored(root, environmentFiles, ignoreConfig);
+      for (const entry of environmentFiles) {
+        if (
+          !ignored.has(entry) ||
+          (ignoredEnvironmentFiles !== undefined && !ignoredEnvironmentFiles.has(entry)) ||
+          (yield* validEnvironmentFile(root, entry)) !== entry ||
+          [...(skippedWorktrees?.keys() ?? [])].some((checkout) =>
+            pathIncludes(foldPath(entry), foldPath(checkout)),
+          )
+        )
+          return yield* new ThreadWorkspaceTransferError({
+            message: `Selected environment file ${quoteWorkspacePath(entry)} is no longer an ignored regular file in this checkout.`,
+            requiresRetry: true,
+          });
+      }
+    }
+    const { stdout } = yield* workspaceGit(root, [
+      ...ignoreConfig,
+      "ls-files",
+      "-z",
+      "--others",
+      "--exclude-standard",
+    ]);
+    selected = new Set<string>();
+    for (const entry of [...(trackedPaths ?? []), ...environmentFiles])
+      addPathAndParents(selected, entry);
+    for (const entry of stdout.split("\0").filter(Boolean)) {
+      if (uncheckedEnvironmentFiles?.has(entry)) continue;
+      // Git emits an untracked nested repository as a directory, which the scan checks for .git.
+      addPathAndParents(selected, entry.replace(/\/$/u, ""));
+    }
+    selectedAliases = new Map([...selected].map((entry) => [foldPath(entry), entry]));
+  }
+  const isDependencyDirectory = (name: string) => {
+    const lowerName = name.toLowerCase();
+    return lowerName === "node_modules" || (skipLocal && lowerName === ".venv");
+  };
   let dependencyPaths: Set<string> | undefined;
+  const sameEntry = (before: NodeFS.BigIntStats, after: NodeFS.BigIntStats) =>
+    gitAware && before.isDirectory()
+      ? before.mode === after.mode && filesystemIdentity(before) === filesystemIdentity(after)
+      : signature(before) === signature(after);
   const walk = Effect.fnUntraced(function* (
     relative: string,
     inDependencies = false,
@@ -299,23 +533,63 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
   > {
     const directory = path.join(root, relative);
     const before = yield* lstat(directory);
+    if (
+      !relative &&
+      intendedCheckoutIdentity &&
+      filesystemIdentity(before) !== intendedCheckoutIdentity
+    )
+      return yield* staleEnvironmentChoices();
     if (!before.isDirectory() || (yield* fs.realPath(directory)) !== directory)
       return yield* workspaceFailure("A workspace directory changed into a link during transfer.");
-    for (const name of (yield* fs.readDirectory(directory)).sort()) {
+    const names = (yield* fs.readDirectory(directory)).sort();
+    for (const name of names) {
       const entry = relative ? `${relative}/${name}` : name;
-      const dependency = inDependencies || name.toLowerCase() === "node_modules";
-      if (name.toLowerCase() === ".t3") {
+      const lowerName = name.toLowerCase();
+      const full = path.join(root, entry);
+      // Git may normalize an untracked name differently from the directory entry.
+      if (uncheckedEnvironmentFiles?.has(entry)) continue;
+      if (selected && !selected.has(entry) && lowerName !== ".git" && lowerName !== ".t3") {
+        const alias = selectedAliases?.get(foldPath(entry));
+        if (alias === undefined) continue;
+        const aliasParent = path.dirname(alias);
+        if (aliasParent !== path.dirname(entry)) {
+          const known = yield* lstat(path.join(root, aliasParent)).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (known === null || filesystemIdentity(known) !== filesystemIdentity(before)) continue;
+        }
+        const aliasName = path.basename(alias);
+        if (aliasName !== name) {
+          // A case-sensitive checkout may have a different, excluded file with this spelling.
+          if (names.includes(aliasName)) continue;
+          const known = yield* lstat(path.join(directory, aliasName)).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (
+            known === null ||
+            filesystemIdentity(known) !== filesystemIdentity(yield* lstat(full))
+          )
+            continue;
+        }
+      }
+      const venv = skipLocal && lowerName === ".venv" ? yield* lstat(full) : undefined;
+      const dependency =
+        inDependencies ||
+        lowerName === "node_modules" ||
+        venv?.isDirectory() ||
+        venv?.isSymbolicLink();
+      if (lowerName === ".t3") {
         excludedPaths.push(entry);
         continue;
       }
       if (dependency) {
-        // Tracked node_modules fixtures are source. Only indexed paths and their parents travel.
+        // Tracked dependency fixtures are source. Only indexed paths and their parents travel.
         if (!dependencyPaths) {
           dependencyPaths = new Set();
           trackedPaths ??= yield* listTrackedPaths(root);
           for (const file of trackedPaths) {
             const parts = file.split("/");
-            if (!parts.some((part) => part.toLowerCase() === "node_modules")) continue;
+            if (!parts.some(isDependencyDirectory)) continue;
             for (let i = 1; i <= parts.length; i++)
               dependencyPaths.add(parts.slice(0, i).join("/"));
           }
@@ -334,8 +608,9 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
       if (skippedWorktrees?.has(entry)) continue;
       if (!safeWorkspacePath(entry))
         return yield* workspaceFailure("A workspace filename cannot be transferred safely.");
-      const full = path.join(root, entry);
-      const stat = yield* lstat(full);
+      const stat = venv ?? (yield* lstat(full));
+      if (selectedEnvironmentFiles?.delete(entry) && !stat.isFile())
+        return yield* changedFile(entry);
       if (stat.isSymbolicLink())
         files.push({ kind: "symlink", path: entry, target: yield* fs.readLink(full) });
       else if (stat.isDirectory()) {
@@ -358,12 +633,9 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
         return yield* workspaceFailure(
           "Sockets, devices, and other live workspace files cannot be transferred.",
         );
-      if (signature(yield* lstat(full)) !== signature(stat))
-        return yield* workspaceFailure(
-          "A workspace file changed during transfer; stop its writer and retry.",
-        );
+      if (!sameEntry(stat, yield* lstat(full))) return yield* changedFile(entry);
     }
-    if (signature(yield* lstat(directory)) !== signature(before))
+    if (!sameEntry(before, yield* lstat(directory)))
       return yield* workspaceFailure("Workspace entries changed during transfer.");
   });
   yield* walk("");
@@ -379,8 +651,17 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
         "Linked worktree registrations changed during export; retry the move.",
       );
   }
+  for (const entry of selectedEnvironmentFiles ?? []) return yield* changedFile(entry);
   yield* validateWorkspaceFiles(files, skippedWorktrees?.keys());
-  return { files, sqlite, excludedPaths: excludedPaths.sort(), skippedWorktrees };
+  return {
+    files,
+    sqlite,
+    excludedPaths: excludedPaths.sort(),
+    skippedWorktrees,
+    environmentFiles,
+    ignoredEnvironmentFiles,
+    checkoutKey,
+  };
 });
 
 export const copyWorkspaceFiles = Effect.fn("copyWorkspaceFiles")(function* (
@@ -441,14 +722,19 @@ export const copyWorkspaceFiles = Effect.fn("copyWorkspaceFiles")(function* (
       if (!(yield* fs.exists(target))) yield* fs.copyFile(source, target);
       const digest = yield* workspaceFileHash(target);
       if (digest.sha256 !== file.sha256 || digest.size !== file.size)
-        return yield* workspaceFailure("Workspace bytes changed during transfer.");
+        return yield* changedFile(file.path);
       output.push(file);
     }
     const copied = output[output.length - 1]!;
     if (copied.kind === "file")
       yield* fs.chmod(path.join(artifact, "objects", copied.sha256), 0o600);
   }
-  const after = yield* scanWorkspaceFiles(root, scan.skippedWorktrees ? true : undefined);
+  const after = yield* scanWorkspaceFiles(
+    root,
+    scan.skippedWorktrees ? true : undefined,
+    scan.environmentFiles,
+    scan.checkoutKey,
+  );
   if (!NodeUtil.isDeepStrictEqual(after.skippedWorktrees, scan.skippedWorktrees))
     return yield* workspaceFailure(
       "Linked worktree registrations changed during export; retry the move.",
@@ -458,8 +744,13 @@ export const copyWorkspaceFiles = Effect.fn("copyWorkspaceFiles")(function* (
     value.files.filter(
       (file) => !(file.path.endsWith("-shm") && value.sqlite.has(file.path.slice(0, -4))),
     );
-  if (!NodeUtil.isDeepStrictEqual(stable(after), stable(scan)))
-    return yield* workspaceFailure("Workspace changed during export; stop its writers and retry.");
+  const captured = new Map(stable(scan).map((file) => [file.path, file]));
+  for (const file of stable(after)) {
+    if (!NodeUtil.isDeepStrictEqual(file, captured.get(file.path)))
+      return yield* changedFile(file.path);
+    captured.delete(file.path);
+  }
+  for (const entry of captured.keys()) return yield* changedFile(entry);
   return output;
 });
 

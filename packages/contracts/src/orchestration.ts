@@ -41,6 +41,7 @@ export const ORCHESTRATION_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
   getCommandReceipt: "orchestration.getCommandReceipt",
   getThreadRepositoryKey: "orchestration.getThreadRepositoryKey",
+  getThreadVmMoveEnvironmentFiles: "orchestration.getThreadVmMoveEnvironmentFiles",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
@@ -964,8 +965,59 @@ export const ThreadPromptQueueEntry = Schema.Struct({
   state: Schema.Literals(["pending", "delivering", "unknown"]),
 });
 export type ThreadPromptQueueEntry = typeof ThreadPromptQueueEntry.Type;
+export const ThreadVmMoveEnvironmentFilePath = Schema.String.check(
+  Schema.isMaxLength(4096),
+  Schema.makeFilter((path) => {
+    const parts = path.split("/");
+    const name = parts.at(-1) ?? "";
+    return (
+      (name === ".env" || name.startsWith(".env.")) &&
+      parts.every(
+        (part) =>
+          part.length > 0 &&
+          ![".", "..", ".git", ".t3", ".venv", "node_modules"].includes(part.toLowerCase()) &&
+          !/[\\:]/u.test(part) &&
+          !/[. ]$/u.test(part) &&
+          ![...part].some((char) => char.charCodeAt(0) < 32),
+      )
+    );
+  }),
+);
+export const ThreadVmMoveEnvironmentFilesInput = Schema.Union([
+  Schema.Struct({ threadId: ThreadId }),
+  Schema.Struct({ projectId: ProjectId }),
+]);
+export type ThreadVmMoveEnvironmentFilesInput = typeof ThreadVmMoveEnvironmentFilesInput.Type;
+export const ThreadVmMoveEnvironmentFilePaths = Schema.Array(ThreadVmMoveEnvironmentFilePath).check(
+  Schema.isMaxLength(256),
+  Schema.makeFilter((paths) => new Set(paths).size === paths.length),
+);
+const ThreadVmMoveCheckoutKey = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const ThreadVmMoveEnvironmentFilesResult = Schema.Struct({
+  files: ThreadVmMoveEnvironmentFilePaths,
+  checkoutKey: ThreadVmMoveCheckoutKey,
+});
+export type ThreadVmMoveEnvironmentFilesResult = typeof ThreadVmMoveEnvironmentFilesResult.Type;
+const ThreadMoveVmDestination = Schema.Struct({
+  kind: Schema.Literal("vm"),
+  environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+  environmentFileSource: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      checkoutKey: ThreadVmMoveCheckoutKey,
+      generation: Schema.optionalKey(PositiveInt),
+    }),
+  ),
+}).check(
+  Schema.makeFilter(
+    (destination) =>
+      (destination.environmentFiles === undefined) ===
+        (destination.environmentFileSource === undefined) ||
+      "Environment file choices require their source checkout.",
+  ),
+);
 export const ThreadMoveDestination = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("vm") }),
+  ThreadMoveVmDestination,
   Schema.Struct({
     kind: Schema.Literal("environment"),
     environmentId: EnvironmentId,
@@ -1663,7 +1715,7 @@ export const ThreadMoveEnqueueCommand = Schema.Struct({
 const ThreadMoveWithdrawCommand = Schema.Struct({
   ...ThreadMoveEnqueueCommand.fields,
   type: Schema.Literal("thread.move.withdraw"),
-  destination: Schema.Struct({ kind: Schema.Literal("vm") }),
+  destination: ThreadMoveVmDestination,
 });
 const ThreadMoveEditCommand = Schema.Struct({
   type: Schema.Literal("thread.move.edit"),

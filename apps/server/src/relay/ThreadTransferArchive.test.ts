@@ -304,7 +304,7 @@ it.layer(layer)("whole thread transfer archive", (it) => {
           {
             ...f.input,
             operationId,
-            skipNestedWorktrees: true,
+            skipLocalDirectories: true,
           },
           {
             listSessions: () => Effect.succeed([]),
@@ -384,98 +384,164 @@ it.layer(layer)("whole thread transfer archive", (it) => {
       expect(yield* f.fs.exists(foreign)).toBe(true);
     }),
   );
-  it.effect("rebuilds a frozen archive from bounded, verified chunks", () =>
-    Effect.gen(function* () {
-      const f = yield* fixture;
-      const saved = yield* f.archive.exportFrozen(f.input);
-      const packed = yield* packThreadTransferArchive({
-        archiveDirectory: saved.directory,
-        scratchRoot: f.path.join(f.root, "chunk-storage"),
-        expectedManifestSha256: saved.sha256,
-        chunkSizeBytes: 1024,
-      });
-      expect(packed.manifest.files.some((file) => file.chunks.length > 1)).toBe(true);
-      const repeated = yield* packThreadTransferArchive({
-        archiveDirectory: saved.directory,
-        scratchRoot: f.path.join(f.root, "chunk-storage"),
-        expectedManifestSha256: saved.sha256,
-        chunkSizeBytes: 1024,
-      });
-      expect(repeated.manifest).toEqual(packed.manifest);
-      expect(repeated.sha256).toBe(packed.sha256);
-      expect(repeated.artifactId).toBe(packed.artifactId);
-      expect(repeated.uploads).toEqual(
-        packed.uploads.map((upload) => ({
-          ...upload,
-          path: upload.path.replace(packed.directory, repeated.directory),
-        })),
-      );
-      expect(packed.uploads.at(-1)).toMatchObject({
-        artifactId: packed.artifactId,
-        kind: "manifest",
-        sha256: packed.sha256,
-      });
-      for (const upload of packed.uploads) {
-        const bytes = yield* f.fs.readFile(upload.path);
-        expect(bytes.byteLength).toBe(upload.sizeBytes);
-        expect(NodeCrypto.createHash("sha256").update(bytes).digest("hex")).toBe(upload.sha256);
-      }
-      const restoredManifest = decodeChunks(
-        yield* f.fs.readFileString(f.path.join(packed.directory, "chunks.json")),
-      );
-      expect(packed.sha256).toMatch(/^[0-9a-f]{64}$/u);
-      const rebuilt = yield* materializeThreadTransferChunks({
-        manifest: restoredManifest,
-        chunkDirectory: packed.directory,
-        destinationRoot: f.path.join(f.root, "rebuilt"),
-        threadId: f.owner.threadId,
-        operationId: f.owner.operationId,
-        transferManifestSha256: saved.sha256,
-      });
-      const staged = yield* stageThreadTransferArchive({
-        ...f.request(saved),
-        artifactDirectory: rebuilt,
-      });
-      expect((yield* Stream.runCollect(staged.history.events)).length).toBe(2);
-      expect(staged.native?.resumeCursor.threadId).toBe(nativeId);
-      const first = packed.manifest.files.flatMap((file) => file.chunks)[0]!;
-      yield* f.fs.writeFileString(f.path.join(packed.directory, first.artifactId), "changed");
-      const error = yield* Effect.flip(
-        materializeThreadTransferChunks({
-          manifest: packed.manifest,
+  it.effect(
+    "retains the saved attachment in local workspace storage without copying that directory",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const attachmentsDir = f.path.join(f.workspace, ".t3", "attachments");
+        yield* f.fs.makeDirectory(attachmentsDir, { recursive: true });
+        const own = (yield* f.fs.readDirectory(f.attachmentsDir))[0]!;
+        const ownFile = f.path.join(attachmentsDir, own);
+        yield* f.fs.copyFile(f.path.join(f.attachmentsDir, own), ownFile);
+        const original = yield* f.fs.readFileString(f.rolloutPath);
+        const referenceImage = (sourcePath: string) =>
+          f.fs.writeFileString(
+            f.rolloutPath,
+            original +
+              json({
+                type: "event_msg",
+                payload: { type: "view_image_tool_call", path: sourcePath },
+              }) +
+              "\n",
+          );
+        yield* referenceImage(ownFile);
+        const input = {
+          ...f.input,
+          attachmentsDir,
+          skipLocalDirectories: true as const,
+          environmentFiles: [],
+        };
+        const saved = yield* f.archive.exportFrozen(input);
+        expect(saved.manifest.native?.files).toEqual([
+          expect.objectContaining({ sourcePath: ownFile }),
+        ]);
+        expect(saved.manifest.attachments.files).toHaveLength(1);
+        expect(saved.manifest.workspace.files.some((file) => file.path.startsWith(".t3"))).toBe(
+          false,
+        );
+        const unrelated = f.path.join(attachmentsDir, "same-bytes.txt");
+        yield* f.fs.copyFile(ownFile, unrelated);
+        yield* referenceImage(unrelated);
+        expect(yield* Effect.flip(f.archive.exportFrozen(input))).toMatchObject({
+          _tag: "ThreadWorkspaceOmittedFileError",
+          message: expect.stringContaining("same-bytes.txt"),
+        });
+      }),
+  );
+  it.effect.each(["workspace", "workspace with environment files"] as const)(
+    "rebuilds a frozen archive from bounded, verified chunks for a %s",
+    (kind) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const env = ".env.local";
+        if (kind === "workspace with environment files") {
+          yield* f.fs.writeFileString(
+            f.path.join(f.workspace, ".git", "info", "exclude"),
+            `${env}\n`,
+          );
+          yield* f.fs.writeFileString(f.path.join(f.workspace, env), "STAGED_IN_VM=1\n");
+        }
+        const saved = yield* f.archive.exportFrozen({
+          ...f.input,
+          ...(kind === "workspace with environment files"
+            ? { skipLocalDirectories: true as const, environmentFiles: [env] }
+            : {}),
+        });
+        const packed = yield* packThreadTransferArchive({
+          archiveDirectory: saved.directory,
+          scratchRoot: f.path.join(f.root, "chunk-storage"),
+          expectedManifestSha256: saved.sha256,
+          chunkSizeBytes: 1024,
+        });
+        expect(packed.manifest.files.some((file) => file.chunks.length > 1)).toBe(true);
+        const repeated = yield* packThreadTransferArchive({
+          archiveDirectory: saved.directory,
+          scratchRoot: f.path.join(f.root, "chunk-storage"),
+          expectedManifestSha256: saved.sha256,
+          chunkSizeBytes: 1024,
+        });
+        expect(repeated.manifest).toEqual(packed.manifest);
+        expect(repeated.sha256).toBe(packed.sha256);
+        expect(repeated.artifactId).toBe(packed.artifactId);
+        expect(repeated.uploads).toEqual(
+          packed.uploads.map((upload) => ({
+            ...upload,
+            path: upload.path.replace(packed.directory, repeated.directory),
+          })),
+        );
+        expect(packed.uploads.at(-1)).toMatchObject({
+          artifactId: packed.artifactId,
+          kind: "manifest",
+          sha256: packed.sha256,
+        });
+        for (const upload of packed.uploads) {
+          const bytes = yield* f.fs.readFile(upload.path);
+          expect(bytes.byteLength).toBe(upload.sizeBytes);
+          expect(NodeCrypto.createHash("sha256").update(bytes).digest("hex")).toBe(upload.sha256);
+        }
+        const restoredManifest = decodeChunks(
+          yield* f.fs.readFileString(f.path.join(packed.directory, "chunks.json")),
+        );
+        expect(packed.sha256).toMatch(/^[0-9a-f]{64}$/u);
+        const rebuilt = yield* materializeThreadTransferChunks({
+          manifest: restoredManifest,
           chunkDirectory: packed.directory,
-          destinationRoot: f.path.join(f.root, "corrupt-rebuild"),
+          destinationRoot: f.path.join(f.root, "rebuilt"),
           threadId: f.owner.threadId,
           operationId: f.owner.operationId,
           transferManifestSha256: saved.sha256,
-        }),
-      );
-      expect(error._tag).toBe("ThreadTransferChunkError");
-      expect(yield* f.fs.readDirectory(f.path.join(f.root, "corrupt-rebuild"))).toEqual([]);
-      const unsafe = yield* Effect.flip(
-        materializeThreadTransferChunks({
-          manifest: {
-            ...packed.manifest,
-            files: [
-              ...packed.manifest.files,
-              {
-                path: "../escape",
-                sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-                sizeBytes: 0,
-                chunks: [],
-              },
-            ],
-          },
-          chunkDirectory: packed.directory,
-          destinationRoot: f.path.join(f.root, "unsafe-rebuild"),
-          threadId: f.owner.threadId,
-          operationId: f.owner.operationId,
-          transferManifestSha256: saved.sha256,
-        }),
-      );
-      expect(unsafe._tag).toBe("ThreadTransferChunkError");
-      expect(yield* f.fs.exists(f.path.join(f.root, "unsafe-rebuild"))).toBe(false);
-    }),
+        });
+        const staged = yield* stageThreadTransferArchive({
+          ...f.request(saved),
+          artifactDirectory: rebuilt,
+        });
+        expect((yield* Stream.runCollect(staged.history.events)).length).toBe(2);
+        expect(staged.native?.resumeCursor.threadId).toBe(nativeId);
+        if (kind === "workspace with environment files") {
+          const workspace = staged.workspace.workspaceRoot;
+          const result = yield* f.git(["-C", workspace, "check-ignore", "--", env]);
+          expect(result.stdout.trim()).toBe(env);
+          expect(yield* f.fs.readFileString(f.path.join(workspace, env))).toBe("STAGED_IN_VM=1\n");
+        }
+        const first = packed.manifest.files.flatMap((file) => file.chunks)[0]!;
+        yield* f.fs.writeFileString(f.path.join(packed.directory, first.artifactId), "changed");
+        const error = yield* Effect.flip(
+          materializeThreadTransferChunks({
+            manifest: packed.manifest,
+            chunkDirectory: packed.directory,
+            destinationRoot: f.path.join(f.root, "corrupt-rebuild"),
+            threadId: f.owner.threadId,
+            operationId: f.owner.operationId,
+            transferManifestSha256: saved.sha256,
+          }),
+        );
+        expect(error._tag).toBe("ThreadTransferChunkError");
+        expect(yield* f.fs.readDirectory(f.path.join(f.root, "corrupt-rebuild"))).toEqual([]);
+        const unsafe = yield* Effect.flip(
+          materializeThreadTransferChunks({
+            manifest: {
+              ...packed.manifest,
+              files: [
+                ...packed.manifest.files,
+                {
+                  path: "../escape",
+                  sha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                  sizeBytes: 0,
+                  chunks: [],
+                },
+              ],
+            },
+            chunkDirectory: packed.directory,
+            destinationRoot: f.path.join(f.root, "unsafe-rebuild"),
+            threadId: f.owner.threadId,
+            operationId: f.owner.operationId,
+            transferManifestSha256: saved.sha256,
+          }),
+        );
+        expect(unsafe._tag).toBe("ThreadTransferChunkError");
+        expect(yield* f.fs.exists(f.path.join(f.root, "unsafe-rebuild"))).toBe(false);
+      }),
   );
   it.effect("refuses a chunk destination aliased into the source archive", () =>
     Effect.gen(function* () {

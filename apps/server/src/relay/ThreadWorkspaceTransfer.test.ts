@@ -13,6 +13,7 @@ import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
 import { exportThreadWorkspace, importThreadWorkspace } from "./ThreadWorkspaceTransfer.ts";
 import {
+  listPrivateVmEnvironmentFiles,
   scanWorkspaceFiles,
   validateWorkspaceFiles,
   workspaceFileHash,
@@ -338,6 +339,281 @@ it.layer(testLayer)("portable workspace", (it) => {
       }),
   );
   it.effect(
+    "exports Git files plus only the ignored environment files selected for a private VM",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const env = "ignored/.env.local";
+        const otherEnv = ".env.test";
+        yield* f.fs.writeFileString(f.path.join(f.source, ".git/info/exclude"), `${otherEnv}\n`);
+        yield* f.fs.writeFileString(f.path.join(f.source, env), "SELECTED=1\n");
+        yield* f.fs.writeFileString(f.path.join(f.source, otherEnv), "LOCAL=1\n");
+        yield* f.fs.symlink("README.md", f.path.join(f.source, "ignored/.env.link"));
+        yield* f.fs.writeFileString(f.path.join(f.source, ".env.example"), "TEMPLATE=1\n");
+        yield* f.fs.writeFileString(f.path.join(f.source, "ignored/tracked fixture"), "old\n");
+        yield* f.git(["add", "--force", "--", "ignored/tracked fixture"]);
+        yield* f.fs.writeFileString(f.path.join(f.source, "ignored/tracked fixture"), "edited\n");
+        yield* f.fs.remove(f.path.join(f.source, "README.md"));
+
+        const preview = yield* listPrivateVmEnvironmentFiles(f.source);
+        expect(preview.files).toEqual([otherEnv, env]);
+        const artifact = yield* exportThreadWorkspace({
+          ...f.input,
+          environmentFiles: [env],
+          environmentFileCheckoutKey: preview.checkoutKey,
+        });
+        const imported = yield* importThreadWorkspace(f.request(artifact));
+        const files = artifact.manifest.files.filter((file) => file.kind === "file");
+        expect(files.map((file) => file.path)).toEqual([
+          ".env.example",
+          ".gitignore",
+          env,
+          "ignored/tracked fixture",
+        ]);
+        expect(yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, env))).toBe(
+          "SELECTED=1\n",
+        );
+        expect(yield* f.git(["show", ":ignored/tracked fixture"], imported.workspaceRoot)).toBe(
+          "old",
+        );
+        expect(
+          yield* f.fs.readFileString(
+            f.path.join(imported.workspaceRoot, "ignored/tracked fixture"),
+          ),
+        ).toBe("edited\n");
+        expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "README.md"))).toBe(false);
+        expect(yield* f.fs.readFileString(f.path.join(f.source, otherEnv))).toBe("LOCAL=1\n");
+      }),
+  );
+  it.effect(
+    "honors the user's configured global Git excludes during VM selection and capture",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const config = f.path.join(f.root, "global git config");
+        const ignore = f.path.join(f.root, "global git ignores");
+        const local = ".env.global";
+        yield* f.fs.writeFileString(ignore, `${local}\n`);
+        yield* f.git(["config", "--file", config, "core.excludesFile", ignore]);
+        yield* f.fs.writeFileString(f.path.join(f.source, local), "LOCAL=1\n");
+
+        yield* Effect.gen(function* () {
+          const preview = yield* listPrivateVmEnvironmentFiles(f.source);
+          expect(preview.files).toEqual([local]);
+          const omitted = yield* exportThreadWorkspace({ ...f.input, environmentFiles: [] });
+          expect(omitted.manifest.files.map((file) => file.path)).not.toContain(local);
+          const selected = yield* exportThreadWorkspace({ ...f.input, environmentFiles: [local] });
+          expect(selected.manifest.files.map((file) => file.path)).toContain(local);
+        }).pipe(
+          Effect.provideService(ProcessRunner, {
+            run: (input) =>
+              f.runner.run(
+                input.args.includes("config") && input.args.includes("core.excludesFile")
+                  ? { ...input, env: { ...input.env, GIT_CONFIG_GLOBAL: config } }
+                  : input,
+              ),
+          }),
+        );
+      }),
+  );
+  it.effect("blocks unselected native history files and invalid environment selections", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const env = "ignored/.env";
+      const full = f.path.join(f.source, env);
+      yield* f.fs.writeFileString(full, "LOCAL=1\n");
+      const omitted = yield* Effect.flip(
+        exportThreadWorkspace({
+          ...f.input,
+          environmentFiles: [],
+          requiredFiles: [full],
+        }),
+      );
+      expect(omitted._tag).toBe("ThreadWorkspaceOmittedFileError");
+      if (omitted._tag === "ThreadWorkspaceOmittedFileError") {
+        expect(omitted.message).toContain(env);
+        expect(omitted.message).not.toContain(f.source);
+      }
+      yield* exportThreadWorkspace({ ...f.input, environmentFiles: [env], requiredFiles: [full] });
+
+      yield* f.fs.remove(full);
+      yield* f.fs.symlink("../README.md", full);
+      expect((yield* listPrivateVmEnvironmentFiles(f.source)).files).toEqual([]);
+      const stale = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, environmentFiles: [env] }),
+      );
+      expect(stale).toMatchObject({ _tag: "ThreadWorkspaceTransferError", requiresRetry: true });
+    }),
+  );
+  it.effect("does not send an unchecked environment file from a hidden Git checkpoint", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const env = ".env.later-ignored";
+      const local = f.path.join(f.source, env);
+      yield* f.fs.writeFileString(local, "OLD_VALUE=initial\n");
+      yield* f.git(["add", "--", env]);
+      const tree = yield* f.git(["write-tree"]);
+      const checkpoint = yield* f.git(["commit-tree", tree, "-m", "Agent checkpoint"]);
+      yield* f.git(["update-ref", f.ownRef, checkpoint]);
+      yield* f.git(["reset", "--", env]);
+      const excludes = f.path.join(f.source, ".git", "info", "exclude");
+      yield* f.fs.writeFileString(excludes, `${env}\n`);
+
+      const input = { ...f.input, environmentFiles: [] };
+      expect(yield* Effect.flip(exportThreadWorkspace(input))).toMatchObject({
+        _tag: "ThreadWorkspaceOmittedFileError",
+        message: expect.stringContaining(env),
+      });
+      const preview = yield* listPrivateVmEnvironmentFiles(f.source);
+      const changedIgnore = yield* Effect.flip(
+        exportThreadWorkspace({ ...input, environmentFileCheckoutKey: preview.checkoutKey }).pipe(
+          Effect.provideService(ProcessRunner, {
+            run: (command) =>
+              command.args.includes("ls-tree")
+                ? f.fs
+                    .writeFileString(excludes, "")
+                    .pipe(Effect.orDie, Effect.andThen(f.runner.run(command)))
+                : f.runner.run(command),
+          }),
+        ),
+      );
+      expect(changedIgnore).toMatchObject({
+        _tag: "ThreadWorkspaceOmittedFileError",
+        message: expect.stringContaining(env),
+      });
+      yield* f.fs.writeFileString(excludes, `${env}\n`);
+      yield* f.fs.writeFileString(local, "NEW_VALUE=rotated\n");
+      expect(
+        yield* Effect.flip(exportThreadWorkspace({ ...input, environmentFiles: [env] })),
+      ).toMatchObject({
+        _tag: "ThreadWorkspaceOmittedFileError",
+        message: expect.stringContaining("different version"),
+      });
+      yield* f.fs.writeFileString(local, "OLD_VALUE=initial\n");
+      yield* exportThreadWorkspace({ ...input, environmentFiles: [env] });
+      yield* f.fs.remove(local);
+      expect(yield* Effect.flip(exportThreadWorkspace(input))).toMatchObject({
+        _tag: "ThreadWorkspaceOmittedFileError",
+        message: expect.stringContaining(env),
+      });
+      expect(yield* f.git(["rev-parse", f.ownRef])).toBe(checkpoint);
+
+      const localOnly = ".t3/.env.backup";
+      yield* f.fs.writeFileString(f.path.join(f.source, localOnly), "PRIVATE=fixture\n");
+      yield* f.git(["add", "--force", "--", localOnly]);
+      const localTree = yield* f.git(["write-tree"]);
+      const localCheckpoint = yield* f.git(["commit-tree", localTree, "-m", "Local checkpoint"]);
+      yield* f.git(["update-ref", f.ownRef, localCheckpoint]);
+      yield* f.git(["reset", "--", localOnly]);
+      expect(yield* Effect.flip(exportThreadWorkspace(input))).toMatchObject({
+        _tag: "ThreadWorkspaceOmittedFileError",
+        message: expect.stringContaining(localOnly),
+      });
+    }),
+  );
+
+  it.effect("keeps a copied locally ignored file out of Git without ignoring other files", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const env = ".env.prod [8]*";
+      const neighboring = ".env.prod 8";
+      const excludes = f.path.join(f.source, ".git", "info", "exclude");
+      yield* f.fs.writeFileString(excludes, ".env.prod*\n");
+      yield* f.fs.writeFileString(f.path.join(f.source, env), "LOCAL=1\n");
+      const artifact = yield* exportThreadWorkspace({ ...f.input, environmentFiles: [env] });
+      expect(artifact.manifest).toMatchObject({
+        format: "launchpad-workspace-v2",
+        environmentFiles: [env],
+      });
+      const imported = yield* importThreadWorkspace(f.request(artifact));
+      expect(yield* f.git(["check-ignore", "--", env], imported.workspaceRoot)).toBe(env);
+      yield* f.fs.writeFileString(f.path.join(imported.workspaceRoot, neighboring), "other\n");
+      yield* f.git(["add", "-A"], imported.workspaceRoot);
+      expect(yield* f.git(["ls-files", "--", neighboring], imported.workspaceRoot)).toBe(
+        neighboring,
+      );
+      expect(
+        yield* f.git(["--literal-pathspecs", "ls-files", "--", env], imported.workspaceRoot),
+      ).toBe("");
+      expect(yield* f.fs.readFileString(excludes)).toBe(".env.prod*\n");
+    }),
+  );
+  it.effect(
+    "ignores omitted churn but fails with the selected filename when its bytes change",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        yield* f.fs.writeFileString(f.path.join(f.source, ".git/info/exclude"), "local.tmp\n");
+        let mutateSelected = false;
+        const transfer = exportThreadWorkspace({ ...f.input, environmentFiles: [] }).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...f.fs,
+            readDirectory: (directory, options) =>
+              f.fs
+                .readDirectory(directory, options)
+                .pipe(
+                  Effect.tap(() =>
+                    directory === f.source
+                      ? f.fs.writeFileString(f.path.join(f.source, "local.tmp"), "ignored churn\n")
+                      : Effect.void,
+                  ),
+                ),
+            copyFile: (source, target) =>
+              (mutateSelected && source === f.path.join(f.source, "README.md")
+                ? f.fs.writeFileString(source, "changed during copy\n")
+                : Effect.void
+              ).pipe(Effect.andThen(f.fs.copyFile(source, target))),
+          }),
+        );
+        const artifact = yield* transfer;
+        expect(artifact.manifest.files.map((file) => file.path)).not.toContain("local.tmp");
+        mutateSelected = true;
+        const failure = yield* Effect.flip(transfer);
+        expect(failure).toMatchObject({
+          _tag: "ThreadWorkspaceTransferError",
+          message: expect.stringContaining("README.md"),
+          requiresRetry: true,
+        });
+      }),
+  );
+  it.effect("leaves untracked Python virtual environments on the source for private VM moves", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      for (const directory of [".venv", "tools/.venv"]) {
+        yield* f.fs.makeDirectory(f.path.join(f.source, directory, "bin"), { recursive: true });
+        yield* f.fs.writeFileString(
+          f.path.join(f.source, directory, "pyvenv.cfg"),
+          "local config\n",
+        );
+      }
+      const link = ".venv/bin/python";
+      yield* f.fs.symlink("/usr/bin/python3", f.path.join(f.source, link));
+      const tracked = "tools/.venv/fixture.txt";
+      yield* f.fs.writeFileString(f.path.join(f.source, tracked), "staged fixture\n");
+      yield* f.git(["add", "--", tracked]);
+      yield* f.fs.writeFileString(f.path.join(f.source, tracked), "unstaged fixture\n");
+      const staged = yield* f.git(["diff", "--cached", "--binary", "--", tracked]);
+
+      const strictError = yield* Effect.flip(exportThreadWorkspace(f.input));
+      expect(strictError.message).toContain("outside the transferable repository");
+      expect(strictError.message).toContain(link);
+      const artifact = yield* exportThreadWorkspace({ ...f.input, skipLocalDirectories: true });
+      const imported = yield* importThreadWorkspace(f.request(artifact));
+
+      expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, ".venv"))).toBe(false);
+      expect(yield* f.fs.readDirectory(f.path.join(imported.workspaceRoot, "tools/.venv"))).toEqual(
+        ["fixture.txt"],
+      );
+      expect(yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, tracked))).toBe(
+        "unstaged fixture\n",
+      );
+      expect(
+        yield* f.git(["diff", "--cached", "--binary", "--", tracked], imported.workspaceRoot),
+      ).toBe(staged);
+      expect(yield* f.fs.readLink(f.path.join(f.source, link))).toBe("/usr/bin/python3");
+    }),
+  );
+  it.effect(
     "keeps nested linked worktrees on the source while transferring their ordinary siblings",
     () =>
       Effect.gen(function* () {
@@ -358,7 +634,7 @@ it.layer(testLayer)("portable workspace", (it) => {
 
         const strictError = yield* Effect.flip(exportThreadWorkspace(f.input));
         expect(strictError.message).toContain("Nested repositories and submodules");
-        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipLocalDirectories: true });
         const imported = yield* importThreadWorkspace(f.request(artifact));
 
         expect(yield* f.git(["diff", "--cached", "--binary"], imported.workspaceRoot)).toBe(staged);
@@ -408,7 +684,7 @@ it.layer(testLayer)("portable workspace", (it) => {
         }
         yield* f.fs.writeFileString(f.path.join(parent, "local.txt"), "keep the sibling\n");
 
-        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipLocalDirectories: true });
         const imported = yield* importThreadWorkspace(f.request(artifact));
         expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "Nested", "Linked"))).toBe(
           false,
@@ -428,7 +704,7 @@ it.layer(testLayer)("portable workspace", (it) => {
         yield* f.git(["worktree", "add", "--detach", worktree, f.head]);
         yield* f.fs.writeFileString(f.path.join(worktree, "local.txt"), "keep this edit locally\n");
       }
-      const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+      const artifact = yield* exportThreadWorkspace({ ...f.input, skipLocalDirectories: true });
       const imported = yield* importThreadWorkspace(f.request(artifact));
       for (const name of names) {
         expect(yield* f.fs.exists(f.path.join(imported.workspaceRoot, "ignored", name))).toBe(
@@ -444,7 +720,7 @@ it.layer(testLayer)("portable workspace", (it) => {
     Effect.gen(function* () {
       const f = yield* fixture;
       const exportWithListError = (stderr: string) =>
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }).pipe(
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }).pipe(
           Effect.provideService(ProcessRunner, {
             run: (input) =>
               input.args.includes("worktree") && input.args.at(-1) === "-z"
@@ -494,7 +770,7 @@ it.layer(testLayer)("portable workspace", (it) => {
         const nested = f.path.join(f.source, "ignored", "linked-\ufffd");
         yield* f.git(["worktree", "add", "--detach", nested, f.head]);
 
-        const artifact = yield* exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true });
+        const artifact = yield* exportThreadWorkspace({ ...f.input, skipLocalDirectories: true });
         expect(artifact.manifest.files.map(({ path }) => path)).toContain("ignored/local.txt");
         expect(yield* f.fs.exists(f.path.join(nested, ".git"))).toBe(true);
         expect(artifact.manifest.files.map(({ path }) => path)).not.toContain(
@@ -524,7 +800,7 @@ it.layer(testLayer)("portable workspace", (it) => {
       );
 
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }),
       );
       expect(error.message).toContain("Nested repositories and submodules");
     }),
@@ -541,7 +817,7 @@ it.layer(testLayer)("portable workspace", (it) => {
       expect(yield* f.git(["worktree", "list", "--porcelain"])).toContain(`worktree ${stale}\n`);
 
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }),
       );
       expect(error.message).toMatch(/worktree|nested repositor/i);
       expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
@@ -560,7 +836,7 @@ it.layer(testLayer)("portable workspace", (it) => {
       yield* f.git(["worktree", "add", "--detach", linked, f.head]);
 
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }),
       );
       expect(error.message).toMatch(/tracked/i);
       expect(yield* f.git(["show", `:${tracked}`])).toBe("tracked source data");
@@ -576,7 +852,7 @@ it.layer(testLayer)("portable workspace", (it) => {
       yield* f.fs.symlink("ignored/feature", f.path.join(f.source, "worktree-alias"));
 
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }),
       );
       expect(error.message).toContain("config.local");
       expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
@@ -593,9 +869,9 @@ it.layer(testLayer)("portable workspace", (it) => {
 
       yield* f.fs.symlink("node_modules/linked/README.md", f.path.join(f.source, "sdk"));
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }),
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }),
       );
-      expect(error.message).toContain("Workspace symlink sdk points into a linked worktree");
+      expect(error.message).toContain('Workspace symlink "sdk" points into a linked worktree');
     }),
   );
   it.effect(
@@ -609,7 +885,7 @@ it.layer(testLayer)("portable workspace", (it) => {
         const artifact = yield* exportThreadWorkspace({
           ...f.input,
           workspaceRoot: linked,
-          skipNestedWorktrees: true,
+          skipLocalDirectories: true,
         });
         const imported = yield* importThreadWorkspace(f.request(artifact));
         expect(yield* f.fs.readFileString(f.path.join(imported.workspaceRoot, "README.md"))).toBe(
@@ -751,7 +1027,7 @@ it.layer(testLayer)("portable workspace", (it) => {
           exportThreadWorkspace({
             ...f.input,
             ...(kind === "nested-repository" || kind === "submodule"
-              ? { skipNestedWorktrees: true }
+              ? { skipLocalDirectories: true }
               : {}),
           }),
         );
@@ -828,7 +1104,7 @@ it.layer(testLayer)("portable workspace", (it) => {
       };
 
       const error = yield* Effect.flip(
-        exportThreadWorkspace({ ...f.input, skipNestedWorktrees: true }).pipe(
+        exportThreadWorkspace({ ...f.input, skipLocalDirectories: true }).pipe(
           Effect.provideService(ProcessRunner, intercept),
         ),
       );

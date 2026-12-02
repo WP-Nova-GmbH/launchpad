@@ -15,6 +15,7 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  ProjectId,
   ThreadId,
   type ThreadPromptQueue,
 } from "@t3tools/contracts";
@@ -28,6 +29,7 @@ const fixture = vi.hoisted(() => ({
   openLink: vi.fn(),
   run: vi.fn(),
   enqueue: vi.fn(),
+  listMoveEnvironmentFiles: vi.fn(),
   expired: false,
   local: false,
   defaultCodex: false,
@@ -133,7 +135,9 @@ vi.mock("../../state/use-atom-command", () => ({
               ? fixture.enqueue
               : command === "open"
                 ? fixture.openThread
-                : vi.fn(),
+                : command === "listMoveEnvironmentFiles"
+                  ? fixture.listMoveEnvironmentFiles
+                  : vi.fn(),
 }));
 vi.mock("../../state/threads", async () => {
   const { deriveThreadVmProviderAuthDialog, threadVmPresentation } =
@@ -151,6 +155,7 @@ vi.mock("../../state/threads", async () => {
       }),
     },
     threadVmControls: {
+      listMoveEnvironmentFiles: "listMoveEnvironmentFiles",
       codexPreferencePendingAtom: () => fixture.vmAccountPending,
       locationViewAtom: () => fixture.location,
       routeAtom: () => fixture.route,
@@ -345,6 +350,24 @@ vi.mock("../ui/tooltip", () => ({
 }));
 vi.mock("./ComposerControl", () => ({ ComposerControl: "button" }));
 vi.mock("../ui/button", () => ({ Button: "button" }));
+vi.mock("../ui/checkbox", () => ({
+  Checkbox: ({
+    checked,
+    indeterminate,
+    onCheckedChange,
+  }: {
+    checked: boolean;
+    indeterminate?: boolean;
+    onCheckedChange: (checked: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      checked={checked}
+      aria-checked={indeterminate ? "mixed" : checked}
+      onChange={(event) => onCheckedChange(event.target.checked)}
+    />
+  ),
+}));
 vi.mock("../ui/input", () => ({ Input: "input" }));
 vi.mock("../ui/popover", async () => {
   const { createContext, useContext, useMemo } = await import("react");
@@ -414,6 +437,7 @@ import {
 } from "./ThreadVmControls";
 import { CurrentThreadLocation, ThreadRunOnPicker } from "./ThreadMoveControls";
 import { ThreadMoveQueueItem } from "./ThreadMoveQueueItem";
+import { PrivateVmEnvironmentFiles } from "./PrivateVmEnvironmentFiles";
 
 function deferred() {
   let resolve!: () => void;
@@ -425,6 +449,7 @@ function deferred() {
 let renderer: ReactTestRenderer | undefined;
 const env = EnvironmentId.make("vm"),
   thread = ThreadId.make("thread");
+const checkoutKey = "a".repeat(64);
 const moveAuthBinding = {
   allocationId: "new-vm",
   operationId: "move",
@@ -500,6 +525,11 @@ beforeEach(() => {
   fixture.location = null;
   fixture.readMove.mockReset();
   fixture.readMove.mockResolvedValue(null);
+  fixture.listMoveEnvironmentFiles.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: { files: [], checkoutKey },
+  });
+  fixture.submitMove.mockReset().mockResolvedValue({ status: "accepted" });
   fixture.expired = false;
   fixture.local = false;
   fixture.defaultCodex = false;
@@ -929,6 +959,170 @@ describe("simplified VM controls", () => {
     fixture.localThread.worktreePath = "/repo/other-worktree";
     await act(async () => renderer!.update(view(true)));
     expect(privateVmDestination().props.disabled).toBe(true);
+  });
+  it.each([
+    {
+      name: "sends only checked paths",
+      files: [".env", "app/.env.local"],
+      selection: "one",
+      expected: { environmentFiles: ["app/.env.local"] },
+    },
+    {
+      name: "explicitly sends an empty selection",
+      files: [".env", "app/.env.local"],
+      selection: "none",
+      expected: { environmentFiles: [] },
+    },
+    {
+      name: "sends all paths after Select all",
+      files: [".env", "app/.env.local"],
+      selection: "all",
+      expected: { environmentFiles: [".env", "app/.env.local"] },
+    },
+    {
+      name: "sends an empty selection after clearing Select all",
+      files: [".env", "app/.env.local"],
+      selection: "clear",
+      expected: { environmentFiles: [] },
+    },
+  ])("$name for a private VM move", async ({ files, selection, expected }) => {
+    fixture.signedIn = true;
+    fixture.local = true;
+    fixture.defaultCodex = true;
+    fixture.cloudConfigured = true;
+    if (selection === "one")
+      fixture.route = { phase: "active", relayUrl: "https://relay.example.test", generation: 3 };
+    fixture.localThread = {
+      id: "thread",
+      projectId: "project",
+      modelSelection: { instanceId: "codex" },
+      archivedAt: null,
+    };
+    fixture.listMoveEnvironmentFiles.mockResolvedValue({
+      _tag: "Success",
+      value: { files, checkoutKey },
+    });
+    await mount(true);
+    await openRunOn();
+    await act(async () => privateVmDestination().props.onClick());
+    expect(fixture.listMoveEnvironmentFiles).toHaveBeenCalledExactlyOnceWith({
+      environmentId: env,
+      input: { threadId: thread },
+    });
+    expect(fixture.submitMove).not.toHaveBeenCalled();
+    const [selectAll, , localFile] = renderer!.root.findAllByProps({ type: "checkbox" });
+    expect(renderer!.root.findByType("details").props.open).toBeUndefined();
+    expect(selectAll!.props.checked).toBe(false);
+    if (selection === "one" || selection === "all") {
+      await act(async () => localFile!.props.onChange({ target: { checked: true } }));
+      expect(selectAll!.props["aria-checked"]).toBe("mixed");
+    }
+    if (selection === "all" || selection === "clear") {
+      await act(async () => selectAll!.props.onChange({ target: { checked: true } }));
+      expect(selectAll!.props.checked).toBe(true);
+    }
+    if (selection === "clear")
+      await act(async () => selectAll!.props.onChange({ target: { checked: false } }));
+    await act(async () => button("Move to VM").props.onClick());
+    const [, createMove] = fixture.submitMove.mock.calls[0]!;
+    expect(createMove().destination).toEqual({
+      kind: "vm",
+      ...expected,
+      environmentFileSource: {
+        environmentId: env,
+        checkoutKey,
+        ...(selection === "one" ? { generation: 3 } : {}),
+      },
+    });
+  });
+  it("keeps Move disabled until file discovery succeeds, then allows a retry", async () => {
+    fixture.signedIn = true;
+    fixture.local = true;
+    fixture.defaultCodex = true;
+    fixture.cloudConfigured = true;
+    fixture.localThread = {
+      id: "thread",
+      projectId: "project",
+      modelSelection: { instanceId: "codex" },
+      archivedAt: null,
+    };
+    const listing = deferred();
+    fixture.listMoveEnvironmentFiles.mockReturnValueOnce(
+      listing.promise.then(() => ({ _tag: "Failure" })),
+    );
+    await mount(true);
+    await openRunOn();
+    await act(async () => privateVmDestination().props.onClick());
+    expect(button("Move to VM").props.disabled).toBe(true);
+    expect(fixture.submitMove).not.toHaveBeenCalled();
+    await act(async () => listing.resolve());
+    expect(button("Move to VM")).toBeUndefined();
+    await act(async () => button("Retry file check").props.onClick());
+    expect(button("Move to VM").props.disabled).toBe(false);
+    await act(async () => button("Move to VM").props.onClick());
+    const [, createMove] = fixture.submitMove.mock.calls[0]!;
+    expect(createMove().destination).toEqual({
+      kind: "vm",
+      environmentFiles: [],
+      environmentFileSource: { environmentId: env, checkoutKey },
+    });
+  });
+  it.each([
+    { source: "same checkout", currentKey: checkoutKey, checkedFiles: [".env"] },
+    { source: "replacement checkout", currentKey: "b".repeat(64), checkedFiles: [] },
+  ])("confirms only the choices verified for the $source", async ({ currentKey, checkedFiles }) => {
+    const onConfirm = vi.fn();
+    fixture.listMoveEnvironmentFiles.mockResolvedValue({
+      _tag: "Success",
+      value: { files: [".env", ".env.local"], checkoutKey: currentKey },
+    });
+    await act(async () => {
+      renderer = create(
+        <PrivateVmEnvironmentFiles
+          environmentId={env}
+          target={{ projectId: ProjectId.make("project") }}
+          initialSelection={{ files: [".env"], checkoutKey }}
+          actionLabel="Use private VM"
+          onCancel={() => {}}
+          onConfirm={onConfirm}
+        />,
+      );
+    });
+    await act(async () => button("Use private VM").props.onClick());
+    expect(onConfirm).toHaveBeenCalledExactlyOnceWith({
+      files: checkedFiles,
+      checkoutKey: currentKey,
+    });
+  });
+  it("clears a private VM selection when the source checkout changes", async () => {
+    fixture.signedIn = true;
+    fixture.local = true;
+    fixture.defaultCodex = true;
+    fixture.cloudConfigured = true;
+    fixture.localThread = {
+      id: "thread",
+      projectId: "project",
+      worktreePath: "/repo/first-worktree",
+      modelSelection: { instanceId: "codex" },
+      archivedAt: null,
+    };
+    fixture.listMoveEnvironmentFiles.mockResolvedValue({
+      _tag: "Success",
+      value: { files: [".env"], checkoutKey },
+    });
+    await mount(true);
+    await openRunOn();
+    await act(async () => privateVmDestination().props.onClick());
+    const checkbox = () => renderer!.root.findAllByProps({ type: "checkbox" }).at(-1)!;
+    await act(async () => checkbox().props.onChange({ target: { checked: true } }));
+
+    fixture.localThread.worktreePath = "/repo/second-worktree";
+    await act(async () => renderer!.update(view(true)));
+    expect(button("Move to VM")).toBeUndefined();
+    await act(async () => privateVmDestination().props.onClick());
+    expect(checkbox().props.checked).toBe(false);
+    expect(fixture.listMoveEnvironmentFiles).toHaveBeenCalledTimes(2);
+    expect(fixture.submitMove).not.toHaveBeenCalled();
   });
   it("does not treat an explicitly paused queue as a VM problem", async () => {
     fixture.queuePaused = true;

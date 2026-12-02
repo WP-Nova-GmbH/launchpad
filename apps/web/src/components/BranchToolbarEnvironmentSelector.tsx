@@ -210,6 +210,10 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
               value={PRIVATE_VM_DRAFT_TARGET}
               label={PRIVATE_VM_DRAFT_LABEL}
               disabled={privateVmOption.disabledReason !== null}
+              onClick={() => {
+                if (privateVmSelected && privateVmOption.disabledReason === null)
+                  privateVmOption.onSelect();
+              }}
             >
               <PrivateVmDraftOptionContent {...privateVmOption} />
             </SelectItem>

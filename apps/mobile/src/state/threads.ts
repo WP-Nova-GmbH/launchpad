@@ -35,13 +35,16 @@ import { orchestrationEnvironment } from "./orchestration";
 
 export const portableThreadLibrary = createPortableThreadLibraryAtoms(connectionAtomRuntime);
 export const threadVmActionJournal = createThreadVmActionJournal(portableThreadIntentStorage);
-export const threadVmControls = createThreadVmControlAtoms(
-  connectionAtomRuntime,
-  environmentSnapshotAtom,
-  portableThreadLibrary.routeAtom,
-  (environmentId) => orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
-  (environmentId, threadId) => environmentThreadDetails.detailAtom({ environmentId, threadId }),
-);
+export const threadVmControls = {
+  ...createThreadVmControlAtoms(
+    connectionAtomRuntime,
+    environmentSnapshotAtom,
+    portableThreadLibrary.routeAtom,
+    (environmentId) => orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
+    (environmentId, threadId) => environmentThreadDetails.detailAtom({ environmentId, threadId }),
+  ),
+  listMoveEnvironmentFiles: orchestrationEnvironment.listMoveEnvironmentFiles,
+};
 
 const baseThreadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,

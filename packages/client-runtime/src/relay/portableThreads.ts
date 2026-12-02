@@ -22,6 +22,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { ThreadCommandRouting } from "../operations/commandRouting.ts";
 import { ManagedRelayTenancyClient } from "./managedRelayTenancy.ts";
 import { readManagedRelaySnapshotState, managedRelaySessionAtom } from "./managedRelayState.ts";
+import { ThreadMovePreflightError } from "./threadMoveSubmission.ts";
 
 import {
   portableThreadClientRouteAtom,
@@ -206,6 +207,26 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               }),
           ),
         );
+        if (
+          (portable.type === "thread.move.enqueue" || portable.type === "thread.move.edit") &&
+          portable.destination.kind === "vm" &&
+          portable.destination.environmentFileSource !== undefined
+        ) {
+          const health = yield* relay.getHealth().pipe(
+            Effect.mapError(
+              (cause) =>
+                new ThreadMovePreflightError({
+                  message:
+                    "Could not verify that Launchpad Connect supports moving environment files.",
+                  cause,
+                }),
+            ),
+          );
+          if (health.threadVmCapabilities?.moveEnvironmentFiles !== true)
+            return yield* new ThreadMovePreflightError({
+              message: "Update Launchpad Connect before moving this chat to a private VM.",
+            });
+        }
         const clerkToken = yield* session.readClerkToken().pipe(
           Effect.mapError(
             (cause) =>
@@ -271,7 +292,12 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
             ),
           );
         if (!withdrawal) update(receipt);
-        if (!withdrawal && receipt.receipt?.status === "rejected")
+        // Move callers reconcile this exact receipt with their persisted command ID.
+        if (
+          !withdrawal &&
+          portable.type !== "thread.move.enqueue" &&
+          receipt.receipt?.status === "rejected"
+        )
           return yield* new OrchestrationDispatchCommandError({
             message: receipt.receipt.detail ?? "The environment rejected this command.",
           });

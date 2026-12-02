@@ -435,6 +435,44 @@ it.layer(layer)("destination checkout claims", (it) => {
       expect(yield* f.fs.readFileString(retainedFile)).toBe("unstaged worktree edit\n");
     }),
   );
+  it.effect("keeps the original ignored environment file when VM changes return", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      for (const [checkout, value] of [
+        [f.source, "VALUE=vm\n"],
+        [f.destination, "VALUE=machine\n"],
+      ] as const) {
+        yield* f.fs.makeDirectory(f.path.join(checkout, "ignored"));
+        yield* f.fs.writeFileString(f.path.join(checkout, "ignored", ".env"), value);
+      }
+      const archive = yield* exportThreadWorkspace({
+        threadId: "thread",
+        workspaceRoot: f.source,
+        artifactRoot: f.path.join(f.root, "return-artifacts"),
+      });
+      const staged = yield* importThreadWorkspace({
+        threadId: "thread",
+        manifest: archive.manifest,
+        artifactDirectory: archive.directory,
+        destinationRoot: f.path.join(f.root, "return-staging"),
+      });
+      const installed = yield* makeThreadCheckoutInstaller(f.sql).install({
+        ...f.input,
+        workspace: archive.manifest,
+        stagedWorkspaceRoot: staged.workspaceRoot,
+        artifactDirectory: archive.directory,
+        recoveryRoot: f.path.join(f.root, "recovery"),
+      });
+
+      expect(installed.mode).toBe("worktree");
+      expect(
+        yield* f.fs.readFileString(f.path.join(installed.checkoutPath, "ignored", ".env")),
+      ).toBe("VALUE=vm\n");
+      expect(yield* f.fs.readFileString(f.path.join(f.destination, "ignored", ".env"))).toBe(
+        "VALUE=machine\n",
+      );
+    }),
+  );
   it.effect("rejects corrupt incoming files before touching the reserved checkout", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

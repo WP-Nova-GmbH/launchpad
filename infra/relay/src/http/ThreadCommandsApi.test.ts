@@ -1,4 +1,10 @@
-import { CommandId, MessageId, ThreadId, type PortableThreadCommand } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+  type PortableThreadCommand,
+} from "@t3tools/contracts";
 import { RelayClientPrincipal } from "@t3tools/contracts/relay";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, layer } from "@effect/vitest";
@@ -10,6 +16,7 @@ import { RelayDb } from "../db.ts";
 import { UserDirectory } from "../tenancy/UserDirectory.ts";
 import { makeLocalThreadArtifactObjects } from "../threads/ThreadArtifactLocalObjects.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
+import { makeThreadJournalStore } from "../threads/ThreadJournalStore.ts";
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
 import { makeThreadVmMoveDestinationStore } from "../threads/ThreadVmMoveDestinationStore.ts";
@@ -27,6 +34,68 @@ import {
 import { getPortableThreadPlacement } from "./ThreadHistoryApi.ts";
 
 const at = "2026-11-19T12:00:00.000Z";
+
+describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
+  "private VM environment file selection",
+  () => {
+    layer(nativeCheckpointCatalogTestLayer)((it) => {
+      it.effect("rejects a saved selection when thread ownership changes", () =>
+        Effect.gen(function* () {
+          const sql = yield* PgClient.PgClient;
+          const threadId = ThreadId.make(NodeCrypto.randomUUID());
+          const organizationId = `org-${threadId}`;
+          const repositoryId = `repo-${threadId}`;
+          const actor = { userId: `owner-${threadId}`, displayName: null, imageUrl: null };
+          yield* sql`INSERT INTO relay_organizations(organization_id,name,created_at,updated_at)
+            VALUES(${organizationId},'Tests',${at},${at})`;
+          yield* sql`INSERT INTO relay_repositories(repository_id,organization_id,name,created_at,updated_at)
+            VALUES(${repositoryId},${organizationId},'Tests',${at},${at})`;
+          yield* makeThreadPlacementStore(sql).enroll({
+            threadId,
+            organizationId,
+            repositoryId,
+            ownerUserId: actor.userId,
+            environmentId: "source",
+            projectId: "project",
+          });
+          const command = {
+            type: "thread.move.enqueue",
+            threadId,
+            commandId: CommandId.make(NodeCrypto.randomUUID()),
+            messageId: MessageId.make(NodeCrypto.randomUUID()),
+            createdAt: at,
+            destination: {
+              kind: "vm",
+              environmentFiles: [],
+              environmentFileSource: {
+                environmentId: EnvironmentId.make("source"),
+                checkoutKey: "a".repeat(64),
+              },
+            },
+          } as const;
+          const journal = makeThreadJournalStore(sql);
+          expect((yield* journal.stage({ threadId, actor, command }))?.receipt).toBeNull();
+          yield* sql`UPDATE relay_thread_placements SET environment_id='other', generation=2
+            WHERE thread_id=${threadId}`;
+          expect(
+            yield* journal.next({ threadId, environmentId: "other", generation: 2 }),
+          ).toBeNull();
+          const rejected = yield* journal.command(threadId, command.commandId);
+          expect(rejected?.receipt).toMatchObject({
+            status: "rejected",
+            detail: expect.stringContaining("selection changed"),
+          });
+          yield* sql`UPDATE relay_thread_placements SET environment_id='source', generation=3
+            WHERE thread_id=${threadId}`;
+          const fresh = { ...command, commandId: CommandId.make(NodeCrypto.randomUUID()) };
+          expect((yield* journal.stage({ threadId, actor, command: fresh }))?.receipt).toEqual(
+            rejected?.receipt,
+          );
+        }),
+      );
+    });
+  },
+);
 
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "private VM move cleanup after repository access is revoked",

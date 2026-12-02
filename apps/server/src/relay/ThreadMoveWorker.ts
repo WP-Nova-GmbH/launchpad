@@ -8,6 +8,7 @@ import {
   CommandId,
   ModelSelection,
   ThreadId,
+  type ThreadMoveDestination,
   ThreadPromptQueue,
   OrchestrationSession,
 } from "@t3tools/contracts";
@@ -74,7 +75,10 @@ import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
 import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
 import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
-import { ThreadWorkspaceOmittedFileError } from "./ThreadWorkspaceTransferError.ts";
+import {
+  ThreadWorkspaceOmittedFileError,
+  ThreadWorkspaceTransferError,
+} from "./ThreadWorkspaceTransferError.ts";
 import { makeThreadTransferAborts } from "./ThreadTransferAbort.ts";
 import {
   ThreadMoveError,
@@ -99,9 +103,11 @@ const isProbeHistoryError = Schema.is(PortableCodexProbeHistoryError);
 const isProviderProcessError = Schema.is(ProviderAdapterProcessError);
 const isMoveError = Schema.is(ThreadMoveError);
 const isOmittedFileError = Schema.is(ThreadWorkspaceOmittedFileError);
+const isWorkspaceTransferError = Schema.is(ThreadWorkspaceTransferError);
 const requiresSaveRetry = (error: unknown) =>
   isProbeHistoryError(error) ||
   isOmittedFileError(error) ||
+  (isWorkspaceTransferError(error) && error.requiresRetry === true) ||
   (isMoveError(error) && error.requiresRetry === true) ||
   (isProviderProcessError(error) && isProbeHistoryError(error.cause));
 const failureDetail = (error: unknown) =>
@@ -219,7 +225,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
   const sourceArchive = Effect.fnUntraced(function* (
     owner: ThreadMoveOwner,
     sealedSha256: string | undefined,
-    toPrivateVm: boolean,
+    destination: ThreadMoveDestination,
   ) {
     const target = operationPath(owner, "source");
     if (yield* fs.exists(target)) {
@@ -243,15 +249,30 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         "The sealed source archive is missing. Restore its saved bytes before retrying.",
         true,
       );
-    // Omitted worktrees must remain on a machine after the relay activates the destination.
-    const skipNestedWorktrees =
-      toPrivateVm &&
-      !tracked &&
-      (yield* readInstalledThreadVm().pipe(
-        Effect.map((vm) => vm === null),
-        Effect.orElseSucceed(() => false),
-        Effect.provideContext(context),
-      ));
+    let environmentFiles: ReadonlyArray<string> | undefined;
+    const source = destination.kind === "vm" ? destination.environmentFileSource : undefined;
+    if (destination.kind === "vm") {
+      const installedVm = tracked
+        ? null
+        : yield* readInstalledThreadVm().pipe(
+            Effect.mapError(() =>
+              fail(owner.threadId, "Could not verify the source machine for this VM move.", true),
+            ),
+            Effect.provideContext(context),
+          );
+      if (!tracked && installedVm === null) environmentFiles = destination.environmentFiles ?? [];
+      if (
+        source &&
+        (environmentFiles === undefined ||
+          source.environmentId !== owner.environmentId ||
+          (source.generation ?? 1) !== owner.generation)
+      )
+        return yield* fail(
+          owner.threadId,
+          "The source of the environment file selection changed. Cancel this move and choose files again.",
+          true,
+        );
+    }
     const exported = yield* archive
       .exportSource(
         {
@@ -259,7 +280,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           artifactRoot: path.join(root, "staging"),
           attachmentsDir: config.attachmentsDir,
           serverDataRoot: config.stateDir,
-          ...(skipNestedWorktrees ? { skipNestedWorktrees: true } : {}),
+          ...(environmentFiles ? { skipLocalDirectories: true, environmentFiles } : {}),
+          ...(source ? { environmentFileCheckoutKey: source.checkoutKey } : {}),
         },
         provider,
       )
@@ -1134,7 +1156,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       }
       yield* checkoutNotice(owner, false, "Preparing the source snapshot.");
       const saved = yield* Effect.gen(function* () {
-        const saved = yield* sourceArchive(owner, sealedSha256, head.destination.kind === "vm");
+        const saved = yield* sourceArchive(owner, sealedSha256, head.destination);
         // Reused archives must still match the exact frozen placement and event head.
         yield* verifySourceOwner(owner, saved);
         const hold = yield* captures.release(owner, {

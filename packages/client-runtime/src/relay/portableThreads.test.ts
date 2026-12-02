@@ -28,6 +28,7 @@ import {
   startThreadTurn,
 } from "../operations/commands.ts";
 import { ThreadCommandRouting } from "../operations/commandRouting.ts";
+import { ThreadMovePreflightError } from "./threadMoveSubmission.ts";
 import { createPortableThreadLibraryAtoms } from "./portableThreadLibrary.ts";
 import { createThreadVmControlAtoms } from "./threadVmControls.ts";
 import { managedRelaySessionAtom } from "./managedRelayState.ts";
@@ -219,6 +220,85 @@ describe("portable command routing", () => {
           });
           expect(h.direct).toHaveLength(1);
         }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
+  it.effect("stages selected VM environment files only on a relay that preserves them", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const bodies: unknown[] = [];
+        let upgraded = false;
+        const rejected = {
+          status: "rejected",
+          detail: "The thread’s source changed. Check its current location before moving it.",
+        } as const;
+        const rejectedId = CommandId.make("stale-source-move");
+        const harnessState = yield* harness(async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname === "/health") {
+            return Response.json({
+              ok: true,
+              service: "relay",
+              ...(upgraded
+                ? {
+                    threadVmCapabilities: {
+                      configured: true,
+                      moveEnvironmentFiles: true,
+                      autoPause: false,
+                      autoBackup: false,
+                      autoDelete: false,
+                      replacement: false,
+                      restore: false,
+                      reset: false,
+                      permanentDelete: false,
+                      privatePreview: false,
+                    },
+                  }
+                : {}),
+            });
+          }
+          const body = (await request.json()) as { command: { commandId: string } };
+          bodies.push(body);
+          return Response.json({
+            ...pending,
+            commandId: body.command.commandId,
+            receipt: body.command.commandId === rejectedId ? rejected : null,
+          });
+        });
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(snapshot, environmentId);
+          const inputs = [[], ["api/.env.local"]].map((environmentFiles, index) => ({
+            threadId,
+            commandId: CommandId.make(`scoped-move-${index}`),
+            createdAt,
+            messageId: MessageId.make("move"),
+            destination: {
+              kind: "vm" as const,
+              environmentFiles,
+              environmentFileSource: { environmentId, checkoutKey: "a".repeat(64), generation: 2 },
+            },
+          }));
+          for (const input of inputs) {
+            const failure = yield* enqueueThreadMove(input).pipe(Effect.flip);
+            expect(failure).toBeInstanceOf(ThreadMovePreflightError);
+            expect(failure.message).toContain("Update Launchpad Connect");
+          }
+          expect(bodies).toEqual([]);
+          upgraded = true;
+          for (const input of inputs)
+            expect(yield* enqueueThreadMove(input)).toEqual({
+              relay: { ...pending, commandId: input.commandId },
+            });
+          expect(bodies).toEqual(
+            inputs.map((input) => ({ command: { ...input, type: "thread.move.enqueue" } })),
+          );
+          expect(yield* enqueueThreadMove({ ...inputs[0]!, commandId: rejectedId })).toEqual({
+            relay: { ...pending, commandId: rejectedId, receipt: rejected },
+          });
+          expect(harnessState.direct).toEqual([]);
+        }).pipe(Effect.provide(harnessState.layer));
       }),
     ),
   );

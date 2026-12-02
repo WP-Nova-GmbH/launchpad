@@ -31,7 +31,11 @@ const fixtures = vi.hoisted(() => ({
   relayUrl: "https://relay.example.test",
   placement: null as RelayPortableThreadPlacement | null,
   sourceSupportsMoves: true,
-  relayLaunchConfiguration: { isPending: false, unavailableReason: null as string | null },
+  relayLaunchConfiguration: {
+    isPending: false,
+    unavailableReason: null as string | null,
+    moveEnvironmentFiles: true,
+  },
   sourceSnapshot: {
     status: "empty",
     sequence: 0,
@@ -313,7 +317,11 @@ beforeEach(() => {
   });
   fixtures.placement = origin;
   fixtures.sourceSupportsMoves = true;
-  fixtures.relayLaunchConfiguration = { isPending: false, unavailableReason: null };
+  fixtures.relayLaunchConfiguration = {
+    isPending: false,
+    unavailableReason: null,
+    moveEnvironmentFiles: true,
+  };
   fixtures.sourceSnapshot = { status: "empty", sequence: 0, queue: undefined };
   fixtures.connection = { phase: "connected" };
   fixtures.actions.getLocalCommandReceipt.mockResolvedValue(success({ status: "unknown" }));
@@ -357,10 +365,54 @@ describe("starting a private VM from a draft", () => {
     fixtures.relayLaunchConfiguration = {
       isPending: false,
       unavailableReason: "Update Launchpad Connect to start new threads in private VMs.",
+      moveEnvironmentFiles: false,
     };
     await mount();
     expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
     expect(readPrivateVmLaunch(threadId)?.error).toMatch(/update launchpad connect/i);
+  });
+
+  it("keeps even an empty file selection off an older relay during direct draft startup", async () => {
+    fixtures.placement = null;
+    fixtures.relayLaunchConfiguration.moveEnvironmentFiles = false;
+    writePrivateVmLaunch(threadId, {
+      ...launch,
+      phase: "moving",
+      move: {
+        ...launch.move,
+        destination: {
+          kind: "vm",
+          environmentFiles: [],
+          environmentFileSource: {
+            environmentId: source.environmentId,
+            checkoutKey: "a".repeat(64),
+          },
+        },
+      },
+    });
+    await mount();
+    expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
+    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/update launchpad connect/i);
+  });
+
+  it("retains the relay's immediate rejection instead of waiting for a VM that won't start", async () => {
+    fixtures.placement = null;
+    writePrivateVmLaunch(threadId, { ...launch, phase: "moving" });
+    const detail = "The thread’s source changed. Check its current location before moving it.";
+    fixtures.actions.enqueueMove.mockResolvedValueOnce(
+      success({
+        relay: {
+          commandId: launch.move.commandId,
+          position: 1,
+          receipt: { status: "rejected", detail },
+        },
+      }),
+    );
+    await mount();
+    const saved = readPrivateVmLaunch(threadId);
+    expect(saved).toMatchObject({ phase: "verify", moveAccepted: false, error: detail });
+    expect(saved?.move.commandId).not.toBe(launch.move.commandId);
+    expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
   });
 
   it("exposes the existing VM controls after a pause and sends to the same VM once reopened", async () => {
@@ -506,11 +558,22 @@ describe("starting a private VM from a draft", () => {
   });
 
   it("waits for its move to finish, then sends the first prompt once to the verified VM", async () => {
-    writePrivateVmLaunch(threadId, launch);
+    const move = {
+      ...launch.move,
+      destination: {
+        kind: "vm",
+        environmentFiles: ["app/.env.local"],
+        environmentFileSource: { environmentId: source.environmentId, checkoutKey: "a".repeat(64) },
+      },
+    } as const;
+    writePrivateVmLaunch(threadId, { ...launch, move });
     await mount();
 
     expect(fixtures.actions.create).toHaveBeenCalledOnce();
-    expect(fixtures.actions.enqueueMove).toHaveBeenCalledOnce();
+    expect(fixtures.actions.enqueueMove).toHaveBeenCalledExactlyOnceWith({
+      environmentId: source.environmentId,
+      input: move,
+    });
     expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
 
     await updatePlacement({

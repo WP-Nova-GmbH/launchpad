@@ -1,4 +1,6 @@
 import * as CheckoutAccess from "./workspace/CheckoutAccess.ts";
+import { workspaceGit } from "./relay/ThreadWorkspaceGit.ts";
+import * as ProcessRunner from "./processRunner.ts";
 import { CheckoutAdmission, makeCheckoutCapture } from "./persistence/CheckoutCapture.ts";
 import * as Context from "effect/Context";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -1903,6 +1905,90 @@ it.layer(NodeServices.layer)("server router seam", (it) => {
         }),
       );
     }).pipe(Effect.provide(NodeHttpServer.layerTest)),
+  );
+
+  it.effect("lists ignored VM environment file paths from the authorized source checkout", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const base = yield* fs.makeTempDirectoryScoped({ prefix: "t3-vm-env-discovery-" });
+      const checkout = path.join(base, "repo");
+      const worktree = path.join(base, "worktree");
+      const git = (args: ReadonlyArray<string>) =>
+        workspaceGit(checkout, args).pipe(Effect.provide(ProcessRunner.layer));
+      yield* fs.makeDirectory(checkout);
+      yield* git(["init", "-b", "main"]);
+      yield* fs.writeFileString(path.join(checkout, ".gitignore"), ".env.*\n");
+      yield* git(["add", ".gitignore"]);
+      yield* git([
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "-m",
+        "Init",
+      ]);
+      yield* git(["worktree", "add", "--detach", worktree]);
+      yield* fs.writeFileString(path.join(checkout, ".env.local"), "ROOT_SECRET=fixture\n");
+      yield* fs.writeFileString(path.join(worktree, ".env.preview"), "WORKTREE_SECRET=fixture\n");
+      const deniedThreadId = ThreadId.make("hidden-env-thread");
+      const deniedProjectId = ProjectId.make("hidden-env-project");
+      const deletedThreadId = ThreadId.make("deleted-env-thread");
+      const createdAt = "2026-11-19T10:00:00.000Z";
+      const modelJson = encodeModelSelection(defaultModelSelection);
+      const deny = () =>
+        new EnvironmentAuthorizationError({
+          message: "Repository unavailable",
+          requiredScope: "orchestration:operate",
+        });
+      yield* buildAppUnderTest({
+        onDatabase: (sql) =>
+          Effect.gen(function* () {
+            for (const id of [defaultProjectId, deniedProjectId]) {
+              yield* sql`INSERT INTO projection_projects
+                (project_id,title,workspace_root,scripts_json,created_at,updated_at)
+                VALUES(${id},'Project',${checkout},'[]',${createdAt},${createdAt})`;
+            }
+            for (const [id, projectId, deletedAt] of [
+              [defaultThreadId, defaultProjectId, null],
+              [deniedThreadId, deniedProjectId, null],
+              [deletedThreadId, defaultProjectId, createdAt],
+            ] as const) {
+              yield* sql`INSERT INTO projection_threads
+                (thread_id,project_id,title,model_selection_json,worktree_path,created_at,updated_at,deleted_at)
+                VALUES(${id},${projectId},'Thread',${modelJson},${worktree},
+                  ${createdAt},${createdAt},${deletedAt})`;
+            }
+          }).pipe(Effect.orDie),
+        layers: {
+          repositoryAccess: {
+            status: Effect.succeed({ enabled: true, ready: true, revision: 1 }),
+            requireThread: (_actor, id) =>
+              id === deniedThreadId ? Effect.fail(deny()) : Effect.void,
+            requireProject: (_actor, id) =>
+              id === deniedProjectId ? Effect.fail(deny()) : Effect.void,
+          },
+        },
+      });
+      const wsUrl = yield* getWsServerUrl("/ws");
+      yield* withWsRpcClient(wsUrl, (client) =>
+        Effect.gen(function* () {
+          const discover = client[ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles];
+          const projectSource = yield* discover({ projectId: defaultProjectId });
+          const threadSource = yield* discover({ threadId: defaultThreadId });
+          assert.deepEqual(projectSource.files, [".env.local"]);
+          assert.deepEqual(threadSource.files, [".env.preview"]);
+          assert.notEqual(projectSource.checkoutKey, threadSource.checkoutKey);
+          for (const input of [{ projectId: deniedProjectId }, { threadId: deniedThreadId }]) {
+            const denied = yield* Effect.flip(discover(input));
+            assert.equal(denied._tag, "EnvironmentAuthorizationError");
+          }
+          const deleted = yield* Effect.flip(discover({ threadId: deletedThreadId }));
+          assert.equal(deleted._tag, "OrchestrationGetSnapshotError");
+        }),
+      );
+    }).pipe(Effect.provide(NodeHttpServer.layerTest), TestClock.withLive),
   );
 
   it.effect("authorizes absent-thread receipts and replay by their persisted project scope", () =>

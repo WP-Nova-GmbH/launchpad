@@ -2,6 +2,7 @@ import {
   ThreadMoveEnqueueCommand,
   CommandId,
   EnvironmentId,
+  OrchestrationDispatchCommandError,
   ProjectId,
   type ThreadId,
   type ThreadMoveDestination,
@@ -35,11 +36,17 @@ const Submission = Schema.Struct({
   sourceGeneration: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
   executionProof: Schema.optional(ExecutionProof),
   rejection: Schema.optional(Schema.String),
+  // A second tab can retry while the original attempt is still checking relay capabilities.
+  multipleSubmissions: Schema.optionalKey(Schema.Literal(true)),
 });
 const codec = Schema.fromJsonString(Submission);
 const decode = Schema.decodeSync(codec),
   encode = Schema.encodeSync(codec);
 export type ThreadMoveSubmission = typeof Submission.Type;
+
+/** This client rejected a scoped move before it sent the command. */
+export class ThreadMovePreflightError extends OrchestrationDispatchCommandError {}
+const isThreadMovePreflightError = Schema.is(Schema.instanceOf(ThreadMovePreflightError));
 export interface ThreadMoveSubmissionScope {
   readonly accountId: string;
   readonly relayUrl: string;
@@ -237,30 +244,38 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
       isCurrent: () => boolean,
       options?: { readonly allowExisting?: boolean },
     ) => {
-      const submission = await storage.withLock<ThreadMoveSubmission>(
-        storageKey(scope),
-        async () => {
-          const previous = await read(scope);
-          if (previous) {
-            if (options?.allowExisting === false)
-              throw new Error(
-                "Another move is already saved. Check it before choosing a destination.",
-              );
-            return previous;
+      const { submission, firstAttempt } = await storage.withLock(storageKey(scope), async () => {
+        const previous = await read(scope);
+        if (previous) {
+          if (options?.allowExisting === false)
+            throw new Error(
+              "Another move is already saved. Check it before choosing a destination.",
+            );
+          if (
+            !previous.accepted &&
+            !previous.rejection &&
+            !previous.multipleSubmissions &&
+            previous.command.destination.kind === "vm" &&
+            previous.command.destination.environmentFileSource
+          ) {
+            const retried = { ...previous, multipleSubmissions: true as const };
+            await storage.write(storageKey(scope), encode(retried));
+            return { submission: retried, firstAttempt: false };
           }
-          const next = {
-            command: create(),
-            originEnvironmentId: scope.environmentId,
-            ...(scope.sourceGeneration !== undefined
-              ? { sourceGeneration: scope.sourceGeneration }
-              : {}),
-          };
-          if (next.command.threadId !== scope.threadId)
-            throw new Error("Move targets another thread.");
-          await storage.write(storageKey(scope), encode(next));
-          return next;
-        },
-      );
+          return { submission: previous, firstAttempt: false };
+        }
+        const next: ThreadMoveSubmission = {
+          command: create(),
+          originEnvironmentId: scope.environmentId,
+          ...(scope.sourceGeneration !== undefined
+            ? { sourceGeneration: scope.sourceGeneration }
+            : {}),
+        };
+        if (next.command.threadId !== scope.threadId)
+          throw new Error("Move targets another thread.");
+        await storage.write(storageKey(scope), encode(next));
+        return { submission: next, firstAttempt: true };
+      });
       if (!isCurrent()) throw new Error("Sign in again before sending this saved move.");
       if (submission.rejection)
         return { status: "rejected" as const, detail: submission.rejection };
@@ -270,9 +285,34 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
         const accepted = await send(submission.command);
         result =
           "relay" in accepted ? accepted : { status: "accepted", sequence: accepted.sequence };
-      } catch {
-        if (!isCurrent()) throw new Error("Your account changed. The move remains saved.");
+      } catch (cause) {
+        if (!isCurrent())
+          throw new Error("Your account changed. The move remains saved.", { cause });
+        if (isThreadMovePreflightError(cause) && firstAttempt) {
+          const rejected = await storage.withLock(storageKey(scope), async () => {
+            const current = await read(scope);
+            if (
+              !current ||
+              current.command.commandId !== submission.command.commandId ||
+              current.accepted ||
+              current.rejection ||
+              current.multipleSubmissions
+            )
+              return false;
+            await storage.write(
+              storageKey(scope),
+              encode({ ...current, rejection: cause.message }),
+            );
+            return true;
+          });
+          if (rejected) return { status: "rejected" as const, detail: cause.message };
+        }
         result = await receipt(submission.command);
+        if (
+          isThreadMovePreflightError(cause) &&
+          threadCommandAcceptance(result, submission.command.commandId).status === "unknown"
+        )
+          throw cause;
       }
       return reconcile(scope, submission, result);
     },

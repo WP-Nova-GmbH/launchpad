@@ -30,6 +30,7 @@ import {
   ThreadMessageSentPayload,
   ThreadMetaUpdatedPayload,
   ThreadLinkedPullRequest,
+  ThreadMoveDestination,
   ThreadTurnStartCommand,
   ThreadCreatedPayload,
   ThreadTurnDiff,
@@ -73,6 +74,57 @@ const decodeOrchestrationEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
 const decodeThreadMetaUpdatedPayload = Schema.decodeUnknownEffect(ThreadMetaUpdatedPayload);
 const decodeDispatchCommandError = Schema.decodeUnknownEffect(OrchestrationDispatchCommandError);
 const decodeSnapShotAccessibility = Schema.decodeUnknownEffect(SnapShotAccessibility);
+
+it.effect("keeps selected private VM environment files in the portable move command", () =>
+  Effect.gen(function* () {
+    const destination = {
+      kind: "vm",
+      environmentFiles: ["api/.env.local", ".env"],
+      environmentFileSource: {
+        environmentId: "source",
+        generation: 2,
+        checkoutKey: "a".repeat(64),
+      },
+    };
+    for (const type of ["thread.move.enqueue", "thread.move.withdraw"] as const) {
+      const move = yield* decodePortableThreadCommand({
+        type,
+        commandId: "move-1",
+        messageId: "move-entry-1",
+        threadId: "thread-1",
+        createdAt: "2026-12-02T10:00:00.000Z",
+        destination,
+      });
+      if (move.type !== type) throw new Error("Different move command decoded");
+      assert.deepStrictEqual(move.destination, destination);
+    }
+  }),
+);
+
+it.effect("rejects unsafe and duplicate private VM environment file selections", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(ThreadMoveDestination);
+    for (const environmentFiles of [
+      ["../.env"],
+      ["/other/.env"],
+      [".t3/.env"],
+      ["app/secrets.ts"],
+      ["app/.env."],
+      [".env", ".env"],
+    ])
+      assert.ok(
+        yield* Effect.flip(
+          decode({
+            kind: "vm",
+            environmentFiles,
+            environmentFileSource: { environmentId: "source", checkoutKey: "a".repeat(64) },
+          }),
+        ),
+      );
+    assert.ok(yield* Effect.flip(decode({ kind: "vm", environmentFiles: [".env"] })));
+    assert.deepStrictEqual(yield* decode({ kind: "vm" }), { kind: "vm" });
+  }),
+);
 
 it.effect("decodes a dispatch error after its bootstrap thread was deleted", () =>
   Effect.gen(function* () {

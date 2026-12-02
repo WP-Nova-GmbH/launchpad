@@ -86,6 +86,7 @@ vi.mock("../hooks/useTheme", () => ({ useTheme: () => ({ resolvedTheme: "light" 
 vi.mock("../hooks/useNowMinute", () => ({ useNowMinute: () => 0 }));
 vi.mock("./ui/dialog", () => ({
   Dialog: () => null,
+  DialogHeader: () => null,
   DialogPopup: () => null,
   DialogTitle: () => null,
   DialogDescription: () => null,
@@ -303,6 +304,11 @@ vi.mock("./ChatView.logic", async (original) => ({
 
 import ChatView from "./ChatView";
 import { BranchToolbar } from "./BranchToolbar";
+import { DraftPrivateVmEnvironmentFilesDialog } from "./chat/PrivateVmEnvironmentFiles";
+import * as newPrivateVmEligibility from "../cloud/newPrivateVmEligibility";
+import * as attachmentUploadQueue from "../lib/attachmentUploadQueue";
+import { readPrivateVmLaunch } from "../lib/privateVmLaunch";
+import * as moveSubmissions from "../state/thread-move-submissions";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
@@ -723,6 +729,106 @@ it("keeps a reopened draft selected for its private VM until a machine is chosen
   expect(store.getDraftThread(draftId)?.startInPrivateVm).toBeUndefined();
   expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep my first prompt");
 });
+
+for (const change of [
+  "source machine",
+  "different files",
+  "file picker still open",
+  "file picker reopened and cancelled",
+  "unchanged",
+] as const) {
+  it(`checks the latest private VM choices after its first attachment uploads (${change})`, async ({
+    onTestFinished,
+  }) => {
+    mocks.thread = null;
+    vi.spyOn(newPrivateVmEligibility, "useNewPrivateVmEligibility").mockReturnValue(null);
+    vi.spyOn(moveSubmissions, "threadMoveRelayUrl").mockReturnValue("https://relay.example.test");
+    vi.stubGlobal("navigator", {
+      locks: { request: async (_key: string, action: () => Promise<unknown>) => action() },
+    });
+    const saved = new Map<string, string>();
+    vi.mocked(window.localStorage.setItem).mockImplementation((key, value) =>
+      saved.set(key, value),
+    );
+    vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
+    const upload = preparationBarrier();
+    vi.spyOn(attachmentUploadQueue, "startAttachmentUpload").mockImplementation(() => {});
+    const waitForUpload = vi
+      .spyOn(attachmentUploadQueue, "awaitAttachmentUploads")
+      .mockImplementation(() => upload.wait());
+    const attachment = {
+      type: "image",
+      id: "photo",
+      name: "photo.png",
+      mimeType: "image/png",
+      sizeBytes: 1,
+    } as const;
+    vi.spyOn(attachmentUploadQueue, "getUploadedAttachments").mockReturnValue([attachment]);
+    mocks.composer!.current.getSendContext().images = [
+      { ...attachment, file: new File(["x"], "photo.png"), previewUrl: "blob:photo" },
+    ];
+
+    const draftId = DraftId.make("private-vm-during-upload");
+    const store = useComposerDraftStore.getState();
+    const prompt = "Keep this draft";
+    store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, { threadId });
+    store.setPrompt(draftId, prompt);
+    onTestFinished(() => store.clearDraftThread(draftId));
+    await renderDraft(draftId);
+
+    const picker = renderer!.root.findByProps({ "aria-label": "Run on", type: "button" });
+    await act(() => picker.props.onClick());
+    const options = () => renderer!.root.findAllByProps({ role: "option" });
+    await act(() => options()[1]!.props.onClick());
+    const fileDialog = () => renderer!.root.findByType(DraftPrivateVmEnvironmentFilesDialog);
+    const confirmFiles = (files: readonly string[]) =>
+      act(() =>
+        fileDialog().props.onConfirm({
+          checkoutKey: "a".repeat(64),
+          files,
+        }),
+      );
+    await confirmFiles([".env.local"]);
+    expect(store.getDraftThread(draftId)?.startInPrivateVm).toBe(true);
+
+    composerProps().promptRef.current = prompt;
+    let sending!: Promise<void>;
+    await act(() => {
+      sending = Promise.resolve(composerProps().onSend());
+    });
+    expect(waitForUpload).toHaveBeenCalledExactlyOnceWith([attachment.id]);
+    if (change === "source machine") await act(() => options()[0]!.props.onClick());
+    if (change === "different files") {
+      await act(() => options()[1]!.props.onClick());
+      await confirmFiles([]);
+    }
+    if (change === "file picker still open" || change === "file picker reopened and cancelled") {
+      await act(() => options()[1]!.props.onClick());
+      expect(fileDialog().props.initialSelection.files).toEqual([".env.local"]);
+      if (change === "file picker reopened and cancelled") {
+        await act(() => fileDialog().props.onCancel());
+      }
+    }
+    await act(async () => {
+      upload.release();
+      await sending;
+    });
+
+    const launch = readPrivateVmLaunch(threadId);
+    if (change === "unchanged") {
+      expect(launch?.move.destination).toMatchObject({
+        kind: "vm",
+        environmentFiles: [".env.local"],
+      });
+    } else {
+      expect(launch).toBeNull();
+      expect(store.getComposerDraft(draftId)?.prompt).toBe(prompt);
+    }
+    if (change === "file picker still open") {
+      expect(fileDialog().props.initialSelection.files).toEqual([".env.local"]);
+    }
+  });
+}
 
 for (const layout of ["wide", "narrow"] as const) {
   it(`offers New private VM in the ${layout} Run on picker with only one machine`, async ({
