@@ -5,6 +5,8 @@ import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import type { SqlError } from "effect/unstable/sql/SqlError";
+import { RelayDb } from "../db.ts";
 import { WorkflowPersistenceError } from "../jobs/Workflows.ts";
 import type { BoardStageRecord } from "../persistence/boardSchema.ts";
 
@@ -17,6 +19,20 @@ export const newId = Crypto.Crypto.pipe(
 export const now = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
 export const toPersistenceError = (cause: unknown) => new WorkflowPersistenceError({ cause });
+
+export const withSql = <A, E, R>(body: (sql: PgClient) => Effect.Effect<A, E | SqlError, R>) =>
+  Effect.gen(function* () {
+    return yield* body((yield* RelayDb).$client);
+  }).pipe(Effect.catchTag("SqlError", toPersistenceError));
+
+export const inTransaction = <A, E, R>(
+  body: (sql: PgClient) => Effect.Effect<A, E | SqlError, R>,
+) => withSql((sql) => sql.withTransaction(body(sql)));
+
+export const inSnapshot = <A, E, R>(body: (sql: PgClient) => Effect.Effect<A, E | SqlError, R>) =>
+  inTransaction((sql) =>
+    sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`.pipe(Effect.andThen(body(sql))),
+  );
 
 type BoardRow = Omit<Board, "stages">;
 

@@ -41,7 +41,7 @@ export const summaries = Effect.fn("workflowEvents.summaries")(function* (repo: 
     LEFT JOIN relay_workflow_repository_grants g ON g.grant_id=w.record->'automation'->'trigger'->>'grantId' AND g.repository_id=w.repository_id AND g.organization_id=r.organization_id
     LEFT JOIN relay_workflow_connections c ON c.connection_id=g.connection_id AND c.organization_id=g.organization_id
     LEFT JOIN relay_workflow_authorizations a ON a.organization_id=c.organization_id AND a.application_id=c.application_id
-    WHERE w.repository_id=${repo}`;
+    WHERE w.repository_id=${repo} AND w.board_stage_id IS NULL`;
   const vmOrganization = rows.find(
     ({ record }) => record.automation?.enabled && record.definition.target.kind === "vm",
   )?.record.organizationId;

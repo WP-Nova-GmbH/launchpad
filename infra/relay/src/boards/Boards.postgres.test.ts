@@ -1,17 +1,21 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { Board, BoardStage } from "@t3tools/contracts/boards";
-import type { WorkflowStep } from "@t3tools/contracts/workflows";
+import type { WorkflowStep, WorkflowVmModelCatalog } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { RelayDb } from "../db.ts";
 import * as Boards from "./Boards.ts";
 import * as BoardSave from "./BoardSave.ts";
-import { databaseUrl, withBoardDatabase } from "./test-fixture.ts";
+import { databaseUrl, withDatabase } from "./test-fixture.ts";
 
 const scope = { organizationId: "org", repositoryId: "repo" };
-const createEmpty = Boards.create(scope, { kind: "empty" });
-const copyInto = (repositoryId: string, organizationId = "org") =>
-  Boards.create({ organizationId, repositoryId }, { kind: "copy", repositoryId: "repo" });
+const createEmpty = Boards.create(scope, { kind: "empty" }, null);
+const copyInto = (
+  repositoryId: string,
+  organizationId = "org",
+  catalog: WorkflowVmModelCatalog | null = null,
+) =>
+  Boards.create({ organizationId, repositoryId }, { kind: "copy", repositoryId: "repo" }, catalog);
 const agent: WorkflowStep = {
   id: "work",
   kind: "agent",
@@ -39,11 +43,11 @@ const save = (board: Board, stages: ReadonlyArray<BoardStage>, baseBranch: strin
       expectedRevision: board.revision,
       definition: { baseBranch, landingStageId: board.landingStageId, stages },
     },
-  );
+  ).pipe(Effect.map((saved) => saved.board));
 
 describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   it.effect("starts an empty board with a Todo landing stage and a Done stage", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         expect(yield* Boards.read("repo")).toBeNull();
         const board = yield* createEmpty;
@@ -65,7 +69,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("keeps one board per repository, even when two creates race", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const outcomes = yield* Effect.all([Effect.exit(createEmpty), Effect.exit(createEmpty)], {
           concurrency: "unbounded",
@@ -84,7 +88,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("saves stages, routes and order and bumps the revision", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { todo, done } = stagesOf(board);
@@ -103,7 +107,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("rejects a stale revision and leaves the board unchanged", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { todo, done } = stagesOf(board);
@@ -116,7 +120,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("rejects an invalid definition with its reason", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { todo } = stagesOf(board);
@@ -131,7 +135,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("hides stages left out of a save but keeps their rows", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { todo, done } = stagesOf(board);
@@ -146,7 +150,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("refuses to remove the landing stage", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { done } = stagesOf(board);
@@ -160,12 +164,13 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("refuses a stage id that already belongs to another board", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const other = yield* Boards.create(
           { organizationId: "org", repositoryId: "repo-2" },
           { kind: "empty" },
+          null,
         );
         const { todo } = stagesOf(board);
         const borrowed = stagesOf(other).done;
@@ -178,7 +183,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("copies stages with new ids and their own workflows, and nothing else", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const board = yield* createEmpty;
         const { todo, done } = stagesOf(board);
@@ -224,7 +229,7 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
   );
 
   it.effect("copies only a board from the same organization into a repository without one", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const missing = yield* Effect.flip(copyInto("repo-2"));
         expect(missing).toMatchObject({
@@ -238,6 +243,26 @@ describe.skipIf(!databaseUrl)("boards (PostgreSQL)", () => {
         expect((yield* Effect.flip(copyInto("repo")))._tag).toBe("WorkflowConflictError");
         expect(yield* Boards.read("repo-2")).toBeNull();
         expect(yield* Boards.read("foreign")).toBeNull();
+      }),
+    ),
+  );
+
+  it.effect("refuses to copy a board whose steps the VM model catalog no longer offers", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const board = yield* createEmpty;
+        const { todo, done } = stagesOf(board);
+        yield* save(board, [todo, working("implement", "Implement", [done.stageId]), done]);
+        const catalog = {
+          defaultModel: "other-model",
+          models: [{ slug: "other-model", name: "Other", isCustom: false, capabilities: null }],
+        };
+        expect(yield* Effect.flip(copyInto("repo-2", "org", catalog))).toMatchObject({
+          _tag: "WorkflowInvalidError",
+          message:
+            'That board cannot be copied until it is fixed. "Implement": The workflow VM build does not support the managed default Codex model.',
+        });
+        expect(yield* Boards.read("repo-2")).toBeNull();
       }),
     ),
   );

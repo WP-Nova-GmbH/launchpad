@@ -1,12 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
+import { WORKFLOW_CONVERSATION_REASON_LIMIT } from "@t3tools/contracts/workflows";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import { RelayDb } from "../db.ts";
 import * as BoardCards from "./BoardCards.ts";
 import * as Boards from "./Boards.ts";
 import {
   activeVisit,
+  awaitUntil,
+  backendPid,
+  blockedBy,
   issue,
+  moveWhileWaiting,
   openCard,
   person,
   readCard,
@@ -14,12 +20,15 @@ import {
   scope,
   setupBoard,
   visitsOf,
+  waiterOf,
 } from "./test-board.ts";
-import { databaseUrl, withBoardDatabase } from "./test-fixture.ts";
+
+const lateStop = { reason: "job_failed", detail: "Late", at: "2026-12-03T10:00:00.000Z" } as const;
+import { databaseUrl, withDatabase } from "./test-fixture.ts";
 
 describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
   it.effect("creates one card per issue in the landing stage, even when two creates race", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const { todo } = yield* setupBoard;
         const first = yield* BoardCards.createCard(scope, issue("1"));
@@ -57,8 +66,8 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
     ),
   );
 
-  it.effect("moves a card, records how it arrived and clears its stop", () =>
-    withBoardDatabase(
+  it.effect("sets and clears a stop without a new revision, and a move clears it", () =>
+    withDatabase(
       Effect.gen(function* () {
         const { implement, done } = yield* setupBoard;
         const card = yield* openCard("1");
@@ -70,17 +79,19 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
         expect(stopped).toMatchObject({
           stageId: card.stageId,
           activeVisitId: card.activeVisitId,
-          revision: 2,
+          revision: card.revision,
           stop: { reason: "job_failed", detail: "Tests failed" },
         });
+        expect(yield* BoardCards.setStop(activeVisit(card), null)).toEqual(card);
+        yield* BoardCards.setStop(activeVisit(card), lateStop);
 
         const byPerson = yield* BoardCards.moveCard({
           cardId: card.cardId,
-          expectedRevision: stopped.revision,
+          expectedRevision: card.revision,
           stageId: implement.stageId,
           entry: person,
         });
-        expect(byPerson).toMatchObject({ stageId: implement.stageId, stop: null, revision: 3 });
+        expect(byPerson).toMatchObject({ stageId: implement.stageId, stop: null, revision: 2 });
         const fromVisitId = activeVisit(byPerson);
         const byAgent = yield* BoardCards.moveCard({
           cardId: card.cardId,
@@ -104,7 +115,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
   );
 
   it.effect("refuses a stale, closed, superseded or removed-stage move and changes nothing", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const { board, todo, implement, done } = yield* setupBoard;
         const card = yield* openCard("1");
@@ -146,7 +157,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
   );
 
   it.effect("closes a card and reopens it in the current landing stage with its visits kept", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const { board, todo, implement, done } = yield* setupBoard;
         const card = yield* openCard("1");
@@ -163,7 +174,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
           card: started.card,
           first: false,
         });
-        expect(started.card.revision).toBe(moved.revision + 1);
+        expect(started.card.revision).toBe(moved.revision);
 
         const closed = yield* BoardCards.closeCard(card.cardId);
         expect(closed).toMatchObject({ state: "closed", activeVisitId: null });
@@ -195,7 +206,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
   );
 
   it.effect("keeps a visit's jobs in order and replaces its handoff note", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const { implement } = yield* setupBoard;
         const card = yield* openCard("1");
@@ -228,15 +239,10 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
           stageId: implement.stageId,
           entry: person,
         });
-        const stop = {
-          reason: "job_failed",
-          detail: "Late",
-          at: "2026-12-03T10:00:00.000Z",
-        } as const;
         expect(yield* Effect.flip(BoardCards.recordVisitJob(visitId, "job-3"))).toMatchObject({
           message: "This card has moved on from that stage.",
         });
-        expect(yield* Effect.flip(BoardCards.setStop(visitId, stop))).toMatchObject({
+        expect(yield* Effect.flip(BoardCards.setStop(visitId, lateStop))).toMatchObject({
           message: "This card has moved on from that stage.",
         });
         expect((yield* readCard(card.cardId))?.stop).toBeNull();
@@ -250,7 +256,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
   );
 
   it.effect("keeps a stage that holds open cards and removes one with only closed cards", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const { board, todo, implement, done } = yield* setupBoard;
         const card = yield* openCard("1");
@@ -274,39 +280,115 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
     ),
   );
 
-  it.effect("lets only one of a stage removal and a move into that stage succeed", () =>
-    withBoardDatabase(
+  it.effect("refuses a move into a stage that a save is removing at that moment", () =>
+    withDatabase(
       Effect.gen(function* () {
-        const { todo, implement, done } = yield* setupBoard;
-        for (const round of ["1", "2", "3", "4"]) {
-          const current = yield* Boards.read("repo");
-          if (!current) throw new Error("The board exists.");
-          const board = yield* resave(current, [todo, implement, done], todo.stageId);
-          const card = yield* openCard(round);
-          const [removal, move] = yield* Effect.all(
-            [
-              Effect.exit(resave(board, [todo, done], todo.stageId)),
-              Effect.exit(
-                BoardCards.moveCard({
-                  cardId: card.cardId,
-                  expectedRevision: card.revision,
-                  stageId: implement.stageId,
-                  entry: person,
-                }),
-              ),
-            ],
-            { concurrency: "unbounded" },
-          );
-          const moveWon = Exit.isSuccess(move);
-          const after = yield* Boards.read("repo");
-          expect({
-            round,
-            removalWon: Exit.isSuccess(removal),
-            stageKept: after?.stages.some(({ stageId }) => stageId === implement.stageId),
-            cardMoved: (yield* readCard(card.cardId))?.stageId === implement.stageId,
-          }).toEqual({ round, removalWon: !moveWon, stageKept: moveWon, cardMoved: moveWon });
-          yield* BoardCards.closeCard(card.cardId);
-        }
+        const sql = (yield* RelayDb).$client;
+        const { board, todo, implement, done } = yield* setupBoard;
+        const card = yield* openCard("1");
+        const held = yield* Deferred.make<number>();
+        const release = yield* Deferred.make<void>();
+        const holder = yield* Effect.forkChild(
+          sql.withTransaction(
+            Effect.gen(function* () {
+              yield* sql`SELECT 1 FROM relay_board_stages
+                WHERE stage_id=${implement.stageId} FOR NO KEY UPDATE`;
+              yield* Deferred.succeed(held, yield* backendPid(sql));
+              yield* Deferred.await(release);
+            }),
+          ),
+        );
+        const removal = yield* Effect.forkChild(resave(board, [todo, done], todo.stageId));
+        const savePid = yield* waiterOf(sql, yield* Deferred.await(held));
+        const move = yield* Effect.forkChild(
+          Effect.flip(
+            BoardCards.moveCard({
+              cardId: card.cardId,
+              expectedRevision: card.revision,
+              stageId: implement.stageId,
+              entry: person,
+            }),
+          ),
+        );
+        yield* awaitUntil(
+          sql,
+          `${blockedBy(savePid)} OR EXISTS (SELECT 1 FROM relay_board_cards WHERE stage_id='${implement.stageId}')`,
+        );
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(holder);
+
+        expect((yield* Fiber.join(removal)).stages.map(({ name }) => name)).toEqual([
+          "Todo",
+          "Done",
+        ]);
+        expect(yield* Fiber.join(move)).toMatchObject({
+          _tag: "WorkflowInvalidError",
+          message: "That stage is not on this board.",
+        });
+        expect(yield* readCard(card.cardId)).toEqual(card);
+      }),
+    ),
+  );
+
+  it.effect("refuses a stop or job for a visit the card left while it waited", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const { implement } = yield* setupBoard;
+        const stopped = yield* openCard("1");
+        const stopRace = yield* moveWhileWaiting(
+          stopped,
+          implement.stageId,
+          BoardCards.setStop(activeVisit(stopped), lateStop),
+        );
+        expect(stopRace.refused.message).toBe("This card has moved on from that stage.");
+        expect(yield* readCard(stopped.cardId)).toEqual(stopRace.moved);
+        expect(stopRace.moved).toMatchObject({ stageId: implement.stageId, stop: null });
+
+        const working = yield* openCard("2");
+        const jobRace = yield* moveWhileWaiting(
+          working,
+          implement.stageId,
+          BoardCards.recordVisitJob(activeVisit(working), "job-1"),
+        );
+        expect(jobRace.refused.message).toBe("This card has moved on from that stage.");
+        expect((yield* visitsOf(working.cardId)).map(({ jobIds }) => jobIds)).toEqual([[], []]);
+      }),
+    ),
+  );
+
+  it.effect("refuses card input the board could not show and changes nothing", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const { board, implement } = yield* setupBoard;
+        const card = yield* openCard("1");
+        const visitId = activeVisit(card);
+        const refusals = yield* Effect.all([
+          Effect.flip(BoardCards.createCard(scope, { ...issue("2"), title: "t".repeat(4_097) })),
+          Effect.flip(BoardCards.setStop(visitId, { ...lateStop, detail: "d".repeat(2_001) })),
+          Effect.flip(
+            BoardCards.moveCard({
+              cardId: card.cardId,
+              expectedRevision: card.revision,
+              stageId: implement.stageId,
+              entry: {
+                by: "agent",
+                fromVisitId: visitId,
+                reason: "r".repeat(WORKFLOW_CONVERSATION_REASON_LIMIT + 1),
+              },
+            }),
+          ),
+          Effect.flip(BoardCards.recordVisitJob(visitId, " ")),
+        ]);
+        expect(refusals.map(({ _tag }) => _tag)).toEqual(Array(4).fill("WorkflowInvalidError"));
+        expect(refusals[1]?.message).toBe(
+          "A card stop needs a known reason and a detail of at most 2,000 characters.",
+        );
+        expect(yield* readCard(card.cardId)).toEqual(card);
+        expect(yield* visitsOf(card.cardId)).toEqual([
+          { stageName: "Todo", entry: { by: "linear" }, jobIds: [], active: true },
+        ]);
+        const { cards } = yield* BoardCards.openCards(board.boardId);
+        expect(cards.map(({ cardId }) => cardId)).toEqual([card.cardId]);
       }),
     ),
   );

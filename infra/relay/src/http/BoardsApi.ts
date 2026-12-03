@@ -1,8 +1,9 @@
-import type { Board, ClosedCardPageQuery, CreateBoard, SaveBoard } from "@t3tools/contracts/boards";
+import type { ClosedCardPageQuery, CreateBoard, SaveBoard } from "@t3tools/contracts/boards";
 import { WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as BoardCards from "../boards/BoardCards.ts";
 import * as Boards from "../boards/Boards.ts";
 import * as BoardSave from "../boards/BoardSave.ts";
 import { Repositories } from "../tenancy/Repositories.ts";
@@ -12,17 +13,17 @@ import { requireVisibleRepository, resolveMembership } from "./TenancyApi.ts";
 import { tenancyNotFound } from "./tenancyErrors.ts";
 import { authorizeWorkflowRepository } from "./WorkflowsApi.ts";
 
-const snapshot = Effect.fnUntraced(function* (board: Board | null, canEdit: boolean) {
-  if (!board) return { board, canEdit, cards: [], truncated: false };
-  return { board, canEdit, ...(yield* Boards.openCards(board.boardId)) };
+const modelCatalog = Effect.gen(function* () {
+  const { settings } = yield* ThreadVmRuntimeConfiguration;
+  return settings?.workflowModelCatalog ?? null;
 });
 
 export const readBoard = Effect.fn("BoardsApi.read")(function* (repositoryId: string) {
   const { userId } = yield* RelayClientPrincipal;
   const membership = yield* resolveMembership({ userId });
   const { role } = yield* requireVisibleRepository({ membership, repositoryId });
-  const board = yield* Boards.read(repositoryId);
-  return yield* snapshot(board, membership.role === "admin" || role === "maintainer");
+  const snapshot = yield* Boards.snapshot(repositoryId);
+  return { ...snapshot, canEdit: membership.role === "admin" || role === "maintainer" };
 });
 
 export const createBoard = Effect.fn("BoardsApi.create")(function* (
@@ -35,8 +36,9 @@ export const createBoard = Effect.fn("BoardsApi.create")(function* (
   const board = yield* Boards.create(
     { organizationId: membership.organization.organizationId, repositoryId },
     request,
+    yield* modelCatalog,
   );
-  return yield* snapshot(board, true);
+  return { board, canEdit: true, cards: [], truncated: false };
 });
 
 export const saveBoard = Effect.fn("BoardsApi.save")(function* (
@@ -44,17 +46,13 @@ export const saveBoard = Effect.fn("BoardsApi.save")(function* (
   request: SaveBoard,
 ) {
   const membership = yield* authorizeWorkflowRepository(repositoryId, true);
-  const { settings } = yield* ThreadVmRuntimeConfiguration;
-  const issue = BoardSave.boardVmDefinitionIssue(
-    request.definition,
-    settings?.workflowModelCatalog ?? null,
-  );
+  const issue = BoardSave.boardVmDefinitionIssue(request.definition, yield* modelCatalog);
   if (issue) return yield* new WorkflowInvalidError({ message: issue });
-  const board = yield* BoardSave.save(
+  const saved = yield* BoardSave.save(
     { organizationId: membership.organization.organizationId, repositoryId },
     request,
   );
-  return yield* snapshot(board, true);
+  return { ...saved, canEdit: true };
 });
 
 export const readBoardCard = Effect.fn("BoardsApi.readCard")(function* (
@@ -62,7 +60,7 @@ export const readBoardCard = Effect.fn("BoardsApi.readCard")(function* (
   cardId: string,
 ) {
   yield* authorizeWorkflowRepository(repositoryId);
-  const detail = yield* Boards.readCard(repositoryId, cardId);
+  const detail = yield* BoardCards.readCard(repositoryId, cardId);
   if (!detail) return yield* tenancyNotFound("repository_not_found");
   return detail;
 });
@@ -72,7 +70,7 @@ export const pageClosedBoardCards = Effect.fn("BoardsApi.pageClosedCards")(funct
   query: ClosedCardPageQuery,
 ) {
   yield* authorizeWorkflowRepository(repositoryId);
-  return yield* Boards.pageClosedCards(repositoryId, query.cursor);
+  return yield* BoardCards.pageClosedCards(repositoryId, query.cursor);
 });
 
 export const listBoardSources = Effect.fn("BoardsApi.sources")(function* () {

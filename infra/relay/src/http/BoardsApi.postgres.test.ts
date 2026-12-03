@@ -3,7 +3,7 @@ import * as Effect from "effect/Effect";
 import * as BoardCards from "../boards/BoardCards.ts";
 import * as Boards from "../boards/Boards.ts";
 import { openCard } from "../boards/test-board.ts";
-import { asUser, databaseUrl, withBoardDatabase } from "../boards/test-fixture.ts";
+import { asUser, databaseUrl, withDatabase } from "../boards/test-fixture.ts";
 import {
   createBoard,
   listBoardSources,
@@ -15,7 +15,7 @@ import {
 
 describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   it.effect("lets anyone with repository access read and only maintainers or admins create", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const empty = { kind: "empty" } as const;
         expect((yield* Effect.flip(asUser("developer")(createBoard("repo", empty))))._tag).toBe(
@@ -48,7 +48,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   );
 
   it.effect("lets only maintainers or admins save and checks the base branch", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const created = yield* asUser("maintainer")(createBoard("repo", { kind: "empty" }));
         const board = created.board;
@@ -73,7 +73,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   );
 
   it.effect("copies only from a readable board into a repository the caller can edit", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         yield* asUser("maintainer")(createBoard("repo", { kind: "empty" }));
         const copy = (repositoryId: string) => ({ kind: "copy", repositoryId }) as const;
@@ -94,7 +94,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   );
 
   it.effect("lists boards in the caller's organization whose repositories they can read", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         const created = yield* asUser("maintainer")(createBoard("repo", { kind: "empty" }));
         const board = created.board;
@@ -113,6 +113,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
         yield* Boards.create(
           { organizationId: "other-org", repositoryId: "foreign" },
           { kind: "empty" },
+          null,
         );
 
         expect(yield* asUser("admin")(listBoardSources())).toEqual({
@@ -133,7 +134,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   );
 
   it.effect("lets anyone with repository access read cards and closed cards", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
         yield* asUser("maintainer")(createBoard("repo", { kind: "empty" }));
         const card = yield* openCard("1");

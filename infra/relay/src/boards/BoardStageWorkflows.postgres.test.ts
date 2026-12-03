@@ -9,9 +9,10 @@ import { OrganizationProjectCatalog } from "../projects/OrganizationProjectCatal
 import { RelayDb } from "../db.ts";
 import * as Workflows from "../jobs/Workflows.ts";
 import { runRepositoryWorkflow, saveRepositoryWorkflow } from "../http/WorkflowsApi.ts";
+import { summaries } from "../workflowEvents/Summaries.ts";
 import * as Boards from "./Boards.ts";
 import * as BoardSave from "./BoardSave.ts";
-import { asUser, databaseUrl, withBoardDatabase } from "./test-fixture.ts";
+import { asUser, databaseUrl, withDatabase } from "./test-fixture.ts";
 
 const agent: WorkflowStep = {
   id: "work",
@@ -41,15 +42,18 @@ const saver = (initial: Board) => {
       BoardSave.save(scope, {
         expectedRevision: board.revision,
         definition: { baseBranch, landingStageId: todo.stageId, stages: [todo, ...stages] },
-      }).pipe(Effect.tap((saved) => Effect.sync(() => (board = saved)))),
+      }).pipe(
+        Effect.map((saved) => saved.board),
+        Effect.tap((saved) => Effect.sync(() => (board = saved))),
+      ),
   };
 };
 
 describe.skipIf(!databaseUrl)("board stage workflows (PostgreSQL)", () => {
   it.effect("keeps each stage's private workflow record in step with the stage", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
-        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }));
+        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }, null));
         const implement: BoardStage = {
           stageId: "implement",
           name: "Implement",
@@ -110,9 +114,9 @@ describe.skipIf(!databaseUrl)("board stage workflows (PostgreSQL)", () => {
   );
 
   it.effect("keeps private records out of the workflow catalog", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
-        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }));
+        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }, null));
         yield* save([
           {
             stageId: "implement",
@@ -127,6 +131,7 @@ describe.skipIf(!databaseUrl)("board stage workflows (PostgreSQL)", () => {
         const [stage] = yield* stageRecord("implement");
         expect(stage).toBeDefined();
         expect(yield* workflows.list("repo")).toEqual([]);
+        expect(yield* summaries("repo")).toEqual([]);
         expect(yield* workflows.ownedByBoard(stage?.record.workflowId ?? "")).toBe(true);
         expect(yield* workflows.ownedByBoard("plain")).toBe(false);
       }),
@@ -134,9 +139,9 @@ describe.skipIf(!databaseUrl)("board stage workflows (PostgreSQL)", () => {
   );
 
   it.effect("refuses to save or run a stage's workflow outside the board", () =>
-    withBoardDatabase(
+    withDatabase(
       Effect.gen(function* () {
-        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }));
+        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }, null));
         yield* save([
           {
             stageId: "implement",

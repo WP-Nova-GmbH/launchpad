@@ -6,9 +6,7 @@ import { Repositories } from "../tenancy/Repositories.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { databaseUrl, withDatabase } from "../workflowSources/test-fixture.ts";
 
-export { databaseUrl };
-
-export const withBoardDatabase = withDatabase;
+export { databaseUrl, withDatabase };
 
 const organizationRoles: Record<string, "admin" | "member"> = {
   admin: "admin",

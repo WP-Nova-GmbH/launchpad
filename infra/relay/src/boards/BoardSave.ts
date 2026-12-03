@@ -10,14 +10,14 @@ import {
   type WorkflowVmModelCatalog,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
-import { RelayDb } from "../db.ts";
 import { vmWorkflowDefinitionIssue } from "../jobs/WorkflowTarget.ts";
+import { openCards } from "./BoardCards.ts";
 import {
   type BoardScope,
+  inTransaction,
   loadBoard,
   now,
   syncStageWorkflows,
-  toPersistenceError,
 } from "./BoardStore.ts";
 
 export function boardVmDefinitionIssue(
@@ -57,44 +57,41 @@ export const save = Effect.fn("BoardSave.save")(function* (scope: BoardScope, re
   const { definition } = request;
   const definitionError = boardDefinitionError(definition);
   if (definitionError) return yield* new WorkflowInvalidError({ message: definitionError });
-  const sql = (yield* RelayDb).$client;
   const timestamp = yield* now;
-  return yield* sql
-    .withTransaction(
-      Effect.gen(function* () {
-        const board = yield* loadBoard(sql, scope.repositoryId, "update");
-        if (!board || board.organizationId !== scope.organizationId)
-          return yield* new WorkflowConflictError({
-            message: "This repository has no board. Reload to see it.",
-          });
-        if (board.revision !== request.expectedRevision)
-          return yield* new WorkflowConflictError({
-            message: "This board changed. Reload it before saving; your draft has been retained.",
-          });
-        const kept = definition.stages.map(({ stageId }) => stageId);
-        const [occupied] = yield* sql<{ name: string }>`
+  return yield* inTransaction((sql) =>
+    Effect.gen(function* () {
+      const board = yield* loadBoard(sql, scope.repositoryId, "update");
+      if (!board || board.organizationId !== scope.organizationId)
+        return yield* new WorkflowConflictError({
+          message: "This repository has no board. Reload to see it.",
+        });
+      if (board.revision !== request.expectedRevision)
+        return yield* new WorkflowConflictError({
+          message: "This board changed. Reload it before saving; your draft has been retained.",
+        });
+      const kept = definition.stages.map(({ stageId }) => stageId);
+      const [occupied] = yield* sql<{ name: string }>`
           SELECT s.record->>'name' AS name FROM relay_board_cards c
           JOIN relay_board_stages s ON s.stage_id=c.stage_id
           WHERE c.board_id=${board.boardId} AND c.state='open'
             AND c.stage_id NOT IN ${sql.in(kept)}
           LIMIT 1`;
-        if (occupied)
-          return yield* new WorkflowInvalidError({
-            message: `"${occupied.name}" still holds open cards. Move them to another stage before removing it.`,
-          });
-        yield* upsertStages(sql, board.boardId, definition);
-        yield* syncStageWorkflows(sql, board, definition, timestamp);
-        yield* sql`UPDATE relay_board_stages SET removed_at=${timestamp}
+      if (occupied)
+        return yield* new WorkflowInvalidError({
+          message: `"${occupied.name}" still holds open cards. Move them to another stage before removing it.`,
+        });
+      yield* upsertStages(sql, board.boardId, definition);
+      yield* syncStageWorkflows(sql, board, definition, timestamp);
+      yield* sql`UPDATE relay_board_stages SET removed_at=${timestamp}
           WHERE board_id=${board.boardId} AND removed_at IS NULL
             AND stage_id NOT IN ${sql.in(kept)}`;
-        yield* sql`UPDATE relay_boards SET revision=revision + 1,
+      yield* sql`UPDATE relay_boards SET revision=revision + 1,
             base_branch=${definition.baseBranch}, landing_stage_id=${definition.landingStageId},
             updated_at=${timestamp}
           WHERE board_id=${board.boardId}`;
-        const saved = yield* loadBoard(sql, scope.repositoryId);
-        if (!saved) return yield* Effect.die(new Error("Saved board is missing."));
-        return saved;
-      }),
-    )
-    .pipe(Effect.catchTag("SqlError", toPersistenceError));
+      const saved = yield* loadBoard(sql, scope.repositoryId);
+      if (!saved) return yield* Effect.die(new Error("Saved board is missing."));
+      return { board: saved, ...(yield* openCards(saved.boardId)) };
+    }),
+  );
 });
