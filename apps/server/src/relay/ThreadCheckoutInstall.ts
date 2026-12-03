@@ -50,6 +50,33 @@ const flushWorkspace = Effect.fnUntraced(function* (
  */
 export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
   const claims = makeThreadCheckoutClaims(sql);
+  const installFresh = Effect.fnUntraced(function* (
+    input: ThreadCheckoutRequest,
+    checkoutPath: string,
+    stagedRoot: string,
+  ) {
+    const fs = yield* workspaceFileSystem;
+    const installing = yield* claims.beginInstall(input.operationId);
+    // Rename can replace only this inspected empty directory. New files
+    // make it fail rather than erase somebody else's work.
+    yield* fs.rename(stagedRoot, checkoutPath);
+    if (
+      (yield* gitText(checkoutPath, ["rev-parse", "HEAD"])) !== input.workspace.head ||
+      (yield* gitText(checkoutPath, ["write-tree"])) !== input.workspace.indexTree ||
+      !NodeUtil.isDeepStrictEqual(
+        (yield* scanWorkspaceFiles(checkoutPath)).files,
+        input.workspace.files,
+      )
+    )
+      return yield* workspaceFailure("The fresh VM checkout failed verification; retain the hold.");
+    yield* flushWorkspace(checkoutPath, input.workspace);
+    const changed =
+      yield* sql`UPDATE thread_checkout_claims SET phase='installed' WHERE operation_id=${input.operationId}
+      AND phase='installing' AND EXISTS(SELECT 1 FROM thread_execution_fences WHERE thread_id=${input.threadId}
+        AND generation=${input.generation} AND operation_id=${input.operationId} AND phase='frozen') RETURNING operation_id`;
+    if (!changed.length) return yield* workspaceFailure("Fresh VM checkout ownership changed.");
+    return { ...installing, phase: "installed" as const };
+  });
   const install = Effect.fn("ThreadCheckoutInstaller.install")(function* (
     input: ThreadCheckoutRequest & {
       readonly artifactDirectory: string;
@@ -67,6 +94,11 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
       return yield* workspaceFailure(
         "Reconcile the interrupted checkout installation before retrying.",
       );
+    if (claim.freshCheckout === 1)
+      return yield* withWorkspaceLease(
+        claim.checkoutPath,
+        installFresh(input, claim.checkoutPath, yield* fs.realPath(input.stagedWorkspaceRoot)),
+      );
     // Re-verify artifact bytes before either a branch or a working file can change.
     const verified = yield* importThreadWorkspace({
       threadId: input.threadId,
@@ -77,31 +109,6 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
     return yield* withWorkspaceLease(
       claim.checkoutPath,
       Effect.gen(function* () {
-        if (claim.freshCheckout === 1) {
-          const installing = yield* claims.beginInstall(input.operationId);
-          // Rename can replace only this inspected empty directory. New files
-          // make it fail rather than erase somebody else's work.
-          yield* fs.rename(verified.workspaceRoot, claim.checkoutPath);
-          if (
-            (yield* gitText(claim.checkoutPath, ["rev-parse", "HEAD"])) !== input.workspace.head ||
-            (yield* gitText(claim.checkoutPath, ["write-tree"])) !== input.workspace.indexTree ||
-            !NodeUtil.isDeepStrictEqual(
-              (yield* scanWorkspaceFiles(claim.checkoutPath)).files,
-              input.workspace.files,
-            )
-          )
-            return yield* workspaceFailure(
-              "The fresh VM checkout failed verification; retain the hold.",
-            );
-          yield* flushWorkspace(claim.checkoutPath, input.workspace);
-          const changed =
-            yield* sql`UPDATE thread_checkout_claims SET phase='installed' WHERE operation_id=${input.operationId}
-            AND phase='installing' AND EXISTS(SELECT 1 FROM thread_execution_fences WHERE thread_id=${input.threadId}
-              AND generation=${input.generation} AND operation_id=${input.operationId} AND phase='frozen') RETURNING operation_id`;
-          if (!changed.length)
-            return yield* workspaceFailure("Fresh VM checkout ownership changed.");
-          return { ...installing, phase: "installed" as const };
-        }
         let backup: Effect.Success<ReturnType<typeof exportThreadWorkspace>> | null = null;
         if (claim.mode === "main") {
           backup = yield* exportThreadWorkspace({

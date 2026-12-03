@@ -266,6 +266,27 @@ it.layer(layer)("destination checkout claims", (it) => {
       expect((yield* f.claims.get(f.input.operationId))?.phase).toBe("reserved");
     }),
   );
+  it.effect("installs a fresh VM checkout from its verified staging copy", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.fs.remove(f.destination, { recursive: true });
+      yield* f.fs.makeDirectory(f.destination);
+      yield* f.fs.remove(f.path.join(f.archive.directory, "repository.bundle"));
+      const installed = yield* makeThreadCheckoutInstaller(f.sql).install({
+        ...f.input,
+        artifactDirectory: f.archive.directory,
+        recoveryRoot: f.path.join(f.root, "recovery"),
+        freshCheckoutRoot: f.destination,
+      });
+      expect(installed.phase).toBe("installed");
+      expect(installed.freshCheckout).toBe(1);
+      expect(yield* f.git(f.destination, ["rev-parse", "HEAD"])).toBe(f.archive.manifest.head);
+      expect(yield* f.fs.readFileString(f.path.join(f.destination, "README.md"))).toBe(
+        "incoming\n",
+      );
+      expect(yield* f.fs.exists(f.staged.workspaceRoot)).toBe(false);
+    }),
+  );
   it.effect(
     "rejects a changed main checkout immediately before installation without overwriting it",
     () =>
