@@ -18,6 +18,7 @@ import type { RelayDb } from "../db.ts";
 import type { LinearWorkflowConfiguration } from "../Config.ts";
 import type { RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
+import { logThreadMoveMilestone } from "./ThreadMoveMilestone.ts";
 import {
   isWorkflowSourceBlocker,
   lockOriginalAuthority,
@@ -285,6 +286,11 @@ export function makeThreadVmProvisionWorker(
           ),
         );
         if (!admitted) return;
+        const milestone = (name: "vm_create_started" | "vm_created") =>
+          row.resourceKind === "personal"
+            ? logThreadMoveMilestone(name, { operationId: row.operationId })
+            : Effect.void;
+        yield* milestone("vm_create_started");
         yield* compute
           .create(
             {
@@ -318,7 +324,11 @@ export function makeThreadVmProvisionWorker(
                   ),
                 );
             }),
-            Effect.flatMap((created) => (created ? finish(created) : Effect.void)),
+            Effect.flatMap((created) =>
+              created
+                ? finish(created).pipe(Effect.tap(() => milestone("vm_created")))
+                : Effect.void,
+            ),
             Effect.onInterrupt(() =>
               store
                 .markCreateUnconfirmed(claim)

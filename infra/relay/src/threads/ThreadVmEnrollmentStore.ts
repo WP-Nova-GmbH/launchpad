@@ -12,6 +12,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
 import type { ThreadVmResourceKind } from "./ThreadVmAllocationStore.ts";
+import { logThreadMoveMilestone } from "./ThreadMoveMilestone.ts";
 
 export class ThreadVmEnrollmentInvalid extends Schema.TaggedError<ThreadVmEnrollmentInvalid>()(
   "ThreadVmEnrollmentInvalid",
@@ -189,6 +190,8 @@ export function makeThreadVmEnrollmentStore(sql: PgClient) {
         WHERE allocation_id = ${receipt.allocationId}`;
       }),
     );
+    if (resourceKind === "personal")
+      yield* logThreadMoveMilestone("vm_enrolled", { operationId: receipt.operationId });
   });
   return { prepare, exchange, confirmInstalled };
 }

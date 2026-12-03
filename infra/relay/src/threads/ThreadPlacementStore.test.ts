@@ -454,6 +454,38 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
         ),
     );
 
+    it.effect("reports a stage start once per participant attempt", () =>
+      run((store, sql) =>
+        Effect.gen(function* () {
+          const { enrollment, move } = fixture();
+          yield* store.enroll(enrollment);
+          const journal = yield* store.beginMove(move);
+          const progress = makeThreadMoveProgressStore(sql);
+          const report = {
+            environmentId: "local",
+            generation: 1,
+            attempt: 1,
+            revision: 1,
+            stage: "capturing" as const,
+            completedBytes: 0,
+            totalBytes: null,
+            completedArtifacts: 0,
+            totalArtifacts: null,
+          };
+          const started = [];
+          for (const next of [
+            report,
+            { ...report, revision: 2, completedBytes: 5 },
+            { ...report, revision: 3, stage: "packing" as const },
+            { ...report, revision: 3, stage: "uploading" as const },
+            { ...report, attempt: 2 },
+          ])
+            started.push(yield* progress.report(journal, next));
+          expect(started).toEqual([true, false, true, false, true]);
+        }),
+      ),
+    );
+
     it.effect(
       "supersedes only an older failed participant attempt and retains its diagnostic",
       () =>

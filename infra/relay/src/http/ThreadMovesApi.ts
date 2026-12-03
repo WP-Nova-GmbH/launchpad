@@ -29,6 +29,7 @@ import {
   type ThreadMove,
 } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadMoveProgressStore } from "../threads/ThreadMoveProgressStore.ts";
+import { logThreadMoveMilestone, tapThreadMoveMilestone } from "../threads/ThreadMoveMilestone.ts";
 import { authorizeThreadEnvironment, withEnvironmentThread } from "./ThreadEnvironmentApi.ts";
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
@@ -256,6 +257,13 @@ export const beginPortableThreadMove = Effect.fn("relay.api.thread_moves.begin")
           expectedGeneration: input.generation,
         });
       }),
+    ).pipe(
+      Effect.tap((move) =>
+        logThreadMoveMilestone("begun", {
+          operationId: move.operationId,
+          destination: "environment",
+        }),
+      ),
     ),
   );
 }, Effect.catchTags(failures));
@@ -387,6 +395,9 @@ export const beginPortableThreadVmMove = Effect.fn("relay.api.thread_moves.begin
         }),
       )
       .pipe(
+        Effect.tap(() =>
+          logThreadMoveMilestone("begun", { operationId: input.operationId, destination: "vm" }),
+        ),
         Effect.catchTag("ThreadVmQuotaExceeded", (error) =>
           Effect.gen(function* () {
             const principal = yield* RelayEnvironmentPrincipal;
@@ -519,6 +530,11 @@ export const selectPortableThreadMoveEncoding = Effect.fn("relay.api.thread_move
         });
       }),
     );
+    if (selected.transferEncodingPolicy != null)
+      yield* logThreadMoveMilestone("encoding_selected", {
+        operationId: selected.operationId,
+        policy: selected.transferEncodingPolicy,
+      });
     return yield* response(selected);
   },
   Effect.catchTags(failures),
@@ -618,7 +634,7 @@ export const freezePortableThreadMove = Effect.fn("relay.api.thread_moves.freeze
   return yield* response(
     yield* withThreadMoveParticipant(input, "source", true, () =>
       makeThreadPlacementStore(sql).sourceFrozen(input),
-    ),
+    ).pipe(tapThreadMoveMilestone("frozen")),
   );
 }, Effect.catchTags(failures));
 
@@ -628,6 +644,14 @@ export const reportPortableThreadMoveFailure = Effect.fn("relay.api.thread_moves
     return yield* response(
       yield* withThreadMoveParticipant(input, "either", true, () =>
         makeThreadPlacementStore(sql).reportFailure(input),
+      ).pipe(
+        Effect.tap((move) =>
+          logThreadMoveMilestone("participant_failed", {
+            operationId: move.operationId,
+            environmentId: input.environmentId,
+            attempt: input.attempt ?? null,
+          }),
+        ),
       ),
     );
   },
@@ -644,6 +668,10 @@ export const publishPortableThreadMove = Effect.fn("relay.api.thread_moves.publi
     yield* withThreadMoveParticipant(input, "source", true, () => Effect.void);
     const receipt = yield* makeThreadMoveArtifactStore(sql, objects).publish(input);
     yield* withThreadMoveParticipant(input, "source", true, () => Effect.void);
+    yield* logThreadMoveMilestone("published", {
+      operationId: input.operationId,
+      artifactCount: receipt.artifactCount,
+    });
     return receipt;
   },
   Effect.catchTags({
@@ -709,7 +737,7 @@ export const readyPortableThreadMove = Effect.fn("relay.api.thread_moves.ready")
           });
         return yield* makeThreadPlacementStore(sql).destinationReady(input);
       }),
-    ),
+    ).pipe(tapThreadMoveMilestone("ready")),
   );
 }, Effect.catchTags(failures));
 
@@ -723,7 +751,7 @@ export const commitPortableThreadMove = Effect.fn("relay.api.thread_moves.commit
         yield* requireDestination(placement, move);
         return yield* makeThreadPlacementStore(sql).commitMove(input);
       }),
-    ),
+    ).pipe(tapThreadMoveMilestone("committed")),
   );
 }, Effect.catchTags(failures));
 
@@ -734,7 +762,7 @@ export const activatePortableThreadMove = Effect.fn("relay.api.thread_moves.acti
   return yield* response(
     yield* withThreadMoveParticipant(input, "destination", true, () =>
       makeThreadPlacementStore(sql).activated(input),
-    ),
+    ).pipe(tapThreadMoveMilestone("completed")),
   );
 }, Effect.catchTags(failures));
 
@@ -745,7 +773,7 @@ export const abortPortableThreadMove = Effect.fn("relay.api.thread_moves.abort")
   return yield* response(
     yield* withThreadMoveParticipant(input, "source", false, () =>
       makeThreadPlacementStore(sql).requestAbort(input),
-    ),
+    ).pipe(tapThreadMoveMilestone("aborting")),
   );
 }, Effect.catchTags(failures));
 

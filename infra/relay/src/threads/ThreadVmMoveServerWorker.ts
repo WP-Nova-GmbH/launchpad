@@ -7,6 +7,7 @@ import * as Effect from "effect/Effect";
 import { withPrivateThreadOwnerAccess } from "../http/privateThreadAccess.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import type { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
+import { logThreadMoveMilestone } from "./ThreadMoveMilestone.ts";
 import { makeThreadVmProvisionStore } from "./ThreadVmProvisionStore.ts";
 
 type Start = (
@@ -71,9 +72,11 @@ export function makeThreadVmMoveServerWorker(sql: PgClient, start: Start, hostId
         generation: row.generation,
         environmentId: EnvironmentId.make(current.environmentId),
       });
+      yield* logThreadMoveMilestone("vm_server_starting", { operationId: row.operationId });
       yield* start(row.computeRef!, identity, digest, "move").pipe(Effect.timeout("45 seconds"));
       yield* requireCurrent;
       yield* release(null);
+      yield* logThreadMoveMilestone("vm_server_started", { operationId: row.operationId });
     }).pipe(
       Effect.catchTags({
         RelayTenancyNotFoundError: () => release("startup_access_denied"),
