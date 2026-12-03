@@ -28,7 +28,7 @@ export const threadRunOnText = {
     "The VM’s repository isn’t available yet. Reconnect to its machine and try again.",
   vmRequiresDefaultCodex: "Private VMs currently require the default Codex provider.",
   vmAccountPending:
-    "Your VM account choice isn’t confirmed yet. Check it under VM account… before moving.",
+    "Your Codex account choice for the next VM isn’t confirmed yet. Check it under Codex account… before moving.",
   noRelayInBuild: "Launchpad Connect isn’t available in this build of the app.",
   storageUnreadable:
     "Could not read the last move from this device. Fix storage before sending another.",

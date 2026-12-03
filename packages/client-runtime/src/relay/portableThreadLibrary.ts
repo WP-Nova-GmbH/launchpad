@@ -157,7 +157,7 @@ export const verifyPortableThreadClientRoute = Effect.fnUntraced(function* (
 ) {
   const changed = () =>
     new OrchestrationDispatchCommandError({
-      message: "Your account or this thread’s location changed. Refresh before opening chat.",
+      message: "Your account or this thread’s location changed. Refresh before opening it.",
     });
   if (registry.get(managedRelaySessionAtom) !== input.session) return yield* changed();
   const { relay, clerkToken, session, request } = yield* authorize(registry);
@@ -798,7 +798,7 @@ export const openPortableThreadChat = Effect.fnUntraced(function* (
   const currentAccount = () => registry.get(managedRelaySessionAtom) === session;
   const changed = () =>
     new OrchestrationDispatchCommandError({
-      message: "Your account or this thread’s location changed. Refresh before opening chat.",
+      message: "Your account or this thread’s location changed. Refresh before opening it.",
     });
   if (input.workflowResult && input.workflowResult.accountId !== session.accountId)
     return yield* changed();
@@ -883,11 +883,11 @@ export const openPortableThreadChat = Effect.fnUntraced(function* (
         status.pausePhase === "sealed")
     )
       return yield* new OrchestrationDispatchCommandError({
-        message: "Resume or restore this VM and let setup finish before opening chat.",
+        message: "Resume or restore this VM and let setup finish before opening the thread.",
       });
     if (!status.allocation && status.savedDisk)
       return yield* new OrchestrationDispatchCommandError({
-        message: "Restore or reset the saved workspace before opening chat.",
+        message: "Restore or reset the saved workspace before opening the thread.",
       });
   }
   // Reads can overlap a move. Never register the stale source from the library row.
@@ -1006,7 +1006,7 @@ export function portableThreadOverviewAction(
   switch (summary.vm?.state) {
     case "running":
     case "on_machine":
-      return "Open chat";
+      return "Open thread";
     case "paused":
       return capabilities?.configured ? "Resume VM" : "Manage VM";
     case "saved":

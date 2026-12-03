@@ -143,7 +143,7 @@ export function createThreadVmCodexPreferenceAtoms<R, E>(
       normalizeSecureRelayUrl(relay.relayUrl) !== scope.relayUrl
     )
       return yield* new OrchestrationDispatchCommandError({
-        message: "The account or thread location changed. Reopen VM account settings.",
+        message: "The account or thread location changed. Reopen Codex account settings.",
       });
     return { relay, clerkToken };
   });
@@ -205,7 +205,7 @@ export function createThreadVmCodexPreferenceAtoms<R, E>(
               data: null,
               connection: null,
               readError:
-                "This thread moved. Open its current location before changing the VM account.",
+                "This thread moved. Open its current location before changing its Codex account.",
             });
             return null;
           }
@@ -228,7 +228,7 @@ export function createThreadVmCodexPreferenceAtoms<R, E>(
                   expectedRevision: null,
                   error: matches
                     ? null
-                    : "The saved VM account changed. Review the current choice before saving again.",
+                    : "The saved Codex account choice changed. Review it before saving again.",
                 } as const)
               : {}),
           });
@@ -289,7 +289,7 @@ export function createThreadVmCodexPreferenceAtoms<R, E>(
         scope.generation !== input.expectedGeneration
       )
         return yield* new OrchestrationDispatchCommandError({
-          message: "The account or thread location changed. Reopen VM account settings.",
+          message: "The account or thread location changed. Reopen Codex account settings.",
         });
       const previous = scopedState(registry, key, scope);
       // A new choice can supersede an uncertain one using the same CAS revision;

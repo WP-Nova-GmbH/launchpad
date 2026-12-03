@@ -1221,7 +1221,7 @@ function RunOnPicker({
                   setAccountEditorGeneration(route.generation);
                 }}
               >
-                VM account…
+                Codex account…
               </Button>
             </div>
           ) : null}

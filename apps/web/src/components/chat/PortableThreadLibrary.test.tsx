@@ -368,7 +368,7 @@ for (const [surface, Component] of [
       expect(content()).not.toContain("Workspace backup");
     });
 
-    it("reads saved history without opening chat and returns to the expanded row", async () => {
+    it("reads saved history without opening the thread and returns to the expanded row", async () => {
       await render();
       await click("Details for First");
       await click("Read conversation");
@@ -587,7 +587,7 @@ for (const [surface, Component] of [
     it("opens the current placement without dispatching a VM action", async () => {
       fixture.index.entries = [entry("First")];
       await render();
-      await click("Open chat");
+      await click("Open thread");
       expect(fixture.commands.openChat).toHaveBeenCalledWith({
         threadId: "First",
         title: "First",

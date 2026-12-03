@@ -92,7 +92,7 @@ export function ThreadVmAccountPreference({
         {Platform.OS === "android" ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="Close VM account"
+            accessibilityLabel="Close account editor"
             onPress={onClose}
             style={{ position: "absolute", inset: 0 }}
           />

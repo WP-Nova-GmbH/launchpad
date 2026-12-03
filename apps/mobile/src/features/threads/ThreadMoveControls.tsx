@@ -1445,7 +1445,7 @@ function ThreadMachinePicker({
               )}
               {!choosingVmFiles && canChooseVmAccount ? (
                 <Action
-                  label="VM account…"
+                  label="Codex account…"
                   disabled={disabled}
                   onPress={() => {
                     close();

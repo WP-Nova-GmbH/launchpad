@@ -871,17 +871,17 @@ describe("simplified VM controls", () => {
     };
     await mount(true);
     await openRunOn();
-    expect(button("VM account…")).toBeUndefined();
+    expect(button("Codex account…")).toBeUndefined();
     fixture.route = { phase: "active", relayUrl: "https://relay.example.test", generation: 3 };
     await act(async () => renderer!.update(view(true)));
-    expect(button("VM account…")).toBeDefined();
+    expect(button("Codex account…")).toBeDefined();
     fixture.route.phase = "retired";
     await act(async () => renderer!.update(view(true)));
-    expect(button("VM account…")).toBeUndefined();
+    expect(button("Codex account…")).toBeUndefined();
     fixture.route.phase = "active";
     fixture.local = false;
     await act(async () => renderer!.update(view(true)));
-    expect(button("VM account…")).toBeUndefined();
+    expect(button("Codex account…")).toBeUndefined();
   });
   it("keeps a pending VM account recoverable after closing its editor and blocks only the VM move", async () => {
     fixture.signedIn = true;
@@ -899,12 +899,12 @@ describe("simplified VM controls", () => {
     await mount(true);
     await openRunOn();
     expect(privateVmDestination().props.disabled).toBe(true);
-    expect(button("VM account…").props.disabled).toBe(false);
-    await act(async () => button("VM account…").props.onClick());
+    expect(button("Codex account…").props.disabled).toBe(false);
+    await act(async () => button("Codex account…").props.onClick());
     await act(async () => button("Close account editor").props.onClick());
     await openRunOn();
     expect(privateVmDestination().props.disabled).toBe(true);
-    expect(button("VM account…").props.disabled).toBe(false);
+    expect(button("Codex account…").props.disabled).toBe(false);
     fixture.vmAccountPending = false;
     await act(async () => renderer!.update(view(true)));
     expect(privateVmDestination().props.disabled).toBe(false);

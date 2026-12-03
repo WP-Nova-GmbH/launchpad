@@ -179,7 +179,7 @@ function LibraryBody() {
     setError(null);
     const environmentId = EnvironmentId.make(entry.placement.environmentId);
     try {
-      if (label === "Open chat") {
+      if (label === "Open thread") {
         const result = await openChat({
           threadId,
           title: entry.title,
@@ -520,12 +520,12 @@ function SavedConversation({
       const result = await openChat({ threadId, title });
       if (abort.signal.aborted) return;
       if (result._tag === "Failure") {
-        setError(failureMessage(result, "Could not open this chat."));
+        setError(failureMessage(result, "Could not open this thread."));
         return;
       }
       navigation.navigate("Thread", result.value);
     } catch {
-      if (!abort.signal.aborted) setError("Could not open this chat. Try again.");
+      if (!abort.signal.aborted) setError("Could not open this thread. Try again.");
     } finally {
       if (!abort.signal.aborted) setBusy(false);
     }
@@ -674,7 +674,7 @@ function SavedConversation({
                 disabled={busy || detail?.history.deleted === true}
                 onPress={() => void continueChat()}
               >
-                Open chat
+                Open thread
               </Action>
             </View>
             {busy && (
