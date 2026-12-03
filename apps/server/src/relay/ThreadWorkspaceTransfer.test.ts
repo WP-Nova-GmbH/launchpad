@@ -14,7 +14,11 @@ import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawne
 import { ThreadId } from "@t3tools/contracts";
 import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
-import { exportThreadWorkspace, importThreadWorkspace } from "./ThreadWorkspaceTransfer.ts";
+import {
+  exportThreadWorkspace,
+  importThreadWorkspace,
+  type FetchWorkspaceBase,
+} from "./ThreadWorkspaceTransfer.ts";
 import {
   listPrivateVmEnvironmentFiles,
   scanWorkspaceFiles,
@@ -107,6 +111,36 @@ const fixture = Effect.gen(function* () {
     input,
     request,
   };
+});
+const withRemoteBase = Effect.fnUntraced(function* (
+  f: Effect.Success<typeof fixture>,
+  artifact: Effect.Success<ReturnType<typeof exportThreadWorkspace>>,
+) {
+  const remote = f.path.join(f.root, "remote.git");
+  const builder = f.path.join(f.root, "thin-builder.git");
+  for (const repository of [remote, builder]) yield* f.git(["init", "--bare", repository], f.root);
+  yield* f.git(["push", remote, `${f.head}:refs/heads/main`]);
+  const bundle = f.path.join(artifact.directory, "repository.bundle");
+  const refs = (yield* f.git(["bundle", "list-heads", bundle], builder))
+    .split("\n")
+    .map((line) => line.split(" ")[1]!);
+  yield* f.git(["fetch", "--no-tags", bundle, ...refs.map((ref) => `+${ref}:${ref}`)], builder);
+  yield* f.fs.remove(bundle);
+  yield* f.git(["bundle", "create", bundle, ...refs, `^${f.head}`], builder);
+  const thin = {
+    ...artifact,
+    manifest: {
+      ...artifact.manifest,
+      format: "launchpad-workspace-v4" as const,
+      baseCommit: f.head,
+      bundle: yield* workspaceFileHash(bundle),
+    },
+  };
+  const fetchBase = (checkout: string, commit: string) =>
+    f
+      .git(["fetch", "--no-tags", "--no-write-fetch-head", remote, commit], checkout)
+      .pipe(Effect.asVoid);
+  return { thin, fetchBase, heads: yield* f.git(["bundle", "list-heads", bundle], builder) };
 });
 const testLayer = ProcessRunnerLayer.pipe(Layer.provideMerge(NodeServices.layer));
 it.layer(testLayer)("portable workspace", (it) => {
@@ -1384,6 +1418,61 @@ it.layer(testLayer)("portable workspace", (it) => {
         );
       }),
   );
+  it.effect("imports a bundle that leaves out the history its remote already has", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.fs.writeFileString(f.path.join(f.source, "local.txt"), "not pushed\n");
+      yield* f.git(["add", "local.txt"]);
+      yield* f.git(["commit", "-m", "local", "--", "local.txt"]);
+      const { thin, fetchBase, heads } = yield* withRemoteBase(
+        f,
+        yield* exportThreadWorkspace(f.input),
+      );
+      expect(heads).not.toContain(f.ownRef);
+      const imported = yield* importThreadWorkspace({ ...f.request(thin), fetchBase });
+      const at = imported.workspaceRoot;
+      expect(yield* f.git(["rev-parse", "HEAD"], at)).toBe(yield* f.git(["rev-parse", "HEAD"]));
+      expect(yield* f.git(["rev-parse", f.ownRef], at)).toBe(f.head);
+      const workingChanges = ["status", "--short", "--untracked-files=all"];
+      expect(yield* f.git(workingChanges, at)).toBe(yield* f.git(workingChanges));
+    }),
+  );
+
+  it.effect("refuses a bundle whose left-out history is unavailable or unproven", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const { thin, fetchBase, heads } = yield* withRemoteBase(
+        f,
+        yield* exportThreadWorkspace(f.input),
+      );
+      expect(heads).not.toContain("refs/t3/transfer/head");
+      const request = f.request(thin);
+      const refuse = <E = never, R = never>(overrides: {
+        readonly fetchBase?: FetchWorkspaceBase<E, R>;
+        readonly manifest?: unknown;
+      }) => Effect.flip(importThreadWorkspace({ ...request, ...overrides }));
+      expect(yield* refuse({})).toMatchObject({
+        message:
+          "This move needs Git history from the repository's remote, which this environment can't fetch.",
+      });
+      expect(yield* refuse({ fetchBase: () => Effect.void })).toMatchObject({
+        message: "Couldn't get the Git history this move builds on from the repository's remote.",
+      });
+      const forged = {
+        ...thin.manifest,
+        checkpoints: [{ ref: f.ownRef, commit: f.unrelatedCommit }],
+      };
+      expect(yield* refuse({ fetchBase, manifest: forged })).toMatchObject({
+        message: "Git bundle does not match the selected thread's references.",
+      });
+      expect(yield* f.fs.readDirectory(request.destinationRoot)).toEqual([]);
+      yield* refuse({
+        fetchBase,
+        manifest: { ...thin.manifest, format: "launchpad-workspace-v1" },
+      });
+    }),
+  );
+
   it.effect("binds the copied index to the Git tree even if its transport hash was replaced", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

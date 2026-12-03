@@ -36,6 +36,7 @@ export const ThreadWorkspaceManifest = Schema.Struct({
     "launchpad-workspace-v1",
     "launchpad-workspace-v2",
     "launchpad-workspace-v3",
+    "launchpad-workspace-v4",
   ]),
   threadId: Schema.NonEmptyString,
   objectFormat: Schema.Literals(["sha1", "sha256"]),
@@ -49,14 +50,17 @@ export const ThreadWorkspaceManifest = Schema.Struct({
   files: Schema.Array(WorkspaceFile),
   environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
   gitBackedPaths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
+  baseCommit: Schema.optionalKey(ObjectId),
 }).check(
   Schema.makeFilter((manifest) => {
+    if ((manifest.format === "launchpad-workspace-v4") !== (manifest.baseCommit !== undefined))
+      return false;
     if (manifest.format === "launchpad-workspace-v1")
       return manifest.environmentFiles === undefined && manifest.gitBackedPaths === undefined;
     if (manifest.format === "launchpad-workspace-v2")
       return Boolean(manifest.environmentFiles?.length) && manifest.gitBackedPaths === undefined;
-    if (manifest.gitBackedPaths === undefined || manifest.environmentFiles?.length === 0)
-      return false;
+    if (manifest.environmentFiles?.length === 0) return false;
+    if (manifest.gitBackedPaths === undefined) return manifest.format === "launchpad-workspace-v4";
     const regular = new Set(
       manifest.files.filter((file) => file.kind === "file").map((file) => file.path),
     );

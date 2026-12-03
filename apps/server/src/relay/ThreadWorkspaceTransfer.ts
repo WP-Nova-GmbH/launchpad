@@ -401,12 +401,64 @@ const excludeImportedEnvironmentFiles = Effect.fnUntraced(function* (
   yield* syncThreadArtifactPath(info);
 });
 
+type WorkspaceRef = { readonly ref: string; readonly commit: string };
+export type FetchWorkspaceBase<E, R> = (
+  checkout: string,
+  commit: string,
+) => Effect.Effect<void, E, R>;
+
+const fetchWorkspaceBase = Effect.fnUntraced(function* <E, R>(
+  checkout: string,
+  baseCommit: string,
+  fetchBase: FetchWorkspaceBase<E, R> | undefined,
+) {
+  if (!fetchBase)
+    return yield* workspaceFailure(
+      "This move needs Git history from the repository's remote, which this environment can't fetch.",
+    );
+  yield* fetchBase(checkout, baseCommit);
+  const fetched = yield* git(checkout, ["cat-file", "-e", `${baseCommit}^{commit}`], {
+    allowFailure: true,
+  });
+  if (fetched.code !== 0)
+    return yield* workspaceFailure(
+      "Couldn't get the Git history this move builds on from the repository's remote.",
+    );
+});
+
+const selectBundledRefs = Effect.fnUntraced(function* (
+  checkout: string,
+  bundle: string,
+  expected: ReadonlyArray<WorkspaceRef>,
+  baseCommit: string | undefined,
+) {
+  const heads = new Set((yield* gitText(checkout, ["bundle", "list-heads", bundle])).split("\n"));
+  const bundled = expected.filter((ref) => heads.delete(`${ref.commit} ${ref.ref}`));
+  const mismatch = () =>
+    workspaceFailure("Git bundle does not match the selected thread's references.");
+  if (heads.size > 0) return yield* mismatch();
+  for (const ref of expected) {
+    if (bundled.includes(ref)) continue;
+    const inBase =
+      baseCommit !== undefined &&
+      (yield* git(checkout, ["merge-base", "--is-ancestor", ref.commit, baseCommit], {
+        allowFailure: true,
+      })).code === 0;
+    if (!inBase) return yield* mismatch();
+  }
+  return bundled;
+});
+
 /** Imports to a new quarantine checkout. Checkout claims and ownership activation happen separately. */
-export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function* (input: {
+export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function* <
+  E = never,
+  R = never,
+>(input: {
   readonly threadId: string;
   readonly manifest: unknown;
   readonly artifactDirectory: string;
   readonly destinationRoot: string;
+  readonly fetchBase?: FetchWorkspaceBase<E, R>;
 }) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -451,27 +503,24 @@ export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function
     if (manifest.branch)
       yield* git(directory, ["check-ref-format", `refs/heads/${manifest.branch}`]);
     const bundle = path.join(root, "repository.bundle");
+    if (manifest.baseCommit !== undefined)
+      yield* fetchWorkspaceBase(directory, manifest.baseCommit, input.fetchBase);
     yield* git(directory, ["bundle", "verify", bundle]);
     const expectedRefs = [
       { ref: headRef, commit: manifest.head },
       { ref: indexRef, commit: manifest.indexCommit },
       ...manifest.checkpoints,
     ];
-    const actual = (yield* gitText(directory, ["bundle", "list-heads", bundle])).split("\n").sort();
-    if (
-      !NodeUtil.isDeepStrictEqual(
-        actual,
-        expectedRefs.map((ref) => `${ref.commit} ${ref.ref}`).sort(),
-      )
-    )
-      return yield* workspaceFailure("Git bundle does not match the selected thread's references.");
+    const bundled = yield* selectBundledRefs(directory, bundle, expectedRefs, manifest.baseCommit);
     yield* git(directory, [
       "fetch",
       "--no-tags",
       "--no-write-fetch-head",
       bundle,
-      ...expectedRefs.map((ref) => `+${ref.ref}:${ref.ref}`),
+      ...bundled.map((ref) => `+${ref.ref}:${ref.ref}`),
     ]);
+    for (const ref of expectedRefs)
+      if (!bundled.includes(ref)) yield* git(directory, ["update-ref", ref.ref, ref.commit]);
     yield* git(directory, ["fsck", "--full", "--strict", "--no-reflogs"]);
     if (
       (yield* gitText(directory, ["rev-parse", `${manifest.indexCommit}^{tree}`])) !==
