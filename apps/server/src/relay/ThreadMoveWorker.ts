@@ -50,10 +50,10 @@ import { TerminalManager } from "../terminal/Manager.ts";
 import { SetupProcessAdapter } from "../terminal/SetupProcessAdapter.ts";
 import { resolveCheckoutPath } from "../workspace/CheckoutAccess.ts";
 import { notifyCheckoutCaptureReleased } from "../workspace/CheckoutCaptureSignals.ts";
+import { inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import {
   makeThreadTransferArchive,
   ThreadTransferArchiveManifest,
-  stageThreadTransferArchive,
 } from "./ThreadTransferArchive.ts";
 import {
   materializeThreadTransferChunks,
@@ -162,7 +162,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     | Effect.Services<ReturnType<typeof configureThreadVmRepository>>
     | Effect.Services<ReturnType<typeof prepareThreadVmMoveWorkspace>>
     | Effect.Services<ReturnType<typeof archive.exportSource>>
-    | Effect.Services<ReturnType<typeof stageThreadTransferArchive>>
+    | Effect.Services<ReturnType<typeof inspectThreadHistoryArchive>>
     | Effect.Services<ReturnType<typeof installThreadTransferArchive>>
     | Effect.Services<ReturnType<typeof prepareThreadTransfer>>
     | Effect.Services<ReturnType<ReturnType<typeof makeThreadCheckoutInstaller>["rollback"]>>
@@ -1658,15 +1658,13 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           );
         if (!tracked) yield* fences.prepare({ ...owner, projectId: move.destinationProjectId });
         yield* progress.stage("installing");
-        const selected = yield* stageThreadTransferArchive({
-          owner: { ...saved.manifest.history },
-          expectedSha256: saved.sha256,
-          artifactDirectory: saved.directory,
-          destinationRoot: path.join(root, "validation"),
-          codexVersion: CODEX_CONVERSATION_TRANSFER_VERSION,
+        const history = yield* inspectThreadHistoryArchive({
+          owner: saved.manifest.history,
+          manifest: saved.manifest.history,
+          directory: path.join(saved.directory, "history"),
         }).pipe(Effect.provideContext(context));
         let model: ModelSelection | undefined;
-        yield* selected.history.events.pipe(
+        yield* history.events.pipe(
           Stream.runForEach((event) =>
             Effect.sync(() => {
               if (
@@ -1676,7 +1674,6 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
                 model = event.payload.modelSelection;
             }),
           ),
-          Effect.ensuring(fs.remove(selected.directory, { recursive: true }).pipe(Effect.ignore)),
         );
         if (!model || (yield* registry.getInstance(model.instanceId))?.driverKind !== "codex")
           return yield* fail(
