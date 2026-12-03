@@ -62,6 +62,56 @@ prompt does not change its original author.
 The person who most recently changed a queued prompt's content, shown as "Edited by" alongside
 its original submitter. Both remain attributed after the prompt reaches the agent.
 
+## Boards
+
+**Board**:
+A repository's stages and the cards moving through them. Its intake and stages take the place of
+the repository's separate workflows, triggers and runs list.
+_Avoid_: Pipeline, kanban
+
+**Stage**:
+A named place on a board with a description of when cards belong there and, optionally, steps
+that run whenever a card enters it.
+_Avoid_: Column, status
+
+**Holding stage**:
+A stage without steps, where cards wait until a person moves them.
+
+**Card**:
+A board's record of one Linear issue's work, from intake until the issue closes. It owns one card
+VM, branch and pull request across all of its stages.
+_Avoid_: Ticket, task
+
+**Intake**:
+A board's rule for which Linear issues become cards, by team, status and labels, and the stage
+where they land.
+_Avoid_: Trigger
+
+**Stage visit**:
+One stay of a card in a stage, including the job that ran there and how the card left. A card can
+visit the same stage more than once.
+
+**Route**:
+A stage a card may go to next, declared by the stage it is leaving. Agents choose only among
+routes; people can move a card to any stage.
+
+**Default route**:
+The route a card takes when the agent names none, and the one preselected when a person approves
+a Review.
+
+**Handoff note**:
+A stage's account of what it did or found, given to later stages together with the issue. Only
+the latest note from each stage is passed on.
+
+**Needs attention**:
+A card stopped where it is because an agent would send it back into a stage it has already been
+sent back to three times. A person decides where it goes next.
+
+**Card VM**:
+The managed VM that runs every stage of one card, from its first stage with steps until the card
+closes. It pauses whenever nothing runs on it.
+_Avoid_: Thread VM, which belongs to a single thread
+
 ## Workflows
 
 **Workflow**:

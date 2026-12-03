@@ -258,7 +258,8 @@ the runner orchestrates.
 
 The durable unit of work an [organization](#organization) wants implemented. Either created in
 the app or referencing an external issue, and owning a sequence of [jobs](#job) — which is what
-makes a follow-up request meaningful rather than a fresh start. Distinct from `task`, which in
+makes a follow-up request meaningful rather than a fresh start. On a repository's board a work
+item is a card; see [CONTEXT.md](../../CONTEXT.md#boards). Distinct from `task`, which in
 this codebase is a provider-runtime concept internal to a [session](#session).
 
 ### Trigger
