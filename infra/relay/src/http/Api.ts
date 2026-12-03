@@ -520,6 +520,7 @@ export const healthApi = HttpApiBuilder.group(
             service: "relay" as const,
             threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
             moveGitBackedWorkspace: true as const,
+            moveThinWorkspace: true as const,
             threadVmConfigured: settings !== undefined,
             workflowVmCapabilities: {
               configuration: true,

@@ -7,7 +7,10 @@ import {
   type RelayThreadVmBootstrap,
   type RelayThreadVmEnrollmentReceipt,
 } from "@t3tools/contracts/relay";
-import { GIT_BACKED_WORKSPACE_TRANSFER_FORMAT } from "@t3tools/shared/threadTransferEncoding";
+import {
+  GIT_BACKED_WORKSPACE_TRANSFER_FORMAT,
+  THIN_WORKSPACE_TRANSFER_FORMAT,
+} from "@t3tools/shared/threadTransferEncoding";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import { withPrivateThreadOwnerAccess } from "../http/privateThreadAccess.ts";
@@ -99,13 +102,15 @@ export function makeThreadVmEnrollmentWorker(
             const seed = yield* enrollments.prepare(row);
             const restoring = yield* restores.requested(row);
             // The source offer is immutable, including across enrollment retries and upgrades.
-            const [gitBackedWorkspace] = yield* sql`SELECT 1 FROM relay_thread_moves m
-              JOIN relay_thread_vm_move_destinations d USING(operation_id)
-              WHERE m.operation_id=${row.operationId} AND d.allocation_id=${row.allocationId}
-                AND m.source_formats_json ? ${GIT_BACKED_WORKSPACE_TRANSFER_FORMAT}`;
+            const [offer] = yield* sql<{ gitBacked: boolean; thin: boolean }>`SELECT
+                m.source_formats_json ? ${GIT_BACKED_WORKSPACE_TRANSFER_FORMAT} AS "gitBacked",
+                m.source_formats_json ? ${THIN_WORKSPACE_TRANSFER_FORMAT} AS thin
+              FROM relay_thread_moves m JOIN relay_thread_vm_move_destinations d USING(operation_id)
+              WHERE m.operation_id=${row.operationId} AND d.allocation_id=${row.allocationId}`;
             return {
               version: 1 as const,
-              ...(gitBackedWorkspace ? { moveGitBackedWorkspace: true as const } : {}),
+              ...(offer?.gitBacked ? { moveGitBackedWorkspace: true as const } : {}),
+              ...(offer?.thin ? { moveThinWorkspace: true as const } : {}),
               ...(restoring ? { restore: true as const } : {}),
               operationId: row.operationId,
               templateId: row.templateId,

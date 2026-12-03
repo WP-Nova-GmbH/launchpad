@@ -87,7 +87,8 @@ export function makeThreadMoveCheckpointStore(
             view.byName.get("manifest.json")?.sha256 !== view.manifest.transferManifestSha256
           )
             return yield* conflict("Move recovery data belongs to a different frozen source.");
-          const gitBackedWorkspace = header.workspace.format === "launchpad-workspace-v3";
+          const gitBackedWorkspace = header.workspace.gitBackedPaths !== undefined;
+          const thinWorkspace = header.workspace.baseCommit !== undefined;
           const files = new Map<string, { sha256: string; size?: number }>([
             ["manifest.json", { sha256: view.manifest.transferManifestSha256 }],
             ["history/manifest.json", { sha256: hash(encodeHistory(h)) }],
@@ -329,9 +330,13 @@ export function makeThreadMoveCheckpointStore(
                 move.manifestSha256 !== view.manifest.transferManifestSha256
               )
                 return yield* conflict("Move no longer owns this exact frozen source.");
+              const thinPolicy = move.transferEncodingPolicy === "workspace-git-thin-v4-8MiB";
               if (
-                gitBackedWorkspace &&
-                (move.transferEncodingPolicy !== "workspace-git-v3-8MiB" || !move.localUpload)
+                ((gitBackedWorkspace || thinWorkspace) && !move.localUpload) ||
+                (gitBackedWorkspace &&
+                  move.transferEncodingPolicy !== "workspace-git-v3-8MiB" &&
+                  !thinPolicy) ||
+                (thinWorkspace && !thinPolicy)
               )
                 return yield* conflict("Workspace format does not match the selected move policy.");
               const mirrored = yield* sql<{

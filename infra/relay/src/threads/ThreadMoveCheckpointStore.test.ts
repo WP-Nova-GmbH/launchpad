@@ -29,6 +29,8 @@ const fixture = Effect.fnUntraced(function* (
     workspaceContents?: ReadonlyMap<string, Uint8Array>;
     gitBackedPaths?: readonly string[];
     offerGitBackedWorkspace?: true;
+    baseCommit?: string;
+    offerThinWorkspace?: false;
     omitWorkspacePath?: string;
     mutatePackedManifest?: (
       manifest: ThreadTransferPackedManifest,
@@ -211,6 +213,38 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
+      for (const offerThin of [true, false] as const)
+        it.effect(
+          offerThin
+            ? "accepts a workspace that leaves out remote history under the thin policy"
+            : "rejects a workspace that leaves out remote history without the thin policy",
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const f = yield* fixture({
+                  packed: true,
+                  vmDestination: true,
+                  bundleContent: new Uint8Array([19, 20, 21]),
+                  baseCommit: "d".repeat(40),
+                  workspaceContents: new Map([["readme.txt", new Uint8Array([1, 2, 3])]]),
+                  ...(offerThin ? {} : { offerThinWorkspace: false as const }),
+                });
+                expect((yield* f.placements.getMove(f.move)).transferEncodingPolicy).toBe(
+                  offerThin ? "workspace-git-thin-v4-8MiB" : "workspace-raw-v2-8MiB",
+                );
+                if (!offerThin) {
+                  expect((yield* Effect.flip(f.publish)).message).toMatch(/selected move policy/);
+                  return;
+                }
+                yield* f.publish;
+                yield* f.ready;
+                yield* f.placements.commitMove(f.move);
+                expect((yield* f.placements.get(f.move.threadId))?.environmentId).toBe(
+                  f.move.destinationEnvironmentId,
+                );
+              }),
+            ),
+        );
       it.effect(
         "publishes shared workspace objects once and retains an exclusive reset bundle after workspace collection",
         () =>

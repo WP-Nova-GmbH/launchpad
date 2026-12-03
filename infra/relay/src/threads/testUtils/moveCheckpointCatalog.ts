@@ -5,6 +5,7 @@ import type * as FileSystem from "effect/FileSystem";
 import * as Effect from "effect/Effect";
 import {
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import * as Schema from "effect/Schema";
@@ -61,6 +62,8 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   workspaceContents?: ReadonlyMap<string, Uint8Array>;
   gitBackedPaths?: readonly string[];
   offerGitBackedWorkspace?: true;
+  baseCommit?: string;
+  offerThinWorkspace?: false;
   omitWorkspacePath?: string;
   mutatePackedManifest?: (
     manifest: ThreadTransferPackedManifest,
@@ -79,11 +82,14 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
     destinationEnvironmentId: `destination-${input.threadId}`,
     destinationProjectId: "destination-project",
   };
+  const offerThinWorkspace = input.baseCommit !== undefined && input.offerThinWorkspace !== false;
   const offerGitBackedWorkspace =
-    input.gitBackedPaths !== undefined || input.offerGitBackedWorkspace;
-  const formats = offerGitBackedWorkspace
-    ? THREAD_TRANSFER_GIT_BACKED_FORMATS
-    : THREAD_TRANSFER_SUPPORTED_FORMATS;
+    input.gitBackedPaths !== undefined || input.offerGitBackedWorkspace || offerThinWorkspace;
+  const formats = offerThinWorkspace
+    ? THREAD_TRANSFER_THIN_FORMATS
+    : offerGitBackedWorkspace
+      ? THREAD_TRANSFER_GIT_BACKED_FORMATS
+      : THREAD_TRANSFER_SUPPORTED_FORMATS;
   yield* placements.beginMove({
     ...move,
     ...(input.packed ? { sourceThreadTransferFormats: formats } : {}),
@@ -98,6 +104,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
       ...move,
       destinationThreadTransferFormats: formats,
       ...(input.vmDestination && offerGitBackedWorkspace ? { allowGitBackedWorkspace: true } : {}),
+      ...(input.vmDestination && offerThinWorkspace ? { allowThinWorkspace: true } : {}),
     });
   const eventBytes = bytes(
     input.history
@@ -131,9 +138,11 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   };
   const empty = bytes("");
   const workspace = {
-    format: input.gitBackedPaths
-      ? ("launchpad-workspace-v3" as const)
-      : ("launchpad-workspace-v1" as const),
+    format: input.baseCommit
+      ? ("launchpad-workspace-v4" as const)
+      : input.gitBackedPaths
+        ? ("launchpad-workspace-v3" as const)
+        : ("launchpad-workspace-v1" as const),
     threadId: input.threadId,
     objectFormat: "sha1" as const,
     head: "a".repeat(40),
@@ -151,6 +160,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
       executable: false,
     })),
     ...(input.gitBackedPaths ? { gitBackedPaths: input.gitBackedPaths } : {}),
+    ...(input.baseCommit ? { baseCommit: input.baseCommit } : {}),
   };
   const header = {
     format: "launchpad-thread-transfer-v1" as const,

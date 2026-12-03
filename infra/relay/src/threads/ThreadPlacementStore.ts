@@ -17,6 +17,7 @@ import {
   threadTransferPolicyForFormat,
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
@@ -516,6 +517,7 @@ export function makeThreadPlacementStore(sql: PgClient) {
     > & {
       readonly destinationThreadTransferFormats: readonly ThreadTransferFormat[];
       readonly allowGitBackedWorkspace?: true;
+      readonly allowThinWorkspace?: true;
     },
   ) {
     return yield* sql.withTransaction(
@@ -542,9 +544,11 @@ export function makeThreadPlacementStore(sql: PgClient) {
         if (!offer) return yield* conflict("The source format offer is unavailable");
         const source = normalizeThreadTransferFormats(offer.formats);
         const destination = normalizeThreadTransferFormats(input.destinationThreadTransferFormats);
-        const formats = input.allowGitBackedWorkspace
-          ? THREAD_TRANSFER_GIT_BACKED_FORMATS
-          : THREAD_TRANSFER_SUPPORTED_FORMATS;
+        const formats = !input.allowGitBackedWorkspace
+          ? THREAD_TRANSFER_SUPPORTED_FORMATS
+          : input.allowThinWorkspace
+            ? THREAD_TRANSFER_THIN_FORMATS
+            : THREAD_TRANSFER_GIT_BACKED_FORMATS;
         const format = formats
           .toReversed()
           .find((format) => source.includes(format) && destination.includes(format));

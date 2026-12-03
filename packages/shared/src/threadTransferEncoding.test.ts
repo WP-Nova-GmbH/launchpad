@@ -6,7 +6,10 @@ import {
   threadTransferFormatForPolicy,
   threadTransferPolicyForFormat,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
 } from "./threadTransferEncoding.ts";
+
+const isThreadTransferFormats = Schema.is(ThreadTransferFormats);
 
 it("keeps absent legacy capabilities distinct from an explicitly empty intersection", () => {
   expect(normalizeThreadTransferFormats()).toEqual(["launchpad-thread-chunks-v1"]);
@@ -34,7 +37,21 @@ it("requires bounded known format claims at the wire boundary", () => {
   for (const input of [
     [],
     ["unknown"],
-    [...THREAD_TRANSFER_SUPPORTED_FORMATS, "launchpad-thread-chunks-v1"],
+    [...THREAD_TRANSFER_THIN_FORMATS, "launchpad-thread-chunks-v1"],
   ])
     expect(valid(input)).toBe(false);
+});
+it("offers the thin workspace format only on top of the complete Git-backed set", () => {
+  expect(normalizeThreadTransferFormats(THREAD_TRANSFER_THIN_FORMATS.toReversed())).toEqual(
+    THREAD_TRANSFER_THIN_FORMATS,
+  );
+  expect(
+    normalizeThreadTransferFormats(
+      THREAD_TRANSFER_THIN_FORMATS.filter((format) => format !== "launchpad-workspace-git-v3"),
+    ),
+  ).toEqual(THREAD_TRANSFER_SUPPORTED_FORMATS);
+  expect(threadTransferPolicyForFormat("launchpad-workspace-git-thin-v4")).toBe(
+    "workspace-git-thin-v4-8MiB",
+  );
+  expect(isThreadTransferFormats(THREAD_TRANSFER_THIN_FORMATS)).toBe(true);
 });

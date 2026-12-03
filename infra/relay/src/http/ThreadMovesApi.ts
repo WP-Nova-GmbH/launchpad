@@ -30,6 +30,7 @@ import {
 } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadMoveProgressStore } from "../threads/ThreadMoveProgressStore.ts";
 import { logThreadMoveMilestone, tapThreadMoveMilestone } from "../threads/ThreadMoveMilestone.ts";
+import { canVmFetchThreadRepository } from "../threads/ThreadRepositoryGithubAccess.ts";
 import { authorizeThreadEnvironment, withEnvironmentThread } from "./ThreadEnvironmentApi.ts";
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
@@ -523,9 +524,13 @@ export const selectPortableThreadMoveEncoding = Effect.fn("relay.api.thread_move
         FOR SHARE OF a,b,c,e`;
         if (!valid.length) return yield* tenancyNotFound("thread_not_found");
         const principal = yield* RelayEnvironmentPrincipal;
+        const localSource = !principal.threadVm;
         return yield* store.selectEncoding({
           ...move,
-          ...(!principal.threadVm ? { allowGitBackedWorkspace: true as const } : {}),
+          ...(localSource ? { allowGitBackedWorkspace: true as const } : {}),
+          ...(localSource && (yield* canVmFetchThreadRepository(sql, move.threadId))
+            ? { allowThinWorkspace: true as const }
+            : {}),
           destinationThreadTransferFormats: normalizeThreadTransferFormats(valid[0]!.formats),
         });
       }),

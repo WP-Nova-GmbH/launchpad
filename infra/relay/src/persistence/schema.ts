@@ -1228,12 +1228,13 @@ export const relayThreadMoves = pgTable(
       sql`${table.sourceThreadTransferFormats} IN (
       '["launchpad-thread-chunks-v1"]'::jsonb, '["launchpad-thread-chunks-v2"]'::jsonb,
       '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2"]'::jsonb,
-      '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3"]'::jsonb)`,
+      '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3"]'::jsonb,
+      '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3","launchpad-workspace-git-thin-v4"]'::jsonb)`,
     ),
     check(
       "relay_thread_moves_encoding_policy",
       sql`${table.transferEncodingPolicy} IS NULL OR
-      ${table.transferEncodingPolicy} IN ('v1-64MiB','workspace-raw-v2-8MiB','workspace-git-v3-8MiB')`,
+      ${table.transferEncodingPolicy} IN ('v1-64MiB','workspace-raw-v2-8MiB','workspace-git-v3-8MiB','workspace-git-thin-v4-8MiB')`,
     ),
     check(
       "relay_thread_moves_manifest",
@@ -2100,7 +2101,8 @@ export const relayThreadVmEnrollments = pgTable(
       ${table.environmentId} IS NOT NULL AND ${table.threadTransferFormats} IN (
         '["launchpad-thread-chunks-v1"]'::jsonb, '["launchpad-thread-chunks-v2"]'::jsonb,
         '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2"]'::jsonb,
-        '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3"]'::jsonb))`,
+        '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3"]'::jsonb,
+        '["launchpad-thread-chunks-v1","launchpad-thread-chunks-v2","launchpad-workspace-git-v3","launchpad-workspace-git-thin-v4"]'::jsonb))`,
     ),
   ],
 );

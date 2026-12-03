@@ -8,6 +8,7 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import {
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -246,6 +247,41 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               );
               expect(yield* worker.runOne().pipe(Effect.provideService(RelayDb, f.db))).toBe(true);
               expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+              expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+            }
+          }),
+      );
+      it.effect(
+        "selects the thin workspace only when the VM can fetch the repository from GitHub",
+        () =>
+          Effect.gen(function* () {
+            for (const [owner, expected] of [
+              ["Acme", "workspace-git-thin-v4-8MiB"],
+              ["someone-else", "workspace-git-v3-8MiB"],
+              [null, "workspace-git-v3-8MiB"],
+            ] as const) {
+              const f = yield* selectionFixture(
+                THREAD_TRANSFER_THIN_FORMATS,
+                THREAD_TRANSFER_THIN_FORMATS,
+              );
+              yield* f.sql`INSERT INTO relay_repository_aliases(canonical_key,repository_id,organization_id,created_at)
+                VALUES(${`github.com/acme/${f.threadId}`},${f.repositoryId},${f.organizationId},'now')`;
+              if (owner !== null)
+                yield* f.sql`INSERT INTO relay_github_installations(organization_id,installation_id,account_login,account_type,connected_by_user_id,created_at,updated_at)
+                  VALUES(${f.organizationId},${NodeCrypto.randomUUID()},${owner},'Organization',${f.ownerUserId},'now','now')`;
+              const context = yield* Effect.context<Crypto.Crypto | RelaySecretBox>();
+              const worker = makeThreadVmEnrollmentWorker(
+                f.sql,
+                (_sandbox, bootstrap) =>
+                  Effect.gen(function* () {
+                    expect(bootstrap.moveThinWorkspace).toBe(true);
+                    yield* f.store.exchange(f.input, f.issue).pipe(Effect.orDie);
+                    return f.receipt;
+                  }).pipe(Effect.provideContext(context)),
+                { url: "https://relay.test", issuer: "https://relay.test" },
+                f.hostId,
+              );
+              expect(yield* worker.runOne().pipe(Effect.provideService(RelayDb, f.db))).toBe(true);
               expect((yield* f.select).transferEncodingPolicy).toBe(expected);
             }
           }),
