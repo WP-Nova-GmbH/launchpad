@@ -512,6 +512,7 @@ export function WorkflowJob({
   const activityProgress = agentActivity ? progress : undefined;
   const liveVmConversation = liveVmThreadId !== undefined;
   const liveVmProgress = liveVmConversation ? progress : undefined;
+  // Each Conversation round is its own Agent turn, so paging starts again with it.
   const messageAttemptKey = JSON.stringify([
     key,
     runEntryKey,
@@ -519,6 +520,7 @@ export function WorkflowJob({
     activityProgress?.stepId,
     activityProgress?.generation,
     activityProgress?.agentRetryAttempt,
+    activityProgress?.round,
   ]);
   const [messageHistory, setMessageHistory] = useState<{
     attempt: string;
@@ -538,6 +540,7 @@ export function WorkflowJob({
           liveVmProgress?.stepId,
           liveVmProgress?.generation,
           liveVmProgress?.agentRetryAttempt,
+          liveVmProgress?.round,
         ])
       : null;
   const resultRequest = useRef<{ scope: string; review: boolean } | null>(null);
@@ -1078,6 +1081,7 @@ export function WorkflowJob({
             current.progress.stepId === liveVmProgress?.stepId &&
             current.progress.generation === liveVmProgress?.generation &&
             current.progress.agentRetryAttempt === liveVmProgress?.agentRetryAttempt &&
+            current.progress.round === liveVmProgress?.round &&
             workflowVmConversationThreadId(current) === resultThreadId)
       );
     };

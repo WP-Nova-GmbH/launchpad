@@ -262,6 +262,11 @@ function WorkflowJobsContent(props: Props) {
   const checkingReturnedReview = reviewApproval === "checking";
   const selectedJob = read.job;
   const resultSaveRetryPending = selectedJob?.resultSaveRetryPending === true;
+  const savingStep = selectedJob?.workflow?.definition.steps.find(
+    (step) => step.id === selectedJob.progress?.resultSaving?.stepId,
+  );
+  // A Conversation turn's save leads to the agent's reply, not to the next step.
+  const savingConversationTurn = savingStep?.kind === "agent" && !!savingStep.conversation;
   const agentActivity = workflowAgentActivityView(selectedJob);
   const liveThreadId = workflowVmConversationThreadId(selectedJob);
   const liveAttempt =
@@ -272,6 +277,7 @@ function WorkflowJobsContent(props: Props) {
           selectedJob.progress.stepId,
           selectedJob.progress.generation,
           selectedJob.progress.agentRetryAttempt,
+          selectedJob.progress.round,
         ])
       : null;
   useLayoutEffect(() => {
@@ -854,7 +860,8 @@ function WorkflowJobsContent(props: Props) {
         workflowVmConversationThreadId(latest?.job) === selectedJob.progress?.threadId &&
         latest?.job?.progress?.stepId === selectedJob.progress?.stepId &&
         latest?.job?.progress?.generation === selectedJob.progress?.generation &&
-        latest?.job?.progress?.agentRetryAttempt === selectedJob.progress?.agentRetryAttempt
+        latest?.job?.progress?.agentRetryAttempt === selectedJob.progress?.agentRetryAttempt &&
+        latest?.job?.progress?.round === selectedJob.progress?.round
       );
     };
     if ((liveVmConversation && !liveAttempt) || !currentTarget()) return;
@@ -1388,7 +1395,9 @@ function WorkflowJobsContent(props: Props) {
                   {resultSaveRetryPending
                     ? "Waiting for the execution environment to retry saving."
                     : (selectedJob.progress.resultSaving.detail ??
-                      "The next step starts after this result is saved.")}
+                      (savingConversationTurn
+                        ? "The agent’s reply appears once this turn is saved."
+                        : "The next step starts after this result is saved."))}
                 </Text>
                 {canConfigure && selectedJob.progress.resultSaving.retryable ? (
                   <SettingsActionRow

@@ -3784,6 +3784,47 @@ describe("workflow run outcomes", () => {
       expect(text(activity())).not.toContain("First reply");
     });
 
+    it("starts each Conversation round on its latest messages", async () => {
+      const page = (round: number | undefined, query: WorkflowAgentMessageQuery) => ({
+        ...active,
+        progress: { ...active.progress, ...(round ? { round } : {}) },
+        agentActivity: {
+          ...active.agentActivity,
+          messagePage:
+            query === "latest"
+              ? { before: null, nextBefore: 2, messages: [] }
+              : {
+                  before: 2,
+                  nextBefore: null,
+                  nextAfter: 1,
+                  messages: [
+                    {
+                      cursor: 1,
+                      text: "First reply",
+                      createdAt: active.createdAt,
+                      updatedAt: active.updatedAt,
+                      truncated: false,
+                    },
+                  ],
+                },
+        },
+      });
+      const getWorkflowJob = vi.fn(
+        ({ agentMessages }: { agentMessages: WorkflowAgentMessageQuery }): RepositoryWorkflowJob =>
+          page(undefined, agentMessages),
+      );
+      fixture.call.mockImplementation((operation) => operation({ getWorkflowJob }, "token"));
+      await mount(false);
+      await press("Earlier messages");
+      expect(text(activity())).toContain("First reply");
+
+      // An answer starts the next round of the same step and generation.
+      getWorkflowJob.mockImplementation(({ agentMessages }) => page(1, agentMessages));
+      await pollRun();
+      expect(getWorkflowJob.mock.calls.at(-1)?.[0].agentMessages).toBe("latest");
+      expect(text(activity())).not.toContain("First reply");
+    });
+
     it("updates the current Agent preview and opens its read-only conversation on demand", async () => {
       fixture.call.mockResolvedValue(active);
       await mount(false);
@@ -4644,6 +4685,38 @@ describe("workflow run outcomes", () => {
     await pollRun();
     expect(text(currentRunTask())).toContain("Saving step result");
     expect(findButton("Retrying…")).toBeUndefined();
+  });
+
+  it.each([
+    ["saving", "The agent’s reply appears once this turn is saved."],
+    ["failed", "The agent’s reply is waiting for this turn to be saved."],
+  ] as const)("says a %s Conversation turn leads to the agent’s reply", async (state, message) => {
+    const publication = savingAgentResult(state);
+    fixture.call.mockResolvedValue({
+      ...publication,
+      workflow: {
+        ...publication.workflow,
+        definition: {
+          ...publication.workflow.definition,
+          steps: [
+            {
+              id: "agent",
+              title: "Agent",
+              kind: "agent",
+              instruction: "Interview the person.",
+              modelSelection: null,
+              conversation: { role: "member" },
+            },
+            { id: "review", title: "Review changes", kind: "review", role: "member" },
+          ],
+        },
+      },
+    } satisfies RepositoryWorkflowJob);
+    await mount(false);
+
+    expect(text(currentRunTask())).toContain(message);
+    // Each turn of the conversation saves; the next step starts only after it ends.
+    expect(text(currentRunTask())).not.toContain("“Review changes”");
   });
 
   it.each([

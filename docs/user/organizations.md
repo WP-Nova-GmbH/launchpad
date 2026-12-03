@@ -300,10 +300,11 @@ If Codex reports that the model is at capacity, the VM keeps the Agent’s work 
 same step after 30 seconds, one minute, and two minutes. Run details shows the pending retry.
 If the third retry also hits capacity, the run pauses.
 
-For VM workflows, run details open saved Agent results on **Conversation**. Switch to **Changes**
-to inspect the diff for that result. At Review, choose **Request changes** to write feedback.
-At Input, answer the workflow's question directly. At a Conversation question, pick an answer or
-write your own. Reply fields appear only for people allowed to respond to the current step.
+For VM workflows, run details open saved Agent results on the **Conversation** tab. Switch to
+**Changes** to inspect the diff for that result. At Review, choose **Request changes** to write
+feedback. At Input, answer the workflow's question directly. When a Conversation step asks a
+question, pick an answer or write your own. Reply fields appear only for people allowed to respond
+to the current step.
 
 You can read earlier results and their captured attachments without connecting to the VM,
 even after its disk expires. Select the current result again to respond. Saved results remain

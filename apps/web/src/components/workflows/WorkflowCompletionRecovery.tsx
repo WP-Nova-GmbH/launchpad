@@ -60,7 +60,9 @@ export function workflowCompletionRecovery(
     const step = steps[index];
     const activeAgent =
       step?.kind === "agent" && status === "awaiting_review" && step.id === progress?.stepId;
-    const nextTitle = activeAgent ? steps[index + 1]?.title : undefined;
+    // A Conversation turn's save leads to the agent's reply, not to the next step.
+    const conversationTurn = activeAgent && !!step.conversation;
+    const nextTitle = activeAgent && !conversationTurn ? steps[index + 1]?.title : undefined;
     const queued = saving.state === "failed" && job.resultSaveRetryPending === true;
     const retrying = queued || pendingRetry === "retry_saving";
     const blocked = saving.state === "failed" && !retrying;
@@ -71,10 +73,14 @@ export function workflowCompletionRecovery(
       : blocked
         ? nextTitle
           ? `“${nextTitle}” is waiting for this result to be saved.`
-          : saveError || `The environment couldn’t save the ${saveSubject}.`
+          : conversationTurn
+            ? "The agent’s reply is waiting for this turn to be saved."
+            : saveError || `The environment couldn’t save the ${saveSubject}.`
         : nextTitle
           ? `This step finished. “${nextTitle}” starts once the result is saved.`
-          : `The environment is saving the ${saveSubject}.`;
+          : conversationTurn
+            ? "The agent’s reply appears once this turn is saved."
+            : `The environment is saving the ${saveSubject}.`;
     return {
       context: step?.title || (saving.resultId ? "Step result" : "Workflow storage"),
       count: index >= 0 ? `Step ${index + 1} of ${steps.length}` : null,
