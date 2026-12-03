@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import { makeIpcMethod, makeSyncIpcMethod } from "../DesktopIpc.ts";
 
@@ -22,6 +23,9 @@ export const setLocalEnvironmentEnabled = makeIpcMethod({
   handler: Effect.fn("desktop.ipc.localEnvironment.setEnabled")(function* (enabled) {
     const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    if ((yield* appSettings.get).localEnvironmentEnabled === enabled) return;
+    if (!(yield* desktopWindow.confirmRestart())) return;
     const change = yield* appSettings.setLocalEnvironmentEnabled(enabled);
     if (change.changed) {
       yield* lifecycle.relaunch(`localEnvironmentEnabled=${enabled}`);

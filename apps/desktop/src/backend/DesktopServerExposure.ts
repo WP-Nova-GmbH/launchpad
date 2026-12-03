@@ -277,11 +277,12 @@ export class DesktopServerExposure extends Context.Service<
     }) => Effect.Effect<DesktopServerExposureState>;
     readonly setMode: (
       mode: DesktopServerExposureMode,
+      confirmRestart?: Effect.Effect<boolean>,
     ) => Effect.Effect<DesktopServerExposureChange, DesktopServerExposureSetModeError>;
-    readonly setTailscaleServeEnabled: (input: {
-      readonly enabled: boolean;
-      readonly port?: number;
-    }) => Effect.Effect<DesktopServerExposureChange, DesktopTailscaleServePersistenceError>;
+    readonly setTailscaleServeEnabled: (
+      input: { readonly enabled: boolean; readonly port?: number },
+      confirmRestart?: Effect.Effect<boolean>,
+    ) => Effect.Effect<DesktopServerExposureChange, DesktopTailscaleServePersistenceError>;
     readonly getAdvertisedEndpoints: Effect.Effect<readonly AdvertisedEndpoint[]>;
   }
 >()("@t3tools/desktop/backend/DesktopServerExposure") {}
@@ -456,6 +457,7 @@ export const make = Effect.gen(function* () {
 
   const setMode = Effect.fn("desktop.serverExposure.setMode")(function* (
     mode: DesktopServerExposureMode,
+    confirmRestart?: Effect.Effect<boolean>,
   ) {
     yield* Effect.annotateCurrentSpan({ mode });
     const previous = yield* Ref.get(stateRef);
@@ -477,6 +479,14 @@ export const make = Effect.gen(function* () {
       return yield* new DesktopServerExposureNoNetworkAddressError({ port: previous.port });
     }
 
+    if (
+      confirmRestart &&
+      (mode !== currentSettings.serverExposureMode ||
+        requiresBackendRelaunch(previous, resolved.state)) &&
+      !(yield* confirmRestart)
+    )
+      return { state: toContractState(previous), requiresRelaunch: false };
+
     const change = yield* desktopSettings.setServerExposureMode(mode).pipe(
       Effect.mapError(
         (cause) =>
@@ -495,11 +505,27 @@ export const make = Effect.gen(function* () {
   });
 
   const setTailscaleServeEnabled = Effect.fn("desktop.serverExposure.setTailscaleServeEnabled")(
-    function* (input: { readonly enabled: boolean; readonly port?: number }) {
+    function* (
+      input: { readonly enabled: boolean; readonly port?: number },
+      confirmRestart?: Effect.Effect<boolean>,
+    ) {
       yield* Effect.annotateCurrentSpan({
         enabled: input.enabled,
         ...(input.port === undefined ? {} : { port: input.port }),
       });
+      if (confirmRestart) {
+        const settings = yield* desktopSettings.get;
+        const port =
+          input.port === undefined
+            ? settings.tailscaleServePort
+            : DesktopAppSettings.normalizeTailscaleServePort(input.port);
+        if (
+          (input.enabled !== settings.tailscaleServeEnabled ||
+            port !== settings.tailscaleServePort) &&
+          !(yield* confirmRestart)
+        )
+          return { state: yield* getState, requiresRelaunch: false };
+      }
       const result = yield* desktopSettings
         .setTailscaleServe({
           enabled: input.enabled,

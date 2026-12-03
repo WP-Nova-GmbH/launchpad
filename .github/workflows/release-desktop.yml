@@ -379,7 +379,7 @@ jobs:
               fi
               args+=(--signed)
             else
-              echo "macOS signing disabled (missing one or more Apple signing secrets)."
+              echo "macOS Developer ID signing unavailable. Building with an ad hoc signature."
             fi
           elif [[ "${{ inputs.platform }}" == "win" ]]; then
             # Embed the Linux CLI archive built by the same-arch Linux job as

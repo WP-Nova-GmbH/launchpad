@@ -5,6 +5,7 @@ import type { RecentThreadShortcut } from "../../persistence/imperative";
 import {
   activeThreadRef,
   buildShortcutActions,
+  filterRecentThreadShortcuts,
   MAX_RECENT_THREAD_SHORTCUTS,
   NEW_TASK_SHORTCUT_ID,
   shortcutHref,
@@ -20,6 +21,13 @@ function thread(suffix: string, title = `Thread ${suffix}`): RecentThreadShortcu
 }
 
 describe("withRecentThreadShortcut", () => {
+  it("does not record a workflow conversation opened from a run", () => {
+    const current = [thread("a")];
+    expect(
+      withRecentThreadShortcut(current, { ...thread("job"), threadId: "workflow:job:agent" }),
+    ).toBe(current);
+  });
+
   it("prepends a newly opened thread", () => {
     const next = withRecentThreadShortcut([thread("a")], thread("b"));
     expect(next.map((entry) => entry.threadId)).toEqual(["thread-b", "thread-a"]);
@@ -58,6 +66,19 @@ describe("withRecentThreadShortcut", () => {
 });
 
 describe("buildShortcutActions", () => {
+  it("publishes ordinary recents after loading stored workflow shortcuts", () => {
+    const recents = filterRecentThreadShortcuts([
+      { ...thread("machine"), threadId: "workflow:machine-job:agent" },
+      { ...thread("vm"), threadId: "workflow:vm-job" },
+      thread("a"),
+    ]);
+
+    expect(buildShortcutActions(recents).map((action) => action.params?.href)).toEqual([
+      "/new",
+      "/threads/env-a/thread-a",
+    ]);
+  });
+
   it("leads with the static new-task action", () => {
     const actions = buildShortcutActions([thread("a")]);
     expect(actions[0]?.id).toBe(NEW_TASK_SHORTCUT_ID);
@@ -100,6 +121,9 @@ describe("shortcutHref", () => {
       "/threads//x",
       "/threads/a/b?x=1",
       "/threads/a/b#frag",
+      "/threads/a/workflow%3Ajob",
+      "/threads/a/workflow%3Ajob%3Aagent",
+      "/threads/a/%xx",
       "/new/extra",
     ]) {
       expect(shortcutHref({ id: "x", title: "x", params: { href } })).toBe(null);

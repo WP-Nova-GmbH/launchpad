@@ -12,8 +12,6 @@ import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import { getLocalEnvironmentEnabled, setLocalEnvironmentEnabled } from "./localEnvironment.ts";
 
-// `relaunch` declares the lifecycle runtime services as requirements even
-// though the mocked relaunch never touches them.
 const unusedLifecycleRuntimeLayer = Layer.mergeAll(
   DesktopShutdown.layer,
   DesktopState.layer,
@@ -23,14 +21,15 @@ const unusedLifecycleRuntimeLayer = Layer.mergeAll(
       {} as DesktopEnvironment.DesktopEnvironment["Service"],
     ),
   ),
-  Layer.mock(DesktopWindow.DesktopWindow, {}),
   Layer.mock(ElectronApp.ElectronApp, {}),
   Layer.mock(ElectronTheme.ElectronTheme, {}),
 );
 
 describe("local environment IPC", () => {
-  it.effect("relaunches only when the setting changes and keeps other settings", () => {
+  it.effect("relaunches only after an actual setting change is confirmed", () => {
     const relaunchReasons: Array<string> = [];
+    let confirmed = false;
+    let confirmations = 0;
     const layer = Layer.mergeAll(
       DesktopAppSettings.layerTest({
         ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
@@ -42,13 +41,25 @@ describe("local environment IPC", () => {
             relaunchReasons.push(reason);
           }),
       }),
+      Layer.mock(DesktopWindow.DesktopWindow, {
+        confirmRestart: () =>
+          Effect.sync(() => {
+            confirmations += 1;
+            return confirmed;
+          }),
+      }),
       unusedLifecycleRuntimeLayer,
     );
     return Effect.gen(function* () {
       yield* setLocalEnvironmentEnabled.handler(false);
+      assert.isTrue(yield* getLocalEnvironmentEnabled.handler());
+      assert.deepEqual(relaunchReasons, []);
+      confirmed = true;
+      yield* setLocalEnvironmentEnabled.handler(false);
       assert.isFalse(yield* getLocalEnvironmentEnabled.handler());
       yield* setLocalEnvironmentEnabled.handler(false);
       assert.deepEqual(relaunchReasons, ["localEnvironmentEnabled=false"]);
+      assert.equal(confirmations, 2);
 
       yield* setLocalEnvironmentEnabled.handler(true);
       assert.isTrue(yield* getLocalEnvironmentEnabled.handler());

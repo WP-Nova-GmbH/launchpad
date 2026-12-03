@@ -1,5 +1,16 @@
-import type { OrchestrationThreadShell, ProjectId } from "@t3tools/contracts";
+import {
+  isWorkflowThreadId,
+  type OrchestrationThreadShell,
+  type ProjectId,
+} from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
+
+export function isRegularThreadListEntry(thread: {
+  id: string;
+  archivedAt: string | null;
+}): boolean {
+  return thread.archivedAt === null && !isWorkflowThreadId(thread.id);
+}
 
 export interface ThreadSortInput {
   readonly createdAt: string;

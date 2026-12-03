@@ -1,6 +1,7 @@
 export {
   getLatestThreadForProject,
   getThreadSortTimestamp,
+  isRegularThreadListEntry,
   resolveSettledThreadTimestamp,
   sortThreads,
   toSortableTimestamp,

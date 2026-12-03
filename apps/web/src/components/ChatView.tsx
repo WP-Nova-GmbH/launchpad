@@ -1,3 +1,18 @@
+import {
+  skillDraftOverflowMessage,
+  supportsOrganizationSkillProvider,
+} from "@t3tools/client-runtime/organizationSkillMentions";
+import { ThreadVmControlsProvider, ThreadVmNotice } from "./chat/ThreadVmControls";
+import { usePrivateVmStartup, PrivateVmStartupPanel } from "./chat/usePrivateVmLaunch";
+import { DraftPrivateVmEnvironmentFilesDialog } from "./chat/PrivateVmEnvironmentFiles";
+import { useNewPrivateVmEligibility } from "../cloud/newPrivateVmEligibility";
+import {
+  readPrivateVmLaunch,
+  withPrivateVmLaunchLock,
+  writePrivateVmLaunch,
+} from "../lib/privateVmLaunch";
+import { threadMoveRelayUrl } from "../state/thread-move-submissions";
+import { CommandId } from "@t3tools/contracts";
 import { useLoadBalancedEnvironment } from "../hooks/useLoadBalancedEnvironment";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import type { UsageLimitSourceSnapshots } from "@t3tools/contracts";
@@ -32,6 +47,7 @@ import {
   type ServerProvider,
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
+  type ThreadVmMoveEnvironmentFilesResult,
   type ThreadId,
   type ThreadLinkedPullRequest,
   type TurnId,
@@ -104,6 +120,7 @@ import { flushSync } from "react-dom";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { assistantCitationsToPlainText } from "@t3tools/shared/assistantCitations";
 import { assistantCitationFromLocation } from "../lib/assistantCitationNavigation";
+import { workflowResultGitAccess } from "../lib/workflowResultGitAccess";
 import { isMacPlatform } from "../lib/utils";
 import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
 import { useShallow } from "zustand/react/shallow";
@@ -182,9 +199,9 @@ import { useMediaQuery } from "../hooks/useMediaQuery";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
 import {
   pullRequestSurface,
-  selectActiveRightPanel,
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
+  workflowResultRightPanelState,
   type RightPanelSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
@@ -279,12 +296,15 @@ import {
 } from "./chat/composerProviderState";
 import { confirmTerminalClose, isTerminalCloseConfirmPending } from "../lib/terminalCloseConfirm";
 import { isPreviewFocused } from "../lib/previewFocus";
-import { getTerminalFocusOwner } from "../lib/terminalFocus";
+import { getTerminalFocusOwner, isDrawerTerminalShortcut } from "../lib/terminalFocus";
 import {
   preventRepeatedTerminalCloseShortcut,
   preventTerminalCloseShortcut,
 } from "../lib/terminalCloseShortcut";
-import { resolveNewDraftStartFromOrigin } from "../lib/chatThreadActions";
+import {
+  canCreateThreadForProject,
+  resolveNewDraftStartFromOrigin,
+} from "../lib/chatThreadActions";
 import {
   derivePhysicalProjectKey,
   deriveLogicalProjectKeyFromSettings,
@@ -324,6 +344,7 @@ import {
   terminalContextReference,
 } from "../lib/composerContextRecords";
 import {
+  restoreQueuedSkillSelections,
   isQueuedMessageDue,
   latestCompletedToolActivityId,
   type QueuedComposerMessage,
@@ -373,6 +394,7 @@ import { MessagesTimeline } from "./chat/MessagesTimeline";
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { resolveTimelineIsAtEnd, worktreeSetupAgentStarted } from "./chat/MessagesTimeline.logic";
 import { resolveComposerTimelineInset, resolveScrollToEndClearance } from "./composerFooterLayout";
+import { PortableThreadCommandStatus } from "./chat/PortableThreadCommandStatus";
 import { ChatHeader } from "./chat/ChatHeader";
 import { PanelLayoutControls, RightPanelMaximizeControl } from "./chat/PanelLayoutControls";
 import { expandedImageKey, type ExpandedImagePreview } from "./chat/ExpandedImagePreview";
@@ -406,7 +428,9 @@ import {
 } from "./chat/ContextWindowMeter.logic";
 import { deriveLatestContextWindowSnapshot, formatContextWindowTokens } from "../lib/contextWindow";
 import { ThreadPresencePill } from "./chat/ThreadPresencePill";
-import { SharedPromptQueue } from "./chat/SharedPromptQueue";
+import { SharedPromptQueue, type SharedPromptQueueHandle } from "./chat/SharedPromptQueue";
+import { threadPromptQueuePresentation } from "@t3tools/client-runtime/state/threads";
+import { projectSharedPromptTimeline } from "../lib/sharedPromptTimeline";
 import { SharedPromptSubmissions } from "./chat/SharedPromptSubmissions";
 import {
   hasSharedPromptSubmission,
@@ -437,6 +461,7 @@ import {
   latestTurnStartFailureId,
   scheduleEnvironmentReconnectWarning,
   hasServerAcknowledgedLocalDispatch,
+  hasTimelineWork,
   isBranchMismatchDismissedForSession,
   shouldDockDraftHeroForSubmission,
   shouldReleaseTimelineAnchorForToolActivity,
@@ -757,6 +782,8 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       threadSyncPhase?: ThreadSyncPhase | null;
+      hasWorkflowConversationHeader?: boolean;
+      workflowFollowUp?: boolean;
       routeKind: "server";
       draftId?: never;
     }
@@ -767,6 +794,8 @@ type ChatViewProps =
       reserveTitleBarControlInset?: boolean;
       forceExpandedMobileComposer?: boolean;
       threadSyncPhase?: never;
+      hasWorkflowConversationHeader?: never;
+      workflowFollowUp?: never;
       routeKind: "draft";
       draftId: DraftId;
     };
@@ -1460,6 +1489,35 @@ const noopHeldTurnDiff = (_turnId: TurnId, _filePath?: string) => {};
 const noopHeldRevert = (_targetTurnCount: number) => {};
 const noopHeldAttachment = (_attachment: ChatFileAttachment) => {};
 
+function ChatComposerWorkspace({
+  enabled,
+  hasWorkflowConversationHeader,
+  environmentId,
+  threadId,
+  children,
+}: {
+  enabled: boolean;
+  hasWorkflowConversationHeader: boolean;
+  environmentId: EnvironmentId;
+  threadId: ThreadId;
+  children: React.ReactNode;
+}) {
+  if (!enabled)
+    return hasWorkflowConversationHeader ? null : (
+      <p
+        role="status"
+        className="mx-auto max-w-3xl rounded-lg bg-background px-3 py-2 text-center text-sm text-muted-foreground"
+      >
+        This workflow result is read-only. Use Workflows to act on the run.
+      </p>
+    );
+  return (
+    <ThreadVmControlsProvider environmentId={environmentId} threadId={threadId}>
+      {children}
+    </ThreadVmControlsProvider>
+  );
+}
+
 /**
  * Drops the send-time anchored end space. That space is what holds a sent
  * message near the top while its turn streams, and it keeps LegendList's
@@ -1482,6 +1540,8 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
     reserveTitleBarControlInset = true,
     forceExpandedMobileComposer = false,
+    hasWorkflowConversationHeader = false,
+    workflowFollowUp = false,
   } = props;
   const draftId = routeKind === "draft" ? props.draftId : null;
   const threadSyncPhase = routeKind === "server" ? (props.threadSyncPhase ?? null) : null;
@@ -1558,6 +1618,7 @@ export default function ChatView(props: ChatViewProps) {
     () => new Map(environments.map((environment) => [environment.environmentId, environment])),
     [environments],
   );
+  const workflowOrigin = useLocation({ select: (location) => location.state.workflowOrigin });
   const composerDraftTarget: ScopedThreadRef | DraftId =
     routeKind === "server" ? routeThreadRef : props.draftId;
   const draftThread = useComposerDraftStore((store) =>
@@ -1577,6 +1638,29 @@ export default function ChatView(props: ChatViewProps) {
     [routeServerThreadShell, threadDetailLoading],
   );
   const activeServerThread = serverThread ?? loadingServerThread;
+  const draftNeedsNewProject =
+    draftId !== null &&
+    draftThread !== null &&
+    activeServerThread === null &&
+    !canCreateThreadForProject(
+      draftThread.projectId,
+      environmentById.get(draftThread.environmentId)?.serverConfig,
+    );
+  const { workflowVmResultReader, canReadCheckoutGit } = workflowResultGitAccess({
+    capabilities: environmentById.get(environmentId)?.serverConfig?.environment.capabilities,
+    origin: workflowOrigin,
+    threadId,
+  });
+  const canUseLiveWorkspace = canReadCheckoutGit && !draftNeedsNewProject;
+  const canUseChatAndTerminal = canUseLiveWorkspace || workflowFollowUp;
+  const attachmentDisabledReason = workflowFollowUp
+    ? "Workflow VM follow-ups can’t include attachments."
+    : null;
+  const canUseChatAndTerminalRef = useRef(canUseChatAndTerminal);
+  canUseChatAndTerminalRef.current = canUseChatAndTerminal;
+  const showThreadHeader = !hasWorkflowConversationHeader || canUseLiveWorkspace;
+  const canUseLiveWorkspaceRef = useRef(canUseLiveWorkspace);
+  canUseLiveWorkspaceRef.current = canUseLiveWorkspace;
   // Pagination window state for the routed server thread: drives the
   // "load earlier turns" header when the loaded window has older history.
   const routeThreadState = useEnvironmentThread(
@@ -1675,6 +1759,7 @@ export default function ChatView(props: ChatViewProps) {
   const [restingComposerControlsVisible, setRestingComposerControlsVisible] = useState(false);
   const citeAssistantText = useCallback(
     (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => {
+      if (!canUseLiveWorkspaceRef.current) return false;
       const inserted = composerRef.current?.citeAssistantText(citation, sourceAnchor) ?? false;
       if (!inserted) {
         toastManager.add({
@@ -1698,6 +1783,15 @@ export default function ChatView(props: ChatViewProps) {
     return () => revokeBlobPreviewUrl(src);
   }, [expandedImage]);
   const [optimisticUserMessages, setOptimisticUserMessages] = useState<ChatMessage[]>([]);
+  const sharedQueueControls = useRef<SharedPromptQueueHandle | null>(null);
+  const editSharedPrompt = useCallback(
+    (id: MessageId) => sharedQueueControls.current?.edit(id),
+    [],
+  );
+  const removeSharedPrompt = useCallback(
+    (id: MessageId) => sharedQueueControls.current?.remove(id),
+    [],
+  );
   // Last live snapshot from the setup stream. The server drops a finished
   // snapshot after a grace period and emits null; holding it here bridges the
   // gap until the settled activity arrives on the thread projection.
@@ -1960,11 +2054,11 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadId = activeThread?.id ?? null;
   const activeThreadEnvironmentId = activeThread?.environmentId ?? null;
   const runningTerminalIds = useThreadRunningTerminalIds({
-    environmentId: activeThread?.environmentId ?? null,
+    environmentId: canUseChatAndTerminal ? (activeThread?.environmentId ?? null) : null,
     threadId: activeThreadId,
   });
   const activeThreadKnownSessionsRaw = useKnownTerminalSessions({
-    environmentId: activeThread?.environmentId ?? null,
+    environmentId: canUseChatAndTerminal ? (activeThread?.environmentId ?? null) : null,
     threadId: activeThreadId,
   });
   const activeThreadKnownSessions = useMemo(() => {
@@ -2010,26 +2104,23 @@ export default function ChatView(props: ChatViewProps) {
     setTimelineAnchor({ threadKey: activeThreadKey, messageId: null });
   }
   const timelineAnchorMessageId = timelineAnchor.messageId;
-  const activeRightPanelKind = useRightPanelStore((state) =>
-    selectActiveRightPanel(state.byThreadKey, activeThreadRef),
-  );
-  const diffOpen = activeRightPanelKind === "diff";
   const explicitDiffOpenRef = useRef<ScopedThreadRef | null>(null);
-  useLayoutEffect(() => {
-    const explicitThreadRef = explicitDiffOpenRef.current;
-    explicitDiffOpenRef.current = null;
-    // Generic openings always show the checkout, including tab fallbacks and thread changes.
-    // A timeline click instead opens the specific turn/file the user requested.
-    if (diffOpen && activeThreadRef && explicitThreadRef !== activeThreadRef) {
-      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "unstaged");
-    }
-  }, [activeThreadRef, diffOpen]);
-  const rightPanelState = useRightPanelStore((state) =>
+  const storedRightPanelState = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, activeThreadRef),
   );
-  const activeRightPanelSurface = useRightPanelStore((state) =>
-    selectActiveRightPanelSurface(state.byThreadKey, activeThreadRef),
+  const rightPanelState = useMemo(
+    () =>
+      canUseLiveWorkspace
+        ? storedRightPanelState
+        : workflowResultRightPanelState(storedRightPanelState),
+    [canUseLiveWorkspace, storedRightPanelState],
   );
+  const activeRightPanelSurface = rightPanelState.isOpen
+    ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
+      null)
+    : null;
+  const activeRightPanelKind = activeRightPanelSurface?.kind ?? null;
+  const diffOpen = activeRightPanelKind === "diff";
   const activePreviewState = useThreadPreviewState(activeThreadRef);
   const activePreviewServerEpoch = activePreviewState.serverEpoch;
   const resolvePreviewRuntimeTabId = useMemo(
@@ -2060,7 +2151,7 @@ export default function ChatView(props: ChatViewProps) {
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
   const activeTerminalDrawerPresence = usePanelPresence(
-    Boolean(activeThreadKey && terminalUiState.terminalOpen),
+    Boolean(canUseChatAndTerminal && activeThreadKey && terminalUiState.terminalOpen),
     true,
     panelAnimationsActive,
     activeThreadKey,
@@ -2083,12 +2174,18 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelPresent = rightPanelPresence.present;
   const rightPanelControlsInPanel = shouldUseRightPanelSheet && rightPanelPresent && rightPanelOpen;
   const rightPanelControlsAtRoot = rightPanelPresent && !shouldUseRightPanelSheet;
-  const renderedRightPanelSurface = rightPanelPresence.value?.activeSurface ?? null;
-  const renderedRightPanelSurfaces = rightPanelPresence.value?.surfaces ?? [];
-  const previewMiniPlayerVisible = shouldRenderPreviewMiniPlayer(
-    activePreviewMiniPlayer?.source ?? null,
-    renderedRightPanelSurface,
-  );
+  const renderedRightPanelSurface = canUseLiveWorkspace
+    ? (rightPanelPresence.value?.activeSurface ?? null)
+    : activeRightPanelSurface;
+  const renderedRightPanelSurfaces = canUseLiveWorkspace
+    ? (rightPanelPresence.value?.surfaces ?? [])
+    : rightPanelState.surfaces;
+  const previewMiniPlayerVisible =
+    canUseLiveWorkspace &&
+    shouldRenderPreviewMiniPlayer(
+      activePreviewMiniPlayer?.source ?? null,
+      renderedRightPanelSurface,
+    );
   const canMaximizeRightPanel = rightPanelOpen && !shouldUseRightPanelSheet;
   const rightPanelMaximized =
     canMaximizeRightPanel && maximizedRightPanelThreadKey === routeThreadKey;
@@ -2279,6 +2376,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
   const activeProjectDefaultModelSelection = activeProjectSettings.settings.defaultModelSelection;
   const handleNewThreadInActiveProject = useCallback(() => {
+    if (!canUseLiveWorkspaceRef.current) return;
     startNewThreadForProject(activeProjectRef, handleNewThread);
   }, [activeProjectRef, handleNewThread]);
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
@@ -2460,9 +2558,10 @@ export default function ChatView(props: ChatViewProps) {
     const envs: EnvironmentOption[] = [];
     for (const p of memberProjects) {
       if (seen.has(p.environmentId)) continue;
+      const environment = environmentById.get(p.environmentId) ?? null;
+      if (!canCreateThreadForProject(p.id, environment?.serverConfig)) continue;
       seen.add(p.environmentId);
       const isPrimary = p.environmentId === primaryEnvironmentId;
-      const environment = environmentById.get(p.environmentId) ?? null;
       envs.push({
         environmentId: p.environmentId,
         projectId: p.id,
@@ -2479,13 +2578,30 @@ export default function ChatView(props: ChatViewProps) {
     return envs;
   }, [activeProject, allProjects, projectGroupingSettings, primaryEnvironmentId, environmentById]);
   const hasMultipleEnvironments = logicalProjectEnvironments.length > 1;
+  const privateVmSelected = routeKind === "draft" && draftThread?.startInPrivateVm === true;
+  const [privateVmPickerOpen, setPrivateVmPickerOpen] = useState(false);
+  const [privateVmFilePicker, setPrivateVmFilePicker] = useState<string | null>(null);
+  const privateVmFilePickerRevisionRef = useRef(0);
+  const [privateVmFileSelection, setPrivateVmFileSelectionState] = useState<{
+    scope: string;
+    /** `null` starts the VM without copying ignored files. */
+    selection: ThreadVmMoveEnvironmentFilesResult | null;
+  } | null>(null);
+  const privateVmFileSelectionRef = useRef<typeof privateVmFileSelection>(null);
+  const setPrivateVmFileSelection = useCallback((selection: typeof privateVmFileSelection) => {
+    privateVmFileSelectionRef.current = selection;
+    setPrivateVmFileSelectionState(selection);
+  }, []);
+  const privateVmAccountId = useAtomValue(managedRelaySessionAtom, (session) => session?.accountId);
+  const showPrivateVmOption = routeKind === "draft" && !draftNeedsNewProject;
   const activeEnvironmentOption =
     logicalProjectEnvironments.find(
       (environment) => environment.environmentId === activeThread?.environmentId,
     ) ?? null;
   const showComposerEnvironmentIndicator = shouldShowEnvironmentIndicator({
     activeEnvironment: activeEnvironmentOption,
-    canPickEnvironment: hasMultipleEnvironments,
+    canPickEnvironment: hasMultipleEnvironments || showPrivateVmOption,
+    existingThread: routeKind === "server",
   });
 
   const openPullRequestDialog = useCallback(
@@ -2600,9 +2716,23 @@ export default function ChatView(props: ChatViewProps) {
   const serverConfig = activeThread
     ? (activeEnvironment?.serverConfig ?? null)
     : (primaryEnvironment?.serverConfig ?? null);
+  useLayoutEffect(() => {
+    const explicitThreadRef = explicitDiffOpenRef.current;
+    explicitDiffOpenRef.current = null;
+    // Live Git views open on the checkout. A workflow VM result keeps its saved turn selection.
+    if (
+      canUseLiveWorkspace &&
+      diffOpen &&
+      activeThreadRef &&
+      explicitThreadRef !== activeThreadRef
+    ) {
+      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "unstaged");
+    }
+  }, [activeThreadRef, canUseLiveWorkspace, diffOpen]);
   const providerStatuses = serverConfig?.providers ?? EMPTY_PROVIDERS;
   const supportsSharedPromptQueue =
-    serverConfig?.environment.capabilities.sharedPromptQueue === true;
+    serverConfig?.environment.capabilities.sharedPromptQueue === true ||
+    activeThread?.promptQueue !== undefined;
   const supportsSharedPreparation =
     serverConfig?.environment.capabilities.sharedPreparation === true;
   const sharedPreparation = activeThread?.promptQueue?.preparation;
@@ -2618,12 +2748,15 @@ export default function ChatView(props: ChatViewProps) {
     providers: providerStatuses,
   });
   const pullRequestsCapabilityKnown = serverConfig !== null;
-  const supportsPullRequests = serverConfig?.environment.capabilities.pullRequests === true;
+  const supportsPullRequests =
+    canUseLiveWorkspace && serverConfig?.environment.capabilities.pullRequests === true;
   const attachmentEnvironmentConfig = environmentById.get(environmentId)?.serverConfig ?? null;
   const attachmentUploadsCapabilityKnown = attachmentEnvironmentConfig !== null;
   const supportsQuestionAttachments =
+    !attachmentDisabledReason &&
     attachmentEnvironmentConfig?.environment.capabilities.questionAttachments === true;
   const supportsAttachmentUploads =
+    !attachmentDisabledReason &&
     attachmentEnvironmentConfig?.environment.capabilities.attachmentUploads === true;
   const advertisedFileAttachmentBytes =
     attachmentEnvironmentConfig?.environment.capabilities.fileAttachments?.maxUploadBytes ?? null;
@@ -2641,9 +2774,11 @@ export default function ChatView(props: ChatViewProps) {
   const automaticEnvironment = Boolean(
     clientSettingsHydrated &&
     draftId &&
+    !draftNeedsNewProject &&
     !envLocked &&
     hasMultipleEnvironments &&
     loadBalancingSettings.loadBalancingEnabled &&
+    !privateVmSelected &&
     draftThread?.environmentSelection !== "manual" &&
     (!composerHasAttachments || Boolean(draftThread?.loadBalancedEnvironmentId)) &&
     (!draftThread?.branch || draftThread.environmentSelection === "auto") &&
@@ -2918,6 +3053,7 @@ export default function ChatView(props: ChatViewProps) {
       (status) => status.instanceId === activeThread?.session?.providerInstanceId,
     ) ?? activeProviderStatus;
   const supportsConversationRollback =
+    canUseLiveWorkspace &&
     conversationProviderStatus !== null &&
     conversationProviderStatus.supportsConversationRollback !== false;
   const phase = derivePhase(activeThread?.session ?? null);
@@ -3349,6 +3485,7 @@ export default function ChatView(props: ChatViewProps) {
   const [projectHandoffMessagePreviews] = useState(createMessageAttachmentPreviewProjector);
   const downloadFileAttachment = useCallback(
     async (attachment: ChatFileAttachment) => {
+      if (!canUseLiveWorkspaceRef.current) return;
       const connection = readPreparedConnection(environmentId);
       if (!connection) {
         toastManager.add({ type: "error", title: "The environment is not connected." });
@@ -3378,7 +3515,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const openFileAttachment = useCallback(
     (attachment: ChatFileAttachment) => {
-      if (activeThreadRef) {
+      if (activeThreadRef && canUseLiveWorkspaceRef.current) {
         useRightPanelStore.getState().openAttachment(activeThreadRef, attachment);
         return;
       }
@@ -3389,7 +3526,10 @@ export default function ChatView(props: ChatViewProps) {
     () => selectHandoffImageResources(serverMessages, attachmentPreviewHandoffByMessageId),
     [serverMessages, attachmentPreviewHandoffByMessageId],
   );
-  const serverAttachmentUrls = useAssetUrls(environmentId, serverAttachmentResources);
+  const serverAttachmentUrls = useAssetUrls(
+    environmentId,
+    canUseLiveWorkspace ? serverAttachmentResources : [],
+  );
   const serverAttachmentUrlById = useMemo(
     () =>
       new Map(
@@ -3493,8 +3633,47 @@ export default function ChatView(props: ChatViewProps) {
     };
   }, [attachmentPreviewHandoffByMessageId, clearAttachmentPreviewHandoff, displayServerMessages]);
   const sharedTransportSubmissions = useSharedPromptSubmissions((state) => state.entries);
+  const activeSubmissionIds = useSharedPromptSubmissions((state) => state.activeCommandIds);
+  const sharedQueuePresentation = useMemo(
+    () =>
+      threadPromptQueuePresentation({
+        queue: activeThread?.promptQueue,
+        messages: activeThread?.messages ?? [],
+        sessionStatus: activeThread?.session?.status,
+        archived: activeThread?.archivedAt != null,
+        unavailable: activeEnvironmentUnavailable || threadDetailLoading,
+        workflowControlled: !workflowFollowUp && activeThread?.workflowJob != null,
+        moving:
+          routeServerThreadShell?.relayRouting !== undefined &&
+          routeServerThreadShell.relayRouting.phase !== "active",
+      }),
+    [
+      activeThread?.promptQueue,
+      activeThread?.messages,
+      activeThread?.session?.status,
+      activeThread?.archivedAt,
+      activeThread?.workflowJob,
+      workflowFollowUp,
+      routeServerThreadShell?.relayRouting,
+      activeEnvironmentUnavailable,
+      threadDetailLoading,
+    ],
+  );
   const timelineMessages = useMemo(() => {
-    const messages = displayServerMessages;
+    const messages = projectSharedPromptTimeline({
+      messages: displayServerMessages,
+      optimistic: optimisticUserMessages,
+      submissions: sharedTransportSubmissions.filter(
+        (submission) =>
+          submission.environmentId === activeThread?.environmentId &&
+          submission.command.type === "thread.turn.start" &&
+          submission.command.threadId === activeThread.id,
+      ),
+      activeCommandIds: activeSubmissionIds,
+      queueMessageIds: activeThread?.promptQueue?.entries.map((entry) => entry.messageId) ?? [],
+      presentation: sharedQueuePresentation,
+      shared: supportsSharedPromptQueue,
+    });
     const serverMessagesWithPreviewHandoff =
       Object.keys(attachmentPreviewHandoffByMessageId).length === 0
         ? messages
@@ -3522,29 +3701,7 @@ export default function ChatView(props: ChatViewProps) {
             });
           });
 
-    const acceptedQueueIds = new Set(
-      activeThread?.promptQueue?.entries.map((entry) => entry.messageId),
-    );
-    for (const submission of sharedTransportSubmissions) {
-      if (
-        submission.environmentId === activeThread?.environmentId &&
-        submission.command.type === "thread.turn.start" &&
-        submission.command.threadId === activeThread.id
-      )
-        acceptedQueueIds.add(submission.command.message.messageId);
-    }
-    const localMessages = optimisticUserMessages.filter(
-      (message) => !acceptedQueueIds.has(message.id),
-    );
-    if (localMessages.length === 0) {
-      return serverMessagesWithPreviewHandoff;
-    }
-    const serverIds = new Set(serverMessagesWithPreviewHandoff.map((message) => message.id));
-    const pendingMessages = localMessages.filter((message) => !serverIds.has(message.id));
-    if (pendingMessages.length === 0) {
-      return serverMessagesWithPreviewHandoff;
-    }
-    return [...serverMessagesWithPreviewHandoff, ...pendingMessages];
+    return serverMessagesWithPreviewHandoff;
   }, [
     attachmentPreviewHandoffByMessageId,
     displayServerMessages,
@@ -3553,8 +3710,40 @@ export default function ChatView(props: ChatViewProps) {
     activeThread?.environmentId,
     activeThread?.id,
     sharedTransportSubmissions,
+    activeSubmissionIds,
+    sharedQueuePresentation,
+    supportsSharedPromptQueue,
     projectHandoffMessagePreviews,
   ]);
+  const representedSharedMessageIds = useMemo(
+    () => [
+      ...new Set([
+        ...timelineMessages.map((message) => message.id),
+        ...(activeThread?.promptQueue?.entries.map((entry) => entry.messageId) ?? []),
+      ]),
+    ],
+    [timelineMessages, activeThread?.promptQueue],
+  );
+  const relayRepresentedMessageIds = useMemo(
+    () => [
+      ...new Set([
+        ...representedSharedMessageIds,
+        ...sharedTransportSubmissions.flatMap((submission) =>
+          submission.environmentId === activeThread?.environmentId &&
+          submission.command.type === "thread.turn.start" &&
+          submission.command.threadId === activeThread.id
+            ? [submission.command.message.messageId]
+            : [],
+        ),
+      ]),
+    ],
+    [
+      representedSharedMessageIds,
+      activeThread?.environmentId,
+      activeThread?.id,
+      sharedTransportSubmissions,
+    ],
+  );
   const timelineProjectionRef = useRef<{
     threadKey: string | null;
     projection: TimelineEntriesProjection;
@@ -3599,7 +3788,7 @@ export default function ChatView(props: ChatViewProps) {
     sharedPreparation?.state === "running" ||
     heldWorktreeSetup?.phase === "running";
   const worktreeSetupQuery = useEnvironmentQuery(
-    routeThreadPreparesWorktree
+    canUseLiveWorkspace && routeThreadPreparesWorktree
       ? vcsEnvironment.worktreeSetup({
           environmentId: routeThreadRef.environmentId,
           input: { threadId: routeThreadRef.threadId },
@@ -3686,7 +3875,7 @@ export default function ChatView(props: ChatViewProps) {
         worktreePath: activeThread?.worktreePath ?? null,
       })
     : null;
-  const gitStatusCwd = activeThread?.worktreePath ?? gitCwd;
+  const gitStatusCwd = canUseLiveWorkspace ? (activeThread?.worktreePath ?? gitCwd) : null;
   const gitStatusQuery = useEnvironmentQuery(
     gitStatusCwd === null
       ? null
@@ -3752,12 +3941,11 @@ export default function ChatView(props: ChatViewProps) {
       setDismissedProviderStatusBannerKey(null);
     }
   }, [dismissedProviderStatusBannerKey, providerStatusBannerKey]);
-  const visibleProviderStatus = shouldShowProviderStatusBanner(
-    activeProviderStatus,
-    dismissedProviderStatusBannerKey,
-  )
-    ? activeProviderStatus
-    : null;
+  const visibleProviderStatus =
+    canUseLiveWorkspace &&
+    shouldShowProviderStatusBanner(activeProviderStatus, dismissedProviderStatusBannerKey)
+      ? activeProviderStatus
+      : null;
   const hasTimelineTopBanner = Boolean(visibleThreadError) || visibleProviderStatus !== null;
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadWorktreePath = activeThread?.worktreePath ?? null;
@@ -3792,7 +3980,27 @@ export default function ChatView(props: ChatViewProps) {
       rememberCheckoutIsRepo(environmentId, gitStatusCwd, liveIsGitRepo);
     }
   }, [environmentId, gitStatusCwd, liveIsGitRepo]);
-  const isGitRepo = liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true;
+  const isGitRepo =
+    canUseLiveWorkspace &&
+    (liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true);
+  const privateVmStartup = usePrivateVmStartup({
+    environmentId,
+    threadId,
+    checkoutPath: activeProject?.workspaceRoot ?? null,
+    queue: activeThread?.promptQueue,
+  });
+  const privateVmEligibility = useNewPrivateVmEligibility({
+    enabled:
+      showPrivateVmOption &&
+      (privateVmPickerOpen || privateVmSelected || privateVmFilePicker !== null),
+    project: activeProject,
+    provider: activeProviderInstanceId
+      ? { instanceId: activeProviderInstanceId, driver: selectedProvider }
+      : undefined,
+    connected: activeEnvironmentConnectionPhase === "connected",
+    serverConfig,
+  });
+  const diffAvailable = isServerThread && (workflowVmResultReader || isGitRepo);
   // Keep a hidden, off-flow strip mounted for existing threads so the composer
   // can measure whether its relocated controls fit. The visible chrome remains
   // content-driven: Git/environment context or controls that actually fit.
@@ -3835,16 +4043,17 @@ export default function ChatView(props: ChatViewProps) {
     [keybindings, terminalShortcutLabelOptions],
   );
   const onToggleDiff = useCallback(() => {
-    if (!isServerThread) {
-      return;
+    if (!isServerThread || !activeThreadRef) return;
+    if (!diffOpen) onDiffPanelOpen?.();
+    const panels = useRightPanelStore.getState();
+    if (canUseLiveWorkspace) {
+      panels.toggle(activeThreadRef, "diff");
+    } else if (diffOpen) {
+      panels.close(activeThreadRef);
+    } else {
+      panels.open(activeThreadRef, "diff");
     }
-    if (!diffOpen) {
-      onDiffPanelOpen?.();
-    }
-    if (activeThreadRef) {
-      useRightPanelStore.getState().toggle(activeThreadRef, "diff");
-    }
-  }, [activeThreadRef, diffOpen, isServerThread, onDiffPanelOpen]);
+  }, [activeThreadRef, canUseLiveWorkspace, diffOpen, isServerThread, onDiffPanelOpen]);
 
   const needsLoadBalancing = automaticEnvironment && !draftThread?.loadBalancedEnvironmentId;
   const loadBalancingCandidates = useMemo(
@@ -3918,8 +4127,10 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing.refresh(
       logicalProjectEnvironments.map((environment) => environment.environmentId),
     );
+    setPrivateVmFileSelection(null);
     setDraftThreadContext(draftId, {
       environmentSelection: "auto",
+      startInPrivateVm: false,
       loadBalancedEnvironmentId: null,
       branch: null,
       worktreePath: null,
@@ -3931,6 +4142,7 @@ export default function ChatView(props: ChatViewProps) {
     loadBalancing.refresh,
     logicalProjectEnvironments,
     composerHasAttachments,
+    setPrivateVmFileSelection,
   ]);
   const autoEnvironmentLabel = automaticEnvironment
     ? draftThread?.loadBalancedEnvironmentId
@@ -3952,13 +4164,21 @@ export default function ChatView(props: ChatViewProps) {
         (env) => env.environmentId === nextEnvironmentId,
       );
       if (!target) return;
+      setPrivateVmFileSelection(null);
       setDraftThreadContext(draftId, {
         projectRef: scopeProjectRef(target.environmentId, target.projectId),
         environmentSelection: "manual",
+        startInPrivateVm: false,
         loadBalancedEnvironmentId: null,
       });
     },
-    [draftId, envLocked, logicalProjectEnvironments, setDraftThreadContext],
+    [
+      draftId,
+      envLocked,
+      logicalProjectEnvironments,
+      setDraftThreadContext,
+      setPrivateVmFileSelection,
+    ],
   );
 
   const activeTerminalGroup =
@@ -4014,6 +4234,7 @@ export default function ChatView(props: ChatViewProps) {
     () => {},
   );
   const onInterrupt = useCallback(async () => {
+    if (!canUseChatAndTerminalRef.current) return;
     const { activeThread, phase, setThreadError } = interruptContextRef.current;
     if (activeThread && supportsSharedPromptQueue) {
       const result = await pauseSharedQueue({
@@ -4092,7 +4313,7 @@ export default function ChatView(props: ChatViewProps) {
     [activeThreadRef, storeSetTerminalOpen],
   );
   const toggleTerminalVisibility = useCallback(() => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !canUseChatAndTerminalRef.current) return;
     const nextOpen = !terminalUiState.terminalOpen;
     if (nextOpen && terminalUiState.terminalIds.length === 0) {
       if (!activeThreadId || !activeProject) {
@@ -4136,7 +4357,13 @@ export default function ChatView(props: ChatViewProps) {
   ]);
   const splitTerminal = useCallback(
     (direction: "horizontal" | "vertical" = "horizontal") => {
-      if (!activeThreadRef || hasReachedSplitLimit || !activeThreadId || !activeProject) {
+      if (
+        !canUseChatAndTerminalRef.current ||
+        !activeThreadRef ||
+        hasReachedSplitLimit ||
+        !activeThreadId ||
+        !activeProject
+      ) {
         return;
       }
       const cwdForOpen = gitCwd ?? activeProject.workspaceRoot;
@@ -4179,7 +4406,12 @@ export default function ChatView(props: ChatViewProps) {
     ],
   );
   const createNewTerminal = useCallback(() => {
-    if (!activeThreadRef || !activeThreadId || !activeProject) {
+    if (
+      !canUseChatAndTerminalRef.current ||
+      !activeThreadRef ||
+      !activeThreadId ||
+      !activeProject
+    ) {
       return;
     }
     const cwdForOpen = gitCwd ?? activeProject.workspaceRoot;
@@ -4215,7 +4447,7 @@ export default function ChatView(props: ChatViewProps) {
   ]);
   const closeTerminal = useCallback(
     (terminalId: string) => {
-      if (!activeThreadId || !activeThreadRef) return;
+      if (!canUseChatAndTerminalRef.current || !activeThreadId || !activeThreadRef) return;
       const fallbackExitWrite = () =>
         writeTerminal({
           environmentId,
@@ -4257,7 +4489,8 @@ export default function ChatView(props: ChatViewProps) {
         rememberAsLastInvoked?: boolean;
       },
     ) => {
-      if (!activeThreadId || !activeProject || !activeThread) return;
+      if (!canUseLiveWorkspaceRef.current || !activeThreadId || !activeProject || !activeThread)
+        return;
       if (options?.rememberAsLastInvoked !== false) {
         setLastInvokedScriptByProjectId((current) => {
           if (current[activeProject.id] === script.id) return current;
@@ -4601,7 +4834,7 @@ export default function ChatView(props: ChatViewProps) {
   );
   const createBrowserSurface = useCallback(
     (profileId?: string) => {
-      if (!activeThreadRef) return;
+      if (!activeThreadRef || !canUseLiveWorkspaceRef.current) return;
       void addBrowserSurface({
         threadRef: activeThreadRef,
         openPreview,
@@ -4623,13 +4856,14 @@ export default function ChatView(props: ChatViewProps) {
     [activeThreadRef, openPreview],
   );
   const addDiffSurface = useCallback(() => {
-    if (!activeThreadRef || !isServerThread || !isGitRepo) return;
-    useDiffPanelStore.getState().selectGitScope(activeThreadRef, "unstaged");
+    if (!activeThreadRef || !diffAvailable) return;
+    if (canUseLiveWorkspace)
+      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "unstaged");
     useRightPanelStore.getState().open(activeThreadRef, "diff");
     onDiffPanelOpen?.();
-  }, [activeThreadRef, isGitRepo, isServerThread, onDiffPanelOpen]);
+  }, [activeThreadRef, canUseLiveWorkspace, diffAvailable, onDiffPanelOpen]);
   const addFilesSurface = useCallback(() => {
-    if (!activeThreadRef || !activeProject) return;
+    if (!activeThreadRef || !activeProject || !canUseLiveWorkspaceRef.current) return;
     useRightPanelStore.getState().open(activeThreadRef, "files");
   }, [activeProject, activeThreadRef]);
   const addAgentsSurface = useCallback(() => {
@@ -4637,7 +4871,7 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().open(activeThreadRef, "agents");
   }, [activeThreadRef]);
   const supportsThreadPullRequests =
-    serverConfig?.environment.capabilities.threadPullRequests === true;
+    canUseLiveWorkspace && serverConfig?.environment.capabilities.threadPullRequests === true;
   const visiblePullRequests = visibleThreadPullRequests(
     (activeThreadShell ?? activeThread)?.pullRequests ?? [],
   );
@@ -4649,11 +4883,11 @@ export default function ChatView(props: ChatViewProps) {
     useRightPanelStore.getState().open(activeThreadRef, "pull-requests");
   }, [activeThreadRef, pullRequestsSurfaceAvailable]);
   const { state: deviceState, loaded: deviceStateLoaded } = useDeviceState(
-    activeThreadRef?.environmentId ?? null,
+    canUseLiveWorkspace ? (activeThreadRef?.environmentId ?? null) : null,
   );
   const [deviceSetupThread, setDeviceSetupThread] = useState<ScopedThreadRef | null>(null);
   const addDeviceSurface = useCallback(() => {
-    if (!activeThreadRef) return;
+    if (!activeThreadRef || !canUseLiveWorkspaceRef.current) return;
     if (!deviceState.onboardingCompleted || deviceState.hostStatus === "disabled") {
       setDeviceSetupThread(activeThreadRef);
       return;
@@ -4734,7 +4968,7 @@ export default function ChatView(props: ChatViewProps) {
   }, [activePreviewMiniPlayer, activeThreadRef, deviceState.sessions, deviceStateLoaded]);
   const openFileSurface = useCallback(
     (relativePath: string) => {
-      if (!activeThreadRef || !activeProject) return;
+      if (!activeThreadRef || !activeProject || !canUseLiveWorkspaceRef.current) return;
       useRightPanelStore.getState().openFile(activeThreadRef, relativePath);
     },
     [activeProject, activeThreadRef],
@@ -4810,6 +5044,7 @@ export default function ChatView(props: ChatViewProps) {
       reference: linkedThreadPullRequest,
     };
     const followSelectedPullRequest =
+      canUseLiveWorkspace &&
       previousPullRequest?.threadKey === activeThreadKey &&
       shouldRetargetThreadPullRequestPanel(
         previousPullRequest.reference,
@@ -4858,7 +5093,7 @@ export default function ChatView(props: ChatViewProps) {
         );
       }
     }
-    if (threadDetailLoading) return;
+    if (threadDetailLoading || !canUseLiveWorkspace) return;
 
     const settledTurnId = latestTurnSettled ? (activeLatestTurn?.turnId ?? null) : null;
     const newlyCompletedTurnId = shouldOpenProactiveTurnDiff({
@@ -4904,6 +5139,7 @@ export default function ChatView(props: ChatViewProps) {
     activeRunningTurnId,
     activeThreadKey,
     activeThreadRef,
+    canUseLiveWorkspace,
     clientSettingsHydrated,
     gitStatusQuery.data?.isRepo,
     isServerThread,
@@ -4937,7 +5173,8 @@ export default function ChatView(props: ChatViewProps) {
     }
   }, [activeRightPanelSurface, activeThreadRef]);
   const togglePreviewPanel = useCallback(() => {
-    if (!activeThreadRef || !isPreviewSupportedInRuntime()) return;
+    if (!activeThreadRef || !isPreviewSupportedInRuntime() || !canUseLiveWorkspaceRef.current)
+      return;
     if (previewPanelOpen) {
       closePreviewPanel();
       return;
@@ -4956,7 +5193,8 @@ export default function ChatView(props: ChatViewProps) {
     previewPanelOpen,
   ]);
   const addTerminalSurface = useCallback(() => {
-    if (!activeThreadRef || !activeThreadId || !activeProject) return;
+    if (!canUseLiveWorkspaceRef.current || !activeThreadRef || !activeThreadId || !activeProject)
+      return;
     const cwd = gitCwd ?? activeProject.workspaceRoot;
     const terminalId = nextTerminalId(allocatableActiveTerminalIds);
     useRightPanelStore.getState().openTerminal(activeThreadRef, terminalId);
@@ -4986,6 +5224,7 @@ export default function ChatView(props: ChatViewProps) {
   const splitPanelTerminal = useCallback(
     (direction: "horizontal" | "vertical" = "horizontal") => {
       if (
+        !canUseLiveWorkspaceRef.current ||
         !activeThreadRef ||
         !activeThreadId ||
         !activeProject ||
@@ -5093,8 +5332,12 @@ export default function ChatView(props: ChatViewProps) {
       closePreviewPanel();
       return;
     }
+    if (!canUseLiveWorkspace) {
+      addDiffSurface();
+      return;
+    }
     useRightPanelStore.getState().toggleVisibility(activeThreadRef);
-  }, [activeThreadRef, closePreviewPanel, rightPanelOpen]);
+  }, [activeThreadRef, addDiffSurface, canUseLiveWorkspace, closePreviewPanel, rightPanelOpen]);
   const toggleRightPanelMaximized = useCallback(() => {
     if (!canMaximizeRightPanel) return;
     setMaximizedRightPanelThreadKey((threadKey) =>
@@ -5858,11 +6101,10 @@ export default function ChatView(props: ChatViewProps) {
     if (removedMessages.length === 0) {
       return;
     }
-    const timer = window.setTimeout(() => {
-      setOptimisticUserMessages((existing) =>
-        existing.filter((message) => !serverIds.has(message.id)),
-      );
-    }, 0);
+    // oxlint-disable-next-line react/set-state-in-effect -- Authoritative queue acceptance transfers ownership away from local optimistic rows.
+    setOptimisticUserMessages((existing) =>
+      existing.filter((message) => !serverIds.has(message.id)),
+    );
     for (const removedMessage of removedMessages) {
       const previewUrls = collectUserMessageBlobPreviewUrls(removedMessage);
       if (previewUrls.length > 0) {
@@ -5871,9 +6113,6 @@ export default function ChatView(props: ChatViewProps) {
       }
       revokeUserMessagePreviewUrls(removedMessage);
     }
-    return () => {
-      window.clearTimeout(timer);
-    };
   }, [
     activeThread?.id,
     activeThread?.messages,
@@ -5928,6 +6167,40 @@ export default function ChatView(props: ChatViewProps) {
     requestedEnvMode: envMode,
     isGitRepo,
   });
+  const privateVmDisabledReason =
+    envMode !== "local" || activeWorktreePath !== null
+      ? "Choose Current checkout to start in a private VM."
+      : multipleModelSelections !== null
+        ? "Choose one Codex model to start in a private VM."
+        : privateVmEligibility;
+  const privateVmFileScope = JSON.stringify([
+    draftId,
+    privateVmAccountId,
+    threadMoveRelayUrl(),
+    environmentId,
+    activeProject?.id,
+    activeProject?.workspaceRoot,
+    activeWorktreePath,
+    gitStatusQuery.data?.refName,
+    envMode,
+  ]);
+  const privateVmSourceLabel =
+    activeEnvironmentOption?.label ?? activeEnvironment?.label ?? "the source machine";
+  const openPrivateVmFilePicker = () => {
+    // Opening the picker supersedes a send still waiting for attachments.
+    privateVmFilePickerRevisionRef.current += 1;
+    setPrivateVmFilePicker(privateVmFileScope);
+  };
+  if (privateVmFilePicker !== null && privateVmFilePicker !== privateVmFileScope)
+    setPrivateVmFilePicker(null);
+  if (privateVmFileSelection !== null && privateVmFileSelection.scope !== privateVmFileScope)
+    setPrivateVmFileSelectionState(null);
+  const privateVmFileScopeRef = useRef(privateVmFileScope);
+  useLayoutEffect(() => {
+    privateVmFileScopeRef.current = privateVmFileScope;
+    if (privateVmFileSelectionRef.current?.scope !== privateVmFileScope)
+      privateVmFileSelectionRef.current = null;
+  }, [privateVmFileScope]);
   const localCheckoutBranchMismatch = useMemo(
     () =>
       isServerThread
@@ -6801,6 +7074,7 @@ export default function ChatView(props: ChatViewProps) {
       const shortcutContext = getShortcutContext(event.target);
 
       if (
+        canUseLiveWorkspaceRef.current &&
         !shortcutContext.terminalFocus &&
         !shortcutContext.modelPickerOpen &&
         shouldTypeToFocusComposer(event)
@@ -6816,6 +7090,16 @@ export default function ChatView(props: ChatViewProps) {
         context: shortcutContext,
       });
       if (!command) return;
+      if (
+        !canUseLiveWorkspaceRef.current &&
+        !(
+          canUseChatAndTerminalRef.current && isDrawerTerminalShortcut(command, terminalFocusOwner)
+        ) &&
+        command !== "thread.copyReference" &&
+        command !== "diff.toggle" &&
+        !command.startsWith("rightPanel.")
+      )
+        return;
 
       if (command === "thread.copyReference") {
         event.preventDefault();
@@ -7135,6 +7419,7 @@ export default function ChatView(props: ChatViewProps) {
 
   const onRevertToTurnCount = useCallback(
     async (turnCount: number, messageId: MessageId, restoreFiles?: boolean) => {
+      if (!canUseLiveWorkspaceRef.current) return;
       const localApi = readLocalApi();
       if (!localApi || !activeThread || isRevertingCheckpoint) return;
       const message = activeThread.messages.find((message) => message.id === messageId);
@@ -7179,6 +7464,7 @@ export default function ChatView(props: ChatViewProps) {
           httpBaseUrl: connection.httpBaseUrl,
           createAssetUrl: createAttachmentAssetUrl,
         });
+        if (!canUseLiveWorkspaceRef.current) return;
         const store = useComposerDraftStore.getState();
         const draft = store.getComposerDraft(composerDraftTarget);
         if (
@@ -7265,6 +7551,7 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const onCompactContext = async () => {
+    if (!canUseLiveWorkspaceRef.current) return;
     const expectedAccountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null;
     if (compactDisabled || !activeThread || !clientSettingsHydrated || sendInFlightRef.current) {
       return;
@@ -7343,13 +7630,28 @@ export default function ChatView(props: ChatViewProps) {
   // Puts queued messages back into the composer, e.g. after Stop or a failed
   // send. Prompts join with blank lines; attachments and contexts are added.
   const restoreQueuedMessagesToComposer = (messages: ReadonlyArray<QueuedComposerMessage>) => {
-    if (messages.length === 0) return;
+    if (!messages.length || !activeThreadKey) return;
+    const restoredSkills = restoreQueuedSkillSelections(
+      activeThreadKey,
+      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.organizationSkills,
+      messages,
+    );
+    if (!restoredSkills) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "info",
+          title: "Kept the prompts in the queue",
+          description: skillDraftOverflowMessage,
+        }),
+      );
+      return;
+    }
     const prompts = [promptRef.current, ...messages.map((message) => message.prompt)]
       .map((prompt) => prompt.trim())
       .filter((prompt) => prompt.length > 0);
     const nextPrompt = prompts.join("\n\n");
     promptRef.current = nextPrompt;
-    setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    setComposerDraftPrompt(composerDraftTarget, nextPrompt, restoredSkills);
     // The draft store silently drops attachments over the per-turn cap. Split
     // the overflow back into the queue so nothing is lost; the user can send
     // the first batch and the rest follows as a queued message.
@@ -7426,6 +7728,21 @@ export default function ChatView(props: ChatViewProps) {
     queuedMessage?: QueuedComposerMessage,
   ) => {
     e?.preventDefault();
+    if (!canUseChatAndTerminalRef.current) return;
+    // A held first message has its own recovery path and never enters the
+    // source machine's ordinary prompt queue.
+    if (readPrivateVmLaunch(threadId)) return;
+    if (
+      !workflowFollowUp &&
+      activeThread?.workflowJob &&
+      (!activePendingProgress || directAnnotation || queuedMessage)
+    ) {
+      setThreadError(
+        activeThread.id,
+        "Use the workflow job's review, retry or Cancel controls in Workflows.",
+      );
+      return;
+    }
     const expectedAccountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null;
     if (queuedMessage && queuedMessage.ownerAccountId !== expectedAccountId) {
       if (activeThreadKey)
@@ -7573,6 +7890,10 @@ export default function ChatView(props: ChatViewProps) {
       directAnnotation?.image && annotationImageAppended
         ? [...sendContextImages, directAnnotation.image]
         : sendContextImages;
+    if (attachmentDisabledReason && (composerImages.length || composerFiles.length)) {
+      setThreadError(activeThread.id, attachmentDisabledReason);
+      return;
+    }
     const composerPreviewAnnotations =
       directAnnotation &&
       !sendContextPreviewAnnotations.some(
@@ -7601,6 +7922,35 @@ export default function ChatView(props: ChatViewProps) {
             previewAnnotationContextReference(directAnnotation.annotation),
           ])
         : promptRef.current;
+    const organizationSkills = queuedMessage
+      ? queuedMessage.organizationSkills
+      : useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.organizationSkills;
+    if (organizationSkills?.length) {
+      if (
+        !supportsOrganizationSkillProvider(ctxSelectedProvider) ||
+        multipleModelSelections !== null
+      ) {
+        setThreadError(
+          threadId,
+          "Choose one Codex or Claude model to use organization skills in this VM.",
+        );
+        return;
+      }
+      const environment = appAtomRegistry
+        .get(environmentServerConfigsAtom)
+        .get(environmentId)?.environment;
+      if (
+        environment?.threadVm?.threadId !== threadId ||
+        !environment.capabilities.organizationSkillPrompts ||
+        workflowFollowUp
+      ) {
+        setThreadError(
+          threadId,
+          "Update the private VM runner before sending organization skills.",
+        );
+        return;
+      }
+    }
     const {
       trimmedPrompt: trimmed,
       sendableTerminalContexts: sendableComposerTerminalContexts,
@@ -7681,6 +8031,7 @@ export default function ChatView(props: ChatViewProps) {
     ) {
       const followUp = resolvePlanFollowUpSubmission({
         draftText: promptForSend,
+        organizationSkills,
         planMarkdown: activeProposedPlan.planMarkdown,
       });
       const outgoingFollowUpText = formatOutgoingPrompt({
@@ -7706,6 +8057,7 @@ export default function ChatView(props: ChatViewProps) {
       const followUpSent = await onSubmitPlanFollowUp({
         expectedAccountId,
         text: followUp.text,
+        organizationSkills: followUp.organizationSkills,
         context: buildMessageContext({
           terminalContexts: sendableComposerTerminalContexts,
           reviewComments: composerReviewComments,
@@ -7714,16 +8066,47 @@ export default function ChatView(props: ChatViewProps) {
         interactionMode: followUp.interactionMode,
       });
       if (!followUpSent) {
+        if (
+          !followUpPromptSnapshot.trim() &&
+          !followUpTerminalContexts.length &&
+          !followUpReviewComments.length &&
+          !followUpPreviewAnnotations.length
+        )
+          return;
+        if (
+          activeThreadKey &&
+          composerDraftHasUserContent(
+            useComposerDraftStore.getState().getComposerDraft(composerDraftTarget),
+          )
+        ) {
+          useQueuedMessageStore.getState().enqueue(activeThreadKey, {
+            ownerAccountId: expectedAccountId,
+            prompt: followUpPromptSnapshot,
+            organizationSkills,
+            images: [],
+            files: [],
+            terminalContexts: followUpTerminalContexts,
+            reviewComments: followUpReviewComments,
+            previewAnnotations: followUpPreviewAnnotations,
+            submissionIntent: "foreground",
+            holdUntilUserAction: true,
+            queuedAfterToolActivityId: null,
+            createdAt: new Date().toISOString(),
+          });
+          return;
+        }
         promptRef.current = followUpPromptSnapshot;
         composerTerminalContextsRef.current = [...followUpTerminalContexts];
         restorePlanFollowUpComposer({
           snapshot: {
             prompt: followUpPromptSnapshot,
+            organizationSkills,
             terminalContexts: followUpTerminalContexts,
             reviewComments: followUpReviewComments,
             previewAnnotations: followUpPreviewAnnotations,
           },
-          writePrompt: (prompt) => setComposerDraftPrompt(composerDraftTarget, prompt),
+          writePrompt: (prompt, skills) =>
+            setComposerDraftPrompt(composerDraftTarget, prompt, skills),
           writeTerminalContexts: (contexts) =>
             setComposerDraftTerminalContexts(composerDraftTarget, [...contexts]),
           writeReviewComments: (comments) =>
@@ -7797,6 +8180,7 @@ export default function ChatView(props: ChatViewProps) {
       }
       useQueuedMessageStore.getState().enqueue(activeThreadKey, {
         prompt: promptForSend,
+        ...(organizationSkills?.length ? { organizationSkills } : {}),
         ownerAccountId: expectedAccountId,
         images: [...composerImages],
         files: [...composerFiles],
@@ -7819,7 +8203,8 @@ export default function ChatView(props: ChatViewProps) {
       return;
     }
     const threadIdForSend = activeThread.id;
-    const isFirstMessage = !isServerThread || activeThread.messages.length === 0;
+    const isFirstMessage =
+      !workflowFollowUp && (!isServerThread || activeThread.messages.length === 0);
     const baseBranchForWorktree =
       isFirstMessage && sendEnvMode === "worktree" && !activeThread.worktreePath
         ? activeThreadBranch
@@ -7877,6 +8262,126 @@ export default function ChatView(props: ChatViewProps) {
       // user to edit via Cancel, instead of failing on every boundary.
       if (queuedMessage && activeThreadKey) {
         useQueuedMessageStore.getState().holdAtFront(activeThreadKey, queuedMessage);
+      }
+      return;
+    }
+
+    if (privateVmSelected) {
+      const relayUrl = threadMoveRelayUrl();
+      const blocker =
+        privateVmDisabledReason ??
+        (!isFirstMessage || !draftId || directAnnotation || queuedMessage
+          ? "Start a new chat to send its first message to a private VM."
+          : null) ??
+        (!relayUrl || !expectedAccountId
+          ? "Sign in to Launchpad Connect to start in a private VM."
+          : null);
+      if (blocker || !relayUrl || !expectedAccountId) {
+        setThreadError(threadIdForSend, blocker);
+        return;
+      }
+      if (privateVmFileSelection?.scope !== privateVmFileScope) {
+        openPrivateVmFilePicker();
+        return;
+      }
+      const fileSelection = privateVmFileSelection.selection;
+      const filePickerRevision = privateVmFilePickerRevisionRef.current;
+
+      sendInFlightRef.current = true;
+      try {
+        await withPrivateVmLaunchLock(threadIdForSend, async () => {
+          if (readPrivateVmLaunch(threadIdForSend)) return;
+          for (const attachment of composerAttachmentsSnapshot)
+            startAttachmentUpload({
+              environmentId,
+              image: attachment,
+              draftTarget: composerDraftTarget,
+            });
+          await awaitAttachmentUploads(composerAttachmentsSnapshot.map(({ id }) => id));
+          const currentDraft = draftId && useComposerDraftStore.getState().getDraftSession(draftId);
+          if (
+            !currentDraft ||
+            currentRouteThreadKeyRef.current !== routeThreadKey ||
+            privateVmFileScopeRef.current !== privateVmFileScope ||
+            appAtomRegistry.get(managedRelaySessionAtom)?.accountId !== expectedAccountId ||
+            threadMoveRelayUrl() !== relayUrl
+          )
+            return;
+          if (
+            !currentDraft.startInPrivateVm ||
+            privateVmFileSelectionRef.current !== privateVmFileSelection ||
+            privateVmFilePickerRevisionRef.current !== filePickerRevision
+          ) {
+            setThreadError(threadIdForSend, "Private VM settings changed. Send again to use them.");
+            return;
+          }
+          const attachments = getUploadedAttachments({
+            environmentId,
+            images: composerAttachmentsSnapshot,
+          });
+          if (!attachments)
+            throw new Error("Retry or remove failed attachments before starting the private VM.");
+          const title = truncate(
+            assistantCitationsToPlainText(stripInlineContextReferences(trimmed)).trim() ||
+              composerAttachmentsSnapshot[0]?.name ||
+              "New thread",
+          );
+          const createdAt = new Date().toISOString();
+          const context = buildOutgoingMessageContext(attachments.map(({ id }) => id));
+          writePrivateVmLaunch(threadIdForSend, {
+            accountId: expectedAccountId,
+            relayUrl,
+            sourceEnvironmentId: environmentId,
+            projectId: activeProject.id,
+            branch: gitStatusQuery.data?.refName ?? activeThreadBranch,
+            title,
+            createCommandId: CommandId.make(randomUUID()),
+            phase: isServerThread ? "verify" : "create",
+            move: {
+              type: "thread.move.enqueue",
+              commandId: CommandId.make(randomUUID()),
+              messageId: newMessageId(),
+              threadId: threadIdForSend,
+              destination: fileSelection
+                ? {
+                    kind: "vm",
+                    environmentFiles: fileSelection.files,
+                    environmentFileSource: {
+                      environmentId,
+                      checkoutKey: fileSelection.checkoutKey,
+                    },
+                  }
+                : { kind: "vm" },
+              position: "next",
+              createdAt,
+            },
+            prompt: {
+              type: "thread.turn.start",
+              commandId: CommandId.make(randomUUID()),
+              threadId: threadIdForSend,
+              message: {
+                messageId: newMessageId(),
+                role: "user",
+                text: outgoingMessageText,
+                attachments,
+                ...(context ? { context } : {}),
+              },
+              modelSelection: ctxSelectedModelSelection,
+              titleSeed: title,
+              runtimeMode,
+              interactionMode: sendInteractionMode,
+              createdAt,
+            },
+          });
+          setThreadError(threadIdForSend, null);
+        });
+      } catch (cause) {
+        setThreadError(
+          threadIdForSend,
+          cause instanceof Error ? cause.message : "Could not save private VM setup.",
+        );
+      } finally {
+        sendInFlightRef.current = false;
       }
       return;
     }
@@ -8294,7 +8799,7 @@ export default function ChatView(props: ChatViewProps) {
         const restoreFailedDraft = () => {
           setMultipleModelSelections(failedSelections);
           if (clearedDraft) {
-            setComposerDraftPrompt(composerDraftTarget, messageTextForSend);
+            setComposerDraftPrompt(composerDraftTarget, messageTextForSend, organizationSkills);
             addComposerDraftImages(
               composerDraftTarget,
               composerImagesSnapshot.map(cloneComposerImageForRetry),
@@ -8558,6 +9063,7 @@ export default function ChatView(props: ChatViewProps) {
           expectedAccountId,
           message: {
             messageId: messageIdForSend,
+            ...(organizationSkills?.length ? { organizationSkills } : {}),
             role: "user",
             text: outgoingMessageText,
             attachments: turnAttachmentsResult.value,
@@ -8740,7 +9246,7 @@ export default function ChatView(props: ChatViewProps) {
         composerImagesRef.current = retryComposerImages;
         composerFilesRef.current = composerFilesSnapshot;
         composerTerminalContextsRef.current = composerTerminalContextsSnapshot;
-        setComposerDraftPrompt(composerDraftTarget, messageTextForSend);
+        setComposerDraftPrompt(composerDraftTarget, messageTextForSend, organizationSkills);
         addComposerDraftImages(composerDraftTarget, retryComposerImages);
         addComposerDraftFiles(composerDraftTarget, composerFilesSnapshot);
         setComposerDraftTerminalContexts(composerDraftTarget, composerTerminalContextsSnapshot);
@@ -8824,6 +9330,7 @@ export default function ChatView(props: ChatViewProps) {
   // leaves the message queued. Re-run when any of them clear so a due message
   // does not wait for an unrelated phase change.
   const queueSendGate =
+    !canUseChatAndTerminal ||
     activeEnvironmentUnavailable ||
     !clientSettingsHydrated ||
     isRevertingCheckpoint ||
@@ -9135,11 +9642,13 @@ export default function ChatView(props: ChatViewProps) {
     async ({
       text,
       context,
+      organizationSkills,
       interactionMode: nextInteractionMode,
       expectedAccountId,
     }: {
       text: string;
       context?: ReturnType<typeof buildMessageContext>;
+      organizationSkills?: readonly string[] | undefined;
       interactionMode: "default" | "plan";
       expectedAccountId: string | null;
       // A false return leaves ownership with the composer. A retained shared
@@ -9233,6 +9742,7 @@ export default function ChatView(props: ChatViewProps) {
             message: {
               messageId: messageIdForSend,
               role: "user",
+              ...(organizationSkills?.length ? { organizationSkills } : {}),
               ...(appAtomRegistry.get(environmentServerConfigsAtom).get(environmentId)?.environment
                 .capabilities.inlineMessageContext === true
                 ? { text: outgoingMessageText, ...(context ? { context } : {}) }
@@ -9315,6 +9825,7 @@ export default function ChatView(props: ChatViewProps) {
   );
 
   const onImplementPlanInNewThread = useCallback(async () => {
+    if (!canUseLiveWorkspaceRef.current) return;
     const expectedAccountId = appAtomRegistry.get(managedRelaySessionAtom)?.accountId ?? null;
     if (
       !activeThread ||
@@ -9775,11 +10286,23 @@ export default function ChatView(props: ChatViewProps) {
   if (!activeThread) {
     return <NoActiveThreadState />;
   }
+  if (draftNeedsNewProject) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center justify-center bg-background px-6">
+        <div className="space-y-3 text-center">
+          <p className="text-sm text-muted-foreground" role="status">
+            Choose another project to continue this draft.
+          </p>
+          <DraftHeroHeadline draftId={draftId} activeProjectRef={null} activeProjectTitle={null} />
+        </div>
+      </div>
+    );
+  }
 
   const panelToggleControls = (
     <PanelLayoutControls
-      terminalAvailable={activeProject !== null}
-      terminalOpen={terminalUiState.terminalOpen}
+      terminalAvailable={canUseChatAndTerminal && activeProject !== null}
+      terminalOpen={canUseChatAndTerminal && terminalUiState.terminalOpen}
       terminalShortcutLabel={shortcutLabelForCommand(keybindings, "terminal.toggle")}
       rightPanelAvailable={activeProject !== null}
       rightPanelOpen={rightPanelOpen}
@@ -9862,6 +10385,7 @@ export default function ChatView(props: ChatViewProps) {
           mode="embedded"
           composerDraftTarget={composerDraftTarget}
           workspaceMutationId={workspaceMutationId}
+          visible={rightPanelOpen}
         />
       </Suspense>
     ) : renderedRightPanelSurface?.kind === "pull-request" && !pullRequestsCapabilityKnown ? (
@@ -10017,7 +10541,9 @@ export default function ChatView(props: ChatViewProps) {
           ) : null}
         </WizardPopup>
       </Dialog>
-      {rightPanelControlsAtRoot ? panelLayoutControls : null}
+      {rightPanelControlsAtRoot || (!showThreadHeader && !rightPanelControlsInPanel)
+        ? panelLayoutControls
+        : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -10026,59 +10552,70 @@ export default function ChatView(props: ChatViewProps) {
         data-chat-column-maximized-away={rightPanelMaximized ? "true" : "false"}
       >
         {/* Top bar */}
-        <WorkspacePageHeader
-          data-chat-header
-          electron={isElectron}
-          reserveNativeControls={reserveTitleBarControlInset && !inlineRightPanelOwnsTitleBar}
-          className="relative bg-background"
-        >
-          {isElectron && rightPanelControlsAtRoot ? (
-            <span
-              aria-hidden
-              className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+        {showThreadHeader ? (
+          <WorkspacePageHeader
+            data-chat-header
+            electron={isElectron}
+            reserveNativeControls={reserveTitleBarControlInset && !inlineRightPanelOwnsTitleBar}
+            className="relative bg-background"
+          >
+            {isElectron && rightPanelControlsAtRoot ? (
+              <span
+                aria-hidden
+                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
+              />
+            ) : null}
+            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+            <ChatHeader
+              {...(!supportsPullRequests || activeProjectRepository === null
+                ? {}
+                : { onOpenPullRequest: openProjectPullRequest })}
+              activeThreadEnvironmentId={activeThread.environmentId}
+              activeThreadId={activeThread.id}
+              {...(routeKind === "draft" && draftId ? { draftId } : {})}
+              activeThreadTitle={activeThread.title}
+              workflowConversation={hasWorkflowConversationHeader}
+              isServerThread={isServerThread}
+              activeProject={activeProject}
+              openInCwd={canUseLiveWorkspace ? gitCwd : null}
+              activeProjectScripts={canUseLiveWorkspace ? activeProjectScripts : undefined}
+              readOnly={!canUseLiveWorkspace}
+              preferredScriptId={
+                activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
+              }
+              keybindings={keybindings}
+              availableEditors={availableEditors}
+              rightPanelOpen={rightPanelOpen}
+              gitCwd={canUseLiveWorkspace ? gitCwd : null}
+              onNewThreadInProject={handleNewThreadInActiveProject}
+              {...(activeDraftLogicalProjectKey
+                ? { onOpenProjectSettings: handleOpenDraftProjectSettings }
+                : {})}
+              onRunProjectScript={runProjectScript}
+              onAddProjectScript={saveProjectScript}
+              onUpdateProjectScript={updateProjectScript}
+              onDeleteProjectScript={deleteProjectScript}
             />
-          ) : null}
-          {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
-          <ChatHeader
-            {...(!supportsPullRequests || activeProjectRepository === null
-              ? {}
-              : { onOpenPullRequest: openProjectPullRequest })}
-            activeThreadEnvironmentId={activeThread.environmentId}
-            activeThreadId={activeThread.id}
-            {...(routeKind === "draft" && draftId ? { draftId } : {})}
-            activeThreadTitle={activeThread.title}
-            isServerThread={isServerThread}
-            activeProject={activeProject}
-            openInCwd={gitCwd}
-            activeProjectScripts={activeProjectScripts}
-            preferredScriptId={
-              activeProject ? (lastInvokedScriptByProjectId[activeProject.id] ?? null) : null
-            }
-            keybindings={keybindings}
-            availableEditors={availableEditors}
-            rightPanelOpen={rightPanelOpen}
-            gitCwd={gitCwd}
-            onNewThreadInProject={handleNewThreadInActiveProject}
-            {...(activeDraftLogicalProjectKey
-              ? { onOpenProjectSettings: handleOpenDraftProjectSettings }
-              : {})}
-            onRunProjectScript={runProjectScript}
-            onAddProjectScript={saveProjectScript}
-            onUpdateProjectScript={updateProjectScript}
-            onDeleteProjectScript={deleteProjectScript}
-          />
-        </WorkspacePageHeader>
+          </WorkspacePageHeader>
+        ) : null}
 
+        {canUseChatAndTerminal ? (
+          <PortableThreadCommandStatus
+            environmentId={activeThread.environmentId}
+            threadId={activeThread.id}
+            representedMessageIds={relayRepresentedMessageIds}
+          />
+        ) : null}
         {/* Main content area with optional plan sidebar */}
         <div className="flex min-h-0 min-w-0 flex-1">
           {/* Chat column */}
           <div
             className="relative flex min-h-0 min-w-0 flex-1 flex-col"
             data-chat-workspace-drop-target="true"
-            onDragEnter={workspaceFileDropHandlers.onDragEnter}
-            onDragOver={workspaceFileDropHandlers.onDragOver}
-            onDragLeave={workspaceFileDropHandlers.onDragLeave}
-            onDrop={workspaceFileDropHandlers.onDrop}
+            onDragEnter={canUseLiveWorkspace ? workspaceFileDropHandlers.onDragEnter : undefined}
+            onDragOver={canUseLiveWorkspace ? workspaceFileDropHandlers.onDragOver : undefined}
+            onDragLeave={canUseLiveWorkspace ? workspaceFileDropHandlers.onDragLeave : undefined}
+            onDrop={canUseLiveWorkspace ? workspaceFileDropHandlers.onDrop : undefined}
           >
             {isWorkspaceFileDragActive ? (
               <div
@@ -10114,25 +10651,46 @@ export default function ChatView(props: ChatViewProps) {
             <div className="relative flex min-h-0 flex-1 flex-col bg-background">
               {/* Messages — LegendList handles virtualization and scrolling internally */}
               <MessagesTimeline
+                canUseLiveWorkspace={canUseLiveWorkspace}
                 citationRequest={paintOnlyDisplayedTimeline ? null : citationRequest}
                 citationHistoryLoading={threadDetailLoading}
                 {...(!paintOnlyDisplayedTimeline
                   ? {
-                      onCiteAssistantText: citeAssistantText,
                       agentPanelModel,
                       onOpenAgents: addAgentsSurface,
-                      onUseArtifactTemplate: useArtifactTemplate,
-                      ...(activeProject ? { onRunShellCommand: runShellCommand } : {}),
+                      ...(canUseLiveWorkspace
+                        ? {
+                            onCiteAssistantText: citeAssistantText,
+                            onUseArtifactTemplate: useArtifactTemplate,
+                          }
+                        : {}),
+                      ...(canUseLiveWorkspace && activeProject
+                        ? { onRunShellCommand: runShellCommand }
+                        : {}),
                     }
                   : {})}
-                isWorking={!paintOnlyDisplayedTimeline && isWorking}
+                isWorking={
+                  !paintOnlyDisplayedTimeline &&
+                  hasTimelineWork({
+                    sharedPromptQueue: supportsSharedPromptQueue,
+                    isWorking,
+                    runningTurnId: activeRunningTurnId,
+                    isPreparingWorktree,
+                    isCompacting,
+                    isRevertingCheckpoint,
+                  })
+                }
                 isPreparingWorktree={!paintOnlyDisplayedTimeline && isPreparingWorktree}
                 isCompacting={!paintOnlyDisplayedTimeline && isCompacting}
                 activeTurnStartedAt={paintOnlyDisplayedTimeline ? null : activeWorkStartedAt}
                 worktreeSetup={paintOnlyDisplayedTimeline ? null : worktreeSetup}
-                onCancelWorktreeSetup={onCancelWorktreeSetup}
+                {...(activeThread.workflowJob || !canUseLiveWorkspace
+                  ? {}
+                  : { onCancelWorktreeSetup })}
                 {...(draftId && !supportsSharedPreparation ? { onWorktreeSetupWorkLocally } : {})}
-                {...(onOpenWorktreeSetupTerminal ? { onOpenWorktreeSetupTerminal } : {})}
+                {...(canUseLiveWorkspace && onOpenWorktreeSetupTerminal
+                  ? { onOpenWorktreeSetupTerminal }
+                  : {})}
                 listRef={legendListRef}
                 timelineEntries={displayedTimeline.entries}
                 latestTurn={paintOnlyDisplayedTimeline ? null : activeLatestTurn}
@@ -10149,7 +10707,7 @@ export default function ChatView(props: ChatViewProps) {
                 displayThreadKey={displayedTimelineKey}
                 onOpenTurnDiff={paintOnlyDisplayedTimeline ? noopHeldTurnDiff : onOpenTurnDiff}
                 supportsConversationRollback={
-                  !paintOnlyDisplayedTimeline && supportsConversationRollback
+                  canUseLiveWorkspace && !paintOnlyDisplayedTimeline && supportsConversationRollback
                 }
                 onRevertToTurnCount={
                   paintOnlyDisplayedTimeline ? noopHeldRevert : onRevertTimelineTurn
@@ -10189,7 +10747,11 @@ export default function ChatView(props: ChatViewProps) {
                 hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                 topFadeEnabled={!hasTimelineTopBanner}
                 loadEarlier={paintOnlyDisplayedTimeline ? null : loadEarlierTurns}
-                queuedMessages={paintOnlyDisplayedTimeline ? EMPTY_QUEUED_MESSAGES : queuedMessages}
+                queuedMessages={
+                  paintOnlyDisplayedTimeline || !canUseLiveWorkspace
+                    ? EMPTY_QUEUED_MESSAGES
+                    : queuedMessages
+                }
                 onSteerQueuedMessage={onSteerQueuedMessage}
                 steerQueuedMessageShortcutLabel={shortcutLabelForCommand(
                   keybindings,
@@ -10197,6 +10759,17 @@ export default function ChatView(props: ChatViewProps) {
                   { context: { terminalFocus: false } },
                 )}
                 onRemoveQueuedMessage={onRemoveQueuedMessage}
+                onEditSharedPrompt={
+                  paintOnlyDisplayedTimeline || !canUseLiveWorkspace ? undefined : editSharedPrompt
+                }
+                onRemoveSharedPrompt={
+                  paintOnlyDisplayedTimeline || !canUseLiveWorkspace
+                    ? undefined
+                    : removeSharedPrompt
+                }
+                onPauseSharedPrompt={
+                  paintOnlyDisplayedTimeline || !canUseLiveWorkspace ? undefined : onInterrupt
+                }
               />
 
               {/* scroll to end pill — shown when user has scrolled away from the live edge */}
@@ -10238,258 +10811,325 @@ export default function ChatView(props: ChatViewProps) {
                 ref={attachDraftHeroTransitionGroupRef}
                 className="w-full ps-(--workspace-gutter-start) pe-(--workspace-gutter-end)"
               >
-                <div
-                  data-chat-composer-stack="true"
-                  className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-3xl"
+                <ChatComposerWorkspace
+                  enabled={canUseChatAndTerminal}
+                  hasWorkflowConversationHeader={hasWorkflowConversationHeader}
+                  environmentId={activeThread.environmentId}
+                  threadId={activeThread.id}
                 >
-                  {isDraftHeroState ? (
-                    <div className="absolute inset-x-0 bottom-full z-0">
-                      <div
-                        className="pb-8 group-has-data-[composer-shoulder-tab]/composer-stack:pb-4"
-                        style={
-                          forceExpandedMobileComposer
-                            ? {
-                                viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
-                              }
-                            : undefined
-                        }
-                      >
-                        <DraftHeroHeadline
-                          draftId={draftId}
-                          activeProjectRef={activeProjectRef}
-                          activeProjectTitle={activeProject?.title ?? null}
-                        />
-                      </div>
-                    </div>
-                  ) : null}
-                  {routeKind === "server" ? (
-                    <ThreadPresencePill threadRef={activeThreadRef} />
-                  ) : null}
-                  {activeThreadRef ? (
-                    <SharedPromptSubmissions
-                      threadRef={activeThreadRef}
-                      {...(activeProject ? { projectId: activeProject.id } : {})}
-                      unavailable={activeEnvironmentUnavailable}
-                    />
-                  ) : null}
-                  {supportsSharedPromptQueue && activeThreadRef && activeThread?.promptQueue ? (
-                    <SharedPromptQueue
-                      key={activeThreadKey}
-                      threadRef={activeThreadRef}
-                      queue={activeThread.promptQueue}
-                      supportsPreparation={supportsSharedPreparation}
-                      canWorkLocally={
-                        activeThread.latestTurn === null &&
-                        activeThread.messages.every((message) => message.role !== "user")
-                      }
-                      activeTurnId={
-                        phase === "running" ? (activeThread.session?.activeTurnId ?? null) : null
-                      }
-                      unavailable={activeEnvironmentUnavailable || threadDetailLoading}
-                    />
-                  ) : null}
                   <div
-                    className="relative"
-                    style={
-                      forceExpandedMobileComposer
-                        ? { viewTransitionName: MOBILE_COMPOSER_VIEW_TRANSITION_NAME }
-                        : undefined
-                    }
+                    data-chat-composer-stack="true"
+                    className="group/composer-stack pointer-events-auto relative z-10 mx-auto w-full max-w-3xl"
                   >
-                    <ComposerSurface.Shell contextStrip={showComposerContextStrip}>
-                      <ComposerSurface.Host>
-                        <div ref={attachDraftHeroComposerAnchorRef} className="relative z-10">
-                          <ChatComposer
-                            multipleModelSelections={multipleModelSelections}
-                            supportsMultipleModels={
-                              serverConfig?.environment.capabilities.requiredWorktreeBootstrap ===
-                              true
-                            }
-                            onMultipleModelSelectionsChange={setMultipleModelSelections}
-                            composerRef={composerRef}
-                            composerDraftTarget={composerDraftTarget}
-                            environmentId={environmentId}
-                            attachmentUploadsCapabilityKnown={attachmentUploadsCapabilityKnown}
-                            supportsAttachmentUploads={supportsAttachmentUploads}
-                            supportsQuestionAttachments={supportsQuestionAttachments}
-                            maxFileAttachmentBytes={maxFileAttachmentBytes}
-                            routeKind={routeKind}
-                            routeThreadRef={routeThreadRef}
+                    {isDraftHeroState && !privateVmStartup.launch ? (
+                      <div className="absolute inset-x-0 bottom-full z-0">
+                        <div
+                          className="pb-8 group-has-data-[composer-shoulder-tab]/composer-stack:pb-4"
+                          style={
+                            forceExpandedMobileComposer
+                              ? {
+                                  viewTransitionName: MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
+                                }
+                              : undefined
+                          }
+                        >
+                          <DraftHeroHeadline
                             draftId={draftId}
-                            activeThreadId={activeThreadId}
-                            activeThreadEnvironmentId={activeThread?.environmentId}
-                            activeThread={activeThread}
-                            activeThreadShell={routeServerThreadShell}
-                            promptHistoryMessages={timelineMessages}
-                            isServerThread={isServerThread}
-                            isLocalDraftThread={isLocalDraftThread}
-                            forceExpandedOnMobile={forceExpandedMobileComposer && isDraftHeroState}
-                            projectSelectionRequired={isLocalDraftThread && activeProject === null}
-                            phase={phase}
-                            isConnecting={isConnecting}
-                            isSendBusy={isSendBusy}
-                            isRevertingCheckpoint={isRevertingCheckpoint}
-                            sendDisabledReason={
-                              isRevertingCheckpoint
-                                ? "Rewinding conversation"
-                                : feedbackUploading
-                                  ? "Sending feedback"
-                                  : threadDetailLoading
-                                    ? "Messages loading"
-                                    : worktreeSetupBlocksSend
-                                      ? "Preparing worktree"
-                                      : projectCloneSendBlockReason
-                            }
-                            isPreparingWorktree={isPreparingWorktree}
-                            bannerItems={composerBannerItems}
-                            // With attachments or contexts aboard the pick just inserts the
-                            // text, so it sends as a prompt like the typed path would.
-                            onUsageLimitsCommand={
-                              usageLimitsOffered &&
-                              usageLimitsKey !== null &&
-                              !composerHasNonPromptContent
-                                ? openUsageLimits
-                                : undefined
-                            }
-                            environmentUnavailable={activeEnvironmentUnavailableState}
-                            activePendingApproval={activePendingApproval}
-                            pendingApprovals={pendingApprovals}
-                            pendingUserInputs={pendingUserInputs}
-                            activePendingProgress={activePendingProgress}
-                            activePendingResolvedAnswers={activePendingResolvedAnswers}
-                            activePendingIsResponding={activePendingIsResponding}
-                            activePendingDraftAnswers={activePendingDraftAnswers}
-                            activePendingQuestionIndex={activePendingQuestionIndex}
-                            respondingRequestIds={respondingRequestIds}
-                            showPlanFollowUpPrompt={showPlanFollowUpPrompt}
-                            activeProposedPlan={activeProposedPlan}
-                            activeTasksProgress={activeComposerTasksProgress}
-                            activeTaskSteps={activeComposerTaskSteps}
-                            threadSyncPhase={activeEnvironmentUnavailable ? null : threadSyncPhase}
-                            runtimeMode={runtimeMode}
-                            interactionMode={interactionMode}
-                            lockedProvider={lockedProvider}
-                            providerStatuses={providerStatuses as ServerProvider[]}
-                            providerCatalogKnown={serverConfig !== null}
-                            activeProjectDefaultModelSelection={activeProjectDefaultModelSelection}
-                            activeThreadModelSelection={activeThread?.modelSelection}
-                            activeContextWindow={activeContextWindow}
-                            compactThreadUnavailable={compactThreadUnavailable}
-                            compactDisabled={compactDisabled}
-                            compactDisabledReason={compactDisabledReason}
-                            resolvedTheme={resolvedTheme}
-                            settings={settings}
-                            keybindings={keybindings}
-                            terminalOpen={Boolean(terminalUiState.terminalOpen)}
-                            gitCwd={gitCwd}
-                            pullRequestProjectId={
-                              supportsPullRequests ? (activeProject?.id ?? null) : null
-                            }
-                            pullRequestRepository={
-                              supportsPullRequests ? activeProjectRepository : null
-                            }
-                            restingControlsHost={restingComposerControlsHost}
-                            restingControlsHaveLeadingContext={
-                              isGitRepo || showComposerEnvironmentIndicator
-                            }
-                            onRestingControlsVisibilityChange={setRestingComposerControlsVisible}
-                            getTimelineScrollableNode={getTimelineScrollableNode}
-                            isTimelineAtLogicalEnd={isTimelineAtLogicalEnd}
-                            timelineOverflows={timelineOverflows}
-                            onComposerOverlayHeightChange={publishComposerOverlayHeight}
-                            onRestingChange={onComposerRestingChange}
-                            promptRef={promptRef}
-                            composerImagesRef={composerImagesRef}
-                            composerFilesRef={composerFilesRef}
-                            composerTerminalContextsRef={composerTerminalContextsRef}
-                            onPageScrollKeyDown={onComposerPageScrollKeyDown}
-                            onPageScrollKeyUp={onComposerPageScrollKeyUp}
-                            onPageScrollRelease={onComposerPageScrollRelease}
-                            onCompactContext={onCompactContext}
-                            onSend={onSend}
-                            onInterrupt={onInterrupt}
-                            onImplementPlanInNewThread={onImplementPlanInNewThread}
-                            onRespondToApproval={onRespondToApproval}
-                            onSelectActivePendingUserInputOption={
-                              onSelectActivePendingUserInputOption
-                            }
-                            onAdvanceActivePendingUserInput={onAdvanceActivePendingUserInput}
-                            onDismissActivePendingUserInput={onDismissUserInput}
-                            onPreviousActivePendingUserInputQuestion={
-                              onPreviousActivePendingUserInputQuestion
-                            }
-                            onChangeActivePendingUserInputCustomAnswer={
-                              onChangeActivePendingUserInputCustomAnswer
-                            }
-                            onProviderModelSelect={onProviderModelSelect}
-                            onOpenProviderSetup={openProviderSetup}
-                            getModelDisabledReason={getModelDisabledReason}
-                            toggleInteractionMode={toggleInteractionMode}
-                            handleRuntimeModeChange={handleRuntimeModeChange}
-                            handleInteractionModeChange={handleInteractionModeChange}
-                            focusComposer={focusComposer}
-                            scheduleComposerFocus={scheduleComposerFocus}
-                            setThreadError={setThreadError}
-                            onExpandImage={onExpandTimelineImage}
-                            onFileOpen={openFileAttachment}
+                            activeProjectRef={activeProjectRef}
+                            activeProjectTitle={activeProject?.title ?? null}
                           />
                         </div>
-                      </ComposerSurface.Host>
-                      <div className="min-h-0">
-                        <div
-                          data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
-                          className="relative z-0"
-                        >
-                          {mountComposerContextStrip && (
-                            <div className="pointer-events-auto">
-                              <BranchToolbar
-                                forceNewWorktree={multipleModelSelections !== null}
-                                ref={branchToolbarRef}
-                                environmentId={activeThread.environmentId}
-                                threadId={activeThread.id}
-                                showGitControls={isGitRepo}
-                                {...(routeKind === "draft" && draftId ? { draftId } : {})}
-                                onEnvModeChange={onEnvModeChange}
-                                startFromOrigin={startFromOrigin}
-                                onStartFromOriginChange={onStartFromOriginChange}
-                                envMode={envMode}
-                                {...(canOverrideServerThreadEnvMode
-                                  ? {
-                                      activeThreadBranchOverride: activeThreadBranch,
-                                      onActiveThreadBranchOverrideChange:
-                                        setPendingServerThreadBranch,
-                                    }
-                                  : {})}
-                                envLocked={envLocked}
-                                onComposerFocusRequest={scheduleComposerFocus}
-                                {...(canCheckoutPullRequestIntoThread
-                                  ? { onCheckoutPullRequestRequest: openPullRequestDialog }
-                                  : {})}
-                                {...(hasMultipleEnvironments ? { onEnvironmentChange } : {})}
-                                autoEnvironmentLabel={autoEnvironmentLabel}
-                                onAutoEnvironment={
-                                  draftId &&
-                                  !envLocked &&
-                                  hasMultipleEnvironments &&
-                                  loadBalancingSettings.loadBalancingEnabled
-                                    ? onAutoEnvironment
-                                    : undefined
-                                }
-                                availableEnvironments={logicalProjectEnvironments}
-                                composerControlsHostRef={setRestingComposerControlsHost}
-                                contextStripVisible={showComposerContextStrip}
-                              />
-                            </div>
-                          )}
-                        </div>
                       </div>
-                    </ComposerSurface.Shell>
+                    ) : null}
+                    {!privateVmStartup.recoveryEnvironmentId && (
+                      <ThreadVmNotice queue={activeThread.promptQueue} />
+                    )}
+                    {privateVmStartup.cancelledNotice && !privateVmStartup.launch ? (
+                      <p role="status" className="mb-2 px-3 text-xs text-muted-foreground">
+                        VM setup cancelled. Your draft is ready to send again.
+                      </p>
+                    ) : null}
+                    {routeKind === "server" ? (
+                      <ThreadPresencePill threadRef={activeThreadRef} />
+                    ) : null}
+                    {activeThreadRef ? (
+                      <SharedPromptSubmissions
+                        threadRef={activeThreadRef}
+                        {...(activeProject ? { projectId: activeProject.id } : {})}
+                        unavailable={activeEnvironmentUnavailable}
+                        representedMessageIds={representedSharedMessageIds}
+                      />
+                    ) : null}
+                    {activeThreadRef && !privateVmStartup.launch ? (
+                      <SharedPromptQueue
+                        key={activeThreadKey}
+                        threadRef={activeThreadRef}
+                        queue={supportsSharedPromptQueue ? activeThread?.promptQueue : undefined}
+                        queueGeneration={routeServerThreadShell?.relayRouting?.generation}
+                        queueRetired={routeServerThreadShell?.relayRouting?.phase === "retired"}
+                        controlsRef={sharedQueueControls}
+                        visibleEntryIds={sharedQueuePresentation.queuedEntries.map(
+                          (entry) => entry.messageId,
+                        )}
+                        workflowControlled={!workflowFollowUp && activeThread?.workflowJob != null}
+                        supportsPreparation={supportsSharedPreparation}
+                        canWorkLocally={
+                          activeThread?.latestTurn === null &&
+                          activeThread.messages.every((message) => message.role !== "user")
+                        }
+                        activeTurnId={
+                          !workflowFollowUp && phase === "running"
+                            ? (activeThread.session?.activeTurnId ?? null)
+                            : null
+                        }
+                        unavailable={activeEnvironmentUnavailable || threadDetailLoading}
+                      />
+                    ) : null}
+                    {privateVmStartup.launch ? (
+                      <PrivateVmStartupPanel
+                        startup={privateVmStartup}
+                        threadId={activeThread.id}
+                      />
+                    ) : null}
                     <div
-                      aria-hidden
-                      className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
-                    />
+                      hidden={privateVmStartup.launch !== null}
+                      className="relative"
+                      style={
+                        forceExpandedMobileComposer
+                          ? { viewTransitionName: MOBILE_COMPOSER_VIEW_TRANSITION_NAME }
+                          : undefined
+                      }
+                    >
+                      <ComposerSurface.Shell contextStrip={showComposerContextStrip}>
+                        <ComposerSurface.Host>
+                          <div ref={attachDraftHeroComposerAnchorRef} className="relative z-10">
+                            <ChatComposer
+                              privateVmSkillPicker={
+                                environmentById.get(environmentId)?.serverConfig?.environment
+                                  .threadVm?.threadId === threadId &&
+                                !workflowFollowUp &&
+                                !workflowVmResultReader
+                              }
+                              multipleModelSelections={multipleModelSelections}
+                              supportsMultipleModels={
+                                serverConfig?.environment.capabilities.requiredWorktreeBootstrap ===
+                                true
+                              }
+                              onMultipleModelSelectionsChange={setMultipleModelSelections}
+                              composerRef={composerRef}
+                              composerDraftTarget={composerDraftTarget}
+                              environmentId={environmentId}
+                              attachmentUploadsCapabilityKnown={attachmentUploadsCapabilityKnown}
+                              supportsAttachmentUploads={supportsAttachmentUploads}
+                              supportsQuestionAttachments={supportsQuestionAttachments}
+                              attachmentDisabledReason={attachmentDisabledReason}
+                              maxFileAttachmentBytes={maxFileAttachmentBytes}
+                              routeKind={routeKind}
+                              routeThreadRef={routeThreadRef}
+                              draftId={draftId}
+                              activeThreadId={activeThreadId}
+                              activeThreadEnvironmentId={activeThread?.environmentId}
+                              activeThread={activeThread}
+                              activeThreadShell={routeServerThreadShell}
+                              promptHistoryMessages={timelineMessages}
+                              isServerThread={isServerThread}
+                              isLocalDraftThread={isLocalDraftThread}
+                              forceExpandedOnMobile={
+                                forceExpandedMobileComposer && isDraftHeroState
+                              }
+                              projectSelectionRequired={
+                                isLocalDraftThread && activeProject === null
+                              }
+                              phase={phase}
+                              isConnecting={isConnecting}
+                              isSendBusy={isSendBusy}
+                              isRevertingCheckpoint={isRevertingCheckpoint}
+                              sendDisabledReason={
+                                !workflowFollowUp &&
+                                activeThread?.workflowJob &&
+                                !activePendingProgress
+                                  ? "This thread belongs to a workflow. Use its job controls in Workflows."
+                                  : isRevertingCheckpoint
+                                    ? "Rewinding conversation"
+                                    : feedbackUploading
+                                      ? "Sending feedback"
+                                      : threadDetailLoading
+                                        ? "Messages loading"
+                                        : worktreeSetupBlocksSend
+                                          ? "Preparing worktree"
+                                          : projectCloneSendBlockReason
+                              }
+                              isPreparingWorktree={isPreparingWorktree}
+                              bannerItems={composerBannerItems}
+                              // With attachments or contexts aboard the pick just inserts the
+                              // text, so it sends as a prompt like the typed path would.
+                              onUsageLimitsCommand={
+                                usageLimitsOffered &&
+                                usageLimitsKey !== null &&
+                                !composerHasNonPromptContent
+                                  ? openUsageLimits
+                                  : undefined
+                              }
+                              environmentUnavailable={activeEnvironmentUnavailableState}
+                              activePendingApproval={activePendingApproval}
+                              pendingApprovals={pendingApprovals}
+                              pendingUserInputs={pendingUserInputs}
+                              activePendingProgress={activePendingProgress}
+                              activePendingResolvedAnswers={activePendingResolvedAnswers}
+                              activePendingIsResponding={activePendingIsResponding}
+                              activePendingDraftAnswers={activePendingDraftAnswers}
+                              activePendingQuestionIndex={activePendingQuestionIndex}
+                              respondingRequestIds={respondingRequestIds}
+                              showPlanFollowUpPrompt={showPlanFollowUpPrompt}
+                              activeProposedPlan={activeProposedPlan}
+                              activeTasksProgress={activeComposerTasksProgress}
+                              activeTaskSteps={activeComposerTaskSteps}
+                              threadSyncPhase={
+                                activeEnvironmentUnavailable ? null : threadSyncPhase
+                              }
+                              runtimeMode={runtimeMode}
+                              interactionMode={interactionMode}
+                              lockedProvider={lockedProvider}
+                              providerStatuses={providerStatuses as ServerProvider[]}
+                              providerCatalogKnown={serverConfig !== null}
+                              activeProjectDefaultModelSelection={
+                                activeProjectDefaultModelSelection
+                              }
+                              activeThreadModelSelection={activeThread?.modelSelection}
+                              activeContextWindow={activeContextWindow}
+                              compactThreadUnavailable={compactThreadUnavailable}
+                              compactDisabled={compactDisabled}
+                              compactDisabledReason={compactDisabledReason}
+                              resolvedTheme={resolvedTheme}
+                              settings={settings}
+                              keybindings={keybindings}
+                              terminalOpen={Boolean(terminalUiState.terminalOpen)}
+                              gitCwd={gitCwd}
+                              pullRequestProjectId={
+                                supportsPullRequests ? (activeProject?.id ?? null) : null
+                              }
+                              pullRequestRepository={
+                                supportsPullRequests ? activeProjectRepository : null
+                              }
+                              restingControlsHost={restingComposerControlsHost}
+                              restingControlsHaveLeadingContext={
+                                isGitRepo || showComposerEnvironmentIndicator
+                              }
+                              onRestingControlsVisibilityChange={setRestingComposerControlsVisible}
+                              getTimelineScrollableNode={getTimelineScrollableNode}
+                              isTimelineAtLogicalEnd={isTimelineAtLogicalEnd}
+                              timelineOverflows={timelineOverflows}
+                              onComposerOverlayHeightChange={publishComposerOverlayHeight}
+                              onRestingChange={onComposerRestingChange}
+                              promptRef={promptRef}
+                              composerImagesRef={composerImagesRef}
+                              composerFilesRef={composerFilesRef}
+                              composerTerminalContextsRef={composerTerminalContextsRef}
+                              onPageScrollKeyDown={onComposerPageScrollKeyDown}
+                              onPageScrollKeyUp={onComposerPageScrollKeyUp}
+                              onPageScrollRelease={onComposerPageScrollRelease}
+                              onCompactContext={onCompactContext}
+                              onSend={onSend}
+                              onInterrupt={onInterrupt}
+                              onImplementPlanInNewThread={onImplementPlanInNewThread}
+                              onRespondToApproval={onRespondToApproval}
+                              onSelectActivePendingUserInputOption={
+                                onSelectActivePendingUserInputOption
+                              }
+                              onAdvanceActivePendingUserInput={onAdvanceActivePendingUserInput}
+                              onDismissActivePendingUserInput={onDismissUserInput}
+                              onPreviousActivePendingUserInputQuestion={
+                                onPreviousActivePendingUserInputQuestion
+                              }
+                              onChangeActivePendingUserInputCustomAnswer={
+                                onChangeActivePendingUserInputCustomAnswer
+                              }
+                              onProviderModelSelect={onProviderModelSelect}
+                              onOpenProviderSetup={openProviderSetup}
+                              getModelDisabledReason={getModelDisabledReason}
+                              toggleInteractionMode={toggleInteractionMode}
+                              handleRuntimeModeChange={handleRuntimeModeChange}
+                              handleInteractionModeChange={handleInteractionModeChange}
+                              focusComposer={focusComposer}
+                              scheduleComposerFocus={scheduleComposerFocus}
+                              setThreadError={setThreadError}
+                              onExpandImage={onExpandTimelineImage}
+                              onFileOpen={openFileAttachment}
+                            />
+                          </div>
+                        </ComposerSurface.Host>
+                        <div className="min-h-0">
+                          <div
+                            data-terminal-open={terminalUiState.terminalOpen ? "true" : undefined}
+                            className="relative z-0"
+                          >
+                            {mountComposerContextStrip && (
+                              <div className="pointer-events-auto">
+                                <BranchToolbar
+                                  forceNewWorktree={multipleModelSelections !== null}
+                                  ref={branchToolbarRef}
+                                  environmentId={activeThread.environmentId}
+                                  threadId={activeThread.id}
+                                  showGitControls={isGitRepo}
+                                  existingThread={routeKind === "server"}
+                                  {...(routeKind === "draft" && draftId ? { draftId } : {})}
+                                  onEnvModeChange={onEnvModeChange}
+                                  startFromOrigin={startFromOrigin}
+                                  onStartFromOriginChange={onStartFromOriginChange}
+                                  envMode={envMode}
+                                  {...(canOverrideServerThreadEnvMode
+                                    ? {
+                                        activeThreadBranchOverride: activeThreadBranch,
+                                        onActiveThreadBranchOverrideChange:
+                                          setPendingServerThreadBranch,
+                                      }
+                                    : {})}
+                                  envLocked={envLocked}
+                                  onComposerFocusRequest={scheduleComposerFocus}
+                                  {...(canCheckoutPullRequestIntoThread
+                                    ? { onCheckoutPullRequestRequest: openPullRequestDialog }
+                                    : {})}
+                                  {...(hasMultipleEnvironments || showPrivateVmOption
+                                    ? { onEnvironmentChange }
+                                    : {})}
+                                  privateVmOption={
+                                    showPrivateVmOption
+                                      ? {
+                                          selected: privateVmSelected,
+                                          sourceLabel: privateVmSourceLabel,
+                                          disabledReason: privateVmDisabledReason,
+                                          onOpenChange: setPrivateVmPickerOpen,
+                                          onSelect: openPrivateVmFilePicker,
+                                        }
+                                      : undefined
+                                  }
+                                  autoEnvironmentLabel={
+                                    privateVmSelected ? undefined : autoEnvironmentLabel
+                                  }
+                                  onAutoEnvironment={
+                                    draftId &&
+                                    !envLocked &&
+                                    hasMultipleEnvironments &&
+                                    loadBalancingSettings.loadBalancingEnabled
+                                      ? onAutoEnvironment
+                                      : undefined
+                                  }
+                                  availableEnvironments={logicalProjectEnvironments}
+                                  composerControlsHostRef={setRestingComposerControlsHost}
+                                  contextStripVisible={showComposerContextStrip}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </ComposerSurface.Shell>
+                      <div
+                        aria-hidden
+                        className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      />
+                    </div>
                   </div>
-                </div>
+                </ChatComposerWorkspace>
               </div>
             </div>
 
@@ -10532,6 +11172,32 @@ export default function ChatView(props: ChatViewProps) {
               </AlertDialogPopup>
             </AlertDialog>
 
+            {showPrivateVmOption &&
+            draftId &&
+            activeProject &&
+            privateVmFilePicker === privateVmFileScope ? (
+              <DraftPrivateVmEnvironmentFilesDialog
+                key={privateVmFileScope}
+                environmentId={environmentId}
+                target={{ projectId: activeProject.id }}
+                sourceLabel={privateVmSourceLabel}
+                {...(privateVmFileSelection?.selection
+                  ? { initialSelection: privateVmFileSelection.selection }
+                  : {})}
+                disabled={privateVmDisabledReason !== null}
+                onCancel={() => setPrivateVmFilePicker(null)}
+                onConfirm={(selection) => {
+                  setPrivateVmFileSelection({ scope: privateVmFileScope, selection });
+                  setPrivateVmFilePicker(null);
+                  setDraftThreadContext(draftId, {
+                    environmentSelection: "manual",
+                    startInPrivateVm: true,
+                    loadBalancedEnvironmentId: null,
+                  });
+                }}
+              />
+            ) : null}
+
             {pullRequestDialogState ? (
               <PullRequestThreadDialog
                 key={pullRequestDialogState.key}
@@ -10553,24 +11219,34 @@ export default function ChatView(props: ChatViewProps) {
         </div>
         {/* end horizontal flex container */}
 
-        {mountedTerminalThreadRefs.map(({ key: mountedThreadKey, threadRef: mountedThreadRef }) => (
-          <PersistentThreadTerminalDrawer
-            key={mountedThreadKey}
-            threadRef={mountedThreadRef}
-            threadId={mountedThreadRef.threadId}
-            active={mountedThreadKey === activeThreadKey}
-            launchContext={
-              mountedThreadKey === activeThreadKey ? (activeTerminalLaunchContext ?? null) : null
-            }
-            focusRequestId={mountedThreadKey === activeThreadKey ? terminalFocusRequestId : 0}
-            splitShortcutLabel={splitTerminalShortcutLabel ?? undefined}
-            splitVerticalShortcutLabel={splitTerminalVerticalShortcutLabel ?? undefined}
-            newShortcutLabel={newTerminalShortcutLabel ?? undefined}
-            closeShortcutLabel={closeTerminalShortcutLabel ?? undefined}
-            keybindings={keybindings}
-            onAddTerminalContext={addTerminalContextToDraft}
-          />
-        ))}
+        {mountedTerminalThreadRefs
+          .filter(({ key, threadRef }) =>
+            key === activeThreadKey
+              ? canUseChatAndTerminal
+              : workflowResultGitAccess({
+                  capabilities: environmentById.get(threadRef.environmentId)?.serverConfig
+                    ?.environment.capabilities,
+                  threadId: threadRef.threadId,
+                }).canReadCheckoutGit,
+          )
+          .map(({ key: mountedThreadKey, threadRef: mountedThreadRef }) => (
+            <PersistentThreadTerminalDrawer
+              key={mountedThreadKey}
+              threadRef={mountedThreadRef}
+              threadId={mountedThreadRef.threadId}
+              active={mountedThreadKey === activeThreadKey}
+              launchContext={
+                mountedThreadKey === activeThreadKey ? (activeTerminalLaunchContext ?? null) : null
+              }
+              focusRequestId={mountedThreadKey === activeThreadKey ? terminalFocusRequestId : 0}
+              splitShortcutLabel={splitTerminalShortcutLabel ?? undefined}
+              splitVerticalShortcutLabel={splitTerminalVerticalShortcutLabel ?? undefined}
+              newShortcutLabel={newTerminalShortcutLabel ?? undefined}
+              closeShortcutLabel={closeTerminalShortcutLabel ?? undefined}
+              keybindings={keybindings}
+              onAddTerminalContext={addTerminalContextToDraft}
+            />
+          ))}
       </div>
 
       {rightPanelPresent && !shouldUseRightPanelSheet && activeThreadRef ? (
@@ -10606,14 +11282,14 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurface}
           onAddAgents={addAgentsSurface}
           onAddDevice={addDeviceSurface}
-          browserAvailable={isPreviewSupportedInRuntime()}
-          terminalAvailable={activeProject !== null}
-          diffAvailable={isServerThread && isGitRepo}
-          filesAvailable={activeProject !== null}
+          browserAvailable={canUseLiveWorkspace && isPreviewSupportedInRuntime()}
+          terminalAvailable={canUseLiveWorkspace && activeProject !== null}
+          diffAvailable={diffAvailable}
+          filesAvailable={canUseLiveWorkspace && activeProject !== null}
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={pullRequestsSurfaceAvailable}
           agentsAvailable
-          deviceAvailable={activeThreadRef !== null}
+          deviceAvailable={canUseLiveWorkspace && activeThreadRef !== null}
           liveAgentCount={agentPanelModel.liveCount}
         >
           {rightPanelContent}
@@ -10663,14 +11339,14 @@ export default function ChatView(props: ChatViewProps) {
             onAddPullRequests={addPullRequestsSurface}
             onAddAgents={addAgentsSurface}
             onAddDevice={addDeviceSurface}
-            browserAvailable={isPreviewSupportedInRuntime()}
-            terminalAvailable={activeProject !== null}
-            diffAvailable={isServerThread && isGitRepo}
-            filesAvailable={activeProject !== null}
+            browserAvailable={canUseLiveWorkspace && isPreviewSupportedInRuntime()}
+            terminalAvailable={canUseLiveWorkspace && activeProject !== null}
+            diffAvailable={diffAvailable}
+            filesAvailable={canUseLiveWorkspace && activeProject !== null}
             pullRequestAvailable={pullRequestSurfaceAvailable}
             pullRequestsAvailable={pullRequestsSurfaceAvailable}
             agentsAvailable
-            deviceAvailable={activeThreadRef !== null}
+            deviceAvailable={canUseLiveWorkspace && activeThreadRef !== null}
             liveAgentCount={agentPanelModel.liveCount}
           >
             {rightPanelContent}
@@ -10679,7 +11355,11 @@ export default function ChatView(props: ChatViewProps) {
       ) : null}
 
       <AlertDialog
-        open={pendingRevert !== null && pendingRevert.routeThreadKey === routeThreadKey}
+        open={
+          canUseLiveWorkspace &&
+          pendingRevert !== null &&
+          pendingRevert.routeThreadKey === routeThreadKey
+        }
         onOpenChange={(open) => {
           if (!open) setPendingRevert(null);
         }}

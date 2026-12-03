@@ -1,3 +1,5 @@
+import { remainingOrganizationSkills } from "@t3tools/client-runtime/organizationSkillMentions";
+import { blobToDataUrl } from "./lib/imageCompression";
 import { elementContextToPreviewAnnotation } from "./lib/elementContext";
 import {
   ElementContextDetails,
@@ -150,6 +152,8 @@ export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previe
   file: File | null;
   uploadedAttachmentId?: string;
   uploadEnvironmentId?: EnvironmentId;
+  /** Durable source copy while a moved attachment is waiting for its new upload. */
+  recoveryUpload?: { attachmentId: string; environmentId: EnvironmentId };
 }
 
 /**
@@ -159,30 +163,39 @@ export interface ComposerFileAttachment extends Omit<ChatFileAttachment, "previe
  * attach the file again or remove it before sending.
  */
 export function composerFileNeedsReattach(file: ComposerFileAttachment): boolean {
-  return file.file === null && file.uploadedAttachmentId === undefined;
+  return (
+    file.file === null &&
+    file.uploadedAttachmentId === undefined &&
+    file.recoveryUpload === undefined
+  );
 }
 
-function clearStaleFileUploadMetadata(
-  draft: ComposerThreadDraftState,
+function retargetDraftFileUploads(
+  drafts: ComposerDraftStoreState["draftsByThreadKey"],
+  draftKey: string,
   environmentId: EnvironmentId,
-): ComposerThreadDraftState {
+): ComposerDraftStoreState["draftsByThreadKey"] {
+  const draft = drafts[draftKey];
+  if (!draft) return drafts;
   let changed = false;
   const files = draft.files.map((file) => {
-    if (
-      (file.uploadedAttachmentId === undefined && file.uploadEnvironmentId === undefined) ||
-      file.uploadEnvironmentId === environmentId
-    ) {
+    const { uploadedAttachmentId, uploadEnvironmentId, recoveryUpload, ...rest } = file;
+    if (uploadEnvironmentId === environmentId) return file;
+    const source =
+      uploadedAttachmentId && uploadEnvironmentId
+        ? { attachmentId: uploadedAttachmentId, environmentId: uploadEnvironmentId }
+        : recoveryUpload;
+    if (source?.environmentId !== environmentId && !uploadedAttachmentId && !uploadEnvironmentId) {
       return file;
     }
 
     changed = true;
-    const nextFile = { ...file };
-    delete nextFile.uploadedAttachmentId;
-    delete nextFile.uploadEnvironmentId;
-    return nextFile;
+    return source?.environmentId === environmentId
+      ? { ...rest, uploadedAttachmentId: source.attachmentId, uploadEnvironmentId: environmentId }
+      : { ...rest, ...(source ? { recoveryUpload: source } : {}) };
   });
 
-  return changed ? { ...draft, files } : draft;
+  return changed ? { ...drafts, [draftKey]: { ...draft, files } } : drafts;
 }
 
 export const PersistedComposerFileAttachment = Schema.Struct({
@@ -209,6 +222,9 @@ export const PersistedComposerDraftFileAttachment = Schema.Struct({
   sizeBytes: Schema.Number,
   attachmentId: Schema.optionalKey(Schema.String),
   environmentId: Schema.optionalKey(EnvironmentId),
+  recoveryUpload: Schema.optionalKey(
+    Schema.Struct({ attachmentId: Schema.String, environmentId: EnvironmentId }),
+  ),
   source: Schema.optional(PastedTextAttachmentSource),
 });
 export type PersistedComposerDraftFileAttachment = typeof PersistedComposerDraftFileAttachment.Type;
@@ -227,6 +243,7 @@ const PersistedTerminalContextDraft = Schema.Struct({
 type PersistedTerminalContextDraft = typeof PersistedTerminalContextDraft.Type;
 
 const PersistedComposerThreadDraftState = Schema.Struct({
+  organizationSkills: Schema.optionalKey(Schema.Array(Schema.String)),
   prompt: Schema.String,
   attachments: Schema.Array(PersistedComposerImageAttachment),
   files: Schema.optionalKey(Schema.Array(PersistedComposerDraftFileAttachment)),
@@ -315,6 +332,7 @@ const PersistedDraftThreadState = Schema.Struct({
   projectId: ProjectId,
   logicalProjectKey: Schema.optionalKey(Schema.String),
   environmentSelection: Schema.optionalKey(Schema.Literals(["auto", "manual"])),
+  startInPrivateVm: Schema.optionalKey(Schema.Literal(true)),
   loadBalancedEnvironmentId: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: Schema.String,
   runtimeMode: RuntimeMode,
@@ -376,6 +394,7 @@ export type ComposerContextInsertionHandler = (
 const contextInsertionHandlers = new Map<string, ComposerContextInsertionHandler>();
 
 export interface ComposerThreadDraftState {
+  organizationSkills?: readonly string[] | undefined;
   prompt: string;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
@@ -442,6 +461,7 @@ export interface DraftSessionState {
   projectId: ProjectId;
   logicalProjectKey: string;
   environmentSelection?: "auto" | "manual";
+  startInPrivateVm?: true;
   loadBalancedEnvironmentId?: EnvironmentId | null;
   createdAt: string;
   runtimeMode: RuntimeMode;
@@ -556,6 +576,7 @@ interface ComposerDraftStoreState {
       runtimeMode?: RuntimeMode;
       interactionMode?: ProviderInteractionMode;
       environmentSelection?: "auto" | "manual";
+      startInPrivateVm?: boolean;
       loadBalancedEnvironmentId?: EnvironmentId | null;
     },
   ) => void;
@@ -570,7 +591,11 @@ interface ComposerDraftStoreState {
   finalizePromotedDraftThread: (threadRef: ComposerThreadTarget) => void;
   clearDraftThread: (threadRef: ComposerThreadTarget) => void;
   setStickyModelSelection: (modelSelection: ModelSelection | null | undefined) => void;
-  setPrompt: (threadRef: ComposerThreadTarget, prompt: string) => void;
+  setPrompt: (
+    threadRef: ComposerThreadTarget,
+    prompt: string,
+    organizationSkills?: readonly string[],
+  ) => void;
   setTerminalContexts: (threadRef: ComposerThreadTarget, contexts: TerminalContextDraft[]) => void;
   setModelSelection: (
     threadRef: ComposerThreadTarget,
@@ -1542,6 +1567,7 @@ function createDraftThreadState(
     projectId: projectRef.projectId,
     logicalProjectKey,
     ...(environmentSelection ? { environmentSelection } : {}),
+    ...(existingThread?.startInPrivateVm ? { startInPrivateVm: true } : {}),
     ...(options?.loadBalancedEnvironmentId !== undefined
       ? { loadBalancedEnvironmentId: options.loadBalancedEnvironmentId }
       : existingThread?.loadBalancedEnvironmentId !== undefined
@@ -1586,6 +1612,7 @@ function draftThreadsEqual(left: DraftThreadState | undefined, right: DraftThrea
     left.projectId === right.projectId &&
     left.logicalProjectKey === right.logicalProjectKey &&
     left.environmentSelection === right.environmentSelection &&
+    left.startInPrivateVm === right.startInPrivateVm &&
     left.loadBalancedEnvironmentId === right.loadBalancedEnvironmentId &&
     left.createdAt === right.createdAt &&
     left.runtimeMode === right.runtimeMode &&
@@ -1746,6 +1773,7 @@ function normalizePersistedDraftThreads(
         candidateDraftThread.environmentSelection === "auto"
           ? { environmentSelection: candidateDraftThread.environmentSelection }
           : {}),
+        ...(candidateDraftThread.startInPrivateVm === true ? { startInPrivateVm: true } : {}),
         ...(typeof candidateDraftThread.loadBalancedEnvironmentId === "string" &&
         candidateDraftThread.loadBalancedEnvironmentId.length > 0
           ? { loadBalancedEnvironmentId: candidateDraftThread.loadBalancedEnvironmentId }
@@ -2017,6 +2045,14 @@ function normalizePersistedDraftsByThreadId(
             })();
     nextDraftsByThreadKey[normalizedThreadKey] = {
       prompt,
+      ...(Array.isArray(draftCandidate.organizationSkills)
+        ? {
+            organizationSkills: remainingOrganizationSkills(
+              prompt,
+              draftCandidate.organizationSkills,
+            ),
+          }
+        : {}),
       attachments,
       ...(files.length > 0 ? { files } : {}),
       ...(terminalContexts.length > 0 ? { terminalContexts } : {}),
@@ -2138,6 +2174,9 @@ export function partializeComposerDraftStoreState(
     }
     const persistedDraft: DeepMutable<PersistedComposerThreadDraftState> = {
       prompt: draft.prompt,
+      ...(draft.organizationSkills?.length
+        ? { organizationSkills: [...draft.organizationSkills] }
+        : {}),
       attachments: draft.persistedAttachments,
       ...(draft.files.length > 0
         ? {
@@ -2150,6 +2189,7 @@ export function partializeComposerDraftStoreState(
               mimeType: file.mimeType,
               sizeBytes: file.sizeBytes,
               ...(file.source ? { source: file.source } : {}),
+              ...(file.recoveryUpload ? { recoveryUpload: file.recoveryUpload } : {}),
               ...(file.uploadedAttachmentId && file.uploadEnvironmentId
                 ? {
                     attachmentId: file.uploadedAttachmentId,
@@ -2430,6 +2470,7 @@ function toHydratedThreadDraft(
       sizeBytes: file.sizeBytes,
       file: null,
       ...(file.source ? { source: file.source } : {}),
+      ...(file.recoveryUpload ? { recoveryUpload: file.recoveryUpload } : {}),
       // A marker without an attachment id hydrates as needs-reattach: no
       // bytes, no server-side upload, only the metadata to tell the user
       // what to attach again.
@@ -2439,6 +2480,9 @@ function toHydratedThreadDraft(
     })) ?? [];
 
   return {
+    ...(persistedDraft.organizationSkills?.length
+      ? { organizationSkills: persistedDraft.organizationSkills }
+      : {}),
     // Files predating inline references get a chip appended; images stay shelf-only.
     prompt: ensureInlineContextReferences(persistedDraft.prompt, [
       ...(persistedDraft.reviewComments ?? []).map(reviewCommentContextReference),
@@ -2490,6 +2534,7 @@ function toHydratedDraftThreadState(
     ...(persistedDraftThread.environmentSelection
       ? { environmentSelection: persistedDraftThread.environmentSelection }
       : {}),
+    ...(persistedDraftThread.startInPrivateVm ? { startInPrivateVm: true } : {}),
     ...(persistedDraftThread.loadBalancedEnvironmentId !== undefined
       ? {
           loadBalancedEnvironmentId:
@@ -2659,24 +2704,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               ...state.draftThreadsByThreadKey,
               [draftId]: nextDraftThread,
             };
-            const existingDraft = state.draftsByThreadKey[draftId];
-            let nextDraftsByThreadKey = state.draftsByThreadKey;
-            if (
-              existingThread &&
-              existingThread.environmentId !== projectRef.environmentId &&
-              existingDraft !== undefined
-            ) {
-              const nextDraft = clearStaleFileUploadMetadata(
-                existingDraft,
-                projectRef.environmentId,
-              );
-              if (nextDraft !== existingDraft) {
-                nextDraftsByThreadKey = {
-                  ...state.draftsByThreadKey,
-                  [draftId]: nextDraft,
-                };
-              }
-            }
+            let nextDraftsByThreadKey =
+              existingThread && existingThread.environmentId !== projectRef.environmentId
+                ? retargetDraftFileUploads(
+                    state.draftsByThreadKey,
+                    draftId,
+                    projectRef.environmentId,
+                  )
+                : state.draftsByThreadKey;
             const previousDraftThread =
               previousThreadKeyForLogicalProject === undefined
                 ? undefined
@@ -2767,12 +2802,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               (options.branch != null || options.worktreePath != null
                 ? "manual"
                 : existing.environmentSelection);
+            const startInPrivateVm = options.startInPrivateVm ?? existing.startInPrivateVm;
             const nextDraftThread: DraftThreadState = {
               threadId: existing.threadId,
               environmentId: nextProjectRef.environmentId,
               projectId: nextProjectRef.projectId,
               logicalProjectKey: existing.logicalProjectKey,
               ...(environmentSelection ? { environmentSelection } : {}),
+              ...(startInPrivateVm ? { startInPrivateVm: true } : {}),
               loadBalancedEnvironmentId:
                 options.loadBalancedEnvironmentId === undefined
                   ? projectChanged
@@ -2797,6 +2834,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               nextDraftThread.projectId === existing.projectId &&
               nextDraftThread.logicalProjectKey === existing.logicalProjectKey &&
               nextDraftThread.environmentSelection === existing.environmentSelection &&
+              nextDraftThread.startInPrivateVm === existing.startInPrivateVm &&
               nextDraftThread.loadBalancedEnvironmentId === existing.loadBalancedEnvironmentId &&
               nextDraftThread.createdAt === existing.createdAt &&
               nextDraftThread.runtimeMode === existing.runtimeMode &&
@@ -2810,6 +2848,14 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
               return state;
             }
             return {
+              draftsByThreadKey:
+                existing.environmentId !== nextProjectRef.environmentId
+                  ? retargetDraftFileUploads(
+                      state.draftsByThreadKey,
+                      threadKey,
+                      nextProjectRef.environmentId,
+                    )
+                  : state.draftsByThreadKey,
               draftThreadsByThreadKey: {
                 ...state.draftThreadsByThreadKey,
                 [threadKey]: nextDraftThread,
@@ -2980,7 +3026,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             return { draftsByThreadKey: nextDraftsByThreadKey };
           });
         },
-        setPrompt: (threadRef, prompt) => {
+        setPrompt: (threadRef, prompt, skills) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
           if (threadKey.length === 0) {
             return;
@@ -2990,6 +3036,11 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...existing,
               prompt,
+              organizationSkills: remainingOrganizationSkills(
+                prompt,
+                skills ?? existing.organizationSkills,
+                skills ? undefined : existing.prompt,
+              ),
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {
@@ -3508,39 +3559,54 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
           });
         },
         setFileUpload: (threadRef, fileId, environmentId, attachmentId) => {
-          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          const state = get();
+          const threadKey = resolveComposerDraftKey(state, threadRef) ?? "";
           if (threadKey.length === 0) {
             return;
           }
-          set((state) => {
-            const current = state.draftsByThreadKey[threadKey];
-            const file = current?.files.find((entry) => entry.id === fileId);
-            if (
-              !current ||
-              !file ||
-              (file.uploadEnvironmentId === environmentId &&
-                file.uploadedAttachmentId === attachmentId)
-            ) {
-              return state;
+          const current = state.draftsByThreadKey[threadKey];
+          const file = current?.files.find((entry) => entry.id === fileId);
+          if (
+            !current ||
+            !file ||
+            (file.uploadEnvironmentId === environmentId &&
+              file.uploadedAttachmentId === attachmentId)
+          ) {
+            return;
+          }
+          const draftsByThreadKey = {
+            ...state.draftsByThreadKey,
+            [threadKey]: {
+              ...current,
+              files: current.files.map((entry) => {
+                if (entry.id !== fileId) return entry;
+                const { recoveryUpload: _recovery, ...retained } = entry;
+                return {
+                  ...retained,
+                  uploadedAttachmentId: attachmentId,
+                  uploadEnvironmentId: environmentId,
+                };
+              }),
+            },
+          };
+          if (file.recoveryUpload) {
+            // Retry may delete the replacement upload. Keep the old recovery
+            // reference in memory AND pending storage until its replacement is durable.
+            composerDebouncedStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+              state: { capturedState: { ...state, draftsByThreadKey } },
+              version: COMPOSER_DRAFT_STORAGE_VERSION,
+            });
+            try {
+              composerDebouncedStorage.flush();
+            } catch (error) {
+              composerDebouncedStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+                state: { capturedState: state },
+                version: COMPOSER_DRAFT_STORAGE_VERSION,
+              });
+              throw error;
             }
-            return {
-              draftsByThreadKey: {
-                ...state.draftsByThreadKey,
-                [threadKey]: {
-                  ...current,
-                  files: current.files.map((entry) =>
-                    entry.id === fileId
-                      ? {
-                          ...entry,
-                          uploadedAttachmentId: attachmentId,
-                          uploadEnvironmentId: environmentId,
-                        }
-                      : entry,
-                  ),
-                },
-              },
-            };
-          });
+          }
+          set({ draftsByThreadKey });
         },
         markFileUploadMissing: (threadRef, fileId, environmentId, attachmentId) => {
           const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
@@ -3995,6 +4061,7 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...current,
               prompt: "",
+              organizationSkills: undefined,
               images: [],
               files: [],
               nonPersistedImageIds: [],
@@ -4300,4 +4367,120 @@ export function finalizePromotedDraftThreadByRef(threadRef: ScopedThreadRef): vo
     }
   }
   clearBackgroundDraftSubmissionByRef(threadRef);
+}
+
+export interface MovedThreadDraftConflict {
+  readonly source: ComposerThreadDraftState;
+  readonly destination: ComposerThreadDraftState;
+}
+
+/** Persist at the verified destination before releasing source ownership. Upload jobs
+ * are deliberately not released: the upload queue retargets their existing IDs. */
+export async function handoffMovedThreadDraft(input: {
+  readonly source: ScopedThreadRef;
+  readonly destination: ScopedThreadRef;
+  readonly stillCurrent: () => boolean;
+  readonly recoverFile: (file: ComposerFileAttachment) => Promise<File | null>;
+  readonly choice?: {
+    readonly use: "source" | "destination";
+    readonly conflict: MovedThreadDraftConflict;
+  };
+}): Promise<{ readonly conflict?: MovedThreadDraftConflict }> {
+  if (!input.stillCurrent()) throw new Error("Your account or this thread’s location changed.");
+  const state = useComposerDraftStore.getState();
+  const source = state.getComposerDraft(input.source);
+  const destination = state.getComposerDraft(input.destination);
+  if (
+    !composerDraftHasUserContent(source) ||
+    !source ||
+    input.source.environmentId === input.destination.environmentId
+  )
+    return {};
+  if (
+    input.choice &&
+    (input.choice.conflict.source !== source || input.choice.conflict.destination !== destination)
+  ) {
+    throw new Error("A draft changed while you were choosing. Check both drafts again.");
+  }
+  if (composerDraftHasUserContent(destination) && destination && !input.choice)
+    return { conflict: { source, destination } };
+  if (input.choice?.use === "destination") return {};
+  const files = await Promise.all(
+    source.files.map(async (file) => {
+      if (file.uploadEnvironmentId === input.destination.environmentId) return file;
+      let bytes = file.file;
+      if (
+        !bytes &&
+        ((file.uploadedAttachmentId && file.uploadEnvironmentId) || file.recoveryUpload)
+      ) {
+        try {
+          bytes = await input.recoverFile(file);
+        } catch {
+          /* Retain an explicit reattach marker. */
+        }
+      }
+      const {
+        uploadedAttachmentId: _upload,
+        uploadEnvironmentId: _environment,
+        ...retained
+      } = file;
+      return {
+        ...retained,
+        file: bytes,
+        ...(_upload && _environment
+          ? { recoveryUpload: { attachmentId: _upload, environmentId: _environment } }
+          : {}),
+      };
+    }),
+  );
+  const imageSnapshots = await Promise.all(
+    source.images.map(async (image) => {
+      const existing = source.persistedAttachments.find((attachment) => attachment.id === image.id);
+      if (existing) return existing;
+      return {
+        id: image.id,
+        name: image.name,
+        mimeType: image.mimeType,
+        sizeBytes: image.sizeBytes,
+        dataUrl: await blobToDataUrl(image.file),
+        ...(image.source ? { source: image.source } : {}),
+      };
+    }),
+  );
+  if (!input.stillCurrent()) throw new Error("Your account or this thread’s location changed.");
+  const latest = useComposerDraftStore.getState();
+  if (
+    latest.getComposerDraft(input.source) !== source ||
+    latest.getComposerDraft(input.destination) !== destination
+  ) {
+    throw new Error("A draft changed during the move. Your drafts are still saved; try again.");
+  }
+  const sourceKey = resolveComposerDraftKey(latest, input.source)!;
+  const destinationKey = resolveComposerDraftKey(latest, input.destination)!;
+  const moved = {
+    ...source,
+    files,
+    persistedAttachments: imageSnapshots,
+    nonPersistedImageIds: [],
+    terminalContexts: source.terminalContexts.map((context) => ({
+      ...context,
+      terminalId: `snapshot:${context.id}`,
+      terminalLabel: `${context.terminalLabel.replace(/ \(snapshot\)$/, "")} (snapshot)`,
+    })),
+  };
+  const drafts = { ...latest.draftsByThreadKey, [destinationKey]: moved };
+  // One atomic storage value contains BOTH drafts when choosing between them.
+  // Persisting the chosen destination first would lose the other draft on a crash.
+  if (destination && composerDraftHasUserContent(destination)) drafts[sourceKey] = destination;
+  else if (!files.some((file) => file.file === null && !file.recoveryUpload))
+    delete drafts[sourceKey];
+  composerDebouncedStorage.setItem(COMPOSER_DRAFT_STORAGE_KEY, {
+    state: { capturedState: { ...latest, draftsByThreadKey: drafts } },
+    version: COMPOSER_DRAFT_STORAGE_VERSION,
+  });
+  composerDebouncedStorage.flush();
+  // The source stays visible in memory until the complete destination and
+  // conflict recovery snapshot have been durably stored.
+  useComposerDraftStore.setState({ draftsByThreadKey: drafts });
+  return {};
 }

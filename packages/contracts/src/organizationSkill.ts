@@ -22,6 +22,26 @@ export const OrganizationSkillName = TrimmedNonEmptyString.check(
 );
 export type OrganizationSkillName = typeof OrganizationSkillName.Type;
 
+/** Repeated mentions share the same skill folder. */
+export const ORGANIZATION_SKILL_MAX_SELECTION = 16;
+export const OrganizationSkillSelection = Schema.Array(OrganizationSkillName).check(
+  Schema.isMaxLength(ORGANIZATION_SKILL_MAX_SELECTION),
+  Schema.makeFilter(
+    (names) => new Set(names).size === names.length || "Duplicate skill selection.",
+  ),
+);
+
+/** Clients may return the same selections in a different order when replaying a response. */
+export function sameOrganizationSkills(a: readonly string[] = [], b: readonly string[] = []) {
+  return a.length === b.length && a.every((name) => b.includes(name));
+}
+
+/** Paths are minted by the executing environment and revalidated at provider dispatch. */
+export const OrganizationSkillPaths = Schema.Array(
+  Schema.Struct({ name: OrganizationSkillName, path: TrimmedNonEmptyString }),
+).check(Schema.isMaxLength(32));
+export type OrganizationSkillPaths = typeof OrganizationSkillPaths.Type;
+
 /** Relative to the skill's directory on the executor; never a directory escape. */
 export const OrganizationSkillFilePath = TrimmedNonEmptyString.check(
   Schema.isMaxLength(200),

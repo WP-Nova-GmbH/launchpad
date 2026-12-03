@@ -126,6 +126,12 @@ it.effect("checkpoint capture skips untracked nested repositories without a comm
     const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-checkpoint-unborn-" });
     const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
     const nested = "scratch/empty [repo]";
+    const linked = "scratch/linked worktree ";
+    const explicitlyStaged = "scratch/staged linked";
+    yield* git(["worktree", "add", "--detach", linked]);
+    yield* git(["worktree", "add", "--detach", explicitlyStaged]);
+    yield* git(["add", "--", explicitlyStaged]);
+    yield* fileSystem.writeFileString(path.join(cwd, linked, "private.txt"), "linked edit\n");
     yield* git(["init", nested]);
     yield* git(["init", "another empty"]);
     yield* fileSystem.writeFileString(path.join(cwd, nested, "private.txt"), "nested\n");
@@ -151,12 +157,21 @@ it.effect("checkpoint capture skips untracked nested repositories without a comm
     assert.strictEqual((yield* git(["show", `${checkpointRef}:file.txt`])).stdout, "unstaged\n");
     assert.strictEqual((yield* git(["show", `${checkpointRef}:untracked.txt`])).stdout, "new\n");
     assert.strictEqual((yield* git(["ls-tree", "-r", checkpointRef, "--", nested])).stdout, "");
+    assert.strictEqual((yield* git(["ls-tree", checkpointRef, "--", linked])).stdout, "");
+    assert.match(
+      (yield* git(["ls-tree", checkpointRef, "--", explicitlyStaged])).stdout,
+      /^160000 commit /,
+    );
     assert.strictEqual((yield* git(["ls-tree", checkpointRef, "--", "another empty"])).stdout, "");
     assert.strictEqual(
       (yield* git(["ls-tree", checkpointRef, "--", "committed"])).stdout,
       `160000 commit ${nestedHead}\tcommitted\n`,
     );
     assert.deepEqual(yield* fileSystem.readFile(path.join(cwd, ".git", "index")), originalIndex);
+    assert.strictEqual(
+      yield* fileSystem.readFileString(path.join(cwd, linked, "private.txt")),
+      "linked edit\n",
+    );
     assert.strictEqual(
       yield* fileSystem.readFileString(path.join(cwd, nested, "private.txt")),
       "nested\n",
@@ -244,6 +259,47 @@ it.effect("checkpoint capture refuses a truncated nested repository listing", ()
     assert.strictEqual(result._tag, "Failure");
     assert.isFalse(yield* driver.checkpoints.hasCheckpointRef({ cwd, checkpointRef }));
   }).pipe(Effect.scoped, Effect.provide(GitContractLayer)),
+);
+
+it.effect.each([
+  { command: "ls-files", prefix: ".gitattributes\0" },
+  { command: "check-attr", prefix: ".gitattributes\0filter\0unspecified\0" },
+] as const)(
+  "strict checkpoint capture refuses a truncated $command result",
+  ({ command, prefix }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const liveProcess = yield* VcsProcess.VcsProcess;
+      const driver = yield* GitVcsDriver.makeVcsDriverShape();
+      const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-filter-output-" });
+      const { checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+      yield* fs.writeFileString(path.join(cwd, ".gitattributes"), "file.txt filter=probe\n");
+      const captureDriver = yield* GitVcsDriver.makeVcsDriverShape().pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          run: (input) =>
+            liveProcess.run(
+              input.args.includes(command) && !input.args.includes(":(glob)**/.gitattributes")
+                ? { ...input, maxOutputBytes: prefix.length }
+                : input,
+            ),
+        }),
+      );
+
+      const error = yield* Effect.flip(
+        captureDriver.checkpoints.captureCheckpoint({
+          cwd,
+          checkpointRef,
+          strictWorkflowCapture: true,
+        }),
+      );
+      assert.deepInclude(
+        error,
+        { _tag: "VcsProcessOutputLimitError", stream: "stdout" },
+        error.message,
+      );
+      assert.isFalse(yield* driver.checkpoints.hasCheckpointRef({ cwd, checkpointRef }));
+    }).pipe(Effect.provide(GitCaptureContractLayer)),
 );
 
 it.effect("checkpoint recovery refuses excessive candidates before probing", () =>
@@ -943,6 +999,49 @@ for (const indexState of ["missing", "invalid"] as const) {
   );
 }
 
+it.effect("restores a saved checkpoint without recreating a stray worktree Git link", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const driver = yield* GitVcsDriver.makeVcsDriverShape();
+    const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "t3-checkpoint-gitlink-" });
+    const { git, checkpointRef } = yield* makeCheckpointFixture(driver, cwd);
+    const oldWorktree = "old worktree ";
+    const submodule = "real dependency";
+    const head = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+    yield* fs.writeFileString(
+      path.join(cwd, ".gitmodules"),
+      `[submodule "dependency"]\npath = "${submodule}"\nurl = ../dependency\n`,
+    );
+    yield* git(["add", ".gitmodules"]);
+    for (const file of [oldWorktree, submodule])
+      yield* git(["update-index", "--add", "--cacheinfo", `160000,${head},${file}`]);
+    const blob = (yield* git(["rev-parse", "HEAD:file.txt"])).stdout.trim();
+    // Put the gitlinks beyond the retained process stdout so restore must stream the listing.
+    yield* driver.execute({
+      operation: "checkpoint-test",
+      cwd,
+      args: ["update-index", "-z", "--index-info"],
+      stdin: Array.from({ length: 100 }, (_, index) => `100644 ${blob}\ta-${index}.txt\0`).join(""),
+    });
+    const tree = (yield* git(["write-tree"])).stdout.trim();
+    const saved = (yield* git(["commit-tree", tree, "-m", "saved checkpoint"])).stdout.trim();
+    yield* git(["update-ref", checkpointRef, saved]);
+    yield* git(["reset", "--", oldWorktree, submodule]);
+
+    // A real staged file created after the checkpoint must be removed by the revert.
+    yield* fs.makeDirectory(path.join(cwd, oldWorktree));
+    yield* fs.writeFileString(path.join(cwd, oldWorktree, "new.txt"), "new checkout data\n");
+    yield* git(["add", "--", oldWorktree]);
+
+    assert.isTrue(yield* driver.checkpoints.restoreCheckpoint({ cwd, checkpointRef }));
+    assert.isFalse(yield* fs.exists(path.join(cwd, oldWorktree)));
+    assert.isTrue(yield* fs.exists(path.join(cwd, submodule)));
+    assert.strictEqual(yield* fs.readFileString(path.join(cwd, "file.txt")), "staged\n");
+    assert.strictEqual((yield* git(["rev-parse", checkpointRef])).stdout.trim(), saved);
+  }).pipe(Effect.scoped, Effect.provide(GitContractLayer)),
+);
+
 it.effect("restores empty checkpoints without changing paths outside the workspace", () =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -1087,6 +1186,7 @@ it.effect("GitVcsDriver flushes checkpoint objects and refs to disk before publi
       "-c",
       "core.fsyncMethod=fsync",
       "update-ref",
+      "--no-deref",
       "refs/t3/checkpoints/thread/turn/1",
       "commit0000",
     ]);

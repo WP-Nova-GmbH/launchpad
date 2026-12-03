@@ -2,7 +2,7 @@ import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
-import { CommandId, ProjectId, ThreadId } from "./baseSchemas.ts";
+import { CommandId, MessageId, ProjectId, ThreadId } from "./baseSchemas.ts";
 
 import {
   ProjectIconOverride,
@@ -10,6 +10,7 @@ import {
   DEFAULT_RUNTIME_MODE,
   type ChatImageAttachment,
   ClientOrchestrationCommand,
+  PortableThreadCommand,
   ModelSelection,
   OrchestrationCommand,
   OrchestrationDispatchCommandError,
@@ -29,6 +30,7 @@ import {
   ThreadMessageSentPayload,
   ThreadMetaUpdatedPayload,
   ThreadLinkedPullRequest,
+  ThreadMoveDestination,
   ThreadTurnStartCommand,
   ThreadCreatedPayload,
   ThreadTurnDiff,
@@ -47,6 +49,7 @@ const decodeProjectCreatedPayload = Schema.decodeUnknownEffect(ProjectCreatedPay
 const decodeProjectMetaUpdatedPayload = Schema.decodeUnknownEffect(ProjectMetaUpdatedPayload);
 const decodeThreadTurnStartCommand = Schema.decodeUnknownEffect(ThreadTurnStartCommand);
 const decodeClientOrchestrationCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommand);
+const decodePortableThreadCommand = Schema.decodeUnknownEffect(PortableThreadCommand);
 const decodeOrchestrationMessage = Schema.decodeUnknownEffect(OrchestrationMessage);
 const decodeThreadMessageSentPayload = Schema.decodeUnknownEffect(ThreadMessageSentPayload);
 const decodeThreadTurnStartRequestedPayload = Schema.decodeUnknownEffect(
@@ -71,6 +74,57 @@ const decodeOrchestrationEvent = Schema.decodeUnknownEffect(OrchestrationEvent);
 const decodeThreadMetaUpdatedPayload = Schema.decodeUnknownEffect(ThreadMetaUpdatedPayload);
 const decodeDispatchCommandError = Schema.decodeUnknownEffect(OrchestrationDispatchCommandError);
 const decodeSnapShotAccessibility = Schema.decodeUnknownEffect(SnapShotAccessibility);
+
+it.effect("keeps selected private VM environment files in the portable move command", () =>
+  Effect.gen(function* () {
+    const destination = {
+      kind: "vm",
+      environmentFiles: ["api/.env.local", ".env"],
+      environmentFileSource: {
+        environmentId: "source",
+        generation: 2,
+        checkoutKey: "a".repeat(64),
+      },
+    };
+    for (const type of ["thread.move.enqueue", "thread.move.withdraw"] as const) {
+      const move = yield* decodePortableThreadCommand({
+        type,
+        commandId: "move-1",
+        messageId: "move-entry-1",
+        threadId: "thread-1",
+        createdAt: "2026-12-02T10:00:00.000Z",
+        destination,
+      });
+      if (move.type !== type) throw new Error("Different move command decoded");
+      assert.deepStrictEqual<unknown>(move.destination, destination);
+    }
+  }),
+);
+
+it.effect("rejects unsafe and duplicate private VM environment file selections", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(ThreadMoveDestination);
+    for (const environmentFiles of [
+      ["../.env"],
+      ["/other/.env"],
+      [".t3/.env"],
+      ["app/secrets.ts"],
+      ["app/.env."],
+      [".env", ".env"],
+    ])
+      assert.ok(
+        yield* Effect.flip(
+          decode({
+            kind: "vm",
+            environmentFiles,
+            environmentFileSource: { environmentId: "source", checkoutKey: "a".repeat(64) },
+          }),
+        ),
+      );
+    assert.ok(yield* Effect.flip(decode({ kind: "vm", environmentFiles: [".env"] })));
+    assert.deepStrictEqual(yield* decode({ kind: "vm" }), { kind: "vm" });
+  }),
+);
 
 it.effect("decodes a dispatch error after its bootstrap thread was deleted", () =>
   Effect.gen(function* () {
@@ -1686,5 +1740,28 @@ it.effect("encodes compatible icons inside snapshots and client commands", () =>
     });
     if (command.type !== "project.meta.update") throw new Error("Unexpected command");
     assert.deepEqual(yield* decodeNightlyIcon(command.projectIcon), fallback);
+  }),
+);
+
+it.effect("keeps pending and claimed move progress internal to the worker", () =>
+  Effect.gen(function* () {
+    const pending = {
+      type: "thread.move.progress" as const,
+      commandId: CommandId.make("pending-notice"),
+      threadId: ThreadId.make("thread-1"),
+      messageId: MessageId.make("move-1"),
+      expectedRevision: 1,
+      detail: "Local process shutdown is unverified.",
+      blocked: true,
+      createdAt: "2026-10-19T10:00:00.000Z",
+    };
+    for (const command of [
+      pending,
+      { ...pending, operationId: CommandId.make("claimed-operation") },
+    ]) {
+      assert.deepStrictEqual(yield* decodeOrchestrationCommand(command), command);
+      assert.ok(yield* decodeClientOrchestrationCommand(command).pipe(Effect.flip));
+      assert.ok(yield* decodePortableThreadCommand(command).pipe(Effect.flip));
+    }
   }),
 );

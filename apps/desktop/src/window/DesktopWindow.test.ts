@@ -1,7 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
-import { DesktopSnapShotId } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS, DesktopSnapShotId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
@@ -19,6 +19,7 @@ import { vi } from "vite-plus/test";
 
 vi.mock("electron", async (importOriginal) => ({
   ...(await importOriginal<typeof import("electron")>()),
+  dialog: { showMessageBoxSync: vi.fn(() => 0) },
   session: {
     fromPartition: vi.fn(() => ({
       getUserAgent: vi.fn(() => "Mozilla/5.0 Electron/41.5.0 t3code/1.2.3"),
@@ -47,9 +48,12 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
+  CONFIRM_WINDOW_CLOSE_CHANNEL,
   MENU_ACTION_CHANNEL,
+  SET_UNSAVED_WORKFLOW_WORK_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
+  WINDOW_CLOSE_BLOCKED_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import * as DesktopServerExposure from "../backend/DesktopServerExposure.ts";
@@ -71,6 +75,8 @@ const environmentInput = {
 function makeFakeBrowserWindow() {
   const windowListeners = new Map<string, (...args: readonly unknown[]) => void>();
   const webContentsListeners = new Map<string, (...args: readonly unknown[]) => void>();
+  const ipcHandlers = new Map<string, (...args: readonly unknown[]) => unknown>();
+  const ipcListeners = new Map<string, (...args: readonly unknown[]) => void>();
   let zoomLevel = 0;
   const webContents = {
     copyImageAt: vi.fn(),
@@ -79,6 +85,13 @@ function makeFakeBrowserWindow() {
     getURL: vi.fn(() => "t3code-dev://app/"),
     getZoomLevel: vi.fn(() => zoomLevel),
     getZoomFactor: vi.fn(() => 1.2 ** zoomLevel),
+    ipc: {
+      handle: (channel: string, handler: (...args: readonly unknown[]) => unknown) =>
+        ipcHandlers.set(channel, handler),
+      on: (channel: string, listener: (...args: readonly unknown[]) => void) =>
+        ipcListeners.set(channel, listener),
+    },
+    mainFrame: {},
     setZoomLevel: vi.fn((level: number) => {
       zoomLevel = level;
     }),
@@ -127,14 +140,18 @@ function makeFakeBrowserWindow() {
 
   return {
     window: window as unknown as Electron.BrowserWindow,
+    close: window.close,
     getBounds: window.getBounds,
     getNormalBounds: window.getNormalBounds,
     isDestroyed: window.isDestroyed,
     isFullScreen: window.isFullScreen,
     isMaximized: window.isMaximized,
     isMinimized: window.isMinimized,
+    ipcHandlers,
+    ipcListeners,
     loadURL: window.loadURL,
     maximize: window.maximize,
+    mainFrame: webContents.mainFrame,
     openDevTools: webContents.openDevTools,
     reload: webContents.reload,
     send: webContents.send,
@@ -226,6 +243,7 @@ function makeTestLayer(input: {
   readonly onPopupTemplate?: (input: ElectronMenu.ElectronMenuTemplateInput) => Effect.Effect<void>;
   readonly previewZoomReapplies?: number[];
   readonly onReveal?: (window: Electron.BrowserWindow) => void;
+  readonly quitOnShortcut?: Effect.Effect<void>;
 }) {
   let desktopSettings = input.desktopSettings ?? DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS;
   const desktopAppSettingsLayer = Layer.succeed(DesktopAppSettings.DesktopAppSettings, {
@@ -288,10 +306,16 @@ function makeTestLayer(input: {
         desktopAssetsLayer,
         desktopEnvironmentLayer,
         desktopAppSettingsLayer,
-        desktopClientSettingsLayer,
+        input.quitOnShortcut
+          ? Layer.mock(DesktopClientSettings.DesktopClientSettings)({
+              get: Effect.succeedSome({ ...DEFAULT_CLIENT_SETTINGS, confirmQuit: "direct" }),
+            })
+          : desktopClientSettingsLayer,
         desktopServerExposureLayer,
         DesktopState.layer,
-        electronAppLayer,
+        input.quitOnShortcut
+          ? Layer.mock(ElectronApp.ElectronApp)({ quit: input.quitOnShortcut })
+          : electronAppLayer,
         Layer.succeed(ElectronMenu.ElectronMenu, {
           setApplicationMenu: () => Effect.void,
           showContextMenu: () => Effect.succeedNone,
@@ -1253,6 +1277,175 @@ describe("DesktopWindow", () => {
             height: 930,
           },
         ]);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("allows one native window close retry from the frame that blocked it", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const close = fakeWindow.windowListeners.get("close");
+        const vetoUnload = fakeWindow.webContentsListeners.get("will-prevent-unload");
+        const confirm = fakeWindow.ipcHandlers.get(CONFIRM_WINDOW_CLOSE_CHANNEL);
+        const navigate = fakeWindow.webContentsListeners.get("did-start-navigation");
+        if (!close || !vetoUnload || !confirm || !navigate) {
+          return yield* Effect.die("window close handlers were not registered");
+        }
+
+        const fromMainFrame = { senderFrame: fakeWindow.mainFrame };
+        const preventDefault = vi.fn();
+        assert.throws(() => confirm(fromMainFrame), "There is no window close to confirm.");
+        close();
+        vetoUnload({ preventDefault });
+        assert.deepEqual(fakeWindow.send.mock.calls, [[WINDOW_CLOSE_BLOCKED_CHANNEL]]);
+        assert.isFalse(preventDefault.mock.calls.length > 0);
+        assert.throws(() => confirm({ senderFrame: {} }), "There is no window close to confirm.");
+        assert.throws(() => confirm(fromMainFrame, true), "There is no window close to confirm.");
+        assert.isFalse(fakeWindow.close.mock.calls.length > 0);
+
+        navigate({ isMainFrame: true, isSameDocument: true });
+        fakeWindow.close.mockImplementationOnce(() => {
+          close();
+          vetoUnload({ preventDefault });
+        });
+        confirm(fromMainFrame);
+        assert.lengthOf(preventDefault.mock.calls, 1);
+        assert.lengthOf(fakeWindow.close.mock.calls, 1);
+        assert.lengthOf(fakeWindow.send.mock.calls, 1);
+        assert.throws(() => confirm(fromMainFrame), "There is no window close to confirm.");
+
+        close();
+        vetoUnload({ preventDefault });
+        navigate({ isMainFrame: true, isSameDocument: false });
+        assert.throws(() => confirm(fromMainFrame), "There is no window close to confirm.");
+        assert.lengthOf(preventDefault.mock.calls, 1);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("keeps dirty reloads separate from native window close requests", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+      });
+
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const vetoUnload = fakeWindow.webContentsListeners.get("will-prevent-unload");
+        if (!vetoUnload) {
+          return yield* Effect.die("window unload handler was not registered");
+        }
+
+        vi.mocked(Electron.dialog.showMessageBoxSync).mockReturnValueOnce(0).mockReturnValueOnce(1);
+        const preventDefault = vi.fn();
+
+        vetoUnload({ preventDefault });
+        assert.lengthOf(preventDefault.mock.calls, 0);
+        vetoUnload({ preventDefault });
+        assert.lengthOf(preventDefault.mock.calls, 1);
+        assert.lengthOf(fakeWindow.send.mock.calls, 0);
+        assert.lengthOf(fakeWindow.close.mock.calls, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("asks the dirty main renderer once and honors its Quit decision", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const quitRequested = yield* Deferred.make<void>();
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+        quitOnShortcut: Deferred.succeed(quitRequested, undefined).pipe(Effect.asVoid),
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const setUnsaved = fakeWindow.ipcListeners.get(SET_UNSAVED_WORKFLOW_WORK_CHANNEL);
+        const respond = fakeWindow.ipcHandlers.get(CONFIRM_WINDOW_CLOSE_CHANNEL);
+        const keyPress = fakeWindow.webContentsListeners.get("before-input-event");
+        if (!setUnsaved || !respond || !keyPress)
+          return yield* Effect.die("missing workflow Quit handlers");
+        const main = { senderFrame: fakeWindow.mainFrame };
+
+        setUnsaved({ senderFrame: {} }, true);
+        assert.isTrue(yield* desktopWindow.confirmQuit);
+        setUnsaved(main, true);
+        const preventDefault = vi.fn();
+        keyPress({ preventDefault }, { type: "keyDown", key: "q", meta: true });
+        yield* Deferred.await(quitRequested);
+        assert.lengthOf(preventDefault.mock.calls, 1);
+        const first = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        const second = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        assert.deepEqual(fakeWindow.send.mock.calls, [[WINDOW_CLOSE_BLOCKED_CHANNEL, "quit"]]);
+        assert.throws(
+          () => respond({ senderFrame: {} }, "quit"),
+          "There is no window close to confirm.",
+        );
+        assert.throws(() => respond(main), "There is no window close to confirm.");
+        respond(main, "keep-open");
+        assert.isFalse(yield* Fiber.join(first));
+        assert.isFalse(yield* Fiber.join(second));
+
+        const retry = yield* desktopWindow.confirmQuit.pipe(
+          Effect.forkChild({ startImmediately: true }),
+        );
+        respond(main, "quit");
+        assert.isTrue(yield* Fiber.join(retry));
+        assert.lengthOf(fakeWindow.close.mock.calls, 0);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect("permits restart only after the user accepts losing unsaved workflow work", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const layer = makeTestLayer({
+        window: fakeWindow.window,
+        createCount: yield* Ref.make(0),
+        mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        const showMessage = vi.mocked(Electron.dialog.showMessageBoxSync);
+        showMessage.mockClear();
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        const setUnsaved = fakeWindow.ipcListeners.get(SET_UNSAVED_WORKFLOW_WORK_CHANNEL);
+        if (!setUnsaved) return yield* Effect.die("missing workflow draft handler");
+
+        setUnsaved({ senderFrame: {} }, true);
+        assert.isTrue(yield* desktopWindow.confirmRestart());
+        assert.lengthOf(showMessage.mock.calls, 0);
+
+        setUnsaved({ senderFrame: fakeWindow.mainFrame }, true);
+        assert.isFalse(yield* desktopWindow.confirmRestart({ unattended: true }));
+        assert.lengthOf(showMessage.mock.calls, 0);
+        showMessage.mockReturnValueOnce(0).mockReturnValueOnce(1);
+        assert.isFalse(yield* desktopWindow.confirmRestart());
+        assert.isTrue(yield* desktopWindow.confirmRestart());
+        assert.lengthOf(fakeWindow.close.mock.calls, 0);
       }).pipe(Effect.provide(layer));
     }),
   );

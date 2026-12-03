@@ -1,5 +1,6 @@
 import * as RepositoryPolicies from "../tenancy/RepositoryPolicies.ts";
 import { createClerkClient } from "@clerk/backend";
+import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Cause from "effect/Cause";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -17,6 +18,7 @@ import {
   type RelayOrgRole,
   type RelayOrganization,
   type RelayOrganizationMembership,
+  type RelayRegisterRepositoryRequest,
   type RelayRepository,
   type RelayRepositorySummary,
   type RelayRepositoryRole,
@@ -29,6 +31,7 @@ import {
   toApiOrganizationSkill,
 } from "./OrganizationSkillsApi.ts";
 import { sealProviderAccountPayload, toApiProviderAccount } from "./ProviderAccountsApi.ts";
+import { getRepositoryEnvFiles, updateRepositoryEnvFiles } from "./RepositoryEnvFilesApi.ts";
 import { tenancyConflict, tenancyForbidden, tenancyNotFound } from "./tenancyErrors.ts";
 import * as RelayConfiguration from "../Config.ts";
 import * as RelayDb from "../db.ts";
@@ -111,6 +114,66 @@ export const requireAdmin = Effect.fn("relay.api.tenancy.require_admin")(functio
   return membership;
 });
 
+export const lookupRegisteredRepository = Effect.fn("relay.api.repositories.lookup")(
+  function* (input: { readonly userId: string; readonly canonicalKey: string }) {
+    const organizations = yield* Organizations.Organizations;
+    const membership = yield* organizations.getMembershipForUser({ userId: input.userId });
+    if (!membership) return { match: null };
+    const repositories = yield* Repositories.Repositories;
+    const match = yield* repositories.findByCanonicalKey({ canonicalKey: input.canonicalKey });
+    if (!match || match.organizationId !== membership.organization.organizationId) {
+      return { match: null };
+    }
+    const role = yield* repositories.getAccess({
+      repositoryId: match.repositoryId,
+      userId: input.userId,
+    });
+    if (membership.role !== "admin" && role === null) return { match: null };
+    return { match: toApiRepositorySummary(match, role) };
+  },
+);
+
+export const registerOrganizationRepository = Effect.fn("relay.api.repositories.register")(
+  function* (input: RelayRegisterRepositoryRequest & { readonly userId: string }) {
+    const organizations = yield* Organizations.Organizations;
+    const repositories = yield* Repositories.Repositories;
+    const transactions = yield* RelayDb.RelayTransactions;
+    const crypto = yield* Crypto.Crypto;
+    return yield* transactions
+      .withTransaction(
+        Effect.gen(function* () {
+          const membership = yield* organizations.getMembershipForUser({
+            userId: input.userId,
+            lockForWrite: true,
+          });
+          if (membership?.organization.organizationId !== input.expectedOrganizationId) {
+            return yield* tenancyConflict("organization_changed");
+          }
+          if (membership.role !== "admin") {
+            return yield* tenancyForbidden("not_an_admin");
+          }
+          const repositoryId = yield* crypto.randomUUIDv4.pipe(
+            Effect.catch(() => relayInternalErrorResponse("internal_error")),
+          );
+          const registered = yield* repositories.register({
+            repositoryId,
+            organizationId: membership.organization.organizationId,
+            name: input.name,
+            canonicalKey: input.canonicalKey,
+            createdByUserId: membership.userId,
+          });
+          return toApiRepository(registered);
+        }),
+      )
+      .pipe(
+        Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
+        Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
+          tenancyConflict("canonical_key_taken"),
+        ),
+      );
+  },
+);
+
 /** The caller's own organization and role, from the authenticated principal. */
 const requireMembership = Effect.fn("relay.api.tenancy.require_membership")(function* () {
   const { userId } = yield* RelayClientPrincipal;
@@ -160,6 +223,40 @@ export const requireMaintainableRepository = Effect.fn(
     return yield* tenancyForbidden(role === null ? "no_repository_access" : "not_a_maintainer");
   }
   return repository;
+});
+
+/** Hold current maintainer authority through the caller's repository transaction. */
+export const lockMaintainableRepository = Effect.fnUntraced(function* (
+  sql: PgClient,
+  scope: {
+    readonly organizationId: string;
+    readonly repositoryId: string;
+    readonly userId: string;
+  },
+  operation: "read" | "write",
+) {
+  const { organizationId, repositoryId, userId } = scope;
+  // Match repository removal's lock order.
+  const [current] = yield* sql<{ role: "admin" | "member" }>`
+    SELECT role FROM relay_organization_members
+    WHERE organization_id=${organizationId} AND user_id=${userId} FOR SHARE
+  `;
+  if (!current) return yield* tenancyNotFound("repository_not_found");
+  if (current.role !== "admin") {
+    const [grant] = yield* sql<{ role: "maintainer" | "developer" }>`
+      SELECT role FROM relay_repository_access
+      WHERE organization_id=${organizationId} AND repository_id=${repositoryId}
+        AND user_id=${userId} FOR SHARE
+    `;
+    if (grant?.role !== "maintainer")
+      return yield* tenancyForbidden(grant ? "not_a_maintainer" : "no_repository_access");
+  }
+  const [repository] = yield* sql`
+    SELECT repository_id FROM relay_repositories
+    WHERE repository_id=${repositoryId} AND organization_id=${organizationId}
+    ${sql.literal(operation === "read" ? "FOR SHARE" : "FOR NO KEY UPDATE")}
+  `;
+  if (!repository) return yield* tenancyNotFound("repository_not_found");
 });
 
 export const requireVisibleRepository = Effect.fn("relay.api.tenancy.require_visible_repository")(
@@ -246,43 +343,65 @@ export const acceptInvitationRecord = Effect.fn("relay.api.tenancy.accept_invita
 
     const membership = yield* resolveMembership({ userId: input.userId });
     const tokenHash = yield* hashInvitationToken(input.token);
-    const invitation = yield* invitations.getPendingByTokenHash({ tokenHash });
-    if (!invitation) {
-      return yield* tenancyNotFound("invitation_not_found");
-    }
-    const now = yield* DateTime.now;
-    if (Date.parse(invitation.expiresAt) <= now.epochMilliseconds) {
-      return yield* tenancyConflict("invitation_not_pending");
-    }
-    const currentOrganizationId = membership.organization.organizationId;
-    if (invitation.organizationId === currentOrganizationId) {
-      return yield* tenancyConflict("already_a_member");
-    }
+    const acceptedMembership = Effect.gen(function* () {
+      const organizationId = yield* invitations.getAcceptedOrganizationId({
+        tokenHash,
+        userId: input.userId,
+      });
+      if (!organizationId) return null;
+      const current = yield* organizations.getMembershipForUser({ userId: input.userId });
+      return current?.organization.organizationId === organizationId
+        ? toApiMembership(current)
+        : null;
+    });
+    return yield* Effect.gen(function* () {
+      const invitation = yield* invitations.getPendingByTokenHash({ tokenHash });
+      if (!invitation) {
+        return yield* tenancyNotFound("invitation_not_found");
+      }
+      const now = yield* DateTime.now;
+      if (Date.parse(invitation.expiresAt) <= now.epochMilliseconds) {
+        return yield* tenancyConflict("invitation_not_pending");
+      }
+      const currentOrganizationId = membership.organization.organizationId;
+      if (invitation.organizationId === currentOrganizationId) {
+        return yield* tenancyConflict("already_a_member");
+      }
 
-    const verifiedEmails = yield* fetchVerifiedEmailAddresses(input.userId).pipe(
-      Effect.catch(() => relayInternalErrorResponse("internal_error")),
+      const verifiedEmails = yield* fetchVerifiedEmailAddresses(input.userId).pipe(
+        Effect.catch(() => relayInternalErrorResponse("internal_error")),
+      );
+      if (!verifiedEmails.includes(invitation.email)) {
+        return yield* tenancyConflict("invitation_email_mismatch");
+      }
+
+      // Joining means leaving. Refuse while the organization being left still holds
+      // anyone or anything, rather than orphaning it.
+      const remainingMembers = yield* organizations.countMembers({
+        organizationId: currentOrganizationId,
+      });
+      const ownedRepositories = yield* repositories.listForOrganization({
+        organizationId: currentOrganizationId,
+      });
+      if (remainingMembers > 1 || ownedRepositories.length > 0) {
+        return yield* tenancyForbidden("organization_not_empty");
+      }
+
+      const moved = yield* moveMemberIntoInvitedOrganization({
+        userId: input.userId,
+        invitation,
+        currentOrganizationId,
+      });
+      return moved ?? (yield* tenancyConflict("invitation_not_pending"));
+    }).pipe(
+      // Another request may have accepted the same invitation while verification was pending.
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          const joined = yield* acceptedMembership.pipe(Effect.orElseSucceed(() => null));
+          return joined ?? (yield* Effect.fail(error));
+        }),
+      ),
     );
-    if (!verifiedEmails.includes(invitation.email)) {
-      return yield* tenancyConflict("invitation_email_mismatch");
-    }
-
-    // Joining means leaving. Refuse while the organization being left still holds
-    // anyone or anything, rather than orphaning it.
-    const remainingMembers = yield* organizations.countMembers({
-      organizationId: currentOrganizationId,
-    });
-    const ownedRepositories = yield* repositories.listForOrganization({
-      organizationId: currentOrganizationId,
-    });
-    if (remainingMembers > 1 || ownedRepositories.length > 0) {
-      return yield* tenancyForbidden("organization_not_empty");
-    }
-
-    return yield* moveMemberIntoInvitedOrganization({
-      userId: input.userId,
-      invitation,
-      currentOrganizationId,
-    });
   },
 );
 
@@ -300,15 +419,12 @@ const moveMemberIntoInvitedOrganization = Effect.fn(
   return yield* transactions
     .withTransaction(
       Effect.gen(function* () {
-        // Claiming the invitation first is what makes it single use: a second
-        // request finds nothing left to accept.
+        // Only the request that claims the invitation changes membership.
         const claimed = yield* invitations.markAccepted({
           invitationId: input.invitation.invitationId,
           acceptedByUserId: input.userId,
         });
-        if (!claimed) {
-          return yield* tenancyConflict("invitation_not_pending");
-        }
+        if (!claimed) return null;
         yield* organizations.removeMember({
           organizationId: input.currentOrganizationId,
           userId: input.userId,
@@ -373,11 +489,7 @@ export const joinPendingInvitationAutomatically = Effect.fn(
     userId: input.userId,
     invitation,
     currentOrganizationId: input.currentOrganizationId,
-  }).pipe(
-    // Lost a race with the same person redeeming the token: they are where
-    // they wanted to be either way.
-    Effect.catchTag("RelayTenancyConflictError", () => Effect.succeed(null)),
-  );
+  });
   if (moved) {
     yield* Effect.logInfo("invited member joined automatically", {
       organizationId: invitation.organizationId,
@@ -386,6 +498,19 @@ export const joinPendingInvitationAutomatically = Effect.fn(
   }
   return moved;
 });
+
+export const readOrganizationMembership = Effect.fn("relay.api.organization.get")(
+  function* (input: { readonly userId: string }) {
+    const membership = yield* resolveMembership(input);
+    // Reading one's organization is the first thing every client does after sign-in.
+    const joined = yield* joinPendingInvitationAutomatically({
+      userId: input.userId,
+      currentOrganizationId: membership.organization.organizationId,
+    });
+    // Another request may have accepted the invitation while we were checking.
+    return joined ?? toApiMembership(yield* resolveMembership(input));
+  },
+);
 
 /** `https://github.com/apps/<slug>/installations/new` → `<slug>`. */
 function githubAppSlugFromInstallUrl(installUrl: string): string | null {
@@ -433,15 +558,9 @@ export const organizationApi = HttpApiBuilder.group(
       )
       .handle(
         "getOrganization",
-        Effect.fn("relay.api.organization.get")(function* () {
-          const membership = yield* requireMembership();
-          // Reading one's organization is the first thing every client does
-          // after sign-in, which makes it the moment an invitation takes effect.
-          const joined = yield* joinPendingInvitationAutomatically({
-            userId: membership.userId,
-            currentOrganizationId: membership.organization.organizationId,
-          });
-          return joined ?? toApiMembership(membership);
+        Effect.fnUntraced(function* () {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* readOrganizationMembership({ userId });
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
@@ -931,21 +1050,33 @@ export const repositoriesApi = HttpApiBuilder.group(
     const githubApp = yield* GithubApp.GithubApp;
     const githubInstallations = yield* GithubInstallations.GithubInstallations;
     const transactions = yield* RelayDb.RelayTransactions;
-    const crypto = yield* Crypto.Crypto;
 
-    const newId = crypto.randomUUIDv4.pipe(
-      Effect.catch(() => relayInternalErrorResponse("internal_error")),
-    );
-
-    /**
-     * Registration and removal each write three tables. Half of either would
-     * leave an alias pointing at a repository that does not exist, and that
-     * key can then never be claimed by anything.
-     */
+    /** Keep repository writes and their authority checks in one transaction. */
     const atomically = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       transactions
         .withTransaction(effect)
         .pipe(Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")));
+
+    const mutateRepositoryAlias = Effect.fnUntraced(function* <E, R>(
+      repositoryId: string,
+      mutate: (repository: Repositories.RepositoryRecord) => Effect.Effect<void, E, R>,
+    ) {
+      const membership = yield* requireMembership();
+      const repository = yield* requireMaintainableRepository({ membership, repositoryId });
+      const sql = (yield* RelayDb.RelayDb).$client;
+      return yield* atomically(
+        Effect.gen(function* () {
+          yield* lockMaintainableRepository(
+            sql,
+            { organizationId: repository.organizationId, repositoryId, userId: membership.userId },
+            "write",
+          );
+          yield* mutate(repository);
+          const updated = yield* repositories.getById({ repositoryId });
+          return toApiRepository(updated ?? repository);
+        }),
+      );
+    });
 
     return handlers
       .handle(
@@ -969,44 +1100,25 @@ export const repositoriesApi = HttpApiBuilder.group(
           };
         }, mapRelayCommonApiErrors("not_authorized")),
       )
+      .handle("getRepositoryEnvFiles", ({ params }) => getRepositoryEnvFiles(params.repositoryId))
+      .handleRaw("updateRepositoryEnvFiles", ({ params, request }) =>
+        updateRepositoryEnvFiles(params.repositoryId, request),
+      )
       .handle(
         "registerRepository",
-        Effect.fn("relay.api.repositories.register")(function* (args) {
-          const membership = yield* requireCallerIsAdmin();
-          const registered = yield* atomically(
-            repositories.register({
-              repositoryId: yield* newId,
-              organizationId: membership.organization.organizationId,
-              name: args.payload.name,
-              canonicalKey: args.payload.canonicalKey,
-              createdByUserId: membership.userId,
-            }),
-          ).pipe(
-            Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
-              tenancyConflict("canonical_key_taken"),
-            ),
-          );
-          return toApiRepository(registered);
+        Effect.fnUntraced(function* ({ payload }) {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* registerOrganizationRepository({ ...payload, userId });
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
         "lookupRepository",
-        Effect.fn("relay.api.repositories.lookup")(function* (args) {
-          const membership = yield* requireMembership();
-          const match = yield* repositories.findByCanonicalKey({
+        Effect.fnUntraced(function* (args) {
+          const { userId } = yield* RelayClientPrincipal;
+          return yield* lookupRegisteredRepository({
+            userId,
             canonicalKey: args.payload.canonicalKey,
           });
-          if (!match || match.organizationId !== membership.organization.organizationId) {
-            return { match: null };
-          }
-          const role = yield* repositories.getAccess({
-            repositoryId: match.repositoryId,
-            userId: membership.userId,
-          });
-          if (membership.role !== "admin" && role === null) {
-            return { match: null };
-          }
-          return { match: toApiRepositorySummary(match, role) };
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
@@ -1033,52 +1145,34 @@ export const repositoriesApi = HttpApiBuilder.group(
       )
       .handle(
         "addRepositoryAlias",
-        Effect.fn("relay.api.repositories.add_alias")(function* (args) {
-          const membership = yield* requireMembership();
-          const repository = yield* requireMaintainableRepository({
-            membership,
-            repositoryId: args.params.repositoryId,
-          });
-          yield* repositories
-            .addAlias({
-              repositoryId: repository.repositoryId,
-              organizationId: repository.organizationId,
-              canonicalKey: args.payload.canonicalKey,
-            })
-            .pipe(
-              Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
-                tenancyConflict("canonical_key_taken"),
-              ),
-            );
-          const updated = yield* repositories.getById({
-            repositoryId: repository.repositoryId,
-          });
-          return toApiRepository(updated ?? repository);
-        }, mapRelayCommonApiErrors("not_authorized")),
+        Effect.fn("relay.api.repositories.add_alias")(
+          ({ params, payload }) =>
+            mutateRepositoryAlias(params.repositoryId, ({ repositoryId, organizationId }) =>
+              repositories
+                .addAlias({ repositoryId, organizationId, ...payload })
+                .pipe(
+                  Effect.catchTag("RepositoryCanonicalKeyTaken", () =>
+                    tenancyConflict("canonical_key_taken"),
+                  ),
+                ),
+            ),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
       )
       .handle(
         "removeRepositoryAlias",
-        Effect.fn("relay.api.repositories.remove_alias")(function* (args) {
-          const membership = yield* requireMembership();
-          const repository = yield* requireMaintainableRepository({
-            membership,
-            repositoryId: args.params.repositoryId,
-          });
-          const outcome = yield* repositories.removeAlias({
-            repositoryId: repository.repositoryId,
-            canonicalKey: args.payload.canonicalKey,
-          });
-          if (outcome === "last-alias") {
-            return yield* tenancyConflict("last_alias");
-          }
-          if (outcome === "not-found") {
-            return yield* tenancyNotFound("alias_not_found");
-          }
-          const updated = yield* repositories.getById({
-            repositoryId: repository.repositoryId,
-          });
-          return toApiRepository(updated ?? repository);
-        }, mapRelayCommonApiErrors("not_authorized")),
+        Effect.fn("relay.api.repositories.remove_alias")(
+          ({ params, payload }) =>
+            mutateRepositoryAlias(
+              params.repositoryId,
+              Effect.fnUntraced(function* ({ repositoryId }) {
+                const outcome = yield* repositories.removeAlias({ repositoryId, ...payload });
+                if (outcome === "last-alias") return yield* tenancyConflict("last_alias");
+                if (outcome === "not-found") return yield* tenancyNotFound("alias_not_found");
+              }),
+            ),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
       )
       .handle(
         "listRepositoryAccess",

@@ -1,3 +1,5 @@
+import { canCreateThreadInEnvironment } from "@t3tools/client-runtime/relay/portableThreadPresentation";
+import { isRegularThreadListEntry } from "../lib/threadSort";
 import { requestCustomSnooze } from "./CustomSnoozeDialog";
 import { useSupportsMultiplePullRequests } from "~/hooks/useSupportsMultiplePullRequests";
 import { resolveThreadCurrentPullRequestLink } from "@t3tools/shared/threadPullRequests";
@@ -35,6 +37,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   resolveEnvironmentMachineKind,
+  type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectIconOverride,
   type ScopedThreadRef,
@@ -102,7 +105,12 @@ import { isModelPickerOpen } from "../modelPickerVisibility";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { isMacPlatform } from "~/lib/utils";
 import { useOpenPrLink } from "../lib/openPullRequestLink";
-import { releaseComposerDraftUploads } from "../lib/composerDraftUploads";
+import {
+  canUseLiveProjectWorkspace,
+  workflowResultGitAccess,
+} from "../lib/workflowResultGitAccess";
+import { discardSidebarComposerDraft } from "../lib/composerDraftUploads";
+import { usePrivateVmLaunch } from "../lib/privateVmLaunch";
 import { readLocalApi } from "../localApi";
 import {
   isSameSidebarThreadRef,
@@ -119,7 +127,8 @@ import {
   getThreadKeysToDeselectAfterDelete,
   useThreadSelectionStore,
 } from "../threadSelectionStore";
-import { useThreadActions } from "../hooks/useThreadActions";
+import { requiresThreadDeleteConfirmation, useThreadActions } from "../hooks/useThreadActions";
+import { THREAD_DELETE_WARNING } from "@t3tools/client-runtime/relay/threadVmControls";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -134,12 +143,17 @@ import {
   useProjects,
   useThreadShells,
 } from "../state/entities";
-import { environmentServerConfigsAtom, primaryServerKeybindingsAtom } from "../state/server";
+import {
+  environmentServerConfigsAtom,
+  primaryServerKeybindingsAtom,
+  serverEnvironment,
+} from "../state/server";
 import { vcsEnvironment } from "../state/vcs";
 import { threadEnvironment } from "../state/threads";
 import { useEnvironmentQuery } from "../state/query";
 import { useThreadSearch } from "../state/queries";
 import { useAtomCommand } from "../state/use-atom-command";
+import { workflowVmFollowUpHistoryState } from "../state/workflowVmFollowUp";
 import {
   buildThreadRouteParams,
   resolveActiveThreadRouteRef,
@@ -235,6 +249,7 @@ import {
 } from "./ui/combobox";
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
+import { SidebarWorkflowRuns } from "./sidebar/SidebarWorkflowRuns";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuShortcut, MenuTrigger } from "./ui/menu";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
@@ -710,6 +725,7 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
   onDiscard: (draftId: DraftId) => void;
 }) {
   const { composer, draftId, onDiscard, onNavigate, session } = props;
+  const launch = usePrivateVmLaunch(session.threadId);
   const promptPreview =
     replaceComposerContextReferences(composer.prompt, (occurrence) => occurrence.label)
       .trim()
@@ -770,23 +786,25 @@ const SidebarDraftRow = memo(function SidebarDraftRow(props: {
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-secondary-label">
               {props.projectDisplayName}
             </span>
-            <span className="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-end">
-              <Tooltip>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label="Discard draft"
-                      onClick={handleDiscard}
-                      className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
-                    >
-                      <XIcon className="size-3" />
-                    </button>
-                  }
-                />
-                <TooltipPopup side="top">Discard draft</TooltipPopup>
-              </Tooltip>
-            </span>
+            {!launch && (
+              <span className="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-end">
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <button
+                        type="button"
+                        aria-label="Discard draft"
+                        onClick={handleDiscard}
+                        className="pointer-events-none inline-flex cursor-pointer items-center rounded-md bg-transparent px-1 text-muted-foreground opacity-0 transition-opacity hover:text-foreground focus-visible:pointer-events-auto focus-visible:opacity-100 group-hover/sidebar-row:pointer-events-auto group-hover/sidebar-row:opacity-100"
+                      >
+                        <XIcon className="size-3" />
+                      </button>
+                    }
+                  />
+                  <TooltipPopup side="top">Discard draft</TooltipPopup>
+                </Tooltip>
+              </span>
+            )}
           </div>
           <div className="mt-0.5 truncate text-sm font-medium text-foreground/90">{preview}</div>
         </div>
@@ -814,7 +832,6 @@ const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
 }) {
   const draftThreadsByThreadKey = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
   const draftsByThreadKey = useComposerDraftStore((store) => store.draftsByThreadKey);
-  const clearDraftThread = useComposerDraftStore((store) => store.clearDraftThread);
   // The open draft's row is FROZEN at the moment the draft became the route:
   // it stays visible (like a thread row) but never repaints while the user
   // types. A draft that was never navigated away from has no snapshot to
@@ -878,16 +895,6 @@ const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
     props.routeDraftId,
     props.scopedProjectKeys,
   ]);
-  const handleDiscard = useCallback(
-    (draftId: DraftId) => {
-      // The /draft/$draftId route redirects home on its own when the draft
-      // it renders disappears, so discarding the open draft needs no
-      // special-casing here.
-      releaseComposerDraftUploads(draftId);
-      clearDraftThread(draftId);
-    },
-    [clearDraftThread],
-  );
   if (drafts.length === 0) {
     return null;
   }
@@ -905,7 +912,7 @@ const SidebarDraftBlock = memo(function SidebarDraftBlock(props: {
             projectDisplayName={props.projectDisplayNameByKey.get(projectKey) ?? null}
             isActive={draftId === props.routeDraftId}
             onNavigate={props.onNavigateToDraft}
-            onDiscard={handleDiscard}
+            onDiscard={discardSidebarComposerDraft}
           />
         );
       })}
@@ -1047,8 +1054,9 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
   const lastVisitedAt = useUiStateStore((state) => state.threadLastVisitedAtById[threadKey]);
   const isSelected = useThreadSelectionStore((state) => state.selectedThreadKeys.has(threadKey));
   const openPrLink = useOpenPrLink();
+  const canUseLiveWorkspace = useSidebarWorkspaceAccess(thread);
   const runningTerminalIds = useThreadRunningTerminalIds({
-    environmentId: thread.environmentId,
+    environmentId: canUseLiveWorkspace ? thread.environmentId : null,
     threadId: thread.id,
   });
   const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds);
@@ -1056,36 +1064,29 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
   // Unsent composer text on this thread. The open thread shows its own
   // composer, so the marker only decorates rows you have navigated away from.
   const hasUnsentDraft = useThreadHasUnsentDraft(threadRef) && !props.isActive;
-  const clearComposerContent = useComposerDraftStore((store) => store.clearComposerContent);
+  const launch = usePrivateVmLaunch(hasUnsentDraft ? threadRef.threadId : null);
+  const canDiscardDraft = hasUnsentDraft && !launch;
   const handleDiscardDraftClick = useCallback(
     (event: ReactMouseEvent) => {
       event.preventDefault();
       event.stopPropagation();
-      releaseComposerDraftUploads(threadRef);
-      clearComposerContent(threadRef);
+      discardSidebarComposerDraft(threadRef);
     },
-    [clearComposerContent, threadRef],
+    [threadRef],
   );
 
   const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
   const linkedPullRequestStatus = useLinkedThreadPullRequest(
     thread.environmentId,
     thread.linkedPullRequest,
-    leaseLiveStatus,
+    canUseLiveWorkspace && leaseLiveStatus,
     thread.pullRequests,
     thread.branchPullRequest,
   );
-  const gitStatus = useEnvironmentQuery(
-    leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: thread.environmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
-  );
-  const visibleGitStatus = useRetainedValue(
-    JSON.stringify([thread.environmentId, gitCwd]),
-    gitStatus.data,
+  const visibleGitStatus = useSidebarThreadGitStatus(
+    thread,
+    canUseLiveWorkspace ? gitCwd : null,
+    leaseLiveStatus,
   );
   const pr = linkedPullRequestStatus?.pr ?? null;
   const supportsMultiplePullRequests = useSupportsMultiplePullRequests(thread.environmentId);
@@ -1250,19 +1251,26 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
   );
   const handleDoubleClick = useCallback(
     (event: ReactMouseEvent) => {
-      if (isRenaming || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+      if (
+        !canUseLiveWorkspace ||
+        isRenaming ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
         return;
       }
       if ((event.target as HTMLElement).closest("button, a, input")) return;
       event.preventDefault();
       onStartRename(threadRef, thread.title);
     },
-    [isRenaming, onStartRename, thread.title, threadRef],
+    [canUseLiveWorkspace, isRenaming, onStartRename, thread.title, threadRef],
   );
   const [isFileDragOver, setIsFileDragOver] = useState(false);
   const fileDropHandlers = useMemo(
     () =>
-      onFileDropThreads
+      canUseLiveWorkspace && onFileDropThreads
         ? makeWorkspaceFileDropHandlers({
             setDragActive: setIsFileDragOver,
             addFiles: (files) => {
@@ -1271,7 +1279,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
             addFolders: () => {},
           })
         : null,
-    [onFileDropThreads, threadRef],
+    [canUseLiveWorkspace, onFileDropThreads, threadRef],
   );
   // A drop lands on a child or outside the window entirely, so dragend is
   // the reset of last resort for the row's highlight.
@@ -1632,7 +1640,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
                 <span
                   className={cn(
                     "inline-flex justify-end tabular-nums text-secondary-label transition-opacity",
-                    !isWoke && "group-hover/sidebar-row:opacity-0",
+                    !isWoke && canUseLiveWorkspace && "group-hover/sidebar-row:opacity-0",
                   )}
                 >
                   {variantAction === "unsnooze" && props.snoozeWakeLabelText !== null ? (
@@ -1788,7 +1796,8 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
                     className={cn(
                       isWokeStatus
                         ? "pointer-events-auto"
-                        : "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-hover/sidebar-row:absolute group-hover/sidebar-row:right-0 group-hover/sidebar-row:opacity-0",
+                        : canUseLiveWorkspace &&
+                            "pointer-events-none group-has-[:focus-visible]/sidebar-status-slot:absolute group-has-[:focus-visible]/sidebar-status-slot:right-0 group-has-[:focus-visible]/sidebar-status-slot:opacity-0 group-hover/sidebar-row:absolute group-hover/sidebar-row:right-0 group-hover/sidebar-row:opacity-0",
                       "flex items-center self-center justify-self-end tabular-nums text-secondary-label transition-opacity",
                       snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
                     )}
@@ -1849,7 +1858,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
                       threadTimeLabel(thread)
                     )}
                   </span>
-                  {props.settlementSupported || showSnoozeButton || hasUnsentDraft ? (
+                  {props.settlementSupported || showSnoozeButton || canDiscardDraft ? (
                     <span
                       className={cn(
                         // focus-visible, not focus-within: a mouse click leaves
@@ -1861,7 +1870,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: {
                         snoozeMenuOpen && "pointer-events-auto static opacity-100",
                       )}
                     >
-                      {hasUnsentDraft ? (
+                      {canDiscardDraft ? (
                         <Tooltip>
                           <TooltipTrigger
                             render={
@@ -1989,6 +1998,30 @@ function latestTurnDiff(
   return null;
 }
 
+function useSidebarWorkspaceAccess(thread: SidebarThreadSummary) {
+  return useAtomValue(
+    serverEnvironment.configValueAtom(thread.environmentId),
+    (config) =>
+      workflowResultGitAccess({
+        capabilities: config?.environment.capabilities,
+        threadId: thread.id,
+      }).canReadCheckoutGit,
+  );
+}
+
+function useSidebarThreadGitStatus(
+  thread: SidebarThreadSummary,
+  cwd: string | null,
+  leaseLiveStatus: boolean,
+) {
+  const gitStatus = useEnvironmentQuery(
+    leaseLiveStatus && cwd !== null && (thread.branch != null || thread.worktreePath !== null)
+      ? vcsEnvironment.status({ environmentId: thread.environmentId, input: { cwd } })
+      : null,
+  );
+  return useRetainedValue(JSON.stringify([thread.environmentId, cwd]), gitStatus.data);
+}
+
 const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props: {
   thread: SidebarThreadSummary;
   project: EnvironmentProject | null;
@@ -2016,17 +2049,11 @@ const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props: {
   // Same details tooltip as the regular rows: a search hit is still a thread,
   // and the hover card is how you disambiguate identically-titled results.
   const gitCwd = thread.worktreePath ?? props.project?.workspaceRoot ?? null;
-  const gitStatus = useEnvironmentQuery(
-    leaseLiveStatus && (thread.branch != null || thread.worktreePath !== null) && gitCwd !== null
-      ? vcsEnvironment.status({
-          environmentId: thread.environmentId,
-          input: { cwd: gitCwd },
-        })
-      : null,
-  );
-  const visibleGitStatus = useRetainedValue(
-    JSON.stringify([thread.environmentId, gitCwd]),
-    gitStatus.data,
+  const canUseLiveWorkspace = useSidebarWorkspaceAccess(thread);
+  const visibleGitStatus = useSidebarThreadGitStatus(
+    thread,
+    canUseLiveWorkspace ? gitCwd : null,
+    leaseLiveStatus,
   );
   const branchMismatch = resolveLocalCheckoutBranchMismatch({
     effectiveEnvMode: thread.worktreePath === null ? "local" : "worktree",
@@ -2046,21 +2073,24 @@ const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props: {
     ? getTriggerDisplayModelLabel(selectedModel)
     : thread.modelSelection.model;
   const runningTerminalIds = useThreadRunningTerminalIds({
-    environmentId: thread.environmentId,
+    environmentId: canUseLiveWorkspace ? thread.environmentId : null,
     threadId: thread.id,
   });
   const terminalStatus = terminalStatusFromRunningIds(runningTerminalIds);
   const [isFileDragOver, setIsFileDragOver] = useState(false);
+  const onFileDropThreads = props.onFileDropThreads;
   const fileDropHandlers = useMemo(
     () =>
-      makeWorkspaceFileDropHandlers({
-        setDragActive: setIsFileDragOver,
-        addFiles: (files) => {
-          props.onFileDropThreads(threadRef, files);
-        },
-        addFolders: () => {},
-      }),
-    [props.onFileDropThreads, threadRef],
+      canUseLiveWorkspace
+        ? makeWorkspaceFileDropHandlers({
+            setDragActive: setIsFileDragOver,
+            addFiles: (files) => {
+              onFileDropThreads(threadRef, files);
+            },
+            addFolders: () => {},
+          })
+        : null,
+    [canUseLiveWorkspace, onFileDropThreads, threadRef],
   );
   useEffect(() => {
     if (!isFileDragOver) return;
@@ -2069,7 +2099,7 @@ const SidebarSearchResultRow = memo(function SidebarSearchResultRow(props: {
     return () => window.removeEventListener("dragend", clearFileDrag);
   }, [isFileDragOver]);
   return (
-    <li role="presentation" className="list-none" {...fileDropHandlers}>
+    <li role="presentation" className="list-none" {...(fileDropHandlers ?? {})}>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -2145,6 +2175,7 @@ export default function Sidebar() {
   const projects = useProjects();
   const projectOrder = useUiStateStore((store) => store.projectOrder);
   const threads = useThreadShells();
+  const regularThreads = useMemo(() => threads.filter(isRegularThreadListEntry), [threads]);
   const router = useRouter();
   const { isMobile, setOpenMobile } = useSidebar();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -2321,6 +2352,24 @@ export default function Sidebar() {
   const projectGroupsRef = useRef(projectGroups);
   projectGroupsRef.current = projectGroups;
   const serverConfigs = useAtomValue(environmentServerConfigsAtom);
+  const canOpenProjectSettings = useCallback(
+    (group: SidebarProjectSnapshot) =>
+      group.memberProjects.some((project) =>
+        canUseLiveProjectWorkspace({
+          projectId: project.id,
+          capabilities: serverConfigs.get(project.environmentId)?.environment.capabilities,
+        }),
+      ),
+    [serverConfigs],
+  );
+  const canMutateThread = useCallback(
+    (environmentId: EnvironmentId, threadId: ThreadId) =>
+      workflowResultGitAccess({
+        capabilities: serverConfigs.get(environmentId)?.environment.capabilities,
+        threadId,
+      }).canReadCheckoutGit,
+    [serverConfigs],
+  );
   // Threads on non-primary environments (T3 Connect, hosted) resolve their
   // provider entry from their own environment's config: default instance ids
   // are driver slugs, so a flat map would collide across environments.
@@ -2477,6 +2526,7 @@ export default function Sidebar() {
 
   const openProjectSettings = useCallback(
     (projectGroup: SidebarProjectSnapshot) => {
+      if (!canOpenProjectSettings(projectGroup)) return;
       if (isMobile) {
         setOpenMobile(false);
       }
@@ -2485,7 +2535,7 @@ export default function Sidebar() {
         params: { projectKey: projectGroup.projectKey },
       });
     },
-    [isMobile, router, setOpenMobile],
+    [canOpenProjectSettings, isMobile, router, setOpenMobile],
   );
   // Anchor for the scope popup: the header search field, not its icon trigger.
   const headerSearchRef = useRef<HTMLDivElement | null>(null);
@@ -2498,13 +2548,14 @@ export default function Sidebar() {
       event: ReactMouseEvent<HTMLElement> | ReactKeyboardEvent<HTMLInputElement>,
       projectGroup: SidebarProjectSnapshot,
     ) => {
+      if (!canOpenProjectSettings(projectGroup)) return;
       event.preventDefault();
       event.stopPropagation();
       suppressNextScopeChangeRef.current = true;
       dispatchProjectScopeMenu({ type: "project-settings-opened" });
       openProjectSettings(projectGroup);
     },
-    [openProjectSettings],
+    [canOpenProjectSettings, openProjectSettings],
   );
 
   // Keep a dropped row at its destination while its server applies the
@@ -2539,12 +2590,12 @@ export default function Sidebar() {
     // memo exactly at the next wake boundary.
     void snoozeWakeTick;
     const preciseNow = new Date().toISOString();
-    const visible = threads.filter(
-      (thread) =>
-        thread.archivedAt === null &&
-        (scopedProjectKeys === null ||
-          scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`)),
-    );
+    const visible =
+      scopedProjectKeys === null
+        ? regularThreads
+        : regularThreads.filter((thread) =>
+            scopedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`),
+          );
     const pinned: EnvironmentThreadShell[] = [];
     const active: EnvironmentThreadShell[] = [];
     const snoozed: EnvironmentThreadShell[] = [];
@@ -2552,7 +2603,9 @@ export default function Sidebar() {
     const draggable = new Set<string>();
     const activeReorderable = new Set<string>();
     for (const thread of visible) {
-      const capabilities = serverConfigs.get(thread.environmentId)?.environment.capabilities;
+      const capabilities = canMutateThread(thread.environmentId, thread.id)
+        ? serverConfigs.get(thread.environmentId)?.environment.capabilities
+        : undefined;
       // Threads on servers without the settlement capability (old server,
       // or descriptor not loaded yet) never classify as settled: the user
       // could neither un-settle nor pin them, so auto-settling them would
@@ -2629,7 +2682,15 @@ export default function Sidebar() {
       settledThreads: sortSettledThreadsForSidebar(settled),
       snoozeNow: preciseNow,
     };
-  }, [nowMinute, optimisticDrop, scopedProjectKeys, serverConfigs, snoozeWakeTick, threads]);
+  }, [
+    canMutateThread,
+    nowMinute,
+    optimisticDrop,
+    scopedProjectKeys,
+    serverConfigs,
+    snoozeWakeTick,
+    regularThreads,
+  ]);
 
   const threadSearchInputRef = useRef<HTMLInputElement>(null);
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
@@ -2859,6 +2920,7 @@ export default function Sidebar() {
       return router.navigate({
         to: "/$environmentId/$threadId",
         params: buildThreadRouteParams(threadRef),
+        state: workflowVmFollowUpHistoryState(threadRef),
       });
     },
     [clearSelection, isMobile, router, setOpenMobile, setSelectionAnchor],
@@ -2873,6 +2935,7 @@ export default function Sidebar() {
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const handleThreadFileDrop = useCallback(
     async (threadRef: ScopedThreadRef, files: File[]) => {
+      if (!canMutateThread(threadRef.environmentId, threadRef.threadId)) return;
       // Queued, not replaced: a second drop before the thread opens keeps
       // both files, and the id lets cleanup below touch only this drop.
       const dropId = queuePendingFileDrop({ threadRef, files });
@@ -2903,7 +2966,7 @@ export default function Sidebar() {
         clearPendingFileDrop(dropId);
       }
     },
-    [clearPendingFileDrop, navigateToThread, queuePendingFileDrop, router],
+    [canMutateThread, clearPendingFileDrop, navigateToThread, queuePendingFileDrop, router],
   );
 
   const navigateToDraft = useCallback(
@@ -3797,6 +3860,9 @@ export default function Sidebar() {
         const thread = threadByKeyRef.current.get(threadKey);
         return thread ? [thread] : [];
       });
+      const canMutateSelection = selectedThreads.every((thread) =>
+        canMutateThread(thread.environmentId, thread.id),
+      );
       const canSnoozeSelection = selectedThreads.every(
         (thread) =>
           serverConfigs.get(thread.environmentId)?.environment.capabilities.threadSnooze === true &&
@@ -3826,34 +3892,38 @@ export default function Sidebar() {
         pinnedCount: pinnedSelectedThreads.length,
       });
       const snoozePresets = resolveSnoozePresets(new Date(), timestampFormat);
+      const markUnreadItem = { id: "mark-unread", label: `Mark unread (${count})` };
       const clicked = await settlePromise(() =>
         api.contextMenu.show(
-          [
-            ...(unpinMenuItem ? [unpinMenuItem] : []),
-            { id: "settle", label: `Settle (${count})` },
-            ...(canSnoozeSelection
-              ? [
-                  {
-                    id: "snooze",
-                    label: `Snooze (${count})`,
-                    children: [
-                      ...snoozePresets.map((preset) => ({
-                        id: `snooze:${preset.id}`,
-                        label: `${preset.label} (${preset.whenLabel})`,
-                      })),
-                      { id: "snooze:custom", label: "Custom…", separatorBefore: true },
-                    ],
-                  },
-                ]
-              : []),
-            ...(titleRegenerationMenuItem ? [titleRegenerationMenuItem] : []),
-            { id: "mark-unread", label: `Mark unread (${count})` },
-            { id: "delete", label: `Delete (${count})`, destructive: true },
-          ],
+          canMutateSelection
+            ? [
+                ...(unpinMenuItem ? [unpinMenuItem] : []),
+                { id: "settle", label: `Settle (${count})` },
+                ...(canSnoozeSelection
+                  ? [
+                      {
+                        id: "snooze",
+                        label: `Snooze (${count})`,
+                        children: [
+                          ...snoozePresets.map((preset) => ({
+                            id: `snooze:${preset.id}`,
+                            label: `${preset.label} (${preset.whenLabel})`,
+                          })),
+                          { id: "snooze:custom", label: "Custom…", separatorBefore: true },
+                        ],
+                      },
+                    ]
+                  : []),
+                ...(titleRegenerationMenuItem ? [titleRegenerationMenuItem] : []),
+                markUnreadItem,
+                { id: "delete", label: `Delete (${count})`, destructive: true },
+              ]
+            : [markUnreadItem],
           position,
         ),
       );
       if (clicked._tag === "Failure") return;
+      if (!canMutateSelection && clicked.value !== "mark-unread") return;
       if (clicked.value?.startsWith("snooze:")) {
         const preset =
           clicked.value === "snooze:custom"
@@ -3949,13 +4019,15 @@ export default function Sidebar() {
         return;
       }
       if (clicked.value !== "delete") return;
-      if (confirmThreadDelete) {
+      if (
+        threadKeys.some((key) => {
+          const ref = parseScopedThreadKey(key);
+          return ref && requiresThreadDeleteConfirmation(ref, confirmThreadDelete);
+        })
+      ) {
         const confirmed = await settlePromise(() =>
           api.dialogs.confirm(
-            [
-              `Delete ${count} thread${count === 1 ? "" : "s"}?`,
-              "This permanently clears conversation history for these threads.",
-            ].join("\n"),
+            [`Delete ${count} thread${count === 1 ? "" : "s"}?`, THREAD_DELETE_WARNING].join("\n"),
             { variant: "destructive" },
           ),
         );
@@ -3991,6 +4063,7 @@ export default function Sidebar() {
     [
       attemptSettle,
       attemptUnpin,
+      canMutateThread,
       clearSelection,
       confirmThreadDelete,
       deleteThread,
@@ -4016,6 +4089,7 @@ export default function Sidebar() {
         }
         const thread = threadByKeyRef.current.get(threadKey);
         if (!thread) return;
+        const readOnly = !canMutateThread(thread.environmentId, thread.id);
         const threadWorkspacePath =
           thread.worktreePath ??
           projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.workspaceRoot ??
@@ -4053,6 +4127,10 @@ export default function Sidebar() {
         const clicked = await settlePromise(() =>
           api.contextMenu.show(
             buildThreadActionMenuItems({
+              readOnly,
+              canCreateThread: canCreateThreadInEnvironment(
+                serverConfigs.get(thread.environmentId),
+              ),
               branch: thread.branch ?? null,
               projectFilter: threadProjectGroup
                 ? {
@@ -4234,13 +4312,10 @@ export default function Sidebar() {
             return;
           }
           case "delete": {
-            if (confirmThreadDelete) {
+            if (requiresThreadDeleteConfirmation(threadRef, confirmThreadDelete)) {
               const confirmed = await settlePromise(() =>
                 api.dialogs.confirm(
-                  [
-                    `Delete thread "${thread.title}"?`,
-                    "This permanently clears conversation history for this thread.",
-                  ].join("\n"),
+                  [`Delete thread "${thread.title}"?`, THREAD_DELETE_WARNING].join("\n"),
                   { variant: "destructive" },
                 ),
               );
@@ -4273,6 +4348,7 @@ export default function Sidebar() {
       attemptUnpin,
       attemptUnsettle,
       attemptUnsnooze,
+      canMutateThread,
       confirmThreadArchive,
       confirmThreadDelete,
       copyBranchToClipboard,
@@ -4385,6 +4461,7 @@ export default function Sidebar() {
           activeThread: newThreadContext.activeThread ?? undefined,
           defaultProjectRef: newThreadContext.defaultProjectRef,
           handleNewThread: newThreadContext.handleNewThread,
+          canCreateThreadInProject: newThreadContext.canCreateThreadInProject,
         });
         return;
       }
@@ -4527,7 +4604,7 @@ export default function Sidebar() {
                                 machineByEnvironmentId={environmentMachineById}
                               />
                             ) : null}
-                            {project ? (
+                            {project && canOpenProjectSettings(project) ? (
                               <Button
                                 size="icon-xs"
                                 variant="ghost-muted"
@@ -4602,9 +4679,15 @@ export default function Sidebar() {
                             `${thread.environmentId}:${thread.projectId}`,
                           ) ?? null
                         }
-                        environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
+                        environmentLabel={
+                          thread.portableLocation?.label ??
+                          environmentLabelById.get(thread.environmentId) ??
+                          null
+                        }
                         environmentMachine={
-                          environmentMachineById.get(thread.environmentId) ?? "server"
+                          thread.portableLocation?.machine ??
+                          environmentMachineById.get(thread.environmentId) ??
+                          "server"
                         }
                         providerEntryByInstanceId={
                           providerEntriesByEnvironment.get(thread.environmentId) ??
@@ -4683,6 +4766,9 @@ export default function Sidebar() {
                         // not from the sidebar second-guessing what still matters.
                         const isCard = section === "active" || section === "pinned";
                         const rowVariant = isCard ? "card" : "slim";
+                        const canMutate = canMutateThread(thread.environmentId, thread.id);
+                        const capabilities = serverConfigs.get(thread.environmentId)?.environment
+                          .capabilities;
                         return (
                           <SidebarThreadRow
                             // Fade between card and compact rows while the outer
@@ -4699,17 +4785,10 @@ export default function Sidebar() {
                                   : "settle"
                             }
                             settlementSupported={
-                              serverConfigs.get(thread.environmentId)?.environment.capabilities
-                                .threadSettlement === true
+                              canMutate && capabilities?.threadSettlement === true
                             }
-                            snoozeSupported={
-                              serverConfigs.get(thread.environmentId)?.environment.capabilities
-                                .threadSnooze === true
-                            }
-                            pinningSupported={
-                              serverConfigs.get(thread.environmentId)?.environment.capabilities
-                                .threadPinning === true
-                            }
+                            snoozeSupported={canMutate && capabilities?.threadSnooze === true}
+                            pinningSupported={canMutate && capabilities?.threadPinning === true}
                             isPinned={thread.pinnedAt != null}
                             sortable={sortable}
                             dropVerb={
@@ -4739,10 +4818,14 @@ export default function Sidebar() {
                             }
                             currentEnvironmentId={primaryEnvironmentId}
                             environmentLabel={
-                              environmentLabelById.get(thread.environmentId) ?? null
+                              thread.portableLocation?.label ??
+                              environmentLabelById.get(thread.environmentId) ??
+                              null
                             }
                             environmentMachine={
-                              environmentMachineById.get(thread.environmentId) ?? "server"
+                              thread.portableLocation?.machine ??
+                              environmentMachineById.get(thread.environmentId) ??
+                              "server"
                             }
                             project={
                               projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ??
@@ -4764,7 +4847,7 @@ export default function Sidebar() {
                             onRenameTitleChange={setRenamingTitle}
                             onCommitRename={commitThreadRename}
                             onCancelRename={cancelThreadRename}
-                            isRenaming={renamingThreadKey === threadKey}
+                            isRenaming={canMutate && renamingThreadKey === threadKey}
                             renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
                             onContextMenu={handleThreadContextMenu}
                             onSettle={attemptSettle}
@@ -4960,6 +5043,7 @@ export default function Sidebar() {
             </div>
           ) : null}
         </SidebarGroup>
+        {!isSearchingThreads && <SidebarWorkflowRuns />}
       </SidebarContent>
       <SidebarChromeFooter />
     </>

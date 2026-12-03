@@ -42,6 +42,33 @@ describe("composer attachment files", () => {
     ).toEqual([files[1]]);
   });
 
+  it("shows a failed inline file in the tray so its saved upload can be retried", () => {
+    const source = EnvironmentId.make("source");
+    const destination = EnvironmentId.make("destination");
+    const file: ComposerFileAttachment = {
+      type: "file",
+      id: "inline-file",
+      name: "inline.txt",
+      mimeType: "text/plain",
+      sizeBytes: 12,
+      file: null,
+      recoveryUpload: { attachmentId: "saved-upload", environmentId: source },
+    };
+    const inlineFileIds = new Set([file.id]);
+    const failed = { status: "failed" as const, reason: "Upload unavailable" };
+
+    expect(
+      composerOtherFilesForPresentation([file], destination, inlineFileIds, {
+        [file.id]: { ...failed, environmentId: source },
+      }),
+    ).toEqual([]);
+    expect(
+      composerOtherFilesForPresentation([file], destination, inlineFileIds, {
+        [file.id]: { ...failed, environmentId: destination },
+      }),
+    ).toEqual([file]);
+  });
+
   it("keeps supported images and HEIC photos on the image path", () => {
     expect(classifyComposerAttachmentFile({ name: "photo.png", type: "image/png" })).toBe("image");
     expect(classifyComposerAttachmentFile({ name: "photo.heic", type: "" })).toBe("image");
@@ -285,12 +312,19 @@ describe("composer attachment files", () => {
       uploadedAttachmentId: "pending-fresh-pdf",
       uploadEnvironmentId: environmentId,
     };
+    const recoveringFile: ComposerFileAttachment = {
+      ...uploadingFile,
+      id: "file-recovering",
+      file: null,
+      recoveryUpload: { attachmentId: "saved-file", environmentId },
+    };
 
     const released = attachmentsToReleaseOnUploadCapabilityLoss([
       image,
       uploadingFile,
       hydratedFile,
       uploadedLocalFile,
+      recoveringFile,
     ]);
 
     expect(released.map((attachment) => attachment.id)).toEqual(["image-1", "file-uploading"]);

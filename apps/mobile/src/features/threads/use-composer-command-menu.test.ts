@@ -2,6 +2,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { ProviderDriverKind } from "@t3tools/contracts";
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() } }));
 
+vi.mock("../../state/use-organization-skill-suggestions", () => ({
+  useOrganizationSkillSuggestions: () => ({ data: [] }),
+}));
 vi.mock("../../state/queries", () => ({
   useComposerPathSearch: () => ({ entries: [], isPending: false }),
   useComposerPullRequestSearch: () => ({ entries: [], isPending: false, error: null }),
@@ -29,6 +32,24 @@ describe("mobile slash commands", () => {
     showInteractionModeToggle: false,
     slashCommands: [{ name: "plan", description: "Plan with Antigravity" }],
   };
+
+  it("keeps an organization selection distinct from a local skill with the same name", () => {
+    const item = {
+      id: "org-skill:review",
+      type: "organization-skill" as const,
+      name: "review",
+      label: "/review",
+      description: "Organization",
+    };
+    expect(
+      resolveComposerCommandSelection({
+        draftMessage: "Use $review and /rev",
+        trigger: { rangeStart: 16, rangeEnd: 20 },
+        item,
+        allowInteractionMode: true,
+      }).text,
+    ).toBe("Use $review and $org:review ");
+  });
 
   it.each([false, true])(
     "keeps native /plan with legacy mode enabled=%s",

@@ -1,11 +1,14 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { canCreateThreadInEnvironment } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import type {
   EnvironmentId,
   ModelSelection,
   ProjectId,
   ScopedProjectRef,
+  ServerConfig,
 } from "@t3tools/contracts";
 import type { ComposerThreadDraftState, DraftThreadEnvMode } from "../composerDraftStore";
+import { canUseLiveProjectWorkspace } from "./workflowResultGitAccess";
 
 type ComposerModelSelectionState = Pick<
   ComposerThreadDraftState,
@@ -35,6 +38,17 @@ export interface ChatThreadActionContext {
   readonly activeThread: ThreadContextLike | undefined;
   readonly defaultProjectRef: ScopedProjectRef | null;
   readonly handleNewThread: NewThreadHandler;
+  readonly canCreateThreadInProject?: (ref: ScopedProjectRef) => boolean;
+}
+
+export function canCreateThreadForProject(
+  projectId: string,
+  config: ServerConfig | null | undefined,
+): boolean {
+  return (
+    canCreateThreadInEnvironment(config) &&
+    canUseLiveProjectWorkspace({ projectId, capabilities: config?.environment.capabilities })
+  );
 }
 
 export function resolveNewDraftStartFromOrigin(input: {
@@ -71,16 +85,11 @@ export function hasExplicitComposerModelSelection(
 export function resolveThreadActionProjectRef(
   context: ChatThreadActionContext,
 ): ScopedProjectRef | null {
-  if (context.activeThread) {
-    return scopeProjectRef(context.activeThread.environmentId, context.activeThread.projectId);
-  }
-  if (context.activeDraftThread) {
-    return scopeProjectRef(
-      context.activeDraftThread.environmentId,
-      context.activeDraftThread.projectId,
-    );
-  }
-  return context.defaultProjectRef;
+  const candidates = [context.activeThread, context.activeDraftThread].flatMap((thread) =>
+    thread ? [scopeProjectRef(thread.environmentId, thread.projectId)] : [],
+  );
+  if (context.defaultProjectRef) candidates.push(context.defaultProjectRef);
+  return candidates.find((ref) => context.canCreateThreadInProject?.(ref) !== false) ?? null;
 }
 
 // New threads inherit only the *project* from the current context. Branch,
@@ -97,6 +106,5 @@ export async function startNewThreadFromContext(
     return false;
   }
 
-  await context.handleNewThread(projectRef);
-  return true;
+  return (await context.handleNewThread(projectRef)) !== null;
 }

@@ -1,0 +1,84 @@
+.workflow-run-frame {
+  --run-surface: var(--card);
+  --run-aside: color-mix(in srgb, var(--card) 62%, var(--background));
+  --run-layer: color-mix(in srgb, var(--run-surface) 65%, var(--message-surface, var(--muted)));
+  --run-accent: var(--primary);
+  --run-accent-bg: color-mix(in srgb, var(--run-accent) 15%, var(--run-surface));
+  --run-muted: var(--muted-foreground);
+  --run-line: var(--border);
+  --run-ok: var(--success-foreground);
+  --run-gutter: 25px;
+  min-width: 0;
+  overflow: clip;
+  color: var(--foreground);
+  background: var(--run-surface);
+  border: 1px solid var(--run-line);
+  border-radius: 14px;
+}
+
+.workflow-run-header {
+  display: grid;
+  gap: 10px;
+  padding: 20px var(--run-gutter);
+  border-bottom: 1px solid var(--run-line);
+}
+
+.workflow-run-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(167px, 22%);
+  grid-template-areas: "conversation rail";
+}
+
+.workflow-run-rail {
+  grid-area: rail;
+  min-width: 0;
+  padding: 20px 15px;
+  border-inline-start: 1px solid var(--run-line);
+  background: var(--run-aside);
+}
+
+.workflow-run-rail > details {
+  margin-block-start: 12px;
+}
+
+.workflow-run-main {
+  grid-area: conversation;
+  min-width: 0;
+}
+
+.run-step-footer {
+  border-top: 1px solid var(--run-line);
+  padding: 17px var(--run-gutter) 20px;
+  background: var(--run-aside);
+}
+
+/* Results and step actions span the panel. Recovery messages use the transcript gutter. */
+.workflow-run-task > :not([data-run-result], .run-step-footer, :global(.sr-only)),
+.workflow-run-main > :not(.workflow-run-task) {
+  margin: 16px var(--run-gutter);
+}
+
+@container run-detail (max-width: 650px) {
+  .workflow-run-frame {
+    --run-gutter: 16px;
+  }
+
+  .workflow-run-header {
+    padding-block: 15px;
+  }
+
+  .workflow-run-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: "rail" "conversation";
+  }
+
+  .workflow-run-rail {
+    padding: 11px var(--run-gutter);
+    border-inline-start: 0;
+    border-bottom: 1px solid var(--run-line);
+  }
+
+  .run-step-footer {
+    padding-block: 15px;
+  }
+}

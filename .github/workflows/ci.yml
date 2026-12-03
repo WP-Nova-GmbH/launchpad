@@ -77,6 +77,20 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      workflow_postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: workflow-test
+          POSTGRES_DB: workflow_vm_merge_20261027_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -110,6 +124,9 @@ jobs:
         run: node --test .github/scripts/check-nightly-release.test.cjs
 
       - name: Test
+        env:
+          WORKFLOW_SOURCES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
+          WORKFLOW_PAGES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' test
 
   # apps/server sets `fileParallelism: false`, so its 239 files run strictly

@@ -76,7 +76,9 @@ environment, which owns execution. The design lives in [tenancy.md](./tenancy.md
 The cloud control plane, in `infra/relay`. Users know it as **Launchpad Connect**. It brokers
 connectivity between clients and environments, and is becoming the owner of
 organization-scoped data. _Avoid_: "the backend", "the server" — [server](#server) already
-means something else.
+means something else. In user-facing text, also avoid "the relay": leave the subject out when
+naming it tells the user nothing ("Request accepted"), and say Launchpad Connect only when the
+user must act on it, such as signing in, reconnecting or updating it.
 
 ### Server
 
@@ -99,13 +101,13 @@ at signup unless they were invited into an existing one. An organization owns
 ### Org role
 
 A member's standing in an [organization](#organization): `member` or `admin`. Organization-wide.
-Admins own members, the [credential pool](#credential-pool), [executors](#executor), org
-workflows, and quotas.
+Admins manage members, the [credential pool](#credential-pool), [executors](#executor), and org
+quotas; they can administer the organization's repository workflows. Repositories own those workflows.
 
 ### Repository role
 
 A member's standing on one [repository](#repository): `maintainer` or `developer`. Maintainers
-configure the repository and override its workflow; developers work in it. Having no repository
+configure the repository and its workflows; developers work in it. Having no repository
 role means having no access to that repository.
 
 Both roles, organization membership, and invitations live in the [relay](#relay)'s own database.
@@ -149,7 +151,17 @@ what access control and jobs actually reference.
 
 A thread running in a project on an [executor](#executor) versus one on a user's
 own machine. Not distinct types — the same thread concept, distinguished only by which
-[environment](#environment) hosts it. Moving one to the other is deferred; see [ADR-0004][adr4].
+[environment](#environment) hosts it. **Run on** moves a thread between environments and into
+a [private VM](#private-vm); see [ADR-0019][adr19].
+
+### Private VM
+
+A VM the [relay](#relay) provisions for one thread, started from a copy of the source
+machine's checkout. When it stops, its disk is kept for a while; user-facing text calls that
+the **saved workspace** ([ADR-0018][adr18]). "Saved" means stored like this, or the
+conversation being saved during a move. A request whose outcome is not confirmed yet is "the
+move" or "the request", and the text says it is unconfirmed. _Avoid_: "saved move", "saved
+request".
 
 ### Executor
 
@@ -189,8 +201,8 @@ An [organization](#organization)-owned sign-in or key for one provider: either
 an environment variable the provider CLI reads, or the CLI's own auth store copied from the
 device an admin signed in on. Held **sealed** by the [relay](#relay), one per provider per
 organization; enrolled agent [executors](#executor) fetch the set over their environment
-credential and place it before building each provider instance. See [ADR-0003][adr3],
-organization provider accounts amendment.
+credential and place it before building each provider instance. See [ADR-0003][adr3]
+for this organization-machine delivery and the separate managed Codex VM connection.
 
 ### Provider credential
 
@@ -220,10 +232,9 @@ subprocesses authenticate with. Not a [provider credential](#provider-credential
 
 ### Workflow
 
-An ordered set of [steps](#step) describing how work gets implemented and reviewed. Layered:
-a base workflow ships with the product, an [organization](#organization) adapts it into one or
-more named workflows, and a [repository](#repository) selects one and may override any part of
-it ([ADR-0007][adr7]).
+A named, ordered set of [steps](#step) describing how work gets carried out and reviewed,
+owned by a [repository](#repository). Copying a workflow creates an independent definition;
+later changes to its source do not propagate to the copy ([ADR-0007][adr7]).
 
 ### Step
 
@@ -258,7 +269,13 @@ done.
 
 ### Integration
 
-A connection to an external service. Jira and Linear connections are owned by a Launchpad user and carry that user's OAuth permissions. Their read access is granted to an individual prompt; organization membership does not share credentials. [Provider accounts](#provider-account) have a separate organization-sharing model.
+A connection to an external service. Personal Jira and Linear connections carry one user's OAuth
+permissions and grant read access to individual prompts. An **automation connection** is an
+organization-managed authorization to use an external workspace or site as a workflow event
+source. Organization admins manage its connection, reconnection and disconnection; repository
+use requires their explicit permission, after which repository maintainers configure workflow
+triggers. Organization membership alone grants neither kind of access.
+[Provider accounts](#provider-account) have a separate organization-sharing model.
 
 ### Mirror
 
@@ -368,7 +385,6 @@ a thread; the session is what churns underneath.
 [adr1]: ../adr/0001-executors-are-long-lived-environments.md
 [adr2]: ../adr/0002-executor-enrollment-and-tenancy.md
 [adr3]: ../adr/0003-provider-credentials-are-fetched-by-executors-not-pushed.md
-[adr4]: ../adr/0004-thread-portability-is-deferred-not-designed-away.md
 [adr5]: ../adr/0005-relay-owns-jobs-environments-own-threads.md
 [adr6]: ../adr/0006-repositories-own-a-set-of-canonical-keys.md
 [adr7]: ../adr/0007-the-org-layer-is-defaults-not-enforcement.md
@@ -380,3 +396,5 @@ a thread; the session is what churns underneath.
 [adr14]: ../adr/0014-managed-projects-publish-a-redacted-organization-catalog.md
 [adr15]: ../adr/0015-executors-borrow-the-organizations-github-installation.md
 [adr16]: ../adr/0016-organization-skills-are-held-by-the-relay-and-placed-by-executors.md
+[adr18]: ../adr/0018-thread-vm-restoration-preserves-the-disk.md
+[adr19]: ../adr/0019-thread-moves-preserve-destination-access-boundaries.md

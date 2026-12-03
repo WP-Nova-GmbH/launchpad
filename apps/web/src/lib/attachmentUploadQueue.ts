@@ -1,3 +1,4 @@
+import { recoverMovedDraftFile } from "./movedThreadDraft";
 import {
   PROVIDER_SEND_TURN_SUPPORTED_IMAGE_MIME_TYPES,
   type ChatAttachment,
@@ -127,14 +128,15 @@ function resolveCurrentFileDraftTarget(job: UploadJob): ComposerThreadTarget | u
  * not depend on a mounted composer to survive. `setFileUpload` no-ops when
  * the draft row is gone or already carries these ids.
  */
-function stampDraftFileUpload(job: UploadJob, attachmentId: string): void {
+function stampDraftFileUpload(job: UploadJob, attachmentId: string): boolean {
   const draftTarget = resolveCurrentFileDraftTarget(job);
   if (draftTarget === undefined) {
-    return;
+    return false;
   }
   useComposerDraftStore
     .getState()
     .setFileUpload(draftTarget, job.image.id, job.environmentId, attachmentId);
+  return true;
 }
 
 function deletePendingUpload(environmentId: EnvironmentId, attachmentId: string): void {
@@ -190,12 +192,12 @@ async function runUpload(job: UploadJob): Promise<void> {
       return;
     }
     if (verification.status === "verified") {
+      stampDraftFileUpload(job, job.persistedAttachmentId);
       setUploadState(job.image.id, {
         status: "ready",
         environmentId: job.environmentId,
         attachmentId: job.persistedAttachmentId,
       });
-      stampDraftFileUpload(job, job.persistedAttachmentId);
       return;
     }
     if (verification.status === "missing" && !job.image.file && job.image.type === "file") {
@@ -248,12 +250,17 @@ async function runUpload(job: UploadJob): Promise<void> {
     });
     return;
   }
-  const file = job.image.file;
+  const file =
+    job.image.file ??
+    (job.image.type === "file" && job.image.recoveryUpload
+      ? await recoverMovedDraftFile(job.image).catch(() => null)
+      : null);
+  if (job.cancelled) return;
   if (!file) {
     setUploadState(job.image.id, {
       status: "failed",
       environmentId: job.environmentId,
-      reason: "Original file is no longer available",
+      reason: "Could not retrieve the original file. Retry when its machine is available.",
       ...(job.previous ? { previous: job.previous } : {}),
     });
     return;
@@ -310,12 +317,23 @@ async function runUpload(job: UploadJob): Promise<void> {
     return;
   }
   if (result.status === "uploaded") {
+    if (
+      job.image.type === "file" &&
+      job.draftTarget !== undefined &&
+      !stampDraftFileUpload(job, result.attachmentId)
+    ) {
+      // The draft moved again while this upload was running. Keep the source
+      // it still references and discard only this unused replacement.
+      deletePendingUpload(job.environmentId, result.attachmentId);
+      if (job.previous) setUploadState(job.image.id, job.previous);
+      else clearUploadState(job.image.id);
+      return;
+    }
     setUploadState(job.image.id, {
       status: "ready",
       environmentId: job.environmentId,
       attachmentId: result.attachmentId,
     });
-    stampDraftFileUpload(job, result.attachmentId);
     if (job.previous) {
       deletePendingUpload(job.previous.environmentId, job.previous.attachmentId);
     }

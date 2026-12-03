@@ -32,6 +32,7 @@ import * as ElectronUpdater from "../electron/ElectronUpdater.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
+import * as DesktopWindow from "../window/DesktopWindow.ts";
 import { normalizeDesktopUpdateReleaseNotes } from "./releaseNotes.ts";
 import { resolveDefaultDesktopUpdateChannel } from "./updateChannels.ts";
 import {
@@ -55,6 +56,7 @@ type UpdateAction = "check" | "download" | "install" | "install-recovery" | "cha
 
 interface DesktopPreparedUpdateInstallResult extends DesktopUpdateActionResult {
   readonly failed: boolean;
+  readonly refusalReason?: string;
 }
 
 const AppUpdateYmlConfig = Schema.Record(Schema.String, Schema.String);
@@ -278,6 +280,7 @@ export const make = Effect.gen(function* () {
   const config = yield* DesktopConfig.DesktopConfig;
   const pool = yield* DesktopBackendPool.DesktopBackendPool;
   const desktopState = yield* DesktopState.DesktopState;
+  const desktopWindow = yield* DesktopWindow.DesktopWindow;
   const electronUpdater = yield* ElectronUpdater.ElectronUpdater;
   const electronWindow = yield* ElectronWindow.ElectronWindow;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
@@ -578,11 +581,14 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const installDownloadedUpdate = (expectedVersion?: string) =>
+  const installDownloadedUpdate = (
+    expectedVersion?: string,
+  ): Effect.Effect<Omit<DesktopPreparedUpdateInstallResult, "state">> =>
     Effect.scoped(
       Effect.gen(function* () {
         const actionCompletions = yield* PubSub.subscribe(finishedUpdateActions);
-        let admission: "admitted" | "refused" | "wait-for-check" = "wait-for-check";
+        let admission: "admitted" | "refused" | "unsaved-drafts" | "wait-for-check" =
+          "wait-for-check";
         while (admission === "wait-for-check") {
           admission = yield* stateMutex.withPermits(1)(
             Effect.gen(function* () {
@@ -608,6 +614,12 @@ export const make = Effect.gen(function* () {
                 (state.status === "error" &&
                   (state.errorContext === null || state.errorContext === "install"));
               if (!hasInstallableDownload) return "refused" as const;
+              if (
+                !(yield* desktopWindow.confirmRestart({
+                  unattended: expectedVersion !== undefined,
+                }))
+              )
+                return "unsaved-drafts" as const;
               return (yield* tryStartUpdateAction("install"))
                 ? ("admitted" as const)
                 : ("refused" as const);
@@ -622,8 +634,16 @@ export const make = Effect.gen(function* () {
             }
           }
         }
-        if (admission === "refused") {
-          return { accepted: false, completed: false, failed: false };
+        if (admission !== "admitted") {
+          return {
+            accepted: false,
+            completed: false,
+            failed: false,
+            ...(admission === "unsaved-drafts" && {
+              refusalReason:
+                "Save or discard unsaved workflow work on the desktop before updating.",
+            }),
+          };
         }
 
         yield* Ref.set(desktopState.quitting, true);
@@ -698,6 +718,7 @@ export const make = Effect.gen(function* () {
       accepted: result.accepted,
       completed: result.completed,
       failed: result.failed,
+      ...(result.refusalReason && { refusalReason: result.refusalReason }),
       state: yield* Ref.get(updateStateRef),
     };
   });

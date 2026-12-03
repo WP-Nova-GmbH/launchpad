@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { OrganizationSkillPaths, OrganizationSkillSelection } from "./organizationSkill.ts";
+import { WorkflowAttribution } from "./workflowOrigin.ts";
 import * as SchemaIssue from "effect/SchemaIssue";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
@@ -13,6 +15,7 @@ import {
   ClientSurface,
   CommandId,
   EventId,
+  EnvironmentId,
   IsoDateTime,
   MessageId,
   NonNegativeInt,
@@ -37,6 +40,8 @@ import {
 export const ORCHESTRATION_WS_METHODS = {
   dispatchCommand: "orchestration.dispatchCommand",
   getCommandReceipt: "orchestration.getCommandReceipt",
+  getThreadRepositoryKey: "orchestration.getThreadRepositoryKey",
+  getThreadVmMoveEnvironmentFiles: "orchestration.getThreadVmMoveEnvironmentFiles",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getTurnDiff: "orchestration.getTurnDiff",
   getFullThreadDiff: "orchestration.getFullThreadDiff",
@@ -577,6 +582,7 @@ export const OrchestrationMessageRole = Schema.Literals([
 export type OrchestrationMessageRole = typeof OrchestrationMessageRole.Type;
 
 export const OrchestrationMessage = Schema.Struct({
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   id: MessageId,
   role: OrchestrationMessageRole,
   text: Schema.String,
@@ -868,7 +874,9 @@ export const ThreadPreparation = Schema.Struct({
   originalCommandId: CommandId,
   attemptId: CommandId,
   revision: NonNegativeInt,
+  /** Ready allows delivery while an asynchronous setup command is still running. */
   state: Schema.Literals(["pending", "running", "ready", "failed"]),
+  /** Command completion/stop acknowledgement; an idle setup shell can still need closing. */
   settled: Schema.Boolean,
   recipe: Schema.NullOr(
     Schema.Struct({
@@ -910,6 +918,9 @@ export const ThreadPreparationSummary = Schema.Struct({
 });
 
 export const ThreadPromptPauseReason = Schema.Struct({
+  messageId: Schema.optional(MessageId),
+  /** An explicit Stop removes this marker while retaining the uncertainty. */
+  resumeOnConfirmedAttemptId: Schema.optional(CommandId),
   code: Schema.Literals([
     "stopped",
     "failed",
@@ -921,9 +932,22 @@ export const ThreadPromptPauseReason = Schema.Struct({
 });
 export type ThreadPromptPauseReason = typeof ThreadPromptPauseReason.Type;
 
+/** A prompt that must begin in this exact private VM placement. */
+export const ThreadPromptVmPlacement = Schema.Struct({
+  environmentId: EnvironmentId,
+  generation: PositiveInt,
+});
+export type ThreadPromptVmPlacement = typeof ThreadPromptVmPlacement.Type;
+
 export const ThreadPromptQueueEntry = Schema.Struct({
+  kind: Schema.optional(Schema.Literal("prompt")),
+  expectedVmPlacement: Schema.optional(ThreadPromptVmPlacement),
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   messageId: MessageId,
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
+  /** Owner of this pending chat revision's staged files, for cleanup on edit or removal. */
+  organizationSkillCommandId: Schema.optional(CommandId),
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
   context: Schema.optional(OrchestrationMessageContext),
@@ -941,6 +965,91 @@ export const ThreadPromptQueueEntry = Schema.Struct({
   state: Schema.Literals(["pending", "delivering", "unknown"]),
 });
 export type ThreadPromptQueueEntry = typeof ThreadPromptQueueEntry.Type;
+export const ThreadVmMoveEnvironmentFilePath = Schema.String.check(
+  Schema.isMaxLength(4096),
+  Schema.makeFilter((path) => {
+    const parts = path.split("/");
+    const name = parts.at(-1) ?? "";
+    return (
+      (name === ".env" || name.startsWith(".env.")) &&
+      parts.every(
+        (part) =>
+          part.length > 0 &&
+          ![".", "..", ".git", ".t3", ".venv", "node_modules"].includes(part.toLowerCase()) &&
+          !/[\\:]/u.test(part) &&
+          !/[. ]$/u.test(part) &&
+          ![...part].some((char) => char.charCodeAt(0) < 32),
+      )
+    );
+  }),
+);
+export const ThreadVmMoveEnvironmentFilesInput = Schema.Union([
+  Schema.Struct({ threadId: ThreadId }),
+  Schema.Struct({ projectId: ProjectId }),
+]);
+export type ThreadVmMoveEnvironmentFilesInput = typeof ThreadVmMoveEnvironmentFilesInput.Type;
+export const ThreadVmMoveEnvironmentFilePaths = Schema.Array(ThreadVmMoveEnvironmentFilePath).check(
+  Schema.isMaxLength(256),
+  Schema.makeFilter((paths) => new Set(paths).size === paths.length),
+);
+const ThreadVmMoveCheckoutKey = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/u));
+export const ThreadVmMoveEnvironmentFilesResult = Schema.Struct({
+  files: ThreadVmMoveEnvironmentFilePaths,
+  checkoutKey: ThreadVmMoveCheckoutKey,
+});
+export type ThreadVmMoveEnvironmentFilesResult = typeof ThreadVmMoveEnvironmentFilesResult.Type;
+/**
+ * Ends the failure detail of a VM move that needs a new .env file choice. Retrying cannot
+ * fix it, so clients offer to cancel the move and open the file picker again.
+ */
+export const THREAD_VM_MOVE_CHOOSE_FILES_AGAIN = "Choose files again to continue.";
+export const threadVmMoveNeedsFileChoice = (detail: string | null | undefined) =>
+  detail?.endsWith(THREAD_VM_MOVE_CHOOSE_FILES_AGAIN) === true;
+const ThreadMoveVmDestination = Schema.Struct({
+  kind: Schema.Literal("vm"),
+  environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+  environmentFileSource: Schema.optionalKey(
+    Schema.Struct({
+      environmentId: EnvironmentId,
+      checkoutKey: ThreadVmMoveCheckoutKey,
+      generation: Schema.optionalKey(PositiveInt),
+    }),
+  ),
+}).check(
+  Schema.makeFilter(
+    (destination) =>
+      (destination.environmentFiles === undefined) ===
+        (destination.environmentFileSource === undefined) ||
+      "Environment file choices require their source checkout.",
+  ),
+);
+export const ThreadMoveDestination = Schema.Union([
+  ThreadMoveVmDestination,
+  Schema.Struct({
+    kind: Schema.Literal("environment"),
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  }),
+]);
+export type ThreadMoveDestination = typeof ThreadMoveDestination.Type;
+export const ThreadMoveQueueEntry = Schema.Struct({
+  kind: Schema.Literal("move"),
+  // Queue identities historically use messageId; a move never creates a chat message.
+  messageId: MessageId,
+  destination: ThreadMoveDestination,
+  author: Schema.optional(AuthSessionUser),
+  editedBy: Schema.optional(AuthSessionUser),
+  revision: NonNegativeInt,
+  acceptedSequence: NonNegativeInt,
+  createdAt: IsoDateTime,
+  state: Schema.Literals(["pending", "moving", "blocked", "cancelling"]),
+  operationId: Schema.optional(CommandId),
+  detail: Schema.optional(Schema.String),
+  waitingForCheckout: Schema.optionalKey(Schema.Boolean),
+});
+export type ThreadMoveQueueEntry = typeof ThreadMoveQueueEntry.Type;
+export const ThreadQueueEntry = Schema.Union([ThreadMoveQueueEntry, ThreadPromptQueueEntry]);
+export type ThreadQueueEntry = typeof ThreadQueueEntry.Type;
 export const ThreadPromptHandoff = Schema.Struct({
   attemptId: CommandId,
   messageId: MessageId,
@@ -964,14 +1073,22 @@ export const ThreadPromptAdmission = Schema.Struct({
   turnId: TurnId,
   evidence: Schema.Literals(["provider-ack", "harness-dispatch", "local-command"]),
 });
+export const ThreadTurnFailureReason = Schema.Literal("model-capacity");
+const ThreadQueueFinalization = Schema.Struct({
+  turnId: TurnId,
+  outcome: Schema.Literals(["completed", "failed", "interrupted"]),
+  checkpoint: Schema.Literals(["ready", "skipped", "error"]),
+  failureReason: Schema.optionalKey(ThreadTurnFailureReason),
+});
 export const ThreadPromptQueue = Schema.Struct({
   preparation: Schema.optional(ThreadPreparation),
   ...ThreadPromptQueueControl.fields,
-  entries: Schema.Array(ThreadPromptQueueEntry),
+  entries: Schema.Array(ThreadQueueEntry),
   handoff: Schema.NullOr(ThreadPromptHandoff),
   awaitingTurnId: Schema.NullOr(TurnId),
   admissions: Schema.Array(ThreadPromptAdmission),
   finalizedTurnId: Schema.NullOr(TurnId),
+  finalization: Schema.optional(Schema.NullOr(ThreadQueueFinalization)),
 });
 export type ThreadPromptQueue = typeof ThreadPromptQueue.Type;
 export const ThreadPromptQueueSummary = Schema.Struct({
@@ -981,20 +1098,29 @@ export const ThreadPromptQueueSummary = Schema.Struct({
   pauseReason: Schema.NullOr(ThreadPromptPauseReason),
 });
 export const ThreadPromptQueueChangedPayload = Schema.Struct({
+  stopCommandId: Schema.optional(CommandId),
   preparation: Schema.optional(ThreadPreparation),
   threadId: ThreadId,
-  entry: Schema.optional(ThreadPromptQueueEntry),
+  entry: Schema.optional(ThreadQueueEntry),
+  order: Schema.optional(Schema.Array(MessageId)),
   removedMessageId: Schema.optional(MessageId),
   control: Schema.optional(ThreadPromptQueueControl),
   handoff: Schema.optional(Schema.NullOr(ThreadPromptHandoff)),
   awaitingTurnId: Schema.optional(Schema.NullOr(TurnId)),
   admission: Schema.optional(ThreadPromptAdmission),
   finalizedTurnId: Schema.optional(Schema.NullOr(TurnId)),
+  finalization: Schema.optional(Schema.NullOr(ThreadQueueFinalization)),
   updatedAt: IsoDateTime,
 });
 export type ThreadPromptQueueChangedPayload = typeof ThreadPromptQueueChangedPayload.Type;
 
+export const ThreadWorkflowJob = Schema.Struct({
+  jobId: Schema.String,
+  repositoryId: Schema.String,
+  status: Schema.String,
+});
 export const OrchestrationThread = Schema.Struct({
+  workflowJob: Schema.optional(Schema.NullOr(ThreadWorkflowJob)),
   promptQueue: Schema.optional(ThreadPromptQueue),
   id: ThreadId,
   projectId: ProjectId,
@@ -1086,7 +1212,16 @@ export const OrchestrationProjectShell = Schema.Struct({
 });
 export type OrchestrationProjectShell = typeof OrchestrationProjectShell.Type;
 
+export const ThreadRelayRouting = Schema.Struct({
+  relayUrl: TrimmedNonEmptyString,
+  generation: NonNegativeInt,
+  phase: Schema.Literals(["active", "draining", "frozen", "retired"]),
+});
+export type ThreadRelayRouting = typeof ThreadRelayRouting.Type;
+
 export const OrchestrationThreadShell = Schema.Struct({
+  relayRouting: Schema.optional(ThreadRelayRouting),
+  workflowJob: Schema.optional(Schema.NullOr(ThreadWorkflowJob)),
   promptQueueSummary: Schema.optional(ThreadPromptQueueSummary),
   id: ThreadId,
   projectId: ProjectId,
@@ -1500,17 +1635,20 @@ const ThreadInteractionModeSetCommand = Schema.Struct({
 const PromptCommandFields = { commandId: CommandId, threadId: ThreadId, createdAt: IsoDateTime };
 const PromptMessage = Schema.Struct({
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
   context: Schema.optional(OrchestrationMessageContext),
 });
 const ClientPromptMessage = Schema.Struct({
+  organizationSkills: Schema.optional(OrganizationSkillSelection),
   text: Schema.String,
   attachments: Schema.Array(Schema.Union([UploadChatAttachment, ChatAttachment])),
   context: Schema.optional(OrchestrationMessageContext),
 });
 const PromptEnqueueFields = {
   ...PromptCommandFields,
+  expectedVmPlacement: Schema.optional(ThreadPromptVmPlacement),
   modelSelection: Schema.optional(ModelSelection),
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
@@ -1519,12 +1657,20 @@ const PromptEnqueueFields = {
   bootstrap: Schema.optional(ThreadTurnStartBootstrap),
 };
 const ThreadPromptEnqueueCommand = Schema.Struct({
+  /** Internal workflow continuation after a confirmed, checkpointed Codex capacity failure. */
+  resumeAfterModelCapacity: Schema.optional(
+    Schema.Struct({
+      turnId: TurnId,
+      queueRevision: NonNegativeInt,
+    }),
+  ),
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   type: Schema.Literal("thread.prompt.enqueue"),
   ...PromptEnqueueFields,
   message: Schema.Struct({ messageId: MessageId, ...PromptMessage.fields }),
   author: Schema.optional(AuthSessionUser),
 });
-const ClientThreadPromptEnqueueCommand = Schema.Struct({
+export const ClientThreadPromptEnqueueCommand = Schema.Struct({
   issueTrackerAuthorization: Schema.optional(Schema.String),
   type: Schema.Literal("thread.prompt.enqueue"),
   ...PromptEnqueueFields,
@@ -1563,12 +1709,77 @@ const ThreadPromptSteerCommand = Schema.Struct({
   expectedTurnId: TurnId,
   author: Schema.optional(AuthSessionUser),
 });
-const ThreadQueuePauseCommand = Schema.Struct({
+export const ThreadMoveEnqueueCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.enqueue"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  destination: ThreadMoveDestination,
+  position: Schema.optional(Schema.Literals(["next", "last"])),
+  author: Schema.optional(AuthSessionUser),
+});
+// Uses the original enqueue ID. If this command wins admission, its rejected
+// receipt prevents a delayed copy of the enqueue from creating a move.
+const ThreadMoveWithdrawCommand = Schema.Struct({
+  ...ThreadMoveEnqueueCommand.fields,
+  type: Schema.Literal("thread.move.withdraw"),
+  destination: ThreadMoveVmDestination,
+});
+const ThreadMoveEditCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.edit"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  expectedRevision: NonNegativeInt,
+  destination: ThreadMoveDestination,
+  author: Schema.optional(AuthSessionUser),
+});
+const ThreadMoveCancelCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.cancel"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  expectedRevision: NonNegativeInt,
+  author: Schema.optional(AuthSessionUser),
+});
+// Only the move worker emits pending notices and acknowledges relay-owned moves.
+// Clients can request cancellation but cannot acknowledge completion.
+const ThreadMoveClaimCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.claim"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  expectedRevision: NonNegativeInt,
+  expectedControlRevision: NonNegativeInt,
+});
+const ThreadMoveProgressCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.progress"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  // Pending-head notices do not claim a move or acquire an ownership operation.
+  operationId: Schema.optional(CommandId),
+  expectedRevision: NonNegativeInt,
+  detail: Schema.String,
+  blocked: Schema.Boolean,
+  waitingForCheckout: Schema.optionalKey(Schema.Boolean),
+});
+const ThreadMoveFinishCommand = Schema.Struct({
+  type: Schema.Literal("thread.move.finish"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  operationId: CommandId,
+  expectedRevision: NonNegativeInt,
+  outcome: Schema.Literals(["completed", "cancelled"]),
+});
+const ThreadQueueReorderCommand = Schema.Struct({
+  type: Schema.Literal("thread.queue.reorder"),
+  ...PromptCommandFields,
+  expectedRevision: NonNegativeInt,
+  order: Schema.Array(MessageId),
+  author: Schema.optional(AuthSessionUser),
+});
+export const ThreadQueuePauseCommand = Schema.Struct({
   type: Schema.Literal("thread.queue.pause"),
   ...PromptCommandFields,
   author: Schema.optional(AuthSessionUser),
 });
-const ThreadQueueResumeCommand = Schema.Struct({
+export const ThreadQueueResumeCommand = Schema.Struct({
   type: Schema.Literal("thread.queue.resume"),
   ...PromptCommandFields,
   expectedRevision: NonNegativeInt,
@@ -1601,6 +1812,18 @@ const ThreadPromptClaimCommand = Schema.Struct({
   messageId: MessageId,
   expectedRevision: NonNegativeInt,
   expectedControlRevision: NonNegativeInt,
+  expectedPreparation: Schema.optional(
+    Schema.NullOr(Schema.Struct({ attemptId: CommandId, revision: NonNegativeInt })),
+  ),
+});
+const ThreadPromptRejectCommand = Schema.Struct({
+  type: Schema.Literal("thread.prompt.reject"),
+  ...PromptCommandFields,
+  messageId: MessageId,
+  expectedRevision: NonNegativeInt,
+  expectedControlRevision: NonNegativeInt,
+  expectedPreparation: ThreadPromptClaimCommand.fields.expectedPreparation,
+  detail: Schema.String,
 });
 const ThreadPromptAdmitCommand = Schema.Struct({
   type: Schema.Literal("thread.prompt.admit"),
@@ -1625,13 +1848,14 @@ const ThreadPromptUnknownCommand = Schema.Struct({
 const ThreadQueueFinalizeCommand = Schema.Struct({
   type: Schema.Literal("thread.queue.finalize"),
   ...PromptCommandFields,
-  turnId: TurnId,
-  outcome: Schema.Literals(["completed", "failed", "interrupted"]),
-  checkpoint: Schema.Literals(["ready", "skipped", "error"]),
+  ...ThreadQueueFinalization.fields,
   detail: Schema.optional(Schema.String),
+  /** Server-verified Agent admission eligible to reopen the workflow queue. */
+  resumeWorkflowAttemptId: Schema.optional(CommandId),
 });
 
 export const ThreadTurnStartCommand = Schema.Struct({
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   type: Schema.Literal("thread.turn.start"),
   commandId: CommandId,
@@ -1639,6 +1863,7 @@ export const ThreadTurnStartCommand = Schema.Struct({
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
+    organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
     text: Schema.String,
     attachments: Schema.Array(ChatAttachment),
     context: Schema.optional(OrchestrationMessageContext),
@@ -1666,6 +1891,7 @@ const ClientThreadTurnStartCommand = Schema.Struct({
   message: Schema.Struct({
     messageId: MessageId,
     role: Schema.Literal("user"),
+    organizationSkills: Schema.optional(OrganizationSkillSelection),
     text: Schema.String,
     attachments: Schema.Array(Schema.Union([UploadChatAttachment, ChatAttachment])),
     context: Schema.optional(OrchestrationMessageContext),
@@ -1748,6 +1974,11 @@ const ThreadSessionStopCommand = Schema.Struct({
 });
 
 const DispatchableClientOrchestrationCommand = Schema.Union([
+  ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
+  ThreadMoveEditCommand,
+  ThreadMoveCancelCommand,
+  ThreadQueueReorderCommand,
   ThreadPromptEnqueueCommand,
   ThreadPromptEditCommand,
   ThreadPromptRemoveCommand,
@@ -1791,6 +2022,11 @@ export type DispatchableClientOrchestrationCommand =
   typeof DispatchableClientOrchestrationCommand.Type;
 
 export const ClientOrchestrationCommand = Schema.Union([
+  ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
+  ThreadMoveEditCommand,
+  ThreadMoveCancelCommand,
+  ThreadQueueReorderCommand,
   ClientThreadPromptEnqueueCommand,
   ClientThreadPromptEditCommand,
   ThreadPromptRemoveCommand,
@@ -1831,6 +2067,46 @@ export const ClientOrchestrationCommand = Schema.Union([
   ThreadSessionStopCommand,
 ]);
 export type ClientOrchestrationCommand = typeof ClientOrchestrationCommand.Type;
+
+/** Existing-thread inbox commands. Move requests join the queue; ownership acknowledgements use the move protocol. */
+export const PortableThreadCommand = Schema.Union([
+  ThreadMoveEnqueueCommand,
+  ThreadMoveWithdrawCommand,
+  ThreadMoveEditCommand,
+  ThreadMoveCancelCommand,
+  ThreadQueueReorderCommand,
+  ClientThreadPromptEnqueueCommand,
+  ClientThreadPromptEditCommand,
+  ThreadPromptRemoveCommand,
+  ThreadPromptSteerCommand,
+  ThreadQueuePauseCommand,
+  ThreadQueueResumeCommand,
+  ThreadQueueResolveCommand,
+  ThreadPreparationRetryCommand,
+  ThreadArchiveCommand,
+  ThreadUnarchiveCommand,
+  ThreadSettleCommand,
+  ThreadUnsettleCommand,
+  ThreadSnoozeCommand,
+  ThreadUnsnoozeCommand,
+  ThreadPinCommand,
+  ThreadUnpinCommand,
+  ThreadAutoSettleSetCommand,
+  ThreadMetaUpdateCommand,
+  ThreadPullRequestLinkCommand,
+  ThreadPullRequestUnlinkCommand,
+  ThreadRuntimeModeSetCommand,
+  ThreadInteractionModeSetCommand,
+  ClientThreadTurnStartCommand,
+  ThreadTurnInterruptCommand,
+  ThreadApprovalRespondCommand,
+  ThreadUserInputRespondCommand,
+  ThreadUserInputDismissCommand,
+  ThreadCheckpointRevertCommand,
+  ThreadConversationRevertCommand,
+  ThreadSessionStopCommand,
+]);
+export type PortableThreadCommand = typeof PortableThreadCommand.Type;
 
 const ThreadSessionSetCommand = Schema.Struct({
   type: Schema.Literal("thread.session.set"),
@@ -1899,6 +2175,7 @@ const ThreadHistoryImportCommand = Schema.Struct({
  * turn that follows references the same message id.
  */
 const ThreadMessageUserAppendCommand = Schema.Struct({
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   author: Schema.optional(AuthSessionUser),
   type: Schema.Literal("thread.message.user.append"),
   commandId: CommandId,
@@ -2003,8 +2280,12 @@ const ThreadPullRequestLinkSyncCommand = Schema.Struct({
 });
 
 const InternalOrchestrationCommand = Schema.Union([
+  ThreadMoveClaimCommand,
+  ThreadMoveProgressCommand,
+  ThreadMoveFinishCommand,
   ThreadPreparationUpdateCommand,
   ThreadPromptClaimCommand,
+  ThreadPromptRejectCommand,
   ThreadPromptAdmitCommand,
   ThreadPromptReleaseCommand,
   ThreadPromptUnknownCommand,
@@ -2043,6 +2324,7 @@ export const OrchestrationEventType = Schema.Literals([
   "project.meta-updated",
   "project.deleted",
   "thread.created",
+  "thread.placement-imported",
   "thread.deleted",
   "thread.archived",
   "thread.unarchived",
@@ -2124,6 +2406,14 @@ export const ThreadCreatedPayload = Schema.Struct({
   branch: Schema.NullOr(TrimmedNonEmptyString),
   worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+
+export const ThreadPlacementImportedPayload = Schema.Struct({
+  threadId: ThreadId,
+  projectId: ProjectId,
+  branch: Schema.NullOr(TrimmedNonEmptyString),
+  worktreePath: Schema.NullOr(TrimmedNonEmptyString),
   updatedAt: IsoDateTime,
 });
 
@@ -2261,6 +2551,7 @@ export const ThreadInteractionModeSetPayload = Schema.Struct({
 });
 
 export const ThreadMessageSentPayload = Schema.Struct({
+  workflowOrigin: Schema.optional(WorkflowAttribution),
   threadId: ThreadId,
   messageId: MessageId,
   role: OrchestrationMessageRole,
@@ -2278,6 +2569,7 @@ export const ThreadMessageSentPayload = Schema.Struct({
 });
 
 export const ThreadTurnStartRequestedPayload = Schema.Struct({
+  organizationSkillPaths: Schema.optional(OrganizationSkillPaths),
   issueTrackerAuthorizationId: Schema.optional(Schema.String),
   threadId: ThreadId,
   messageId: MessageId,
@@ -2423,6 +2715,11 @@ export const OrchestrationEvent = Schema.Union([
     ...EventBaseFields,
     type: Schema.Literal("thread.created"),
     payload: ThreadCreatedPayload,
+  }),
+  Schema.Struct({
+    ...EventBaseFields,
+    type: Schema.Literal("thread.placement-imported"),
+    payload: ThreadPlacementImportedPayload,
   }),
   Schema.Struct({
     ...EventBaseFields,
@@ -2635,12 +2932,22 @@ export const OrchestrationGetTurnDiffInput = TurnCountRange.mapFields(
   Struct.assign({
     threadId: ThreadId,
     ignoreWhitespace: Schema.optionalKey(Schema.Boolean),
+    strictWorkflowReview: Schema.optionalKey(Schema.Boolean),
+    // Request an unfiltered, single-turn patch without requiring a VM checkpoint pin.
+    requireComplete: Schema.optionalKey(Schema.Boolean),
+    expectedTurnId: Schema.optionalKey(TurnId),
   }),
   { unsafePreserveChecks: true },
 );
 export type OrchestrationGetTurnDiffInput = typeof OrchestrationGetTurnDiffInput.Type;
 
-export const OrchestrationGetTurnDiffResult = ThreadTurnDiff;
+export const OrchestrationGetTurnDiffResult = ThreadTurnDiff.mapFields(
+  Struct.assign({
+    completeWorkflowReview: Schema.optionalKey(Schema.Literal(true)),
+    targetTurnId: Schema.optionalKey(TurnId),
+  }),
+  { unsafePreserveChecks: true },
+);
 export type OrchestrationGetTurnDiffResult = typeof OrchestrationGetTurnDiffResult.Type;
 
 export const OrchestrationGetFullThreadDiffInput = Schema.Struct({

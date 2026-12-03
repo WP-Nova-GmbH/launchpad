@@ -1,6 +1,10 @@
+import { RepositorySourcesButton } from "../workflows/WorkflowSources";
+import { RemoveRepositoryButton } from "./RemoveRepositoryButton";
+import { WorkflowSourcesSettings } from "./WorkflowSources";
 import {
   BuildingIcon,
   CopyIcon,
+  EllipsisIcon,
   FolderGit2Icon,
   KeyRoundIcon,
   ServerIcon,
@@ -9,8 +13,18 @@ import {
   UploadIcon,
   UsersIcon,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { useAuth } from "@clerk/react";
 import type {
+  RelayGithubConnection,
   RelayGithubInstallationCandidate,
   RelayInvitation,
   RelayMachine,
@@ -27,6 +41,7 @@ import type {
 } from "@t3tools/contracts/relay";
 
 import { GitHubIcon } from "../Icons";
+import { Link } from "@tanstack/react-router";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useProjects } from "../../state/entities";
@@ -34,13 +49,24 @@ import {
   useOrganizationAdmin,
   type IssuedMachineEnrollment,
   type OrganizationAdminState,
+  type RepositoryRegistration,
 } from "../../cloud/organizationAdmin";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
-import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { T3ConnectSignInButton } from "../clerk/T3ConnectSignInButton";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { useAtomValue } from "@effect/atom-react";
@@ -75,6 +101,9 @@ import {
   useRelativeTimeTick,
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
+import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
+import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
+import { EnvFilesButton, EnvFilesImportButton } from "./EnvFilesSettings";
 
 const ORG_ROLE_LABELS: Readonly<Record<RelayOrgRole, string>> = {
   admin: "Admin",
@@ -99,8 +128,16 @@ const MACHINE_ROLE_LABELS: Readonly<Record<RelayMachineRole, string>> = {
  * so is cheaper than someone looking for a registered repository under
  * Connections, Source Control, and Projects in turn.
  */
-function SectionNote({ children }: { children: ReactNode }) {
-  return <p className="px-3 pb-1 text-sm text-muted-foreground sm:px-4">{children}</p>;
+function SectionNote({ children, id }: { children: ReactNode; id?: string }) {
+  return (
+    <p
+      id={id}
+      tabIndex={id ? -1 : undefined}
+      className="px-3 py-3 text-sm text-muted-foreground sm:px-4"
+    >
+      {children}
+    </p>
+  );
 }
 
 function RoleBadge({ children }: { children: string }) {
@@ -176,9 +213,7 @@ function OrganizationSection({ state }: { state: OrganizationAdminState }) {
               variant="outline"
               disabled={state.busy || joinToken.trim().length === 0}
               onClick={() => {
-                void state.acceptInvitation(joinToken.trim()).then((ok) => {
-                  if (ok) setJoinToken("");
-                });
+                void state.acceptInvitation(joinToken.trim(), () => setJoinToken(""));
               }}
             >
               Join
@@ -329,11 +364,21 @@ function MembersSection({ state }: { state: OrganizationAdminState }) {
               <SettingsRow
                 key={invitation.invitationId}
                 title={invitation.email}
-                description={`Invited as ${ORG_ROLE_LABELS[invitation.role].toLowerCase()} · expires ${invitation.expiresAt.slice(0, 10)} · joins on sign-in${
-                  issued
-                    ? "; the token is only needed if they already have an organization of their own"
-                    : ""
-                }`}
+                description={
+                  <span className="block space-y-1">
+                    <span className="flex flex-wrap gap-x-4 gap-y-1">
+                      <span>Role: {ORG_ROLE_LABELS[invitation.role]}</span>
+                      <span>Expires {invitation.expiresAt.slice(0, 10)}</span>
+                    </span>
+                    <span className="block">
+                      Joins on sign-in
+                      {issued
+                        ? "; the token is only needed if they already have an organization of their own"
+                        : ""}
+                      .
+                    </span>
+                  </span>
+                }
                 control={
                   <div className="flex items-center gap-2">
                     {issued ? (
@@ -369,16 +414,17 @@ function MembersSection({ state }: { state: OrganizationAdminState }) {
 function RepositoryRow({
   entry,
   state,
-  canConfigure,
+  isAdmin,
   members,
   access,
 }: {
   entry: RelayRepositorySummary;
   state: OrganizationAdminState;
-  canConfigure: boolean;
+  isAdmin: boolean;
   members: ReadonlyArray<RelayOrganizationMember>;
-  access: ReadonlyArray<RelayRepositoryAccessEntry>;
+  access: ReadonlyArray<RelayRepositoryAccessEntry> | undefined;
 }) {
+  const canConfigure = isAdmin || entry.role === "maintainer";
   const [alias, setAlias] = useState("");
   const [grantUserId, setGrantUserId] = useState("");
   const [grantRole, setGrantRole] = useState<RelayRepositoryRole>("developer");
@@ -391,16 +437,12 @@ function RepositoryRow({
         entry.role ? `Your role: ${REPOSITORY_ROLE_LABELS[entry.role]}` : "No role of your own"
       }
       control={
-        canConfigure ? (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            aria-label={`Remove ${entry.repository.name}`}
+        isAdmin ? (
+          <RemoveRepositoryButton
+            repository={entry.repository}
             disabled={state.busy}
-            onClick={() => void state.deleteRepository(repositoryId)}
-          >
-            <TrashIcon />
-          </Button>
+            onRemove={state.deleteRepository}
+          />
         ) : null
       }
     >
@@ -453,7 +495,11 @@ function RepositoryRow({
           <p className="text-xs font-medium text-muted-foreground">
             Who can work in this repository
           </p>
-          {access.length === 0 ? (
+          {access === undefined ? (
+            <p className="text-xs text-muted-foreground">
+              {state.loading ? "Loading access details…" : "Access details couldn’t be loaded."}
+            </p>
+          ) : access.length === 0 ? (
             <p className="text-xs text-muted-foreground">
               Nobody yet. Admins reach every repository regardless.
             </p>
@@ -547,14 +593,49 @@ function RepositoryRow({
             </Button>
           </div>
         ) : null}
+        <div className="flex flex-wrap gap-2 border-t pt-3">
+          {canConfigure ? (
+            <RepositorySourcesButton
+              repositoryId={repositoryId}
+              repositoryName={entry.repository.name}
+            />
+          ) : null}
+          {canConfigure && state.snapshot ? (
+            <EnvFilesButton
+              accountId={state.snapshot.membership.userId}
+              organizationId={entry.repository.organizationId}
+              repositoryId={repositoryId}
+              repositoryName={entry.repository.name}
+              canonicalKeys={entry.repository.canonicalKeys}
+            />
+          ) : null}
+          <Button
+            variant="outline"
+            render={
+              <Link
+                to="/workflows/$repositoryId"
+                params={{ repositoryId: entry.repository.repositoryId }}
+                search={{ tab: "workflows" }}
+              />
+            }
+          >
+            Manage workflows
+          </Button>
+        </div>
       </div>
     </SettingsRow>
   );
 }
 
-function useUnregisteredCheckouts(repositories: ReadonlyArray<RelayRepositorySummary>) {
+function useUnregisteredCheckouts(
+  repositories: ReadonlyArray<RelayRepositorySummary>,
+  keepCanonicalKey?: string,
+) {
   const projects = useProjects();
-  return useMemo(() => unregisteredCheckouts(projects, repositories), [projects, repositories]);
+  return useMemo(
+    () => unregisteredCheckouts(projects, repositories, keepCanonicalKey),
+    [projects, repositories, keepCanonicalKey],
+  );
 }
 
 /**
@@ -778,9 +859,9 @@ function ProviderAccountsSection({ state }: { state: OrganizationAdminState }) {
       icon={<KeyRoundIcon className="size-4 text-muted-foreground" />}
     >
       <SectionNote>
-        Sign in once, here, and every executor of this organization uses that account. Sharing a
-        sign-in copies the provider&apos;s session from this device; a key works for providers you
-        bill through an API key. Nobody signs in on a machine.
+        These sign-ins are copied to organization machines. VMs use the separate Codex for VMs
+        connection above. A provider session is shared from this device; API keys are available for
+        providers billed through an API.
       </SectionNote>
       {isAdmin ? null : (
         <SectionNote>Only admins can see and change what the organization shares.</SectionNote>
@@ -918,7 +999,7 @@ function SkillsSection({ state }: { state: OrganizationAdminState }) {
         ))
       )}
       {isAdmin ? (
-        <div className="flex flex-wrap items-center gap-2 px-3 pb-3 sm:px-4">
+        <div className="flex flex-wrap items-center gap-2 px-3 py-3 sm:px-4">
           <input
             ref={(node) => {
               folderInputRef.current = node;
@@ -967,67 +1048,318 @@ function SkillsSection({ state }: { state: OrganizationAdminState }) {
   );
 }
 
+function GithubConnectionRow({
+  connection,
+  isAdmin,
+  disabled,
+  checking,
+  unverified,
+  connectionVerified,
+  onChangeRepositories,
+  onDisconnect,
+}: {
+  connection: RelayGithubConnection;
+  isAdmin: boolean;
+  disabled: boolean;
+  checking: boolean;
+  unverified: boolean;
+  connectionVerified: boolean;
+  onChangeRepositories: (() => void) | undefined;
+  onDisconnect: () => void;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  const actionsTrigger = useRef<HTMLButtonElement>(null);
+  const connectedDate = connection.connectedAt.slice(0, 10);
+  const disconnectDisabled = disabled || (unverified && !connectionVerified);
+
+  return (
+    <>
+      <SettingsRow
+        title={<span className="wrap-anywhere">{connection.accountLogin}</span>}
+        description={
+          <>
+            Since <time dateTime={connectedDate}>{connectedDate}</time>
+          </>
+        }
+        control={
+          <div className="flex flex-wrap items-center gap-2">
+            <span role="status">
+              <Badge variant={checking || unverified ? "secondary" : "success"}>
+                {checking ? "Checking status…" : unverified ? "Connection unverified" : "Connected"}
+              </Badge>
+            </span>
+            {isAdmin ? (
+              <>
+                {onChangeRepositories ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={onChangeRepositories}
+                  >
+                    Change repositories
+                  </Button>
+                ) : null}
+                <Menu>
+                  <MenuTrigger
+                    ref={actionsTrigger}
+                    disabled={disconnectDisabled}
+                    render={
+                      <Button
+                        size="icon-sm"
+                        variant="ghost"
+                        aria-label="GitHub connection actions"
+                      />
+                    }
+                  >
+                    <EllipsisIcon />
+                  </MenuTrigger>
+                  <MenuPopup align="end">
+                    <MenuItem
+                      variant="destructive"
+                      disabled={disconnectDisabled}
+                      onClick={() => setConfirming(true)}
+                    >
+                      Disconnect…
+                    </MenuItem>
+                  </MenuPopup>
+                </Menu>
+              </>
+            ) : null}
+          </div>
+        }
+      />
+      <AlertDialog open={isAdmin && confirming} onOpenChange={setConfirming}>
+        <AlertDialogPopup finalFocus={actionsTrigger}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect GitHub?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Launchpad and organization executors will lose access through this GitHub
+              installation.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+            <Button
+              variant="destructive"
+              disabled={!isAdmin || disconnectDisabled}
+              onClick={() => {
+                setConfirming(false);
+                onDisconnect();
+              }}
+            >
+              Disconnect
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </>
+  );
+}
+
+function GithubInstallationPicker({
+  list,
+  connect,
+  disabled,
+}: {
+  list: OrganizationAdminState["listGithubInstallations"];
+  connect: OrganizationAdminState["connectGithub"];
+  disabled: boolean;
+}) {
+  const [installations, setInstallations] = useState<
+    ReadonlyArray<RelayGithubInstallationCandidate>
+  >([]);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const pending = useRef<symbol | null>(null);
+
+  const load = useCallback(
+    async (supersede = false) => {
+      if (pending.current !== null && !supersede) return;
+      const request = Symbol();
+      pending.current = request;
+      setLoading(true);
+      try {
+        const candidates = await list();
+        if (pending.current === request) {
+          setInstallations(candidates);
+          setError(null);
+        }
+      } catch (cause) {
+        if (pending.current === request) {
+          setError(cause instanceof Error ? cause.message : "Could not list GitHub installations.");
+        }
+      } finally {
+        if (pending.current === request) {
+          pending.current = null;
+          setLoading(false);
+        }
+      }
+    },
+    [list],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const onFocus = () => void load(true);
+    queueMicrotask(() => {
+      if (active) void load();
+    });
+    window.addEventListener("focus", onFocus);
+    return () => {
+      active = false;
+      pending.current = null;
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [load]);
+
+  if (!loading && !error && installations.length === 0) return null;
+
+  return (
+    <div className="space-y-1 px-3 py-3 sm:px-4">
+      <h3 className="text-xs font-medium text-muted-foreground">Existing installations</h3>
+      {error ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 py-1.5">
+          <p role="alert" className="min-w-0 wrap-anywhere text-xs text-destructive">
+            {error}
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={disabled || loading}
+            onClick={() => void load()}
+          >
+            Retry installations
+          </Button>
+        </div>
+      ) : loading && !installations.length ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          Checking for installations…
+        </p>
+      ) : null}
+      {installations.length > 0 ? (
+        <ul className="divide-y divide-border/50">
+          {installations.map((installation) => (
+            <li
+              key={installation.installationId}
+              className="flex items-center justify-between gap-3 py-1.5"
+            >
+              <div className="min-w-0 wrap-anywhere text-xs">
+                <p className="font-medium">{installation.accountLogin}</p>
+                <p className="text-muted-foreground">{installation.accountType}</p>
+              </div>
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={disabled || loading || Boolean(error)}
+                aria-label={`Connect ${installation.accountLogin}`}
+                onClick={() => void connect(installation.installationId)}
+              >
+                Connect
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+function RepositoryRegistrationButton({
+  registration,
+  checkOnly,
+  repositoryLabel,
+  disabled,
+  onClick,
+  size = "sm",
+  variant = "outline",
+}: {
+  registration: RepositoryRegistration | null;
+  checkOnly: boolean;
+  repositoryLabel?: string;
+  disabled: boolean;
+  onClick: () => void;
+  size?: "xs" | "sm";
+  variant?: "default" | "outline";
+}) {
+  const pending = registration?.status === "pending";
+  const label = pending
+    ? registration.checking
+      ? "Checking…"
+      : "Registering…"
+    : checkOnly
+      ? "Check registration"
+      : registration?.status === "failed"
+        ? "Retry"
+        : "Register";
+  return (
+    <Button
+      size={size}
+      variant={variant}
+      disabled={disabled || pending}
+      aria-label={repositoryLabel ? `${label} ${repositoryLabel}` : undefined}
+      onClick={onClick}
+    >
+      {pending ? <Spinner aria-hidden /> : null}
+      {label}
+    </Button>
+  );
+}
+
+function repositoryRegistrationFeedback(
+  registration: RepositoryRegistration | null,
+  checkOnly: boolean,
+) {
+  if (registration?.status === "failed" || registration?.status === "unconfirmed") {
+    return (
+      <p role="alert" className="wrap-anywhere text-xs text-destructive">
+        {registration.message}
+      </p>
+    );
+  }
+  return checkOnly && registration?.status !== "pending" ? (
+    <p className="text-xs text-muted-foreground">Registration hasn’t been confirmed.</p>
+  ) : null;
+}
+
 function GithubSection({ state }: { state: OrganizationAdminState }) {
   const snapshot = state.snapshot;
   const isAdmin = snapshot?.membership.role === "admin";
   const connection = snapshot?.github.connection ?? null;
   const installUrl = snapshot?.github.installUrl ?? null;
-  const [installations, setInstallations] =
-    useState<ReadonlyArray<RelayGithubInstallationCandidate> | null>(null);
-
-  // An App installed straight from GitHub — by this organization or by a
-  // customer's — never comes back through the relay's callback, so GitHub is
-  // asked which installations exist and the admin picks theirs.
-  const listInstallations = state.listGithubInstallations;
-  const canPickInstallation = isAdmin && installUrl !== null && connection === null;
-  useEffect(() => {
-    if (!canPickInstallation) {
-      setInstallations(null);
-      return;
-    }
-    void listInstallations().then(setInstallations);
-  }, [canPickInstallation, listInstallations]);
-
-  // The GitHub steps finish in a browser tab, and the relay has the result by
-  // the time the admin comes back — so regaining focus is the moment to look.
+  const disabled = state.busy || state.loading;
+  const unverified =
+    Boolean(state.githubReadError) || (state.githubRecheckRequired && !state.loading);
   const refresh = state.refresh;
+  const registration =
+    state.repositoryRegistration?.source === "github" ? state.repositoryRegistration : null;
+
   useEffect(() => {
     if (!isAdmin) return;
-    const onFocus = () => {
-      void refresh();
-      if (canPickInstallation) void listInstallations().then(setInstallations);
-    };
+    const onFocus = () => void refresh();
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [canPickInstallation, isAdmin, listInstallations, refresh]);
+  }, [isAdmin, refresh]);
 
   // GitHub sends the id in the query string on its way back from the install.
-  useEffect(() => {
-    if (!isAdmin || connection) return;
-    const params = new URLSearchParams(window.location.search);
-    const installationId = params.get("installation_id");
-    if (!installationId) return;
-    void state.connectGithub(installationId).then(() => {
+  const finishInstallation = useEffectEvent((installationId: string) =>
+    state.connectGithub(installationId).then(() => {
       stripQueryParams(["installation_id", "setup_action"]);
-    });
-  }, [connection, isAdmin, state]);
+    }),
+  );
+  useEffect(() => {
+    if (!isAdmin || connection !== null) return;
+    const installationId = new URLSearchParams(window.location.search).get("installation_id");
+    if (installationId) void finishInstallation(installationId);
+  }, [connection, isAdmin]);
 
   if (!snapshot) return null;
-  if (!installUrl && !connection) {
-    // No GitHub App on this relay: nothing an organization can do about it here.
-    return (
-      <SettingsSection
-        id={searchableSetting("organization-github").id}
-        title={searchableSetting("organization-github").title}
-        icon={<GitHubIcon className="size-4 text-muted-foreground" />}
-      >
-        <SectionNote>
-          GitHub is not set up on this Launchpad yet. Its operator configures the Launchpad GitHub
-          app on the relay; connecting becomes one click here afterwards.
-        </SectionNote>
-      </SettingsSection>
-    );
-  }
+
+  const startInstallation = () => {
+    void state.startGithubInstall().then((install) => {
+      if (install) openGithubJourney(install.installUrl);
+    });
+  };
 
   return (
     <SettingsSection
@@ -1035,123 +1367,117 @@ function GithubSection({ state }: { state: OrganizationAdminState }) {
       title={searchableSetting("organization-github").title}
       icon={<GitHubIcon className="size-4 text-muted-foreground" />}
     >
-      <SectionNote>
-        Connecting installs an app on GitHub, which lets this organization see those repositories
-        and register them without typing their addresses. The access belongs to the organization, so
-        members share it and nobody needs their own GitHub token.
-      </SectionNote>
       {connection ? (
+        <GithubConnectionRow
+          key={connection.installationId}
+          connection={connection}
+          isAdmin={isAdmin}
+          disabled={disabled}
+          checking={state.loading}
+          unverified={unverified}
+          connectionVerified={state.githubConnectionVerified}
+          onChangeRepositories={installUrl ? startInstallation : undefined}
+          onDisconnect={() => void state.disconnectGithub()}
+        />
+      ) : unverified ? null : installUrl ? (
         <SettingsRow
-          title={connection.accountLogin}
-          description={`Connected ${connection.connectedAt.slice(0, 10)}. Every member of this organization reaches these repositories; nobody needs their own GitHub token.`}
+          title="No GitHub connection"
+          description={
+            isAdmin
+              ? "Connect an installation to discover and register its repositories."
+              : "Ask an organization admin to connect GitHub."
+          }
           control={
             isAdmin ? (
-              <div className="flex items-center gap-2">
-                {installUrl ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={state.busy}
-                    onClick={() =>
-                      void state.startGithubInstall().then((install) => {
-                        if (install) openGithubJourney(install.installUrl);
-                      })
-                    }
-                  >
-                    Change repositories
-                  </Button>
-                ) : null}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={state.busy}
-                  onClick={() => void state.disconnectGithub()}
-                >
-                  Disconnect
-                </Button>
-              </div>
+              <Button size="sm" disabled={disabled} onClick={startInstallation}>
+                Connect GitHub
+              </Button>
             ) : null
           }
         />
       ) : (
         <SettingsRow
-          title="Connect GitHub"
-          description="Install the app on a GitHub organization, or on just the repositories you choose. Access belongs to this organization afterwards, not to you."
-          control={
-            isAdmin && installUrl ? (
-              <Button
-                size="sm"
-                disabled={state.busy}
-                onClick={() =>
-                  void state.startGithubInstall().then((install) => {
-                    if (install) openGithubJourney(install.installUrl);
-                  })
-                }
-              >
-                Connect GitHub
-              </Button>
-            ) : (
-              <span className="text-xs text-muted-foreground">Ask an admin to connect it.</span>
-            )
-          }
+          title="GitHub unavailable"
+          description="Ask your Launchpad operator to configure the GitHub app."
         />
       )}
-      {canPickInstallation && installations && installations.length > 0 ? (
-        <div className="space-y-1 px-3 pt-1 sm:px-4">
-          <p className="text-xs font-medium text-muted-foreground">
-            Already installed on GitHub — pick this organization&apos;s installation
-          </p>
-          {installations.map((installation) => (
-            <div
-              key={installation.installationId}
-              className="flex items-center justify-between gap-3 py-1"
-            >
-              <span className="min-w-0 truncate text-xs">
-                <span className="font-medium">{installation.accountLogin}</span>
-                <span className="text-muted-foreground"> · {installation.accountType}</span>
-              </span>
-              <Button
-                size="sm"
-                variant="outline"
-                className="shrink-0"
-                disabled={state.busy}
-                onClick={() => void state.connectGithub(installation.installationId)}
-              >
-                Connect
-              </Button>
-            </div>
-          ))}
-        </div>
+      {unverified ? (
+        <SettingsRow
+          title="GitHub status could not be checked"
+          description={connection ? "Showing the last available repository list." : undefined}
+          control={
+            <Button size="sm" variant="outline" disabled={disabled} onClick={() => void refresh()}>
+              Retry GitHub status
+            </Button>
+          }
+        />
+      ) : null}
+      {isAdmin && installUrl && !connection && !unverified ? (
+        <GithubInstallationPicker
+          list={state.listGithubInstallations}
+          connect={state.connectGithub}
+          disabled={disabled}
+        />
       ) : null}
 
-      {connection && snapshot.githubRepositories.length > 0 ? (
-        <div className="space-y-1 px-3 pt-1 sm:px-4">
-          <p className="text-xs font-medium text-muted-foreground">
-            Repositories this installation can see
-          </p>
-          {snapshot.githubRepositories.map((repository) => (
-            <div key={repository.fullName} className="flex items-center justify-between gap-3 py-1">
-              <span className="min-w-0 truncate font-mono text-xs">{repository.fullName}</span>
-              {repository.registered ? (
-                <Badge variant="secondary">Registered</Badge>
-              ) : isAdmin ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="shrink-0"
-                  disabled={state.busy}
-                  onClick={() =>
-                    void state.registerRepository({
-                      name: repository.name,
-                      canonicalKey: repository.canonicalKey,
-                    })
-                  }
-                >
-                  Register
-                </Button>
-              ) : null}
-            </div>
-          ))}
+      {connection ? (
+        <div className="space-y-1 px-3 py-3 sm:px-4">
+          <h3 className="text-xs font-medium text-muted-foreground">Available repositories</h3>
+          {snapshot.githubRepositories.length > 0 ? (
+            <ul className="divide-y divide-border/50">
+              {snapshot.githubRepositories.map((repository) => {
+                const attempt =
+                  registration?.canonicalKey === repository.canonicalKey ? registration : null;
+                const checkOnly = state.unconfirmedRepositoryKeys.has(repository.canonicalKey);
+                return (
+                  <li key={repository.fullName} className="py-1.5">
+                    <div className="flex min-h-7 items-center justify-between gap-3 sm:min-h-6">
+                      <span className="min-w-0 wrap-anywhere font-mono text-xs">
+                        {repository.fullName}
+                      </span>
+                      <div className="flex min-w-28 shrink-0 justify-end">
+                        {repository.registered ? (
+                          <Badge variant="secondary">Registered</Badge>
+                        ) : isAdmin ? (
+                          <RepositoryRegistrationButton
+                            size="xs"
+                            registration={attempt}
+                            checkOnly={checkOnly}
+                            repositoryLabel={repository.fullName}
+                            disabled={
+                              state.busy ||
+                              (!checkOnly &&
+                                (state.githubRecheckRequired ||
+                                  unverified ||
+                                  !state.githubConnectionVerified))
+                            }
+                            onClick={() =>
+                              void state.registerRepository(
+                                {
+                                  name: repository.name,
+                                  canonicalKey: repository.canonicalKey,
+                                },
+                                "github",
+                              )
+                            }
+                          />
+                        ) : (
+                          <Badge variant="outline">Unregistered</Badge>
+                        )}
+                      </div>
+                    </div>
+                    {repository.registered
+                      ? null
+                      : repositoryRegistrationFeedback(attempt, checkOnly)}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              No repositories are available to this installation.
+            </p>
+          )}
         </div>
       ) : null}
     </SettingsSection>
@@ -1162,10 +1488,24 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
   const snapshot = state.snapshot;
   const [name, setName] = useState("");
   const [canonicalKey, setCanonicalKey] = useState("");
-  const unregistered = useUnregisteredCheckouts(snapshot?.repositories ?? []);
+  const registration = state.repositoryRegistration;
+  const confirmedCheckoutKey =
+    registration?.source === "checkout" && registration.status === "registered"
+      ? registration.canonicalKey
+      : undefined;
+  const checkouts = useUnregisteredCheckouts(snapshot?.repositories ?? [], confirmedCheckoutKey);
 
   if (!snapshot) return null;
   const isAdmin = snapshot.membership.role === "admin";
+  const manual = registration?.source === "manual" ? registration : null;
+  const manualInput = { name: name.trim(), canonicalKey: canonicalKey.trim().toLowerCase() };
+  const manualCheckOnly = state.unconfirmedRepositoryKeys.has(manualInput.canonicalKey);
+  const manualConfirmed =
+    manual?.status === "registered" && manual.canonicalKey === manualInput.canonicalKey;
+  const manualAttempt =
+    manual?.canonicalKey === manualInput.canonicalKey && manual.name === manualInput.name
+      ? manual
+      : null;
 
   return (
     <SettingsSection
@@ -1173,7 +1513,7 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
       title={searchableSetting("organization-repositories").title}
       icon={<FolderGit2Icon className="size-4 text-muted-foreground" />}
     >
-      <SectionNote>
+      <SectionNote id="organization-repositories-description">
         A repository here is the organization&apos;s record of a codebase, recognised by its git
         remote. Registering one does not check anything out — it decides who may work in it and lets
         any checkout on any machine be recognised as the same repository.
@@ -1198,35 +1538,72 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
             key={entry.repository.repositoryId}
             entry={entry}
             state={state}
-            canConfigure={isAdmin || entry.role === "maintainer"}
+            isAdmin={isAdmin}
             members={snapshot.members}
-            access={snapshot.access.get(entry.repository.repositoryId) ?? []}
+            access={snapshot.access.get(entry.repository.repositoryId)}
           />
         ))
       )}
       {isAdmin
-        ? unregistered.map((checkout) => (
-            <SettingsRow
-              key={checkout.canonicalKey}
-              title={<span className="font-mono text-xs">{checkout.canonicalKey}</span>}
-              description="Checked out on a machine you can see, but not part of this organization."
-              control={
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={state.busy}
-                  onClick={() =>
-                    void state.registerRepository({
-                      name: checkout.suggestedName,
-                      canonicalKey: checkout.canonicalKey,
-                    })
-                  }
-                >
-                  Register
-                </Button>
-              }
-            />
-          ))
+        ? checkouts.map((checkout) => {
+            const attempt =
+              registration?.source === "checkout" &&
+              registration.canonicalKey === checkout.canonicalKey
+                ? registration
+                : null;
+            const registered = checkout.canonicalKey === confirmedCheckoutKey;
+            const checkOnly = state.unconfirmedRepositoryKeys.has(checkout.canonicalKey);
+            const registeredRepository = registered
+              ? snapshot.repositories.find((entry) =>
+                  entry.repository.canonicalKeys.includes(checkout.canonicalKey),
+                )?.repository
+              : undefined;
+            return (
+              <SettingsRow
+                key={checkout.canonicalKey}
+                title={<span className="font-mono text-xs">{checkout.canonicalKey}</span>}
+                description={
+                  registered
+                    ? "Checked out on a machine you can see."
+                    : "Checked out on a machine you can see, but not part of this organization."
+                }
+                control={
+                  registered ? (
+                    <div className="flex items-center gap-2">
+                      <Badge variant="secondary">Registered</Badge>
+                      {registeredRepository ? (
+                        <EnvFilesImportButton
+                          accountId={snapshot.membership.userId}
+                          organizationId={registeredRepository.organizationId}
+                          repositoryId={registeredRepository.repositoryId}
+                          repositoryName={registeredRepository.name}
+                          canonicalKeys={registeredRepository.canonicalKeys}
+                        />
+                      ) : null}
+                    </div>
+                  ) : (
+                    <RepositoryRegistrationButton
+                      registration={attempt}
+                      checkOnly={checkOnly}
+                      repositoryLabel={checkout.canonicalKey}
+                      disabled={state.busy}
+                      onClick={() =>
+                        void state.registerRepository(
+                          {
+                            name: checkout.suggestedName,
+                            canonicalKey: checkout.canonicalKey,
+                          },
+                          "checkout",
+                        )
+                      }
+                    />
+                  )
+                }
+              >
+                {registered ? null : repositoryRegistrationFeedback(attempt, checkOnly)}
+              </SettingsRow>
+            );
+          })
         : null}
       {isAdmin ? (
         <SettingsRow
@@ -1238,6 +1615,7 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 size="sm"
                 nativeInput
                 value={name}
+                disabled={manualAttempt?.status === "pending"}
                 placeholder="Name"
                 aria-label="Repository name"
                 onChange={(event) => setName(event.currentTarget.value)}
@@ -1247,35 +1625,44 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 size="sm"
                 nativeInput
                 value={canonicalKey}
+                disabled={manualAttempt?.status === "pending"}
                 placeholder="github.com/acme/app"
                 aria-label="Canonical key"
                 onChange={(event) => setCanonicalKey(event.currentTarget.value)}
                 className="w-full sm:w-64"
               />
-              <Button
-                size="sm"
-                disabled={
-                  state.busy || name.trim().length === 0 || canonicalKey.trim().length === 0
-                }
-                onClick={() => {
-                  void state
-                    .registerRepository({
-                      name: name.trim(),
-                      canonicalKey: canonicalKey.trim().toLowerCase(),
-                    })
-                    .then((ok) => {
+              {manualConfirmed ? (
+                <Badge variant="secondary">Registered</Badge>
+              ) : (
+                <RepositoryRegistrationButton
+                  registration={manualAttempt}
+                  checkOnly={manualCheckOnly}
+                  variant="default"
+                  disabled={
+                    state.busy ||
+                    !manualInput.canonicalKey ||
+                    (!manualCheckOnly && !manualInput.name)
+                  }
+                  onClick={() => {
+                    void state.registerRepository(manualInput, "manual").then((ok) => {
                       if (ok) {
                         setName("");
                         setCanonicalKey("");
                       }
                     });
-                }}
-              >
-                Register
-              </Button>
+                  }}
+                />
+              )}
             </div>
           }
-        />
+        >
+          {repositoryRegistrationFeedback(manualAttempt, manualCheckOnly) ??
+            (manual?.status === "registered" && !name && !canonicalKey ? (
+              <p className="wrap-anywhere text-xs text-muted-foreground">
+                Registered {manual.name}.
+              </p>
+            ) : null)}
+        </SettingsRow>
       ) : null}
     </SettingsSection>
   );
@@ -1292,8 +1679,7 @@ function MachineRow({
   nowMs: number;
   enrollment: IssuedMachineEnrollment | undefined;
 }) {
-  // Destroying a machine destroys thread history on it, so the trash icon
-  // arms a second, labeled click instead of acting immediately.
+  // Disconnecting removes organization access; confirm before revoking it.
   const [confirming, setConfirming] = useState(false);
   const { copyToClipboard } = useCopyToClipboard({ target: "setup command" });
   const isAdmin = state.snapshot?.membership.role === "admin";
@@ -1309,13 +1695,13 @@ function MachineRow({
   const awaitingSetup =
     machine.status === "awaiting_enrollment" && Date.parse(machine.seedExpiresAt) > nowMs;
   const description = [
-    endpointHost ? `${timeline} · ${endpointHost}` : timeline,
+    timeline,
+    endpointHost,
     selfHosted && awaitingSetup && !enrollment
       ? "the setup command was only shown when the machine was created"
       : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
+    !selfHosted ? "legacy managed compute needs cleanup on its original host" : null,
+  ].filter(Boolean);
 
   return (
     <SettingsRow
@@ -1326,7 +1712,15 @@ function MachineRow({
           {selfHosted ? <RoleBadge>Self-hosted</RoleBadge> : null}
         </span>
       }
-      description={description}
+      description={
+        <span className="block space-y-1">
+          {description.map((line) => (
+            <span key={line} className="block">
+              {line}
+            </span>
+          ))}
+        </span>
+      }
       status={
         status.guidance ? <span className="block text-destructive">{status.guidance}</span> : null
       }
@@ -1349,7 +1743,7 @@ function MachineRow({
               Copy setup command
             </Button>
           ) : null}
-          {isAdmin && machine.status !== "deprovisioned" ? (
+          {isAdmin && selfHosted && machine.status !== "deprovisioned" ? (
             confirming ? (
               <Button
                 size="sm"
@@ -1361,13 +1755,13 @@ function MachineRow({
                   void state.deprovisionMachine(machine.machineId);
                 }}
               >
-                Destroy machine
+                Disconnect machine
               </Button>
             ) : (
               <Button
                 size="icon-sm"
                 variant="ghost"
-                aria-label={`Destroy ${machine.label}`}
+                aria-label={`Disconnect ${machine.label}`}
                 disabled={state.busy}
                 onClick={() => setConfirming(true)}
               >
@@ -1383,9 +1777,8 @@ function MachineRow({
 
 function MachinesSection({ state }: { state: OrganizationAdminState }) {
   const snapshot = state.snapshot;
-  // A machine flips to ready on its own within a couple of minutes of being
-  // provisioned. While one is in that window, the list keeps itself fresh —
-  // asking the admin to reload the page would make the product look stuck.
+  // Refresh while an invited computer completes enrollment or its invitation
+  // expires, so the admin sees the change without reloading.
   const nowMs = useRelativeTimeTick(30_000);
   const machines = visibleMachines(snapshot?.machines ?? []);
   const settingUp = hasMachineSettingUp(machines, nowMs);
@@ -1409,10 +1802,9 @@ function MachinesSection({ state }: { state: OrganizationAdminState }) {
       icon={<ServerIcon className="size-4 text-muted-foreground" />}
     >
       <SectionNote>
-        Machines are computers this organization works through — bought via Launchpad Connect or its
-        own, connected by hand. Agent executors run work, review hosts will run review apps. A ready
-        machine appears to every member beside their own environments. Destroying one also destroys
-        any thread history it holds.
+        Connect computers your organization already runs. A ready machine appears to members beside
+        their own environments. Disconnecting it revokes its Launchpad Connect access and keeps its
+        files.
       </SectionNote>
       {machines.length === 0 ? (
         <Empty className="min-h-48">
@@ -1422,8 +1814,8 @@ function MachinesSection({ state }: { state: OrganizationAdminState }) {
           <EmptyHeader>
             <EmptyTitle>No machines yet</EmptyTitle>
             <EmptyDescription>
-              Provision one and it joins this organization on its own — nobody signs in on it, and
-              it can never be linked as somebody&apos;s personal environment.
+              Connect an existing computer and run its setup command to make it available to your
+              organization.
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
@@ -1443,15 +1835,8 @@ function MachinesSection({ state }: { state: OrganizationAdminState }) {
       {isAdmin ? (
         <>
           <MachineCreateRow
-            title="Provision a machine"
-            description="Creates a fresh machine that sets itself up and calls home on its own — usually within a couple of minutes. Review hosts sit idle until review apps ship."
-            actionLabel="Provision"
-            busy={state.busy}
-            onCreate={(input) => state.provisionMachine(input)}
-          />
-          <MachineCreateRow
             title="Connect your own machine"
-            description="Registers a computer this organization already runs. Copy the setup command it hands back and run it on that computer within 24 hours — the machine enrolls itself from there."
+            description="On that computer, install the dependencies for your Launchpad checkout. Copy the setup command and run it from the checkout root within 24 hours."
             actionLabel="Connect"
             busy={state.busy}
             onCreate={(input) => state.connectMachine(input)}
@@ -1463,8 +1848,7 @@ function MachinesSection({ state }: { state: OrganizationAdminState }) {
 }
 
 /**
- * One machine-creation row: name, role, and the verb that decides who gets
- * the enrollment seed — a compute driver (Provision) or the admin (Connect).
+ * Register an existing computer and deliver its one-use enrollment seed.
  */
 function MachineCreateRow({
   title,
@@ -1480,7 +1864,6 @@ function MachineCreateRow({
   onCreate: (input: { label: string; role: RelayMachineRole }) => Promise<boolean>;
 }) {
   const [label, setLabel] = useState("");
-  const [role, setRole] = useState<RelayMachineRole>("agent_executor");
   return (
     <SettingsRow
       title={title}
@@ -1496,29 +1879,11 @@ function MachineCreateRow({
             onChange={(event) => setLabel(event.currentTarget.value)}
             className="w-full sm:w-48"
           />
-          <Select
-            value={role}
-            onValueChange={(value) => {
-              if (typeof value === "string") setRole(value as RelayMachineRole);
-            }}
-          >
-            <SelectTrigger size="sm" className="w-40" aria-label={`${title} — role`}>
-              <SelectValue>{MACHINE_ROLE_LABELS[role]}</SelectValue>
-            </SelectTrigger>
-            <SelectPopup align="end" alignItemWithTrigger={false}>
-              <SelectItem hideIndicator value="agent_executor">
-                Agent executor
-              </SelectItem>
-              <SelectItem hideIndicator value="review_host">
-                Review host
-              </SelectItem>
-            </SelectPopup>
-          </Select>
           <Button
             size="sm"
             disabled={busy || label.trim().length === 0}
             onClick={() => {
-              void onCreate({ label: label.trim(), role }).then((ok) => {
+              void onCreate({ label: label.trim(), role: "agent_executor" }).then((ok) => {
                 if (ok) setLabel("");
               });
             }}
@@ -1562,44 +1927,78 @@ function OrganizationSettingsNotice({
 }
 
 /**
- * Signing in from the page that told you to. The sidebar carries the same
- * action, but a person who opened Organization settings is already here.
- */
-function OrganizationSignInButton() {
-  const { openAuthPrompt } = useT3ConnectAuthPrompt();
-
-  return <Button onClick={openAuthPrompt}>Sign in</Button>;
-}
-
-/**
  * Split from `OrganizationSettings` because the state hook reads Clerk, and
  * `ClerkProvider` is only mounted when Launchpad Connect is configured. Calling the
  * hook above that check would crash the app on a build without it.
  */
 function ConfiguredOrganizationSettings() {
+  const { sessionId } = useAuth();
+  return <OrganizationSettingsSession key={sessionId ?? "signed-out"} />;
+}
+
+function OrganizationSettingsSession() {
+  const { userId } = useAuth();
   const state = useOrganizationAdmin();
-  // The alert sits at the top of a long page while the action that failed may
-  // be at the bottom. Bring the message to the person instead of hoping they
-  // scroll up to look for one.
-  const error = state.error;
+  // Bring the result into view when the action was lower on the page.
+  const { actionError, loadError, error } = state;
+  const joined = state.joinedOrganizationName ? `Joined ${state.joinedOrganizationName}` : null;
+  const registration = state.repositoryRegistration;
   const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const joinedRef = useRef<HTMLParagraphElement | null>(null);
   useEffect(() => {
-    if (error) errorRef.current?.scrollIntoView({ block: "nearest" });
-  }, [error]);
+    const message = actionError ? errorRef.current : joined ? joinedRef.current : null;
+    message?.scrollIntoView({ block: "nearest" });
+  }, [actionError, joined]);
 
   if (!state.isSignedIn) {
     return (
       <OrganizationSettingsNotice
         title="Sign in to Launchpad Connect"
-        action={<OrganizationSignInButton />}
+        action={<T3ConnectSignInButton />}
       >
         Your organization is created the first time you ask for it, so signing in is all it takes.
+      </OrganizationSettingsNotice>
+    );
+  }
+  const retrySettings = (
+    <Button
+      size="sm"
+      aria-label="Retry loading organization settings"
+      onClick={() => void state.refresh()}
+    >
+      Retry
+    </Button>
+  );
+  if (error && !state.snapshot) {
+    return (
+      <OrganizationSettingsNotice
+        title={joined ?? "Could not load organization settings"}
+        action={retrySettings}
+      >
+        <span role="alert">
+          {joined ? "Could not load organization settings. " : null}
+          {error}
+        </span>
       </OrganizationSettingsNotice>
     );
   }
 
   return (
     <SettingsPageContainer>
+      <p role="status" className="sr-only">
+        {registration?.status === "pending"
+          ? registration.checking
+            ? `Checking registration for ${registration.name || registration.canonicalKey}…`
+            : `Registering ${registration.name}…`
+          : registration?.status === "registered"
+            ? `Registered ${registration.name}.`
+            : null}
+      </p>
+      {joined ? (
+        <p ref={joinedRef} role="status" className="px-3 text-sm sm:px-4">
+          {joined}
+        </p>
+      ) : null}
       {state.accessRemoval?.status === "pending" ? (
         <p role="status" className="px-3 text-sm text-muted-foreground sm:px-4">
           Access removal is pending on {state.accessRemoval.pendingEnvironmentIds.length}{" "}
@@ -1607,10 +2006,22 @@ function ConfiguredOrganizationSettings() {
           Accepted prompts and ongoing work continue.
         </p>
       ) : null}
-      {state.error ? (
-        <p ref={errorRef} role="alert" className="px-3 text-sm text-destructive sm:px-4">
-          {state.error}
-        </p>
+      {error ? (
+        <div className="flex items-center justify-between gap-3 px-3 sm:px-4">
+          <div className="space-y-1">
+            {actionError ? (
+              <p ref={errorRef} role="alert" className="text-sm text-destructive">
+                {actionError}
+              </p>
+            ) : null}
+            {loadError ? (
+              <p role="alert" className="text-sm text-destructive">
+                {loadError}
+              </p>
+            ) : null}
+          </div>
+          {joined ? retrySettings : null}
+        </div>
       ) : null}
       {state.loading && !state.snapshot ? (
         <div className="flex min-h-64 items-center justify-center">
@@ -1620,10 +2031,40 @@ function ConfiguredOrganizationSettings() {
         <>
           <OrganizationSection state={state} />
           <MembersSection state={state} />
-          <GithubSection state={state} />
+          {state.snapshot && state.snapshot.membership.userId === userId ? (
+            <GithubSection
+              key={`${userId}:${state.snapshot.membership.organization.organizationId}:${state.snapshot.membership.role}`}
+              state={state}
+            />
+          ) : null}
+          {state.snapshot && state.snapshot.membership.userId === userId ? (
+            <WorkflowSourcesSettings
+              organizationId={state.snapshot.membership.organization.organizationId}
+              isAdmin={state.snapshot.membership.role === "admin"}
+              repositoryRevision={state.repositoryRevision}
+            />
+          ) : null}
+          {state.snapshot && state.snapshot.membership.userId === userId ? (
+            <CodexVmConnectionSettings
+              key={state.snapshot.membership.organization.organizationId}
+              organizationId={state.snapshot.membership.organization.organizationId}
+              isAdmin={state.snapshot.membership.role === "admin"}
+            />
+          ) : null}
           <ProviderAccountsSection state={state} />
           <SkillsSection state={state} />
-          <RepositoriesSection state={state} />
+          {state.snapshot && state.snapshot.membership.userId === userId ? (
+            <RepositoriesSection
+              key={`${userId}:${state.snapshot.membership.organization.organizationId}`}
+              state={state}
+            />
+          ) : null}
+          {state.snapshot ? (
+            <ThreadVmPolicySettings
+              isAdmin={state.snapshot.membership.role === "admin"}
+              organizationId={state.snapshot.membership.organization.organizationId}
+            />
+          ) : null}
           <MachinesSection state={state} />
         </>
       )}

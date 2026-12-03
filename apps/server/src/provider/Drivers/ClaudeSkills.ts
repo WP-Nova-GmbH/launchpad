@@ -297,6 +297,28 @@ const resolveClaudeConfigDirPath = Effect.fn("resolveClaudeConfigDirPath")(funct
   return path.join(NodeOS.homedir(), ".claude");
 });
 
+/** Evaluate the pinned manifest itself; discovery by name could return a repository copy. */
+export const unavailableSelectedClaudeSkill = Effect.fn("unavailableSelectedClaudeSkill")(
+  function* (
+    config: Pick<ClaudeSettings, "homePath">,
+    cwd: string | undefined,
+    environment: NodeJS.ProcessEnv,
+    skills: ReadonlyArray<{ name: string; contents: string }>,
+  ) {
+    if (!skills.length) return undefined;
+    const configDir = yield* resolveClaudeConfigDirPath(config, environment, cwd);
+    const overrides = yield* readSkillOverrides(configDir, cwd, environment);
+    return skills.find(({ name, contents }) => {
+      const metadata = parseSkillFrontmatter(contents);
+      return (
+        overrides.get(name)?.enabled === false ||
+        metadata.kind === "malformed" ||
+        (metadata.kind === "parsed" && metadata.userInvocable === false)
+      );
+    })?.name;
+  },
+);
+
 /**
  * Enumerate Claude Code skills from the user config dir and the workspace
  * `.claude/skills`. Discovery is best-effort: unreadable roots and malformed

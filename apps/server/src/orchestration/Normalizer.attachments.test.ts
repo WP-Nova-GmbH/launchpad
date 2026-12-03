@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import * as ServerConfig from "../config.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { cleanupFailedUploadedAttachments, normalizeDispatchCommand } from "./Normalizer.ts";
+import { OrganizationSkillDelivery } from "../relay/OrganizationSkillDelivery.ts";
 
 const testLayer = Layer.mergeAll(
   WorkspacePaths.layer,
@@ -28,6 +29,39 @@ const testLayer = Layer.mergeAll(
 
 const attachmentUuid = "00000000-0000-4000-8000-0000000000aa";
 const isClientCommand = Schema.is(ClientOrchestrationCommand);
+
+it.effect("accepts skill names from the client and only dispatches executor-resolved paths", () =>
+  Effect.gen(function* () {
+    const base = turnStartCommand({ attachments: [] });
+    if (base.type !== "thread.turn.start") throw new Error("Expected turn start");
+    const message = {
+      ...base.message,
+      organizationSkillPaths: [{ name: "review", path: "/client/SKILL.md" }],
+    };
+    const unselected = yield* normalizeDispatchCommand({ ...base, message });
+    expect(unselected).not.toHaveProperty("message.organizationSkillPaths");
+    const command = { ...base, message: { ...message, organizationSkills: ["review"] } };
+    const rejected = yield* normalizeDispatchCommand(command).pipe(Effect.flip);
+    expect(rejected.message).toContain("organization skills");
+    const resolved = [{ name: "review", path: "/executor/review/SKILL.md" }];
+    const trusted = yield* normalizeDispatchCommand(command).pipe(
+      Effect.provideService(OrganizationSkillDelivery, {
+        stage: ({ names, threadId }) =>
+          Effect.sync(() => {
+            expect(names).toEqual(["review"]);
+            expect(threadId).toBe(base.threadId);
+            return resolved;
+          }),
+        authorizePaths: () => Effect.void,
+        canReadStagedFile: () => Effect.succeed(false),
+        release: () => Effect.void,
+        releaseThread: () => Effect.void,
+      }),
+    );
+    expect(trusted).toHaveProperty("message.organizationSkillPaths", resolved);
+    expect(trusted).not.toHaveProperty("message.organizationSkills");
+  }).pipe(Effect.provide(testLayer)),
+);
 
 function turnStartCommand(input: {
   readonly threadId?: string;

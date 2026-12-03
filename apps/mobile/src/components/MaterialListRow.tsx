@@ -10,6 +10,7 @@ import { SymbolView } from "./AppSymbol";
 export function MaterialListRow({
   title,
   titleClassName,
+  titleNumberOfLines = 2,
   subtitle,
   leading,
   trailing,
@@ -18,6 +19,7 @@ export function MaterialListRow({
 }: Omit<ComponentProps<typeof Pressable>, "children"> & {
   readonly title: string;
   readonly titleClassName?: string;
+  readonly titleNumberOfLines?: number;
   readonly subtitle?: string | null;
   readonly leading?: ReactNode;
   readonly trailing?: ReactNode;
@@ -40,7 +42,10 @@ export function MaterialListRow({
     >
       {leading ? <View className="size-6 items-center justify-center">{leading}</View> : null}
       <View className="min-w-0 flex-1 gap-1">
-        <AppText className={cn("text-base text-foreground", titleClassName)} numberOfLines={2}>
+        <AppText
+          className={cn("text-base text-foreground", titleClassName)}
+          numberOfLines={titleNumberOfLines}
+        >
           {title}
         </AppText>
         {subtitle ? (

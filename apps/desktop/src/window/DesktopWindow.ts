@@ -19,10 +19,13 @@ import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronTheme from "../electron/ElectronTheme.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
 import {
+  CONFIRM_WINDOW_CLOSE_CHANNEL,
   MENU_ACTION_CHANNEL,
   QUIT_SHORTCUT_CHANNEL,
+  SET_UNSAVED_WORKFLOW_WORK_CHANNEL,
   SNAP_SHOT_EVENT_CHANNEL,
   TRACKPAD_SCROLL_END_CHANNEL,
+  WINDOW_CLOSE_BLOCKED_CHANNEL,
   WINDOW_FULLSCREEN_STATE_CHANNEL,
 } from "../ipc/channels.ts";
 import * as PreviewManager from "../preview/Manager.ts";
@@ -117,6 +120,10 @@ export class DesktopWindow extends Context.Service<
     // produce a stranded window pointing at nothing.
     readonly handleBackendNotReady: Effect.Effect<void>;
     readonly flushMainWindowBounds: Effect.Effect<void>;
+    readonly confirmQuit: Effect.Effect<boolean>;
+    readonly confirmRestart: (options?: {
+      readonly unattended?: boolean;
+    }) => Effect.Effect<boolean>;
     readonly prepareCaptureReveal: Effect.Effect<void>;
     readonly dispatchMenuAction: (
       action: string,
@@ -335,6 +342,10 @@ export const make = Effect.gen(function* () {
   const runFork = Effect.runForkWith(context);
   const runPromise = Effect.runPromiseWith(context);
   let flushMainWindowBounds: Effect.Effect<void> = Effect.void;
+  const allowQuit = () => Promise.resolve(true);
+  let confirmQuit = allowQuit;
+  const allowRestart = () => true;
+  let confirmRestart: (unattended: boolean) => boolean = allowRestart;
 
   const dismissConnectingSplash = Effect.gen(function* () {
     const splash = yield* Ref.getAndSet(splashWindowRef, Option.none());
@@ -630,6 +641,7 @@ export const make = Effect.gen(function* () {
     // Deliberate presses still flow through the renderer or native menu.
     // Intercept the quit accelerator before the native menu sees it and apply
     // the configured direct, hold, or double-press behavior.
+    let unsavedWorkflowWork = false;
     const quitShortcutHandler = makeQuitShortcutHandler({
       platform: environment.platform,
       getMode: () =>
@@ -649,7 +661,9 @@ export const make = Effect.gen(function* () {
       },
       // Keep the transparent window focused until the physical shortcut is
       // released so its remaining repeats cannot reach the next app.
-      concealWindow: () => concealPendingQuitWindow(window),
+      concealWindow: () => {
+        if (!unsavedWorkflowWork) concealPendingQuitWindow(window);
+      },
       quit: () => {
         void runPromise(electronApp.quit);
       },
@@ -674,8 +688,102 @@ export const make = Effect.gen(function* () {
     window.on("move", scheduleBoundsPersist);
     window.on("maximize", scheduleBoundsPersist);
     window.on("unmaximize", scheduleBoundsPersist);
+    let closeAttempt: "initial" | "confirmed" | undefined;
+    let blockedCloseFrame: Electron.WebFrameMain | undefined;
+    let pendingQuit: PromiseWithResolvers<boolean> | undefined;
+    const settleQuit = (confirmed: boolean) => {
+      const request = pendingQuit;
+      pendingQuit = undefined;
+      request?.resolve(confirmed);
+    };
+    const resetWindowClose = () => {
+      closeAttempt = undefined;
+      blockedCloseFrame = undefined;
+      settleQuit(false);
+    };
+    const confirmQuitFromWindow = () => {
+      if (pendingQuit) return pendingQuit.promise;
+      if (!unsavedWorkflowWork || window.isDestroyed()) return allowQuit();
+      pendingQuit = Promise.withResolvers<boolean>();
+      blockedCloseFrame = window.webContents.mainFrame;
+      window.setOpacity(1);
+      runFork(electronWindow.reveal(window));
+      window.webContents.send(WINDOW_CLOSE_BLOCKED_CHANNEL, "quit");
+      return pendingQuit.promise;
+    };
+    confirmQuit = confirmQuitFromWindow;
+    const confirmRestartFromWindow = (unattended: boolean) => {
+      if (!unsavedWorkflowWork || window.isDestroyed()) return true;
+      return (
+        !unattended &&
+        !pendingQuit &&
+        Electron.dialog.showMessageBoxSync(window, {
+          type: "warning",
+          message: "Restart Launchpad with unsaved workflow work?",
+          detail:
+            "Restarting discards local drafts. Check the run after restarting for any requests still awaiting confirmation.",
+          buttons: ["Keep open", "Restart and discard"],
+          defaultId: 0,
+          cancelId: 0,
+        }) === 1
+      );
+    };
+    confirmRestart = confirmRestartFromWindow;
+    window.webContents.ipc.on(SET_UNSAVED_WORKFLOW_WORK_CHANNEL, (event, unsaved: unknown) => {
+      if (event.senderFrame === window.webContents.mainFrame && typeof unsaved === "boolean")
+        unsavedWorkflowWork = unsaved;
+      event.returnValue = null;
+    });
     window.on("close", () => {
+      closeAttempt ??= "initial";
       runFork(flushBoundsPersist);
+    });
+    window.webContents.on("will-prevent-unload", (event) => {
+      const attempt = closeAttempt;
+      closeAttempt = undefined;
+      if (attempt === "confirmed") {
+        // Electron interprets this as allowing the blocked unload.
+        event.preventDefault();
+      } else if (attempt === "initial") {
+        if (!pendingQuit) {
+          blockedCloseFrame = window.webContents.mainFrame;
+          window.webContents.send(WINDOW_CLOSE_BLOCKED_CHANNEL);
+        }
+      } else {
+        const choice = Electron.dialog.showMessageBoxSync(window, {
+          type: "warning",
+          message: "Leave this page and discard unsaved workflow work?",
+          buttons: ["Stay", "Leave page"],
+          defaultId: 0,
+          cancelId: 0,
+        });
+        if (choice === 1) event.preventDefault();
+      }
+    });
+    window.webContents.ipc.handle(CONFIRM_WINDOW_CLOSE_CHANNEL, (event, ...args: unknown[]) => {
+      const decision = args[0];
+      const matchesIntent = pendingQuit
+        ? args.length === 1 && (decision === "keep-open" || decision === "quit")
+        : args.length === 0;
+      if (
+        !matchesIntent ||
+        !blockedCloseFrame ||
+        event.senderFrame !== blockedCloseFrame ||
+        event.senderFrame !== window.webContents.mainFrame ||
+        window.isDestroyed()
+      ) {
+        throw new Error("There is no window close to confirm.");
+      }
+      blockedCloseFrame = undefined;
+      if (pendingQuit) return settleQuit(decision === "quit");
+      closeAttempt = "confirmed";
+      window.close();
+    });
+    window.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+      if (isMainFrame && !isSameDocument) resetWindowClose();
+    });
+    window.webContents.on("did-navigate", () => {
+      unsavedWorkflowWork = false;
     });
 
     if (environment.platform === "darwin") {
@@ -773,6 +881,8 @@ export const make = Effect.gen(function* () {
       },
     );
     window.webContents.on("render-process-gone", (_event, details) => {
+      resetWindowClose();
+      unsavedWorkflowWork = false;
       const recoverable =
         details.reason === "crashed" ||
         details.reason === "oom" ||
@@ -836,6 +946,9 @@ export const make = Effect.gen(function* () {
     }
 
     window.on("closed", () => {
+      resetWindowClose();
+      if (confirmQuit === confirmQuitFromWindow) confirmQuit = allowQuit;
+      if (confirmRestart === confirmRestartFromWindow) confirmRestart = allowRestart;
       clearDevelopmentLoadRetry();
       clearBoundsPersist();
       void runPromise(electronWindow.clearMain(Option.some(window)));
@@ -992,6 +1105,8 @@ export const make = Effect.gen(function* () {
     flushMainWindowBounds: Effect.suspend(() => flushMainWindowBounds).pipe(
       Effect.withSpan("desktop.window.flushMainWindowBounds"),
     ),
+    confirmQuit: Effect.promise(() => confirmQuit()),
+    confirmRestart: (options) => Effect.sync(() => confirmRestart(options?.unattended === true)),
     dispatchMenuAction: Effect.fn("desktop.window.dispatchMenuAction")(function* (action, options) {
       yield* Effect.annotateCurrentSpan({ action });
       yield* dispatchRendererEvent(MENU_ACTION_CHANNEL, action, options);

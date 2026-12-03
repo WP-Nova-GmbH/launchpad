@@ -679,7 +679,11 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.deepStrictEqual(linux.files, [...DESKTOP_FILE_EXCLUSIONS, ...LINUX_FILE_EXCLUSIONS]);
       assert.deepStrictEqual(win.files, DESKTOP_FILE_EXCLUSIONS);
       assert.deepStrictEqual(winWithoutWslRuntime.files, win.files);
-      assert.notProperty(mac.mac as Record<string, unknown>, "sign");
+      const localMac = mac.mac as Record<string, unknown>;
+      assert.equal(localMac.identity, "-");
+      assert.equal(localMac.hardenedRuntime, false);
+      assert.equal(localMac.notarize, false);
+      assert.match(String(localMac.sign), /[\\/]scripts[\\/]sign-macos-adhoc\.ts$/);
       for (const config of [linux, win]) {
         assert.deepStrictEqual(config.electronLanguages, DESKTOP_ELECTRON_LANGUAGES);
       }
@@ -1875,6 +1879,8 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(mac.entitlements, "/tmp/entitlements.mac.plist");
       assert.equal(mac.provisioningProfile, "/tmp/t3code.provisionprofile");
       assert.match(String(mac.sign), /[\\/]scripts[\\/]sign-macos\.ts$/);
+      assert.notProperty(mac, "identity");
+      assert.notProperty(mac, "notarize");
       assert.deepStrictEqual(mac.protocols, [
         { name: "Launchpad", schemes: ["t3code", "t3code-dev"] },
       ]);

@@ -25,6 +25,7 @@ import {
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { readProjects, readThreadShell, useProjects, useThread } from "../state/entities";
 import {
+  canCreateThreadForProject,
   hasExplicitComposerModelSelection,
   resolveNewDraftStartFromOrigin,
   resolveNewThreadModelSelectionOverride,
@@ -77,9 +78,12 @@ export function useNewThreadHandler() {
       // prepared checkout, a task to write — addresses that one rather than looking the project
       // up again and finding whichever draft it happens to hold.
     ): Promise<{ draftId: DraftId; threadId: ThreadId } | null> => {
+      const config = environmentServerConfigs.get(projectRef.environmentId);
+      if (!canCreateThreadForProject(projectRef.projectId, config)) {
+        return Promise.resolve(null);
+      }
       const projects = readProjects();
-      const targetServerSettings =
-        environmentServerConfigs.get(projectRef.environmentId)?.settings ?? DEFAULT_SERVER_SETTINGS;
+      const targetServerSettings = config?.settings ?? DEFAULT_SERVER_SETTINGS;
       const {
         getComposerDraft,
         getDraftSessionByLogicalProjectKey,
@@ -451,7 +455,15 @@ export function useHandleNewThread() {
         : useComposerDraftStore.getState().getDraftSession(routeTarget.draftId)
       : null,
   );
-  const projects = useProjects();
+  const allProjects = useProjects();
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const projects = useMemo(
+    () =>
+      allProjects.filter((project) =>
+        canCreateThreadForProject(project.id, configs.get(project.environmentId)),
+      ),
+    [allProjects, configs],
+  );
   const orderedProjects = useMemo(() => {
     return orderItemsByPreferredIds({
       items: projects,
@@ -464,10 +476,16 @@ export function useHandleNewThread() {
     });
   }, [projectOrder, projects]);
   const handleNewThread = useNewThreadHandler();
+  const canCreateThreadInProject = useCallback(
+    (ref: ScopedProjectRef) =>
+      canCreateThreadForProject(ref.projectId, configs.get(ref.environmentId)),
+    [configs],
+  );
 
   return {
     activeDraftThread,
     activeThread,
+    canCreateThreadInProject,
     defaultProjectRef: orderedProjects[0]
       ? scopeProjectRef(orderedProjects[0].environmentId, orderedProjects[0].id)
       : null,
