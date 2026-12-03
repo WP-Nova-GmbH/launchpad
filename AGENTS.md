@@ -104,6 +104,7 @@ An empty database is a bad test. Seed your worktree's `.t3` with a copy of real 
 ## Verifying
 
 - Smallest proof that the change works. `vp test run <files>` for the tests you touched, targeted lint and typecheck for the scope you changed.
+- Run `vp run lint:size` to check new TypeScript and JavaScript against 600 lines per file and 80 per function. It compares with the fixed Git revision in `scripts/code-length-baseline.txt`, so a new method in an existing file is checked on this and later edits. Count physical lines, including blanks and comments. Test suite wrappers are exempt from the function limit. Individual tests are checked.
 - Test meaningful logic or observable behavior. Do not render components to static markup to assert props or attributes, or add tests that merely assert callback wiring or mirror the implementation.
 - **Do not run repo-wide checks.** No `vp check`, no `vp run -r test`, no `vp run -r typecheck` unless I ask. CI owns the full suite.
 - Backend behavior changes ship with focused tests for that behavior.

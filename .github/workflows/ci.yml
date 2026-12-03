@@ -52,6 +52,12 @@ jobs:
       - name: Check
         run: vp check
 
+      - name: Check new TypeScript and JavaScript file and function lengths
+        run: |
+          base=$(cat scripts/code-length-baseline.txt)
+          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
+          vp run lint:size
+
       - name: Typecheck
         run: vpr typecheck
 
