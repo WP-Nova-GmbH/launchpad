@@ -193,6 +193,22 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
 });
 
 /** Requires a frozen thread and stopped external writers; never publishes or changes placement. */
+const findRemoteBase = Effect.fnUntraced(function* (root: string, remote: string, head: string) {
+  for (const branch of ["HEAD", "main", "master"]) {
+    const tip = yield* git(
+      root,
+      ["rev-parse", "--verify", "--quiet", `refs/remotes/${remote}/${branch}^{commit}`],
+      { allowFailure: true },
+    );
+    if (tip.code !== 0) continue;
+    const base = yield* git(root, ["merge-base", head, tip.stdout.trim()], {
+      allowFailure: true,
+    });
+    return base.code === 0 ? base.stdout.trim() : undefined;
+  }
+  return undefined;
+});
+
 export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function* (input: {
   readonly threadId: string;
   readonly workspaceRoot: string;
@@ -202,6 +218,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   readonly environmentFileCheckoutKey?: string;
   readonly requiredFiles?: ReadonlyArray<string>;
   readonly gitBackedFiles?: true;
+  readonly baseRemote?: string;
 }) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -307,7 +324,17 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
     ];
     for (const ref of refs) yield* git(temporaryGit, ["update-ref", ref.ref, ref.commit]);
     const bundlePath = path.join(directory, "repository.bundle");
-    yield* git(temporaryGit, ["bundle", "create", bundlePath, ...refs.map((ref) => ref.ref)]);
+    const baseCommit =
+      input.baseRemote === undefined
+        ? undefined
+        : yield* findRemoteBase(root, input.baseRemote, state.head);
+    yield* git(temporaryGit, [
+      "bundle",
+      "create",
+      bundlePath,
+      ...refs.map((ref) => ref.ref),
+      ...(baseCommit === undefined ? [] : [`^${baseCommit}`]),
+    ]);
     const blobs =
       input.gitBackedFiles && scan.gitObjectIds.size > 0
         ? yield* readIndexBlobs(temporaryGit, indexTree).pipe(Effect.orElseSucceed(() => null))
@@ -342,11 +369,13 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       );
     yield* fs.remove(temporaryGit, { recursive: true });
     const manifest: ThreadWorkspaceManifest = {
-      format: gitBackedPaths
-        ? "launchpad-workspace-v3"
-        : input.environmentFiles?.length
-          ? "launchpad-workspace-v2"
-          : "launchpad-workspace-v1",
+      format: baseCommit
+        ? "launchpad-workspace-v4"
+        : gitBackedPaths
+          ? "launchpad-workspace-v3"
+          : input.environmentFiles?.length
+            ? "launchpad-workspace-v2"
+            : "launchpad-workspace-v1",
       threadId: input.threadId,
       objectFormat: state.objectFormat,
       head: state.head,
@@ -359,6 +388,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       files,
       ...(gitBackedPaths ? { gitBackedPaths: [...gitBackedPaths] } : {}),
       ...(input.environmentFiles?.length ? { environmentFiles: input.environmentFiles } : {}),
+      ...(baseCommit ? { baseCommit } : {}),
     };
     yield* fs.chmod(indexPath, 0o600);
     yield* fs.chmod(bundlePath, 0o600);

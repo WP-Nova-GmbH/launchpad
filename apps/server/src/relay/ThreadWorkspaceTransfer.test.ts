@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -1469,6 +1470,57 @@ it.layer(testLayer)("portable workspace", (it) => {
       yield* refuse({
         fetchBase,
         manifest: { ...thin.manifest, format: "launchpad-workspace-v1" },
+      });
+    }),
+  );
+
+  it.effect("bundles only the commits its remote lacks and imports them exactly", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const remote = f.path.join(f.root, "remote.git");
+      yield* f.git(["init", "--bare", remote], f.root);
+      yield* f.git(["remote", "add", "origin", remote]);
+      yield* f.fs.writeFile(f.path.join(f.source, "history.bin"), NodeCrypto.randomBytes(200_000));
+      yield* f.git(["add", "history.bin"]);
+      yield* f.git(["commit", "-m", "history", "--", "history.bin"]);
+      yield* f.git(["push", "origin", "HEAD:refs/heads/main"]);
+      yield* f.git(["fetch", "origin"]);
+      yield* f.git(["remote", "set-head", "origin", "main"]);
+      const base = yield* f.git(["rev-parse", "HEAD"]);
+      yield* f.fs.writeFileString(f.path.join(f.source, "local.txt"), "not pushed\n");
+      yield* f.git(["add", "local.txt"]);
+      yield* f.git(["commit", "-m", "local", "--", "local.txt"]);
+      const full = yield* exportThreadWorkspace(f.input);
+      const thin = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      expect(thin.manifest).toMatchObject({ format: "launchpad-workspace-v4", baseCommit: base });
+      expect(thin.manifest.bundle.size).toBeLessThan(full.manifest.bundle.size / 10);
+      const imported = yield* importThreadWorkspace({
+        ...f.request(thin),
+        fetchBase: (checkout, commit) =>
+          f.git(["fetch", "--no-tags", "--no-write-fetch-head", remote, commit], checkout),
+      });
+      const at = imported.workspaceRoot;
+      expect(yield* f.git(["rev-parse", "HEAD"], at)).toBe(yield* f.git(["rev-parse", "HEAD"]));
+      expect(yield* f.git(["rev-parse", f.ownRef], at)).toBe(f.head);
+      expect((yield* scanWorkspaceFiles(at)).files).toEqual(full.manifest.files);
+      const workingChanges = ["status", "--short", "--untracked-files=all"];
+      expect(yield* f.git(workingChanges, at)).toBe(yield* f.git(workingChanges));
+    }),
+  );
+
+  it.effect("bundles the full history unless the remote's default branch is known", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.git(["remote", "add", "origin", f.path.join(f.root, "missing.git")]);
+      const unknown = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      expect(unknown.manifest.format).toBe("launchpad-workspace-v1");
+      expect(unknown.manifest.baseCommit).toBeUndefined();
+      expect((yield* importThreadWorkspace(f.request(unknown))).manifest.head).toBe(f.head);
+      yield* f.git(["update-ref", "refs/remotes/origin/main", f.head]);
+      const known = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      expect(known.manifest).toMatchObject({
+        format: "launchpad-workspace-v4",
+        baseCommit: f.head,
       });
     }),
   );
