@@ -14,7 +14,10 @@ export function workflowSkillPass(run: WorkflowRun) {
   const step = activeWorkflowStep(run);
   if (step?.kind !== "agent") return null;
   const sequence = run.sequence;
-  const feedback = sequence?.feedback ? sequence.responses.at(-1) : undefined;
+  // Conversation answers can follow the rework request, so search for it.
+  const feedback = sequence?.feedback
+    ? sequence.responses.findLast((response) => response.operation === "request_changes")
+    : undefined;
   const names = [
     ...new Set([
       ...(step.organizationSkills ?? []),
@@ -33,6 +36,48 @@ export function workflowSkillPass(run: WorkflowRun) {
   };
 }
 
+/**
+ * Waiting for a person before any Agent produced a result, so a VM paused here
+ * has no agent conversation to carry over. A Conversation question always has one.
+ */
+export const isWorkflowBeforeAgent = (run: Pick<WorkflowRun, "progress" | "sequence">) =>
+  run.progress.checkpoint?.kind === "input" &&
+  !run.progress.checkpoint.result &&
+  run.sequence?.completed.every((step) => step.checkpoint === null) === true;
+
+/** The active Conversation step's answers so far; rework and new steps start again at 0. */
+export function workflowRound(run: WorkflowRun) {
+  const step = activeWorkflowStep(run);
+  const sequence = run.sequence;
+  if (step?.kind !== "agent" || !step.conversation || !sequence) return 0;
+  return sequence.responses.filter(
+    (response) =>
+      response.operation === "input" &&
+      response.stepId === step.id &&
+      response.generation === sequence.generation,
+  ).length;
+}
+
+/**
+ * Responses with earlier Conversation answers cut to their summary. The agent's thread
+ * keeps every answer in full, and a VM saves the whole run in a size-limited recovery
+ * record, so only the latest answer, which a capacity retry sends again, stays whole.
+ */
+export function withConversationAnswerSummaries(
+  run: WorkflowRun,
+  responses: NonNullable<WorkflowRun["sequence"]>["responses"],
+) {
+  const steps = run.workflow.definition.steps;
+  return responses.map((response) =>
+    response.operation === "input" &&
+    response.text !== null &&
+    response.text.length > WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT &&
+    steps.find((step) => step.id === response.stepId)?.kind === "agent"
+      ? { ...response, text: response.text.slice(0, WORKFLOW_RESPONSE_SUMMARY_TEXT_LIMIT) }
+      : response,
+  );
+}
+
 export function workflowPromptId(run: WorkflowRun) {
   const sequence = run.sequence;
   return workflowAgentPromptId(
@@ -41,6 +86,7 @@ export function workflowPromptId(run: WorkflowRun) {
     sequence?.generation ?? 0,
     sequence?.completed.some((step) => step.checkpoint) === true,
     run.capacityRetry?.attempt,
+    workflowRound(run),
   );
 }
 
@@ -149,7 +195,10 @@ export function workflowProgressStatus(
   return manuallyPaused && !isTerminalWorkflowJob(status) ? "paused" : status;
 }
 
-/** Summaries are bounded; full answers remain in the environment's durable record. */
+/**
+ * Summaries are bounded; full answers remain in the environment's durable record, and
+ * earlier Conversation answers in the agent's thread.
+ */
 export function workflowProgress(run: WorkflowRun): WorkflowRun["progress"] {
   const sequence = run.sequence;
   if (!sequence) return { ...run.progress, manualPauseSupported: false };
@@ -165,20 +214,23 @@ export function workflowProgress(run: WorkflowRun): WorkflowRun["progress"] {
   return {
     ...progress,
     ...(run.capacityRetry ? { agentRetryAttempt: run.capacityRetry.attempt } : {}),
+    ...(workflowRound(run) ? { round: workflowRound(run) } : {}),
     hasThread: sequence.started,
-    steps: run.workflow.definition.steps.map((step, index) => ({
-      stepId: step.id,
-      generation:
-        sequence.completed.find((entry) => entry.stepId === step.id)?.generation ??
-        sequence.generation,
-      status: sequence.completed.some((entry) => entry.stepId === step.id)
-        ? ("completed" as const)
-        : index === sequence.cursor && !["cancelled", "failed"].includes(run.progress.status)
-          ? ["running", "preparing"].includes(run.progress.status)
-            ? ("running" as const)
-            : ("waiting" as const)
-          : ("pending" as const),
-    })),
+    steps: run.workflow.definition.steps.map((step, index) => {
+      const completed = sequence.completed.find((entry) => entry.stepId === step.id);
+      return {
+        stepId: step.id,
+        generation: completed?.generation ?? sequence.generation,
+        status: completed
+          ? ("completed" as const)
+          : index === sequence.cursor && !["cancelled", "failed"].includes(run.progress.status)
+            ? ["running", "preparing"].includes(run.progress.status)
+              ? ("running" as const)
+              : ("waiting" as const)
+            : ("pending" as const),
+        ...(completed?.endedByAgent ? { endedByAgent: completed.endedByAgent } : {}),
+      };
+    }),
     pullRequestUrl: run.publication?.pullRequestUrl ?? null,
     actions: (run.actions ?? []).slice(-32).map((action) => ({
       ...(action.retryRevision !== undefined ? { retryRevision: action.retryRevision } : {}),

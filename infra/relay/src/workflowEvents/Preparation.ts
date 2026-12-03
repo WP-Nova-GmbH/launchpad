@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
   WORKFLOW_PROTOCOL,
+  workflowUsesConversationSteps,
   workflowUsesOrganizationSkills,
   WorkflowInvalidError,
   type SaveRepositoryWorkflow,
@@ -156,6 +157,8 @@ export const prepare = Effect.fn("workflowEvents.prepareSave")(function* (
     response.workflowResult.protocol < WORKFLOW_PROTOCOL ||
     (workflowUsesOrganizationSkills(input.definition) &&
       !response.workflowResult.organizationSkillPrompts) ||
+    (workflowUsesConversationSteps(input.definition) &&
+      !response.workflowResult.conversationSteps) ||
     input.definition.steps.some(
       (s) => s.kind === "action" && !response.workflowResult?.actions?.includes(s.action),
     )

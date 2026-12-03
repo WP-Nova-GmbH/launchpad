@@ -7,6 +7,7 @@ import { SymbolView } from "../../components/AppSymbol";
 import { SegmentedControl } from "../../components/SegmentedControl";
 import { WorkflowIssueDetails } from "./WorkflowIssueDetails";
 import { WorkflowSourceHealth } from "./WorkflowSourceHealth";
+import { WorkflowConversationQuestion } from "./WorkflowConversationQuestion";
 import { useAtomValue } from "@effect/atom-react";
 import {
   workflowDraftAtom,
@@ -55,6 +56,8 @@ import {
   workflowCanWriteCheckpoint,
   workflowApprovalPending,
   workflowVmRecoveryDisplay,
+  workflowConversationAnswer,
+  workflowConversationAtLimit,
 } from "@t3tools/client-runtime/relay/workflow-responses";
 import { workflowResultCheckpoint } from "@t3tools/client-runtime/relay/workflow-result";
 import type {
@@ -63,9 +66,11 @@ import type {
   RelayOrganizationProject,
 } from "@t3tools/contracts/relay";
 import {
+  isAutomaticWorkflowStep,
   isTerminalWorkflowJob,
   workflowZones,
   type WorkflowJobListView,
+  type WorkflowJobProgress,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import * as Cause from "effect/Cause";
@@ -110,6 +115,17 @@ import { setReviewSelectedSectionId } from "../review/reviewState";
 
 type Client = ManagedRelayTenancy.ManagedRelayTenancyClient["Service"];
 const NO_REPOSITORY_MATCHES_MESSAGE = "No repositories match your search.";
+
+type StepProgress = NonNullable<WorkflowJobProgress["steps"]>[number];
+
+/** Picks the newest generation, as `workflowStepState` does. */
+function latestStepProgress(steps: ReadonlyArray<StepProgress> | undefined, stepId: string) {
+  let latest: StepProgress | undefined;
+  for (const entry of steps ?? [])
+    if (entry.stepId === stepId && (!latest || entry.generation > latest.generation))
+      latest = entry;
+  return latest;
+}
 
 function RunDetailsDisclosure({
   label,
@@ -308,6 +324,17 @@ function WorkflowJobsContent(props: Props) {
     [feedbackKey],
   );
   const reviewingCurrentResult = savedTarget?.key === feedbackKey && savedTarget.current;
+  const conversationQuestion =
+    checkpoint?.kind === "input" && checkpoint.result ? checkpoint : null;
+  const [conversationChoice, setConversationChoice] = useState<{
+    key: string;
+    index: number;
+  } | null>(null);
+  // The agent's recommendation starts selected.
+  const conversationSelection =
+    conversationChoice?.key === feedbackKey
+      ? conversationChoice.index
+      : (conversationQuestion?.recommended ?? null);
   const feedbackOpen =
     feedbackView?.key === feedbackKey
       ? feedbackView.open
@@ -646,6 +673,7 @@ function WorkflowJobsContent(props: Props) {
     operation:
       | "approve"
       | "input"
+      | "finish"
       | "request_changes"
       | "cancel"
       | "retry_action"
@@ -679,25 +707,36 @@ function WorkflowJobsContent(props: Props) {
       const currentAnswer = checkpoint
         ? (currentDrafts.responses[jobKey]?.[checkpoint.checkpointId] ?? "")
         : "";
+      const conversation = checkpoint?.kind === "input" && checkpoint.result ? checkpoint : null;
+      const conversationAnswer = conversation
+        ? workflowConversationAnswer(conversation, conversationSelection, currentAnswer)
+        : null;
       if (
         (operation === "approve" &&
           (!viewerControls.canApprove ||
             currentRead.job !== selectedJob ||
             workflowReviewApprovalState(currentReview, currentRead) !== "allowed")) ||
-        ((operation === "input" || operation === "request_changes") &&
+        ((operation === "input" || operation === "finish" || operation === "request_changes") &&
           (!canWrite ||
             activeComposer.current !== feedbackKey ||
-            !currentAnswer.trim() ||
             currentRead.job !== selectedJob ||
             currentRead.error ||
             currentRead.mutation ||
-            (operation === "input") !== (checkpoint?.kind === "input"))) ||
+            (operation !== "request_changes") !== (checkpoint?.kind === "input"))) ||
+        (operation === "request_changes" && !currentAnswer.trim()) ||
+        (operation === "input" &&
+          (conversation
+            ? !conversationAnswer ||
+              !("text" in conversationAnswer) ||
+              workflowConversationAtLimit(selectedJob.progress)
+            : !currentAnswer.trim())) ||
+        (operation === "finish" && !conversation) ||
         ((operation === "cancel" || operation === "retry_cancellation") &&
           !viewerControls.canCancel)
       )
         return;
       if (
-        ["approve", "input", "request_changes"].includes(operation) &&
+        ["approve", "input", "finish", "request_changes"].includes(operation) &&
         (!checkpoint || manualState.checkpointBlocked)
       )
         return;
@@ -724,32 +763,51 @@ function WorkflowJobsContent(props: Props) {
             }
           : operation === "pause" || operation === "resume"
             ? intent!.control
-            : operation === "input" || operation === "request_changes"
+            : operation === "finish"
               ? {
-                  operation,
+                  operation: "input" as const,
                   checkpointId: checkpoint!.checkpointId,
                   expectedRevision: selectedJob.progress!.revision,
-                  text: currentAnswer,
-                  ...(skills?.length ? { organizationSkills: skills } : {}),
+                  finish: true as const,
                 }
-              : operation === "approve"
-                ? ({
+              : operation === "input"
+                ? {
                     operation,
                     checkpointId: checkpoint!.checkpointId,
                     expectedRevision: selectedJob.progress!.revision,
-                  } as const)
-                : operation === "retry_action"
+                    // Own text goes as drafted so its acknowledgement clears the draft; the
+                    // relay trims it. Without own text, a Conversation sends the chosen option.
+                    text:
+                      !currentAnswer.trim() && conversationAnswer && "text" in conversationAnswer
+                        ? conversationAnswer.text
+                        : currentAnswer,
+                  }
+                : operation === "request_changes"
                   ? {
                       operation,
-                      actionId: actionState.action!.actionId,
+                      checkpointId: checkpoint!.checkpointId,
                       expectedRevision: selectedJob.progress!.revision,
+                      text: currentAnswer,
+                      ...(skills?.length ? { organizationSkills: skills } : {}),
                     }
-                  : operation === "retry_preparation" || operation === "retry_cancellation"
-                    ? { operation, expectedRevision: selectedJob.progress!.revision }
-                    : { operation };
+                  : operation === "approve"
+                    ? ({
+                        operation,
+                        checkpointId: checkpoint!.checkpointId,
+                        expectedRevision: selectedJob.progress!.revision,
+                      } as const)
+                    : operation === "retry_action"
+                      ? {
+                          operation,
+                          actionId: actionState.action!.actionId,
+                          expectedRevision: selectedJob.progress!.revision,
+                        }
+                      : operation === "retry_preparation" || operation === "retry_cancellation"
+                        ? { operation, expectedRevision: selectedJob.progress!.revision }
+                        : { operation };
       const submitted = {
         checkpointId: checkpoint?.checkpointId ?? null,
-        operation,
+        operation: payload.operation,
         userId,
         text: "text" in payload ? (payload.text ?? null) : null,
         ...(skills?.length ? { organizationSkills: skills } : {}),
@@ -1147,10 +1205,39 @@ function WorkflowJobsContent(props: Props) {
                 onCurrentTargetChange={onCurrentTargetChange}
               />
             ) : null}
-            {needsInput && checkpoint?.kind === "input" ? (
+            {needsInput && conversationQuestion ? (
+              <WorkflowConversationQuestion
+                key={feedbackKey}
+                checkpoint={conversationQuestion}
+                stepTitle={step?.title}
+                round={selectedJob.progress?.round ?? 0}
+                atLimit={workflowConversationAtLimit(selectedJob.progress)}
+                canAnswer={composerOpen}
+                selected={conversationSelection}
+                text={responseDrafts[conversationQuestion.checkpointId] ?? ""}
+                onSelect={(index) => {
+                  setConversationChoice({ key: feedbackKey, index });
+                  // A chosen option replaces own text, as in thread questions.
+                  if (responseDrafts[conversationQuestion.checkpointId] !== undefined)
+                    setResponseDrafts((previous) => {
+                      const next = { ...previous };
+                      delete next[conversationQuestion.checkpointId];
+                      return next;
+                    });
+                }}
+                onChangeText={(text) =>
+                  setResponseDrafts((previous) => ({
+                    ...previous,
+                    [conversationQuestion.checkpointId]: text,
+                  }))
+                }
+                onAnswer={() => respond("input")}
+                onFinish={() => respond("finish")}
+              />
+            ) : needsInput && checkpoint?.kind === "input" ? (
               <Text className="px-4 pb-2 text-foreground">{checkpoint.question}</Text>
             ) : null}
-            {checkpoint && composerOpen ? (
+            {checkpoint && composerOpen && !conversationQuestion ? (
               <View className="gap-2 px-4 pb-4">
                 {manualState.status === "awaiting_review" ? (
                   <Text accessibilityRole="header" className="font-t3-medium text-foreground">
@@ -1501,44 +1588,61 @@ function WorkflowJobsContent(props: Props) {
                     <View
                       key={zone[0]!.id}
                       className={
-                        zone[0]!.kind === "agent" || zone[0]!.kind === "action"
+                        isAutomaticWorkflowStep(zone[0]!)
                           ? "gap-2 border-l-2 border-outline pl-3"
                           : "gap-2 border-l-2 border-amber-500/40 pl-3"
                       }
                     >
                       <Text className="text-xs text-foreground-muted">
-                        {zone[0]!.kind === "agent" || zone[0]!.kind === "action"
+                        {isAutomaticWorkflowStep(zone[0]!)
                           ? "Automatic work"
-                          : zone[0]!.kind === "input"
-                            ? "Human input"
-                            : "Human review"}
+                          : zone[0]!.kind === "agent"
+                            ? "Conversation"
+                            : zone[0]!.kind === "input"
+                              ? "Human input"
+                              : "Human review"}
                       </Text>
-                      {zone.map((step) => (
-                        <View
-                          key={step.id}
-                          className={
-                            selectedJob.progress?.stepId === step.id ||
-                            selectedJob.progress?.checkpoint?.stepId === step.id
-                              ? step.kind === "agent" || step.kind === "action"
-                                ? "gap-1 rounded-lg bg-grouped-card p-2"
-                                : "gap-1 rounded-lg bg-amber-500/5 p-2"
-                              : "gap-1 p-2"
-                          }
-                        >
-                          <Text className="font-semibold text-foreground">{step.title}</Text>
-                          <Text className="text-foreground-muted">
-                            {workflowStepState(selectedJob, step.id) === "completed"
-                              ? "Completed"
-                              : !terminal &&
-                                  (selectedJob.progress?.stepId === step.id ||
-                                    checkpoint?.stepId === step.id)
-                                ? workflowStatusLabel(selectedJob.status)
-                                : workflowStepState(selectedJob, step.id) === "pending"
-                                  ? "Upcoming"
-                                  : workflowStatusLabel(workflowStepState(selectedJob, step.id))}
-                          </Text>
-                        </View>
-                      ))}
+                      {zone.map((step) => {
+                        const endedByAgent =
+                          workflowStepState(selectedJob, step.id) === "completed"
+                            ? latestStepProgress(selectedJob.progress?.steps, step.id)?.endedByAgent
+                            : undefined;
+                        return (
+                          <View
+                            key={step.id}
+                            className={
+                              selectedJob.progress?.stepId === step.id ||
+                              selectedJob.progress?.checkpoint?.stepId === step.id
+                                ? isAutomaticWorkflowStep(step)
+                                  ? "gap-1 rounded-lg bg-grouped-card p-2"
+                                  : "gap-1 rounded-lg bg-amber-500/5 p-2"
+                                : "gap-1 p-2"
+                            }
+                          >
+                            <Text className="font-semibold text-foreground">{step.title}</Text>
+                            <Text className="text-foreground-muted">
+                              {endedByAgent
+                                ? "Skipped · agent had no questions"
+                                : workflowStepState(selectedJob, step.id) === "completed"
+                                  ? "Completed"
+                                  : !terminal &&
+                                      (selectedJob.progress?.stepId === step.id ||
+                                        checkpoint?.stepId === step.id)
+                                    ? workflowStatusLabel(selectedJob.status)
+                                    : workflowStepState(selectedJob, step.id) === "pending"
+                                      ? "Upcoming"
+                                      : workflowStatusLabel(
+                                          workflowStepState(selectedJob, step.id),
+                                        )}
+                            </Text>
+                            {endedByAgent ? (
+                              <Text selectable className="text-sm text-foreground-muted">
+                                “{endedByAgent.reason}”
+                              </Text>
+                            ) : null}
+                          </View>
+                        );
+                      })}
                     </View>
                   ))}
                 </View>
@@ -1559,7 +1663,11 @@ function WorkflowJobsContent(props: Props) {
                       Attempt {response.generation + 1}
                     </Text>
                   </View>
-                  <Text className="text-foreground">{response.operation.replaceAll("_", " ")}</Text>
+                  <Text className="text-foreground">
+                    {response.operation === "input" && response.text === null
+                      ? "Finished planning"
+                      : response.operation.replaceAll("_", " ")}
+                  </Text>
                   <View className="flex-row flex-wrap justify-between gap-x-4 gap-y-1">
                     <Text className="text-xs text-foreground-muted">{response.userId}</Text>
                     <Text className="text-xs text-foreground-muted">

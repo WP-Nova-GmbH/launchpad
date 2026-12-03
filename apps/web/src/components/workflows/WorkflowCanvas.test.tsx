@@ -187,11 +187,12 @@ describe("Add a step picker", () => {
         .props.onClick(),
     );
 
-  it("shows unmet prerequisites after Trigger and still allows all five insertions", async () => {
+  it("shows unmet prerequisites after Trigger and still allows all six insertions", async () => {
     await mountCanvas();
 
     const choices = [
       ["Agent step", "agent"],
+      ["Conversation", "conversation"],
       ["Human input", "input"],
       ["Human review", "review"],
       ["Push branch", "action"],

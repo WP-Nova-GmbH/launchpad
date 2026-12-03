@@ -145,6 +145,7 @@ const harness = Effect.gen(function* () {
     | "protocol3"
     | "protocol5"
     | "publishing"
+    | "conversation"
     | "pause-waiting"
     | "cancel_during_approve"
   >("online");
@@ -361,6 +362,14 @@ const harness = Effect.gen(function* () {
               record: { ...value.record, status: "cancelling" as const },
               pendingControl: { userId: "canceller", response: { operation: "cancel" as const } },
             }));
+          }
+          if (current === "conversation") {
+            if (input.workflowControl?.operation === "start") {
+              const offered = input.workflowControl.workflow;
+              yield* Ref.update(offers, (all) => [...all, offered]);
+              return { accepted: true, workflowResult: { ...accepted, conversationSteps: true } };
+            }
+            return { accepted: false, workflowResult: { ...missing, conversationSteps: true } };
           }
           if (current === "publishing") {
             if (input.workflowControl?.operation === "start") {
@@ -861,6 +870,30 @@ it.effect(
       const result = yield* h.refresh;
       assert.equal(result?.queueReason?.code, "environment_update");
       assert.lengthOf(yield* Ref.get(h.offers), 0);
+    }),
+);
+
+it.effect(
+  "offers a Conversation workflow only to an executor that supports Conversation steps",
+  () =>
+    Effect.gen(function* () {
+      const h = yield* harness;
+      yield* Ref.update(h.definition, (current) => ({
+        ...current,
+        definition: {
+          ...current.definition,
+          steps: current.definition.steps.map((step) =>
+            step.kind === "agent" ? { ...step, conversation: { role: "member" as const } } : step,
+          ),
+        },
+      }));
+      const held = yield* h.refresh;
+      assert.equal(held?.status, "queued");
+      assert.deepStrictEqual(held?.queueReason, { code: "environment_update", retryAt: null });
+      assert.lengthOf(yield* Ref.get(h.offers), 0);
+      yield* Ref.set(h.mode, "conversation");
+      assert.equal((yield* h.refresh)?.status, "running");
+      assert.lengthOf(yield* Ref.get(h.offers), 1);
     }),
 );
 

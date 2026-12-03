@@ -473,7 +473,7 @@ const RequestResolvedPayload = Schema.Struct({
 });
 export type RequestResolvedPayload = typeof RequestResolvedPayload.Type;
 
-const UserInputQuestionOption = Schema.Struct({
+export const UserInputQuestionOption = Schema.Struct({
   label: TrimmedNonEmptyStringSchema,
   description: Schema.String,
   value: Schema.optional(Schema.String),

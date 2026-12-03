@@ -1,4 +1,8 @@
-import { isTerminalWorkflowJob, type RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
+import {
+  isTerminalWorkflowJob,
+  type RepositoryWorkflowJob,
+  type WorkflowStep,
+} from "@t3tools/contracts/workflows";
 import {
   workflowApprovalPending,
   workflowVmRecoveryDisplay,
@@ -18,6 +22,7 @@ import {
 
 import { cn } from "../../lib/utils";
 import type { WorkflowRecovery } from "./WorkflowCompletionRecovery";
+import { workflowConversationCheckpoint } from "./workflowConversation";
 
 const completedStep = { label: "Completed", Icon: CheckIcon, tone: "text-success-foreground" };
 const upcomingStep = { label: "Upcoming", Icon: MinusIcon, tone: "text-muted-foreground" };
@@ -28,11 +33,27 @@ const activeStep = { Icon: ActivityIcon, tone: "text-info-foreground" };
 const waitingStep = { Icon: ClockIcon, tone: "text-warning-foreground" };
 const attentionStep = { Icon: CircleAlertIcon, tone: "text-error-foreground" };
 
-const stepKindLabels = { agent: "Agent", input: "Input", review: "Review", action: "GitHub" };
+const stepKindLabels = {
+  agent: "Agent",
+  conversation: "Conversation",
+  input: "Input",
+  review: "Review",
+  action: "GitHub",
+};
+/** Conversation steps are Agent steps that wait for answers like Input steps. */
+const stepKind = (step: WorkflowStep) =>
+  step.kind === "agent" && step.conversation ? "conversation" : step.kind;
 const shortStatusLabels = new Map([
   ["Waiting for input", "Needs input"],
   ["Waiting for review", "Needs review"],
 ]);
+
+/** The latest generation decides: a rework that asked questions was not skipped. */
+function endedByAgent(job: RepositoryWorkflowJob, stepId: string) {
+  const entries = job.progress?.steps?.filter((entry) => entry.stepId === stepId) ?? [];
+  const latest = Math.max(-1, ...entries.map((entry) => entry.generation));
+  return entries.find((entry) => entry.generation === latest)?.endedByAgent;
+}
 
 function workflowProgressStatus(job: RepositoryWorkflowJob, recovery?: WorkflowRecovery | null) {
   const { status, progress, pendingManualControl, pendingResponseOperation } = job;
@@ -125,6 +146,12 @@ export function WorkflowProgress({
   const waitingForReview = job.status === "awaiting_review";
   const waiting = waitingForInput || waitingForReview;
   const checkpoint = progress?.checkpoint;
+  const conversation = waitingForInput ? workflowConversationCheckpoint(checkpoint) : null;
+  const conversationQuestion = !conversation
+    ? null
+    : conversation.closing
+      ? "Planning looks finished · waiting for an answer"
+      : `Question ${(progress?.round ?? 0) + 1} · waiting for an answer`;
   const waitingKind = waitingForInput ? "input" : "review";
   const checkpointStepId =
     waiting && checkpoint && (checkpoint.kind ?? "review") === waitingKind
@@ -138,7 +165,10 @@ export function WorkflowProgress({
     ({ step, state }) =>
       step.id === currentId &&
       state !== "completed" &&
-      (!waiting || step.id === recovery?.stepId || step.kind === waitingKind),
+      (!waiting ||
+        step.id === recovery?.stepId ||
+        step.kind === waitingKind ||
+        (waitingForInput && stepKind(step) === "conversation")),
   );
   const pointedStep = rows[currentIndex];
   const current =
@@ -213,15 +243,21 @@ export function WorkflowProgress({
             } else if (beforeFirstStep || (!terminal && row.state === "pending"))
               presentation = upcomingStep;
             const { label, Icon, tone } = presentation;
-            const kind = stepKindLabels[row.step.kind];
+            const kind = stepKindLabels[stepKind(row.step)];
             const showKind = presentation === completedStep || presentation === upcomingStep;
-            const subtitle = showKind
-              ? kind
-              : label === "Running" && row.step.kind === "agent"
-                ? "Working"
-                : label === "Running" && row.step.kind === "action"
-                  ? "Publishing"
-                  : (shortStatusLabels.get(label) ?? label);
+            const skipped =
+              presentation === completedStep ? endedByAgent(job, row.step.id) : undefined;
+            const subtitle = skipped
+              ? "Skipped · agent had no questions"
+              : showKind
+                ? kind
+                : conversationQuestion && isCurrent && label === "Waiting for input"
+                  ? conversationQuestion
+                  : label === "Running" && row.step.kind === "agent"
+                    ? "Working"
+                    : label === "Running" && row.step.kind === "action"
+                      ? "Publishing"
+                      : (shortStatusLabels.get(label) ?? label);
             const numbered =
               presentation === upcomingStep || (isCurrent && !stopped && Icon !== CircleAlertIcon);
             return (
@@ -265,6 +301,11 @@ export function WorkflowProgress({
                   >
                     {subtitle}
                   </span>
+                  {skipped ? (
+                    <span className="mt-1 rounded-md bg-(--run-layer) px-2 py-1.5 text-2xs leading-snug text-(--run-muted) sr-only @[651px]/run-detail:not-sr-only @[651px]/run-detail:block">
+                      {skipped.reason}
+                    </span>
+                  ) : null}
                 </span>
               </li>
             );

@@ -33,9 +33,11 @@ import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import type {
-  RepositoryWorkflowJob,
-  WorkflowAgentMessageQuery,
+import {
+  WORKFLOW_CONVERSATION_FINISH,
+  WORKFLOW_CONVERSATION_ROUND_LIMIT,
+  type RepositoryWorkflowJob,
+  type WorkflowAgentMessageQuery,
 } from "@t3tools/contracts/workflows";
 import {
   workflowResultCheckpoint,
@@ -191,6 +193,7 @@ vi.mock("../ui/button", () => ({
     render ? cloneElement(render, props) : createElement("button", props),
 }));
 vi.mock("../ui/textarea", () => ({ Textarea: "textarea" }));
+vi.mock("../ChatMarkdown", () => ({ default: ({ text }: { text: string }) => text }));
 vi.mock("../ui/menu", () => {
   const MenuState = createContext<[boolean, (open: boolean) => void]>([false, () => {}]);
   return {
@@ -2688,6 +2691,202 @@ describe("workflow run presentation", () => {
       expect(appAtomRegistry.get(workflowDraftAtom).responses[key]?.checkpoint).toBe(newerDraft);
     },
   );
+
+  describe("Conversation questions", () => {
+    const question = {
+      ...inputCheckpoint,
+      workflow: {
+        workflowId: job.workflowId,
+        repositoryId: job.repositoryId,
+        organizationId: scope.organizationId,
+        archived: false,
+        revision: 1,
+        createdAt: job.createdAt,
+        updatedAt: job.updatedAt,
+        definition: {
+          name: "Plan & build",
+          target: {
+            kind: "machine",
+            environmentId: EnvironmentId.make("original"),
+            projectId: ProjectId.make("project"),
+          },
+          steps: [
+            {
+              id: "rollout",
+              kind: "agent",
+              title: "Grill the issue",
+              instruction: "Interview the person.",
+              modelSelection: null,
+              conversation: { role: "member" },
+            },
+          ],
+        },
+      },
+      progress: {
+        ...inputCheckpoint.progress,
+        round: 2,
+        checkpoint: {
+          ...inputCheckpoint.progress.checkpoint,
+          question: "Should the export include archived rows?",
+          details: "The reports table hides archived rows, but the API returns them.",
+          result: {
+            checkpointId: "result",
+            turnId: "turn",
+            checkpointRef: "ref",
+            checkpointTurnCount: 2,
+          },
+          options: [
+            { label: "No, export what the table shows", description: "Totals match." },
+            { label: "Yes, always include them", description: "Complete data." },
+          ],
+          recommended: 0,
+        },
+      },
+    } satisfies RepositoryWorkflowJob;
+    const closing = {
+      ...question,
+      progress: {
+        ...question.progress,
+        checkpoint: {
+          ...question.progress.checkpoint,
+          question: "Planning looks finished. Carry on?",
+          options: [
+            {
+              label: "Yes, carry on",
+              description: "Ends the conversation.",
+              value: WORKFLOW_CONVERSATION_FINISH,
+            },
+            { label: "Not yet, keep planning", description: "The agent asks what is still open." },
+          ],
+          closing: true,
+        },
+      },
+    } satisfies RepositoryWorkflowJob;
+    const option = (label: string) =>
+      currentTask()
+        .findAllByType("button")
+        .find((button) => text(button).includes(label))!;
+    const endPlanning = async () => {
+      await press("End planning now");
+      await press("End planning");
+    };
+    // The run stays at the same question, so the form remains for the next attempt.
+    const expectPayload = async (
+      active: RepositoryWorkflowJob,
+      submit: () => Promise<void>,
+      payload: object,
+    ) => {
+      const send = vi.fn().mockResolvedValue(active);
+      fixture.call.mockImplementationOnce((request) =>
+        request({ respondToWorkflowJob: send }, "token"),
+      );
+      await submit();
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: {
+            checkpointId: "checkpoint",
+            expectedRevision: question.progress.revision,
+            operation: "input",
+            ...payload,
+          },
+        }),
+      );
+    };
+
+    it("answers with the recommended option or own text, and can end planning early", async () => {
+      fixture.call.mockResolvedValue(question);
+      await mount();
+      const task = text(currentTask());
+      expect(task).toContain("Grill the issue · Question 3");
+      expect(task).toContain("The reports table hides archived rows");
+      expect(task).toContain("Recommended");
+      const steps = renderer!.root.findByProps({ "aria-label": "Workflow steps" });
+      expect(text(steps)).toContain("Question 3 · waiting for an answer");
+
+      await expectPayload(question, submitCheckpoint, { text: "No, export what the table shows" });
+
+      await act(() => option("Yes, always include them").props.onClick());
+      await act(() =>
+        currentTask()
+          .findByType("textarea")
+          .props.onChange({ target: { value: "Only for admins" } }),
+      );
+      await expectPayload(question, submitCheckpoint, { text: "Only for admins" });
+
+      const beforeAsking = fixture.call.mock.calls.length;
+      await press("End planning now");
+      expect(text(renderer!.root.findByProps({ role: "alertdialog" }))).toContain(
+        "End planning now?",
+      );
+      await press("Keep planning");
+      expect(renderer!.root.findAllByProps({ role: "alertdialog" })).toHaveLength(0);
+      expect(fixture.call).toHaveBeenCalledTimes(beforeAsking);
+      await expectPayload(question, endPlanning, { finish: true });
+    });
+
+    it("carries on from the closing question and keeps planning on request", async () => {
+      fixture.call.mockResolvedValue(closing);
+      await mount();
+      expect(text(currentTask())).toContain("Grill the issue · after 2 questions");
+      expect(findButton("End planning now")).toBeUndefined();
+
+      expect(findButton("Carry on")).toBeDefined();
+      await expectPayload(closing, submitCheckpoint, { finish: true });
+
+      await act(() => option("Not yet, keep planning").props.onClick());
+      expect(findButton("Carry on")).toBeUndefined();
+      expect(findButton("Answer")).toBeDefined();
+      await expectPayload(closing, submitCheckpoint, { text: "Not yet, keep planning" });
+    });
+
+    it("shows why the agent skipped the step, unless a later attempt asked questions", async () => {
+      const reason = "The issue names the exact label text to change.";
+      const skipped = {
+        ...question,
+        status: "running",
+        progress: {
+          ...question.progress,
+          status: "running",
+          checkpoint: null,
+          steps: [
+            { stepId: "rollout", generation: 0, status: "completed", endedByAgent: { reason } },
+          ],
+        },
+      } satisfies RepositoryWorkflowJob;
+      fixture.call.mockResolvedValue(skipped);
+      await mount();
+      const steps = () => text(renderer!.root.findByProps({ "aria-label": "Workflow steps" }));
+      expect(steps()).toContain("Skipped · agent had no questions");
+      expect(steps()).toContain(reason);
+
+      fixture.call.mockResolvedValue({
+        ...skipped,
+        progress: {
+          ...skipped.progress,
+          steps: [
+            ...skipped.progress.steps,
+            { stepId: "rollout", generation: 1, status: "completed" },
+          ],
+        },
+      } satisfies RepositoryWorkflowJob);
+      await pollRun();
+      expect(steps()).toContain("Conversation");
+      expect(steps()).not.toContain(reason);
+    });
+
+    it("only offers ending planning once the answer limit is reached", async () => {
+      const atLimit = {
+        ...question,
+        progress: { ...question.progress, round: WORKFLOW_CONVERSATION_ROUND_LIMIT },
+      } satisfies RepositoryWorkflowJob;
+      fixture.call.mockResolvedValue(atLimit);
+      await mount();
+      expect(text(currentTask())).toContain("reached its answer limit");
+      expect(currentTask().findAllByType("textarea")).toHaveLength(0);
+      expect(findButton("Answer")).toBeUndefined();
+      await expectPayload(atLimit, endPlanning, { finish: true });
+    });
+  });
 
   it.each(["request_changes", undefined] as const)(
     "keeps a failed local draft separate from a pending %s response",

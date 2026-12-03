@@ -1522,7 +1522,10 @@ const settleResponse = Effect.fn(function* (
   });
 });
 
-const prepareVmWorkflow = Effect.fnUntraced(function* (h: Effect.Success<typeof harness>) {
+const prepareVmWorkflow = Effect.fnUntraced(function* (
+  h: Effect.Success<typeof harness>,
+  steps: RepositoryWorkflow["definition"]["steps"] = workflow.definition.steps,
+) {
   const sql = yield* SqlClient.SqlClient;
   const fence = makeThreadExecutionFence(sql);
   const binding = {
@@ -1551,7 +1554,7 @@ const prepareVmWorkflow = Effect.fnUntraced(function* (h: Effect.Success<typeof 
       runtime: { kind: "vm", threadId: binding.threadId },
       workflow: {
         ...workflow,
-        definition: { ...workflow.definition, target: { kind: "vm", baseBranch: null } },
+        definition: { ...workflow.definition, steps, target: { kind: "vm", baseBranch: null } },
       },
     },
   };
@@ -1565,9 +1568,11 @@ const prepareVmWorkflow = Effect.fnUntraced(function* (h: Effect.Success<typeof 
   return { fence, binding, workflowVm, start };
 });
 
-const capacityFixture = Effect.fnUntraced(function* () {
+const capacityFixture = Effect.fnUntraced(function* (
+  steps?: RepositoryWorkflow["definition"]["steps"],
+) {
   const h = yield* harness;
-  const { binding, fence, workflowVm, start } = yield* prepareVmWorkflow(h);
+  const { binding, fence, workflowVm, start } = yield* prepareVmWorkflow(h, steps);
   yield* fence.activate(binding);
   const store = yield* Store.WorkflowRunStore;
   const scope = yield* Scope.make();
@@ -1844,6 +1849,72 @@ it.effect(
         assert.equal(review.checkpoint.turnId, successfulTurn);
       }),
     ),
+);
+
+it.effect("retries a Conversation answer after model capacity without losing the answer", () =>
+  test(
+    Effect.gen(function* () {
+      const { h, binding, workflowVm, runner, status, finalize } = yield* capacityFixture([
+        {
+          id: "plan",
+          kind: "agent",
+          title: "Grill the issue",
+          instruction: "Interview the person about the issue",
+          modelSelection: null,
+          conversation: { role: "member" },
+        },
+        ...workflow.definition.steps,
+      ]);
+      const askedTurn = yield* finalize("completed");
+      yield* Ref.update(h.currentThread, (current) => ({
+        ...current!,
+        messages: [
+          ...current!.messages,
+          {
+            id: MessageId.make(`assistant:${askedTurn}`),
+            role: "assistant" as const,
+            text: [
+              "```workflow-question",
+              JSON.stringify({
+                question: "Which export formats?",
+                options: [{ label: "CSV" }, { label: "CSV and JSON" }],
+                recommended: 0,
+              }),
+              "```",
+            ].join("\n"),
+            turnId: askedTurn,
+            streaming: false,
+            createdAt: NOW,
+            updatedAt: NOW,
+          },
+        ],
+      }));
+      yield* runner.handle(status);
+      yield* (yield* SqlClient.SqlClient)`UPDATE workflow_result_outbox SET status='acknowledged'
+        WHERE job_id=${binding.jobId} AND json_extract(result_json,'$.turnId')=${askedTurn}`;
+      const asked = (yield* runner.handle(status)).progress!;
+      assert.equal(asked.status, "awaiting_input");
+      assert.equal(
+        asked.checkpoint?.kind === "input" && asked.checkpoint.question,
+        "Which export formats?",
+      );
+
+      yield* runner.handle({ ...checkpointResponse(asked, "input", "CSV only"), workflowVm });
+      yield* runner.handle(status);
+      const answered = (yield* h.starts)[1]!;
+      assert.equal(answered.message.messageId, "workflow:job-1:step:plan:0:round:1:prompt");
+      yield* finalize("model-capacity");
+      assert.equal((yield* runner.handle(status)).progress?.agentRetryAttempt, 1);
+      yield* TestClock.adjust("30 seconds");
+      yield* runner.handle(status);
+
+      const retry = (yield* h.starts)[2]!;
+      assert.equal(retry.message.messageId, "workflow:job-1:step:plan:0:round:1:retry:1:prompt");
+      assert.include(retry.message.text, "model capacity error");
+      assert.include(retry.message.text, "CSV only");
+      assert.notInclude(retry.message.text, "Interview the person about the issue");
+    }),
+  ),
 );
 
 it.effect("stops after three model-capacity retries with increasing delays", () =>
@@ -2912,15 +2983,15 @@ function checkpointResponse(
   operation: "input" | "request_changes",
   text: string,
 ): WorkflowRequest {
+  const binding = {
+    ...control("status").control,
+    checkpointId: progress.checkpoint!.checkpointId,
+    expectedRevision: progress.revision,
+    text,
+  };
   return {
     ...request(),
-    control: {
-      ...control("status").control,
-      operation,
-      checkpointId: progress.checkpoint!.checkpointId,
-      expectedRevision: progress.revision,
-      text,
-    },
+    control: operation === "input" ? { ...binding, operation } : { ...binding, operation },
   };
 }
 it.effect(

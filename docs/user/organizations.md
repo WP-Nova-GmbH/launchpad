@@ -203,9 +203,19 @@ branch override, and use the organization's Codex connection when execution is a
 With VM workflow execution enabled, you can run a VM workflow manually or trigger it from Linear.
 Connect the organization's Codex account and give its GitHub App read access to the repository.
 
-Add and order Agent, Review, Input, Push branch, and Open PR steps. Human zones show where work
-waits for a response. Each checkpoint can require a repository maintainer or allow anyone with
-repository access. Review defaults to maintainers and Input defaults to all repository members.
+Add and order Agent, Conversation, Review, Input, Push branch, and Open PR steps. Human zones show
+where work waits for a response. Each checkpoint can require a repository maintainer or allow anyone
+with repository access. Review defaults to maintainers; Input and Conversation default to all
+repository members.
+
+A **Conversation** step is an Agent that asks one question at a time, each with a few suggested
+answers and room for your own, and continues after every answer. When the agent has nothing left
+to ask, it sums up and asks whether planning is finished; choose **Yes, carry on** to start the
+next step, or **End planning now** on any question to stop early. Turn on **Skip when the issue
+needs no questions** to let the agent skip the step when it has no questions before anyone was
+asked; the run shows its reason. To plan only some issues, use two workflows triggered by
+different Linear statuses, for example a "Needs planning" status for **Conversation → Agent → Review
+→ Push branch → Open PR** and "Todo" for a workflow without the Conversation step.
 Machine workflows can choose a Codex or Claude model or use the project's default. All Agent steps
 in a job must use compatible providers of the same kind so they can share the conversation.
 Model changes are available when that provider supports them. If its configuration becomes
@@ -292,8 +302,8 @@ If the third retry also hits capacity, the run pauses.
 
 For VM workflows, run details open saved Agent results on **Conversation**. Switch to **Changes**
 to inspect the diff for that result. At Review, choose **Request changes** to write feedback.
-At Input, answer the workflow's question directly. Reply fields appear only for people allowed
-to respond to the current step.
+At Input, answer the workflow's question directly. At a Conversation question, pick an answer or
+write your own. Reply fields appear only for people allowed to respond to the current step.
 
 You can read earlier results and their captured attachments without connecting to the VM,
 even after its disk expires. Select the current result again to respond. Saved results remain

@@ -2,6 +2,7 @@ import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
 import {
   WORKFLOW_PROTOCOL,
+  workflowUsesConversationSteps,
   workflowUsesOrganizationSkills,
   RepositoryWorkflow,
   WorkflowVmDispatchBinding,
@@ -73,6 +74,7 @@ export const prepareAutomaticOffer = Effect.fn("workflowEvents.prepareAutomaticO
     !capability ||
     capability.protocol < WORKFLOW_PROTOCOL ||
     (workflowUsesOrganizationSkills(workflow.definition) && !capability.organizationSkillPrompts) ||
+    (workflowUsesConversationSteps(workflow.definition) && !capability.conversationSteps) ||
     workflow.definition.steps.some(
       (s) => s.kind === "action" && !capability.actions?.includes(s.action),
     )

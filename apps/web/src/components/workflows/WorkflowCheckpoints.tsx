@@ -10,6 +10,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
+  ChevronsRightIcon,
   FileTextIcon,
   MessageSquareIcon,
   RotateCcwIcon,
@@ -32,6 +33,11 @@ const responseOutcomes = {
   },
   approve: { label: "Approved", Icon: CheckIcon, tone: "text-success-foreground" },
 } satisfies Record<Response["operation"], { label: string; Icon: typeof CheckIcon; tone: string }>;
+/**
+ * A Conversation step ends with an input that has no text, whether someone chose to carry
+ * on at the closing question or ended planning early; the summary cannot tell them apart.
+ */
+const endedConversation = { label: "Finished planning", Icon: ChevronsRightIcon, tone: "" };
 
 const responseTime = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -60,10 +66,23 @@ export function WorkflowAgentReplies({
   const newInputs = steps
     .slice(previousAgentIndex + 1, agentIndex)
     .filter((step) => step.kind === "input");
+  // Later Conversation turns only add the person's latest answer.
+  const agent = steps[agentIndex];
+  const round = agent?.kind === "agent" && agent.conversation ? (progress.round ?? 0) : 0;
+  const latestAnswer = round
+    ? progress.responses.findLast(
+        (response) =>
+          response.operation === "input" &&
+          response.stepId === progress.stepId &&
+          response.generation === progress.generation,
+      )
+    : undefined;
   return progress.responses.map((response) => {
-    if (!response.text) return null;
+    if (!response.text || (round && response !== latestAnswer)) return null;
     let label: string;
-    if (response.operation === "input") {
+    if (response === latestAnswer) {
+      label = `Answer to question ${round}`;
+    } else if (response.operation === "input") {
       const input = newInputs.find((step) => step.id === response.stepId);
       if (!input || response.generation !== progress.generation) return null;
       label = input.question;
@@ -144,7 +163,10 @@ export function WorkflowCheckpointHistory({
               <h2 className="font-semibold">{title}</h2>
               <ol className="space-y-3">
                 {group.map((response) => {
-                  const { label, Icon, tone } = responseOutcomes[response.operation];
+                  const { label, Icon, tone } =
+                    response.operation === "input" && response.text === null
+                      ? endedConversation
+                      : responseOutcomes[response.operation];
                   const date = parseTimestampDate(response.createdAt);
                   return (
                     <li

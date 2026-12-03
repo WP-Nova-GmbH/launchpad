@@ -10959,6 +10959,122 @@ it.effect("only copies a stopped workflow's native checkpoint for its exact froz
   ).pipe(Effect.provide(NodeServices.layer)),
 );
 
+it.effect.each(["turn-1", "turn-2"] as const)(
+  "copies a waiting Conversation question's native checkpoint only for the turn that asked it (%s)",
+  (capturedTurn) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* workflowCaptureFixture;
+        const path = yield* Path.Path;
+        const turnId = asTurnId(capturedTurn);
+        yield* makeThreadNativeCheckpoint(f.sql).capture(
+          { threadId: f.binding.threadId, turnId, artifactRoot: path.join(f.root, "checkpoints") },
+          Effect.fnUntraced(function* (stage) {
+            const directory = path.join(stage, "conversation");
+            yield* f.fs.makeDirectory(directory);
+            yield* f.fs.writeFileString(path.join(directory, "manifest.json"), "{}");
+            yield* f.fs.copyFile(f.rollout, path.join(directory, "rollout.jsonl"));
+            return { directory, nativeThreadId: nativeIdForCheckpoint };
+          }),
+        );
+        yield* f.sql`INSERT INTO provider_session_runtime (
+          thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at,
+          resume_cursor_json, runtime_payload_json
+        ) VALUES (${f.binding.threadId},'codex','codex','codex','full-access','stopped',
+          ${f.run.createdAt},${encodeJson({ threadId: nativeIdForCheckpoint, resumePolicy: "require-existing" })},
+          ${encodeJson({
+            stoppedRuntimeEventsDrained: true,
+            providerContinuation: {
+              ...f.run.providerContinuation,
+              workflowJobId: f.binding.jobId,
+              runtimeEpisode: "previous-episode",
+            },
+          })}
+        )`;
+        const plan = f.run.workflow.definition.steps[0]!;
+        if (plan.kind !== "agent") throw new Error("Expected the fixture to start with an Agent");
+        const checkpoint = {
+          checkpointId: "plan-question",
+          kind: "input" as const,
+          stepId: plan.id,
+          generation: 0,
+          role: "member" as const,
+          question: "Which export formats?",
+          // The question was asked by turn-1; turn-2 belongs to no waiting question.
+          result: {
+            checkpointId: "plan-result",
+            kind: "review" as const,
+            stepId: plan.id,
+            generation: 0,
+            role: "member" as const,
+            turnId: asTurnId("turn-1"),
+            checkpointRef: "refs/t3/plan",
+            checkpointTurnCount: 1,
+          },
+        };
+        yield* f.store.save({
+          ...f.run,
+          workflow: {
+            ...f.run.workflow,
+            definition: {
+              ...f.run.workflow.definition,
+              steps: [
+                { ...plan, conversation: { role: "member" } },
+                { kind: "review", id: "review", title: "Review", role: "maintainer" },
+              ],
+            },
+          },
+          sequence: {
+            cursor: 0,
+            generation: 0,
+            started: true,
+            stepStartedAt: f.run.createdAt,
+            completed: [],
+            responses: [],
+            feedback: null,
+          },
+          executionReserved: false,
+          progress: {
+            ...f.run.progress,
+            revision: f.run.progress.revision + 1,
+            status: "awaiting_input",
+            checkpoint,
+          },
+        });
+        yield* f.sql`UPDATE workflow_result_outbox SET status='acknowledged' WHERE job_id=${f.binding.jobId}`;
+        const [publication] = yield* f.sql<{
+          id: string;
+          revision: number;
+          sourceSequence: number;
+        }>`
+          SELECT publication_id AS id,revision,source_sequence AS "sourceSequence"
+          FROM workflow_result_outbox WHERE job_id=${f.binding.jobId} ORDER BY revision DESC LIMIT 1`;
+        const operationId = NodeCrypto.randomUUID();
+        yield* f.sql`UPDATE thread_execution_fences SET operation_id=${operationId},phase='frozen',
+          frozen_sequence=${publication!.sourceSequence} WHERE thread_id=${f.binding.threadId}`;
+        const capture = f.provider.checkpointConversation!({
+          threadId: f.binding.threadId,
+          turnId,
+          captureOperationId: operationId,
+          workflowCheckpoint: {
+            jobId: f.binding.jobId,
+            checkpointId: checkpoint.checkpointId,
+            checkpointGeneration: 0,
+            publicationId: publication!.id,
+            publicationRevision: publication!.revision,
+          },
+        });
+        if (capturedTurn === "turn-1") yield* capture;
+        else yield* Effect.flip(capture);
+        assert.lengthOf(
+          yield* f.sql`SELECT 1 FROM thread_native_checkpoints WHERE thread_id=${f.binding.threadId}
+          AND capture_operation_id=${operationId}`,
+          capturedTurn === "turn-1" ? 1 : 0,
+        );
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
 it.effect(
   "captures the latest stopped Codex follow-up without changing the finished workflow result",
   () =>

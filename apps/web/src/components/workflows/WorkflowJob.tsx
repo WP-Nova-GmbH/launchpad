@@ -6,6 +6,7 @@ import {
   ArrowLeftIcon,
   ArrowUpRightIcon,
   ChevronDownIcon,
+  ChevronsRightIcon,
   ClipboardCheckIcon,
   ClockIcon,
   CloudIcon,
@@ -16,6 +17,7 @@ import {
   type LucideIcon,
   LockKeyholeIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   MonitorIcon,
   PauseIcon,
   PlayIcon,
@@ -70,6 +72,7 @@ import {
   workflowManualSubmission,
   workflowViewerControls,
   workflowApprovalPending,
+  workflowConversationAtLimit,
 } from "@t3tools/client-runtime/relay/workflow-responses";
 import {
   sameWorkflowResultCheckpoint,
@@ -129,6 +132,13 @@ import { sameOrganizationSkills } from "@t3tools/client-runtime/organizationSkil
 import { Textarea } from "../ui/textarea";
 import { searchableSetting } from "../settings/settingsSearch";
 import { WorkflowProgress } from "./WorkflowProgress";
+import { WorkflowConversationQuestion } from "./WorkflowConversationQuestion";
+import {
+  defaultWorkflowConversationChoice,
+  workflowConversationCheckpoint,
+  workflowConversationResponse,
+  type WorkflowConversationChoice,
+} from "./workflowConversation";
 import { workflowRunsBackLocation, workflowRunsReturnForJob } from "./workflowRunsNavigation";
 import {
   WORKFLOW_REVIEW_ANCHOR,
@@ -467,6 +477,8 @@ export function WorkflowJob({
   const retryPreparationButton = useRunActionFocus(key, runHeading);
   const runControlsTrigger = useRef<HTMLButtonElement>(null);
   const [cancelDialogKey, setCancelDialogKey] = useState<string | null>(null);
+  /** The run and Conversation question whose "End planning now?" confirmation is open. */
+  const [finishDialogFor, setFinishDialogFor] = useState<string | null>(null);
   const [checkpointAccessCheck, setCheckpointAccessCheck] = useState<{
     key: string;
     checkpointId: string;
@@ -566,6 +578,11 @@ export function WorkflowJob({
     [key],
   );
   const [openFeedbackKey, setOpenFeedbackKey] = useState<string | null>(null);
+  const [conversationAnswer, setConversationAnswer] = useState<{
+    key: string;
+    choice: WorkflowConversationChoice;
+  } | null>(null);
+  const [finishRequest, setFinishRequest] = useState<{ key: string; epoch: number } | null>(null);
   const feedbackInput = useRef<HTMLTextAreaElement>(null);
   const feedbackButton = useRef<HTMLButtonElement>(null);
   const feedbackFocus = useRef<{
@@ -624,6 +641,18 @@ export function WorkflowJob({
   const response = checkpoint ? (responseDrafts[checkpoint.checkpointId] ?? "") : "";
   const feedbackKey = `${key}:${checkpoint?.checkpointId ?? ""}`;
   const feedbackOpen = openFeedbackKey === feedbackKey;
+  const conversation = workflowConversationCheckpoint(checkpoint);
+  // Past the answer limit the executor only accepts ending the conversation.
+  const conversationAtLimit = !!conversation && workflowConversationAtLimit(selectedJob?.progress);
+  const conversationChoice = conversation
+    ? conversationAnswer?.key === feedbackKey
+      ? conversationAnswer.choice
+      : defaultWorkflowConversationChoice(conversation, response)
+    : null;
+  const conversationResponse =
+    conversation && !conversationAtLimit
+      ? workflowConversationResponse(conversation, conversationChoice, response)
+      : null;
   const manualHold =
     selectedJob?.status === "paused" && selectedJob.progress?.manualPause?.state === "paused";
   const saving = selectedJob?.progress?.resultSaving;
@@ -823,7 +852,8 @@ export function WorkflowJob({
     scope,
     jobId,
   ]);
-  const respond = async (operation: Operation) => {
+  /** `finish` ends a Conversation step instead of answering its question. */
+  const respond = async (operation: Operation, finish = false) => {
     if (!selectedJob || busy || (manualState.responsePending && operation !== "cancel")) return;
     const currentReads = appAtomRegistry.get(workflowJobReadAtom);
     const currentRead = currentReads.jobs[key] ?? emptyWorkflowJobRead;
@@ -847,6 +877,17 @@ export function WorkflowJob({
         return;
     }
     const currentReview = appAtomRegistry.get(workflowDraftAtom).reviews[key];
+    const draftText = checkpoint
+      ? (appAtomRegistry.get(workflowDraftAtom).responses[key]?.[checkpoint.checkpointId] ?? "")
+      : "";
+    const answer =
+      operation !== "input" || !conversation
+        ? null
+        : finish
+          ? ({ finish: true } as const)
+          : conversationAtLimit
+            ? null
+            : workflowConversationResponse(conversation, conversationChoice, draftText);
     if (
       (operation === "approve" &&
         (!viewerControls.canApprove ||
@@ -874,9 +915,8 @@ export function WorkflowJob({
           !!currentRead.error ||
           !!currentRead.mutation ||
           !checkpoint ||
-          !appAtomRegistry
-            .get(workflowDraftAtom)
-            .responses[key]?.[checkpoint.checkpointId]?.trim()))
+          (finish && !conversation) ||
+          (operation === "input" && conversation ? !answer : !draftText.trim())))
     )
       return;
     if (
@@ -921,6 +961,7 @@ export function WorkflowJob({
     ) {
       setPendingRetry({ key, epoch: request.epoch, operation });
     }
+    if (answer && "finish" in answer) setFinishRequest({ key, epoch: request.epoch });
     const current = appAtomRegistry.get(workflowDraftAtom);
     let intent = current.manual[key];
     if (operation === "pause" || operation === "resume") {
@@ -943,29 +984,43 @@ export function WorkflowJob({
           }
         : operation === "pause" || operation === "resume"
           ? intent!.control
-          : operation === "input" || operation === "request_changes"
-            ? {
-                operation,
-                checkpointId: checkpoint!.checkpointId,
-                expectedRevision: selectedJob.progress!.revision,
-                text: current.responses[key]?.[checkpoint!.checkpointId] ?? "",
-                ...(skills?.length ? { organizationSkills: skills } : {}),
-              }
-            : operation === "approve"
+          : operation === "input"
+            ? answer && "finish" in answer
               ? {
                   operation,
                   checkpointId: checkpoint!.checkpointId,
                   expectedRevision: selectedJob.progress!.revision,
+                  finish: true as const,
                 }
-              : operation === "retry_action"
+              : {
+                  operation,
+                  checkpointId: checkpoint!.checkpointId,
+                  expectedRevision: selectedJob.progress!.revision,
+                  text: answer?.text ?? current.responses[key]?.[checkpoint!.checkpointId] ?? "",
+                }
+            : operation === "request_changes"
+              ? {
+                  operation,
+                  checkpointId: checkpoint!.checkpointId,
+                  expectedRevision: selectedJob.progress!.revision,
+                  text: current.responses[key]?.[checkpoint!.checkpointId] ?? "",
+                  ...(skills?.length ? { organizationSkills: skills } : {}),
+                }
+              : operation === "approve"
                 ? {
                     operation,
-                    actionId: actionState.action!.actionId,
+                    checkpointId: checkpoint!.checkpointId,
                     expectedRevision: selectedJob.progress!.revision,
                   }
-                : operation === "retry_preparation" || operation === "retry_cancellation"
-                  ? { operation, expectedRevision: selectedJob.progress!.revision }
-                  : { operation };
+                : operation === "retry_action"
+                  ? {
+                      operation,
+                      actionId: actionState.action!.actionId,
+                      expectedRevision: selectedJob.progress!.revision,
+                    }
+                  : operation === "retry_preparation" || operation === "retry_cancellation"
+                    ? { operation, expectedRevision: selectedJob.progress!.revision }
+                    : { operation };
     recordWorkflowResponse(appAtomRegistry, scope, jobId, {
       checkpointId: checkpoint?.checkpointId ?? null,
       operation,
@@ -1202,6 +1257,11 @@ export function WorkflowJob({
       ? submission
       : undefined;
   const sendingCheckpoint = !!read.mutation && ownSend?.requestEpoch === read.epoch;
+  const sendingFinish =
+    !!conversation &&
+    !!read.mutation &&
+    finishRequest?.key === key &&
+    finishRequest.epoch === read.epoch;
   const unknownCheckpointResponse =
     manualState.responsePending &&
     selectedJob.pendingResponseOperation === undefined &&
@@ -1211,6 +1271,7 @@ export function WorkflowJob({
     waiting &&
     !approvalPending &&
     (sendingCheckpoint ||
+      sendingFinish ||
       unknownCheckpointResponse ||
       (manualState.responsePending &&
         selectedJob.pendingResponseOperation === checkpointOperation));
@@ -1242,7 +1303,9 @@ export function WorkflowJob({
       : null;
   const responseReceipt =
     submittedResponse === null
-      ? undefined
+      ? sendingFinish
+        ? { text: "End planning and carry on", label: "Response being sent" }
+        : undefined
       : {
           text: submittedResponse,
           label: sendingCheckpoint
@@ -1439,10 +1502,11 @@ export function WorkflowJob({
         ? "Couldn’t confirm the pull request"
         : "Couldn’t open pull request";
   const canRetryPublishing = canConfigure && actionState.canRetry;
+  const InputIcon = conversation ? MessagesSquareIcon : MessageSquareIcon;
   const StatusIcon = running
     ? ActivityIcon
     : needsInput
-      ? MessageSquareIcon
+      ? InputIcon
       : needsReview
         ? ClipboardCheckIcon
         : paused && !publishingFailure
@@ -1532,10 +1596,24 @@ export function WorkflowJob({
     selectedJob.detail !== "Response saved; waiting for the environment."
       ? selectedJob.detail
       : null;
+  const conversationRound = selectedJob.progress?.round ?? 0;
+  const conversationProgress = !conversation
+    ? null
+    : !conversation.closing
+      ? `Question ${conversationRound + 1}`
+      : conversationRound
+        ? `after ${conversationRound} ${conversationRound === 1 ? "question" : "questions"}`
+        : null;
+  const checkpointTitle = [
+    checkpointStep?.title ?? (input ? "Input checkpoint" : "Review checkpoint"),
+    conversationProgress,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const taskTitle = composingFeedback
     ? "Request changes"
-    : waiting && (!stepRepeatsWorkflowName || checkpointResponsePending)
-      ? (checkpointStep?.title ?? (input ? "Input checkpoint" : "Review checkpoint"))
+    : waiting && (!stepRepeatsWorkflowName || checkpointResponsePending || conversation)
+      ? checkpointTitle
       : terminal
         ? statusLabel
         : selectedJob.status === "queued"
@@ -1553,7 +1631,7 @@ export function WorkflowJob({
     !checkpointResponsePending &&
     !composingFeedback;
   const checkpointPanel = composingFeedback || checkpointResponsePending;
-  const TaskIcon = checkpointPanel ? (input ? MessageSquareIcon : ClipboardCheckIcon) : StatusIcon;
+  const TaskIcon = checkpointPanel ? (input ? InputIcon : ClipboardCheckIcon) : StatusIcon;
   const resumeAction =
     canConfigure && manualState.canResume ? (
       <Button
@@ -1734,6 +1812,95 @@ export function WorkflowJob({
         </div>
       ) : null}
     </>
+  ) : composerOpen && conversation ? (
+    <form
+      ref={checkpointForm}
+      className="space-y-3"
+      key={feedbackKey}
+      onSubmit={(event) => {
+        event.preventDefault();
+        void respond("input");
+      }}
+    >
+      <WorkflowConversationQuestion
+        checkpoint={conversation}
+        draftRef={feedbackInput}
+        answer={
+          conversationAtLimit
+            ? undefined
+            : {
+                choice: conversationChoice,
+                draft: response,
+                onChoose: (choice) => setConversationAnswer({ key: feedbackKey, choice }),
+                onDraftChange: (text) => {
+                  setResponse(text);
+                  setConversationAnswer({
+                    key: feedbackKey,
+                    choice: text.trim()
+                      ? "other"
+                      : conversationChoice === "other"
+                        ? defaultWorkflowConversationChoice(conversation, "")
+                        : conversationChoice,
+                  });
+                },
+              }
+        }
+      />
+      {conversationAtLimit ? (
+        <p className="text-xs text-muted-foreground">
+          This conversation reached its answer limit. End planning to carry on.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {conversationAtLimit || !conversation.closing ? (
+          <div className={conversationAtLimit ? undefined : "mr-auto"}>
+            <Button
+              type="button"
+              variant={conversationAtLimit ? "default" : "ghost-muted"}
+              size="sm"
+              onClick={() => setFinishDialogFor(`${key}:${conversation.checkpointId}`)}
+            >
+              <ChevronsRightIcon aria-hidden />
+              End planning now
+            </Button>
+            <AlertDialog
+              open={finishDialogFor === `${key}:${conversation.checkpointId}`}
+              onOpenChange={(open) => {
+                if (!open) setFinishDialogFor(null);
+              }}
+            >
+              <AlertDialogPopup>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>End planning now?</AlertDialogTitle>
+                  <AlertDialogDescription>
+                    The agent stops asking and the run carries on.
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <Button type="button" variant="outline" onClick={() => setFinishDialogFor(null)}>
+                    Keep planning
+                  </Button>
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      setFinishDialogFor(null);
+                      void respond("input", true);
+                    }}
+                  >
+                    End planning
+                  </Button>
+                </AlertDialogFooter>
+              </AlertDialogPopup>
+            </AlertDialog>
+          </div>
+        ) : null}
+        {conversationAtLimit ? null : (
+          <Button type="submit" size="sm" disabled={!conversationResponse}>
+            {conversationResponse && "finish" in conversationResponse ? "Carry on" : "Answer"}
+          </Button>
+        )}
+      </div>
+    </form>
   ) : composerOpen && checkpoint ? (
     <form
       ref={checkpointForm}
@@ -1798,7 +1965,9 @@ export function WorkflowJob({
     </form>
   ) : readOnlyCheckpoint || (waiting && input && currentInput) ? (
     <>
-      {checkpoint?.kind === "input" && !inputInThread ? (
+      {conversation ? (
+        <WorkflowConversationQuestion checkpoint={conversation} />
+      ) : checkpoint?.kind === "input" && !inputInThread ? (
         <p className="text-sm font-medium">{checkpoint.question}</p>
       ) : null}
       {checkpointAccessMessage ? (
@@ -2091,10 +2260,18 @@ export function WorkflowJob({
     </RunStepFooter>
   ) : inputInThread ? (
     <RunStepFooter
-      icon={MessageSquareIcon}
+      icon={InputIcon}
       attention
-      title={checkpoint.question}
-      hint={composerOpen ? "Your answer will be passed to the workflow." : undefined}
+      title={conversation ? checkpointTitle : checkpoint.question}
+      hint={
+        !composerOpen
+          ? undefined
+          : conversation
+            ? conversation.closing
+              ? undefined
+              : "Your answer starts the agent’s next turn."
+            : "Your answer will be passed to the workflow."
+      }
     >
       {checkpointResponse}
     </RunStepFooter>
@@ -2122,13 +2299,11 @@ export function WorkflowJob({
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 border-b pb-3">
           <h2 className="flex min-w-0 items-center gap-2 text-sm font-medium">
             {input ? (
-              <MessageSquareIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <InputIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             ) : (
               <ClipboardCheckIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
             )}
-            {composingFeedback
-              ? "Request changes"
-              : (checkpointStep?.title ?? (input ? "Input checkpoint" : "Review checkpoint"))}
+            {composingFeedback ? "Request changes" : checkpointTitle}
           </h2>
           {stepIndex >= 0 ? (
             <p className="text-xs text-muted-foreground">

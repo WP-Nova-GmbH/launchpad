@@ -1133,7 +1133,9 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
             case "approve":
               return client.workflows.respond({ ...request, payload });
             case "input":
-              return client.workflows.respond({ ...request, payload });
+              return "finish" in payload
+                ? client.workflows.respond({ ...request, payload })
+                : client.workflows.respond({ ...request, payload });
             case "request_changes":
               return client.workflows.respond({ ...request, payload });
             case "retry_action":

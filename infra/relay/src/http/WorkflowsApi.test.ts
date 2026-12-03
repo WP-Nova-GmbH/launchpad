@@ -818,12 +818,19 @@ for (const operation of ["pause", "resume", "input", "request_changes"] as const
         const payload =
           operation === "pause" || operation === "resume"
             ? { operation, controlId: "control", expectedRevision: 5 }
-            : {
-                operation,
-                checkpointId: operation === "input" ? "input" : "review",
-                expectedRevision: 5,
-                text: "Keep this response",
-              };
+            : operation === "input"
+              ? {
+                  operation,
+                  checkpointId: "input",
+                  expectedRevision: 5,
+                  text: "Keep this response",
+                }
+              : {
+                  operation,
+                  checkpointId: "review",
+                  expectedRevision: 5,
+                  text: "Keep this response",
+                };
         const saved = yield* h.respond(payload);
         assert.strictEqual(saved.requiredProtocol, 8);
         assert.deepStrictEqual(saved.origin, origin);
@@ -879,7 +886,9 @@ for (const operation of ["approve", "input", "request_changes"] as const)
       const payload =
         operation === "approve"
           ? { operation, checkpointId, expectedRevision: 5 }
-          : { operation, checkpointId, expectedRevision: 5, text: "Keep this response" };
+          : operation === "input"
+            ? { operation, checkpointId, expectedRevision: 5, text: "Keep this response" }
+            : { operation, checkpointId, expectedRevision: 5, text: "Keep this response" };
       const pending = yield* h.respond(payload);
       assert.isTrue(pending.responsePending);
       assert.isTrue((yield* h.refresh())!.responsePending);
@@ -1070,7 +1079,9 @@ function savingCheckpoint(
   const response: typeof RespondToWorkflowJob.Type =
     operation === "approve"
       ? { operation, checkpointId, expectedRevision: 5 }
-      : { operation, checkpointId, expectedRevision: 5, text: "Keep this response" };
+      : operation === "input"
+        ? { operation, checkpointId, expectedRevision: 5, text: "Keep this response" }
+        : { operation, checkpointId, expectedRevision: 5, text: "Keep this response" };
   const updated: WorkflowJobRecord = {
     ...row,
     status,

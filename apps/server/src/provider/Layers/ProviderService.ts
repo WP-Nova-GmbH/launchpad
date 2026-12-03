@@ -4652,6 +4652,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             (!finished &&
               run.progress.checkpoint?.kind === "review" &&
               run.progress.checkpoint.turnId !== input.turnId) ||
+            // A Conversation question must capture the turn that asked it.
+            (!finished &&
+              run.progress.checkpoint?.kind === "input" &&
+              run.progress.checkpoint.result &&
+              run.progress.checkpoint.result.turnId !== input.turnId) ||
             !runtime ||
             !hasDrainedWorkflowWriter(runtime) ||
             runtime.provider !== "codex" ||
