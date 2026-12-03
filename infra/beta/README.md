@@ -36,8 +36,40 @@ for llima-web. The relay and connector readiness endpoints use loopback ports
 `8610` and `8611`. Relay state is stored under `/var/lib/launchpad-beta` and its
 database uses the `launchpad-beta_postgres` Docker volume.
 
-Run the same command after checking out a newer commit or changing integration
-credentials. The script reuses the existing PostgreSQL volume and E2B deployment.
+For routine code updates on `wp-worker01`, run this from `~/launchpad-beta`:
+
+```sh
+./scripts/deploy-beta.sh --update-existing --revision <full-commit-sha>
+```
+
+The command takes the host lock, fetches the commit if needed, and fast-forwards
+the existing checkout before building. Leave the checkout at its current revision
+until the command takes the lock. A fresh runner build requires 16 GiB free on
+the filesystems backing E2B's templates and build cache. If space is short, use
+the [snapshot cleanup report](../../docs/operations/e2b-snapshot-cleanup.md) to identify unused layers.
+
+On the **first update from an older checkout**, fetch the selected commit from
+the Launchpad origin or a verified Git bundle. Set `revision` to its full SHA
+and run the entry point directly from that Git object:
+
+```bash
+set -o pipefail
+git show "${revision}:scripts/deploy-beta.sh" | bash -s -- --update-existing --revision "$revision"
+```
+
+If migrations completed but the new relay failed its health check, rerun the
+update command with the same SHA or a descendant containing the relay fix.
+Recovery requires the same migration files, Compose definition, runner inputs,
+and matching database and host state. It reuses the verified runner, starts the
+relay, and checks its new public deployment ID before clearing the recovery
+files. An unconfirmed migration or unexpected change needs investigation. Keep
+`/var/lib/launchpad-beta/.relay-update` in place while investigating.
+See the [Linux beta deployment skill](../../.agents/skills/deploy-launchpad-beta/SKILL.md)
+for preflight and verification.
+
+The full setup command above also applies intentional configuration changes on a
+stock host. Review the current installation and private configuration first.
+The script reuses the existing PostgreSQL volume and E2B deployment.
 It reuses the verified runner when its source and build inputs match. After the
 public health check passes, it removes superseded beta relay images that have no
 containers. E2B templates and VM snapshots are retained.

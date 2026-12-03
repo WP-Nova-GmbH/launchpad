@@ -1,4 +1,21 @@
 # Sourced by the beta deployment after checking for a clean checkout.
+require_runner_build_space() {
+  # A previous build exhausted 9.7 GiB. Keep headroom for E2B and its database.
+  local required_mib=$((16 * 1024)) path free_kib free_mib
+  local least_mib=$required_mib limiting_path=
+  for path in /var/lib/e2b/storage/{templates,build-cache}; do
+    free_kib=$(sudo -n env LC_ALL=C df -Pk "$path" | awk 'NR == 2 && $4 ~ /^[0-9]+$/ {print $4}') &&
+      [[ -n "$free_kib" ]] || die "Could not measure free space on $path."
+    free_mib=$((free_kib / 1024))
+    if (( free_mib < least_mib )); then
+      least_mib=$free_mib
+      limiting_path=$path
+    fi
+  done
+  [[ -z "$limiting_path" ]] ||
+    die "Runner build needs $required_mib MiB free on $limiting_path. Available: $least_mib MiB. Shortfall: $((required_mib - least_mib)) MiB. Check the E2B snapshot collector for unused layers before retrying."
+}
+
 runner_source_fingerprint() {
   # Include the runner's web bundle and its license inputs outside apps/web.
   git ls-tree -r -z "$1" -- \
@@ -23,8 +40,15 @@ relay_migration_fingerprint() {
   ' sh 'SELECT md5(jsonb_agg(to_jsonb(m) ORDER BY id)::text) FROM drizzle.relay_migrations AS m'
 }
 
+can_restore_beta_relay() {
+  local before=$1 active after
+  active=$(sudo -n docker ps -q --filter 'name=^/launchpad-beta-relay-migrate$') &&
+    [[ -z "$active" && "$before" =~ ^[a-f0-9]{32}$ ]] &&
+    after=$(relay_migration_fingerprint) && [[ "$after" == "$before" ]]
+}
+
 migrate_beta_relay() {
-  local database_url=$1 previous_relay before after active_migration
+  local database_url=$1 previous_relay before active_migration
   local migration_container=launchpad-beta-relay-migrate
   active_migration="$(sudo -n docker ps -aq --filter "name=^/$migration_container$")"
   [[ -z "$active_migration" ]] || die "An earlier migration container still exists ($migration_container)."
@@ -45,9 +69,7 @@ migrate_beta_relay() {
 
   # Drizzle commits changes and the corresponding migration records in one transaction.
   if [[ -n "$previous_relay" ]]; then
-    if active_migration="$(sudo -n docker ps -q --filter "name=^/$migration_container$")" &&
-      [[ -z "$active_migration" ]] && after="$(relay_migration_fingerprint)" &&
-      [[ "$after" == "$before" ]]; then
+    if can_restore_beta_relay "$before"; then
       if sudo -n docker start "$previous_relay" >/dev/null; then
         die 'Database migration failed. The previous beta relay was restarted.'
       fi
@@ -68,3 +90,13 @@ retire_beta_relay_images() {
     sudo -n docker image rm --no-prune "$image" || return
   done <<< "$images"
 }
+
+verify_public_beta_health() (
+  body="$(mktemp)" || exit 1
+  trap 'rm -f -- "$body"' EXIT
+  identity="$(curl -q -fsS --max-time 10 --retry 10 --retry-delay 2 --retry-all-errors \
+    --output "$body" --write-out '%header{x-launchpad-deployment-id}' \
+    "$relay_url/health?deployment=$1")" || exit 1
+  [[ "$identity" == "$1" ]] &&
+    jq -e '.ok == true and .threadVmCapabilities.configured == true and .workflowVmCapabilities.execution == true' "$body" >/dev/null
+)

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Deploy Launchpad Beta"
+  short_description: "Update the Linux beta relay and E2B VM runner"
+  default_prompt: "Use $deploy-launchpad-beta to roll out the selected commit to the existing Linux beta and verify the relay and VM runner."
