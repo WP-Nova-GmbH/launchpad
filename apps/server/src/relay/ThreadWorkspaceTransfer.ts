@@ -28,6 +28,7 @@ import {
 } from "./ThreadWorkspaceTransferError.ts";
 
 import { ThreadWorkspaceManifest, type WorkspaceFile } from "@t3tools/contracts/threadTransfer";
+import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 export { ThreadWorkspaceManifest } from "@t3tools/contracts/threadTransfer";
 const decodeManifest = Schema.decodeUnknownEffect(ThreadWorkspaceManifest);
 const encodeManifest = Schema.encodeEffect(Schema.fromJsonString(ThreadWorkspaceManifest));
@@ -192,7 +193,17 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
     });
 });
 
-/** Requires a frozen thread and stopped external writers; never publishes or changes placement. */
+const findRepositoryRemote = Effect.fnUntraced(function* (root: string, canonicalKey: string) {
+  const urls = yield* git(root, ["config", "--get-regexp", "^remote\\..*\\.url$"], {
+    allowFailure: true,
+  });
+  for (const line of urls.code === 0 ? urls.stdout.split("\n") : []) {
+    const [, remote, url] = /^remote\.(.+)\.url (.+)$/u.exec(line.trim()) ?? [];
+    if (remote && url && normalizeGitRemoteUrl(url) === canonicalKey.toLowerCase()) return remote;
+  }
+  return undefined;
+});
+
 const findRemoteBase = Effect.fnUntraced(function* (root: string, remote: string, head: string) {
   for (const branch of ["HEAD", "main", "master"]) {
     const tip = yield* git(
@@ -209,6 +220,7 @@ const findRemoteBase = Effect.fnUntraced(function* (root: string, remote: string
   return undefined;
 });
 
+/** Requires a frozen thread and stopped external writers; never publishes or changes placement. */
 export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function* (input: {
   readonly threadId: string;
   readonly workspaceRoot: string;
@@ -218,7 +230,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   readonly environmentFileCheckoutKey?: string;
   readonly requiredFiles?: ReadonlyArray<string>;
   readonly gitBackedFiles?: true;
-  readonly baseRemote?: string;
+  readonly baseRepository?: string;
 }) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -324,10 +336,12 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
     ];
     for (const ref of refs) yield* git(temporaryGit, ["update-ref", ref.ref, ref.commit]);
     const bundlePath = path.join(directory, "repository.bundle");
-    const baseCommit =
-      input.baseRemote === undefined
+    const baseRemote =
+      input.baseRepository === undefined
         ? undefined
-        : yield* findRemoteBase(root, input.baseRemote, state.head);
+        : yield* findRepositoryRemote(root, input.baseRepository);
+    const baseCommit =
+      baseRemote === undefined ? undefined : yield* findRemoteBase(root, baseRemote, state.head);
     yield* git(temporaryGit, [
       "bundle",
       "create",

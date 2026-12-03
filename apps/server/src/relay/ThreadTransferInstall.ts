@@ -11,6 +11,7 @@ import { installThreadAttachments } from "./ThreadAttachmentTransfer.ts";
 import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
 import { ThreadHistoryBaselineImporter } from "./ThreadHistoryBaseline.ts";
 import { stageThreadTransferArchive, ThreadTransferArchiveError } from "./ThreadTransferArchive.ts";
+import type { FetchWorkspaceBase } from "./ThreadWorkspaceTransfer.ts";
 import type { ThreadHistoryArchiveManifest } from "./ThreadHistoryArchive.ts";
 
 /** Install one complete archive under an already frozen destination. This is not
@@ -39,6 +40,7 @@ export const installThreadTransferArchive = Effect.fn("installThreadTransferArch
     readonly importedAt: IsoDateTime;
     readonly freshCheckoutRoot?: string;
     readonly useLocalCodexAccount?: true;
+    readonly fetchBase?: FetchWorkspaceBase<never, never>;
   }) {
     const sql = yield* SqlClient.SqlClient;
     const fs = yield* FileSystem.FileSystem;
@@ -77,6 +79,7 @@ export const installThreadTransferArchive = Effect.fn("installThreadTransferArch
           artifactDirectory: input.artifactDirectory,
           destinationRoot: scratch,
           codexVersion: input.codexVersion,
+          ...(input.fetchBase ? { fetchBase: input.fetchBase } : {}),
         });
         const events = yield* Stream.runCollect(staged.history.events);
         let selectedInstance: ProviderInstanceId | undefined;

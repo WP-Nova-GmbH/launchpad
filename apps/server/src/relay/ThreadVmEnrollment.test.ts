@@ -8,6 +8,7 @@ import {
 } from "@t3tools/contracts/relay";
 import {
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import {
@@ -176,6 +177,36 @@ describe("thread VM enrollment", () => {
       expect(h.requests[0]?.threadTransferFormats).toEqual(THREAD_TRANSFER_GIT_BACKED_FORMATS);
       expect((yield* readInstalledThreadVm())?.threadTransferFormats).toEqual(
         THREAD_TRANSFER_GIT_BACKED_FORMATS,
+      );
+    }).pipe(h.provide);
+  });
+  it.effect("signs thin workspace support only alongside Git-backed support", () => {
+    const h = harness();
+    return Effect.gen(function* () {
+      h.setReply({ ...response, threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS });
+      expect(
+        (yield* enrollThreadVm({ ...input, moveThinWorkspace: true })).threadTransferFormats,
+      ).toEqual(THREAD_TRANSFER_SUPPORTED_FORMATS);
+      expect(h.requests[0]?.threadTransferFormats).toEqual(THREAD_TRANSFER_SUPPORTED_FORMATS);
+    }).pipe(h.provide);
+  });
+  it.effect("signs and persists thin workspace support when the relay bootstrap permits it", () => {
+    const h = harness();
+    const capable = {
+      ...input,
+      moveGitBackedWorkspace: true as const,
+      moveThinWorkspace: true as const,
+    };
+    return Effect.gen(function* () {
+      h.setReply({ ...response, threadTransferFormats: THREAD_TRANSFER_GIT_BACKED_FORMATS });
+      expect(yield* Effect.flip(enrollThreadVm(capable))).toMatchObject({ stage: "response" });
+      h.setReply({ ...response, threadTransferFormats: THREAD_TRANSFER_THIN_FORMATS });
+      expect((yield* enrollThreadVm(capable)).threadTransferFormats).toEqual(
+        THREAD_TRANSFER_THIN_FORMATS,
+      );
+      expect(h.requests.at(-1)?.threadTransferFormats).toEqual(THREAD_TRANSFER_THIN_FORMATS);
+      expect((yield* readInstalledThreadVm())?.threadTransferFormats).toEqual(
+        THREAD_TRANSFER_THIN_FORMATS,
       );
     }).pipe(h.provide);
   });

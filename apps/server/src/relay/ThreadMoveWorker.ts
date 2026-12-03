@@ -61,6 +61,7 @@ import {
   packThreadTransferArchiveV2,
 } from "./ThreadTransferChunks.ts";
 import { installThreadTransferArchive } from "./ThreadTransferInstall.ts";
+import { fetchThreadVmRepositoryCommit, threadGithubRepository } from "./ThreadVmGithubFetch.ts";
 import {
   assertThreadTransferProbeCheckpoint,
   assertThreadTransferReady,
@@ -164,6 +165,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     | Effect.Services<ReturnType<typeof archive.exportSource>>
     | Effect.Services<ReturnType<typeof inspectThreadHistoryArchive>>
     | Effect.Services<ReturnType<typeof installThreadTransferArchive>>
+    | Effect.Services<ReturnType<ReturnType<typeof fetchThreadVmRepositoryCommit>>>
     | Effect.Services<ReturnType<typeof prepareThreadTransfer>>
     | Effect.Services<ReturnType<ReturnType<typeof makeThreadCheckoutInstaller>["rollback"]>>
   >();
@@ -228,6 +230,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     sealedSha256: string | undefined,
     destination: ThreadMoveDestination,
     gitBackedFiles: boolean,
+    baseRepository: string | undefined,
   ) {
     const target = operationPath(owner, "source");
     if (yield* fs.exists(target)) {
@@ -242,7 +245,11 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           "The sealed source archive changed. Restore its saved bytes before retrying.",
           true,
         );
-      if (!gitBackedFiles && saved.manifest.workspace.format === "launchpad-workspace-v3")
+      const workspace = saved.manifest.workspace;
+      if (
+        (!gitBackedFiles && workspace.gitBackedPaths !== undefined) ||
+        (baseRepository === undefined && workspace.baseCommit !== undefined)
+      )
         return yield* fail(owner.threadId, "The move archive uses a different format.", true);
       yield* syncArchiveParent(target);
       return saved;
@@ -287,6 +294,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           attachmentsDir: config.attachmentsDir,
           serverDataRoot: config.stateDir,
           ...(gitBackedFiles ? { gitBackedFiles: true } : {}),
+          ...(baseRepository ? { baseRepository } : {}),
           ...(environmentFiles ? { skipLocalDirectories: true, environmentFiles } : {}),
           ...(source ? { environmentFileCheckoutKey: source.checkoutKey } : {}),
         },
@@ -1080,6 +1088,10 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         );
         return yield* error;
       }
+      const baseRepository =
+        encodingPolicy === "workspace-git-thin-v4-8MiB"
+          ? threadGithubRepository(move.repositoryCanonicalKeys)
+          : undefined;
       const priorCapture = yield* captures.get(owner.operationId);
       const sealedSha256 =
         priorCapture?.releaseOutcome === "sealed" ? priorCapture.manifestSha256! : undefined;
@@ -1165,7 +1177,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           owner,
           sealedSha256,
           head.destination,
-          encodingPolicy === "workspace-git-v3-8MiB",
+          encodingPolicy !== "v1-64MiB" && encodingPolicy !== "workspace-raw-v2-8MiB",
+          baseRepository,
         );
         // Reused archives must still match the exact frozen placement and event head.
         yield* verifySourceOwner(owner, saved);
@@ -1280,9 +1293,11 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       const saved = yield* inspectArchive(owner, directory);
       if (saved.sha256 !== expectedSha256)
         return yield* fail(owner.threadId, "The received move archive changed.");
+      const workspace = saved.manifest.workspace;
       if (
-        saved.manifest.workspace.format === "launchpad-workspace-v3" &&
-        encodingPolicy !== "workspace-git-v3-8MiB"
+        (workspace.gitBackedPaths !== undefined &&
+          (encodingPolicy === "v1-64MiB" || encodingPolicy === "workspace-raw-v2-8MiB")) ||
+        (workspace.baseCommit !== undefined && encodingPolicy !== "workspace-git-thin-v4-8MiB")
       )
         return yield* fail(owner.threadId, "The received move archive uses a different format.");
       return saved;
@@ -1675,6 +1690,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             }),
           ),
         );
+        const githubRepository = threadGithubRepository(move.repositoryCanonicalKeys);
         if (!model || (yield* registry.getInstance(model.instanceId))?.driverKind !== "codex")
           return yield* fail(
             owner.threadId,
@@ -1712,6 +1728,14 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           importedAt: yield* now,
           ...(freshCheckoutRoot ? { freshCheckoutRoot } : {}),
           ...(tracked ? {} : { useLocalCodexAccount: true }),
+          ...(tracked && githubRepository
+            ? {
+                fetchBase: (checkout: string, commit: string) =>
+                  fetchThreadVmRepositoryCommit(githubRepository)(checkout, commit).pipe(
+                    Effect.provideContext(context),
+                  ),
+              }
+            : {}),
         }).pipe(Effect.provideContext(context));
         if (freshCheckoutRoot)
           yield* configureThreadVmRepository(owner, freshCheckoutRoot).pipe(

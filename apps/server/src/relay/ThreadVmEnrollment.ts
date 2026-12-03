@@ -10,6 +10,7 @@ import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import {
   normalizeThreadTransferFormats,
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import { RELAY_THREAD_VM_ENROLL_PROOF_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
@@ -110,9 +111,11 @@ export const enrollThreadVm = Effect.fn("ThreadVmEnrollment.enroll")(function* (
   );
   const crypto = yield* Crypto.Crypto;
   const now = Math.floor((yield* DateTime.now).epochMilliseconds / 1000);
-  const formats = input.moveGitBackedWorkspace
-    ? THREAD_TRANSFER_GIT_BACKED_FORMATS
-    : THREAD_TRANSFER_SUPPORTED_FORMATS;
+  const formats = !input.moveGitBackedWorkspace
+    ? THREAD_TRANSFER_SUPPORTED_FORMATS
+    : input.moveThinWorkspace
+      ? THREAD_TRANSFER_THIN_FORMATS
+      : THREAD_TRANSFER_GIT_BACKED_FORMATS;
   const proof = yield* signRelayJwt({
     privateKey: keys.privateKey,
     typ: RELAY_THREAD_VM_ENROLL_PROOF_TYP,

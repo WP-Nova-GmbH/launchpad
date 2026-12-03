@@ -1486,12 +1486,16 @@ it.layer(testLayer)("portable workspace", (it) => {
       yield* f.git(["push", "origin", "HEAD:refs/heads/main"]);
       yield* f.git(["fetch", "origin"]);
       yield* f.git(["remote", "set-head", "origin", "main"]);
+      yield* f.git(["remote", "set-url", "origin", "git@github.com:Acme/Project.git"]);
       const base = yield* f.git(["rev-parse", "HEAD"]);
       yield* f.fs.writeFileString(f.path.join(f.source, "local.txt"), "not pushed\n");
       yield* f.git(["add", "local.txt"]);
       yield* f.git(["commit", "-m", "local", "--", "local.txt"]);
       const full = yield* exportThreadWorkspace(f.input);
-      const thin = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      const thin = yield* exportThreadWorkspace({
+        ...f.input,
+        baseRepository: "github.com/acme/project",
+      });
       expect(thin.manifest).toMatchObject({ format: "launchpad-workspace-v4", baseCommit: base });
       expect(thin.manifest.bundle.size).toBeLessThan(full.manifest.bundle.size / 10);
       const imported = yield* importThreadWorkspace({
@@ -1508,16 +1512,24 @@ it.layer(testLayer)("portable workspace", (it) => {
     }),
   );
 
-  it.effect("bundles the full history unless the remote's default branch is known", () =>
+  it.effect("bundles the full history unless the repository's default branch is known", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
-      yield* f.git(["remote", "add", "origin", f.path.join(f.root, "missing.git")]);
-      const unknown = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      const baseRepository = "github.com/acme/project";
+      yield* f.git(["remote", "add", "origin", "https://github.com/acme/project.git"]);
+      yield* f.git(["remote", "add", "fork", "https://github.com/someone/project.git"]);
+      yield* f.git(["update-ref", "refs/remotes/fork/main", f.head]);
+      const unknown = yield* exportThreadWorkspace({ ...f.input, baseRepository });
       expect(unknown.manifest.format).toBe("launchpad-workspace-v1");
       expect(unknown.manifest.baseCommit).toBeUndefined();
       expect((yield* importThreadWorkspace(f.request(unknown))).manifest.head).toBe(f.head);
       yield* f.git(["update-ref", "refs/remotes/origin/main", f.head]);
-      const known = yield* exportThreadWorkspace({ ...f.input, baseRemote: "origin" });
+      const other = yield* exportThreadWorkspace({
+        ...f.input,
+        baseRepository: "github.com/acme/elsewhere",
+      });
+      expect(other.manifest.baseCommit).toBeUndefined();
+      const known = yield* exportThreadWorkspace({ ...f.input, baseRepository });
       expect(known.manifest).toMatchObject({
         format: "launchpad-workspace-v4",
         baseCommit: f.head,

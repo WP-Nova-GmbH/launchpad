@@ -34,7 +34,11 @@ import {
   makeThreadHistoryArchive,
   ThreadHistoryArchiveManifest,
 } from "./ThreadHistoryArchive.ts";
-import { exportThreadWorkspace, importThreadWorkspace } from "./ThreadWorkspaceTransfer.ts";
+import {
+  exportThreadWorkspace,
+  type FetchWorkspaceBase,
+  importThreadWorkspace,
+} from "./ThreadWorkspaceTransfer.ts";
 import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import { attachmentRelativePath } from "../attachmentStore.ts";
@@ -76,6 +80,7 @@ export function makeThreadTransferArchive(
     readonly environmentFiles?: ReadonlyArray<string>;
     readonly environmentFileCheckoutKey?: string;
     readonly gitBackedFiles?: true;
+    readonly baseRepository?: string;
   }) {
     yield* assertWorkflowThreadReleased(sql, input.threadId).pipe(
       Effect.mapError((error) => fail(error.message)),
@@ -284,6 +289,7 @@ export function makeThreadTransferArchive(
           workspaceRoot,
           artifactRoot: directory,
           ...(gitBackedFiles ? { gitBackedFiles } : {}),
+          ...(input.baseRepository ? { baseRepository: input.baseRepository } : {}),
           ...(input.skipLocalDirectories
             ? {
                 skipLocalDirectories: true,
@@ -308,7 +314,7 @@ export function makeThreadTransferArchive(
       };
       let encoded = yield* encodeManifest(manifest);
       if (
-        workspace.manifest.format === "launchpad-workspace-v3" &&
+        workspace.manifest.gitBackedPaths !== undefined &&
         Buffer.byteLength(encoded) > THREAD_TRANSFER_MANIFEST_MAX_BYTES
       ) {
         // Decide before sealing so retries can reuse the same archive and encoding policy.
@@ -418,6 +424,7 @@ export const stageThreadTransferArchive = Effect.fn("stageThreadTransferArchive"
     readonly artifactDirectory: string;
     readonly destinationRoot: string;
     readonly codexVersion: string;
+    readonly fetchBase?: FetchWorkspaceBase<never, never>;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -466,6 +473,7 @@ export const stageThreadTransferArchive = Effect.fn("stageThreadTransferArchive"
         manifest: manifest.workspace,
         artifactDirectory: path.join(root, "workspace"),
         destinationRoot: directory,
+        ...(input.fetchBase ? { fetchBase: input.fetchBase } : {}),
       });
       const native = manifest.native
         ? yield* importCodexConversation({

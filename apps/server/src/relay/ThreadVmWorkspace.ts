@@ -5,7 +5,6 @@ import {
 } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Encoding from "effect/Encoding";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -16,6 +15,7 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
+import { GITHUB_REPOSITORY, githubFetchEnvironment } from "./ThreadVmGithubFetch.ts";
 import {
   decodeInstalledThreadVm,
   readInstalledThreadVm,
@@ -57,16 +57,6 @@ export class ThreadVmWorkspaceError extends Schema.TaggedError<ThreadVmWorkspace
 }
 const isWorkspaceError = Schema.is(ThreadVmWorkspaceError);
 const failure = (code: ThreadVmWorkspaceError["code"]) => new ThreadVmWorkspaceError({ code });
-const GITHUB_REPOSITORY = /^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu;
-const githubFetchEnvironment = (token: Redacted.Redacted<string>) => ({
-  GIT_CONFIG_COUNT: "2",
-  GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-  GIT_CONFIG_VALUE_0: `Authorization: Basic ${Encoding.encodeBase64(`x-access-token:${Redacted.value(token)}`)}`,
-  GIT_CONFIG_KEY_1: "http.followRedirects",
-  GIT_CONFIG_VALUE_1: "false",
-  GIT_TRACE_CURL: "0",
-  GIT_CURL_VERBOSE: "0",
-});
 const isCheckoutFailureCode = Schema.is(RelayThreadVmCheckoutFailureCode);
 const decodeSecret = (bytes: Uint8Array) =>
   Effect.try(() => new TextDecoder("utf-8", { fatal: true }).decode(bytes));

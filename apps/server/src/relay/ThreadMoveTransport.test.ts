@@ -334,46 +334,59 @@ it.effect("does not select a legacy encoding when relay discovery times out", ()
   }),
 );
 
-it.effect("offers Git-backed files only for a private VM move on a supporting relay", () =>
-  Effect.gen(function* () {
-    let supportsGitBackedWorkspace = false;
-    const transport = makeThreadMoveTransport(
-      () =>
-        makeExecutorRelayApiClient({
-          url: owner.relayUrl,
-          issuer: owner.relayUrl,
-          environmentCredential: "current-token",
-        }),
-      () => Effect.die("No artifact upload"),
-    );
-    const legacy = ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"];
-    yield* Effect.gen(function* () {
-      expect(yield* transport.sourceFormats(owner, true)).toEqual(legacy);
-      supportsGitBackedWorkspace = true;
-      expect(yield* transport.sourceFormats(owner)).toEqual(legacy);
-      expect(yield* transport.sourceFormats(owner, true)).toEqual([
-        ...legacy,
-        "launchpad-workspace-git-v3",
-      ]);
-    }).pipe(
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make((request) =>
-          Effect.sync(() =>
-            HttpClientResponse.fromWeb(
-              request,
-              Response.json({
-                ok: true,
-                service: "relay",
-                threadTransferFormats: legacy,
-                ...(supportsGitBackedWorkspace ? { moveGitBackedWorkspace: true } : {}),
-              }),
+it.effect(
+  "offers Git-backed and thin workspaces only for a private VM move on a supporting relay",
+  () =>
+    Effect.gen(function* () {
+      let supportsGitBackedWorkspace = false,
+        supportsThinWorkspace = false;
+      const transport = makeThreadMoveTransport(
+        () =>
+          makeExecutorRelayApiClient({
+            url: owner.relayUrl,
+            issuer: owner.relayUrl,
+            environmentCredential: "current-token",
+          }),
+        () => Effect.die("No artifact upload"),
+      );
+      const legacy = ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"];
+      yield* Effect.gen(function* () {
+        expect(yield* transport.sourceFormats(owner, true)).toEqual(legacy);
+        supportsGitBackedWorkspace = true;
+        expect(yield* transport.sourceFormats(owner)).toEqual(legacy);
+        expect(yield* transport.sourceFormats(owner, true)).toEqual([
+          ...legacy,
+          "launchpad-workspace-git-v3",
+        ]);
+        supportsThinWorkspace = true;
+        expect(yield* transport.sourceFormats(owner)).toEqual(legacy);
+        expect(yield* transport.sourceFormats(owner, true)).toEqual([
+          ...legacy,
+          "launchpad-workspace-git-v3",
+          "launchpad-workspace-git-thin-v4",
+        ]);
+        supportsGitBackedWorkspace = false;
+        expect(yield* transport.sourceFormats(owner, true)).toEqual(legacy);
+      }).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() =>
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  ok: true,
+                  service: "relay",
+                  threadTransferFormats: legacy,
+                  ...(supportsGitBackedWorkspace ? { moveGitBackedWorkspace: true } : {}),
+                  ...(supportsThinWorkspace ? { moveThinWorkspace: true } : {}),
+                }),
+              ),
             ),
           ),
         ),
-      ),
-    );
-  }),
+      );
+    }),
 );
 
 it.effect(

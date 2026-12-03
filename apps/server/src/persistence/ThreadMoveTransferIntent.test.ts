@@ -7,7 +7,9 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import migration from "./Migrations/086_ThreadMoveTransferIntents.ts";
 import gitBackedMigration from "./Migrations/096_GitBackedThreadMove.ts";
+import thinMigration from "./Migrations/097_ThinWorkspaceThreadMove.ts";
 import { makeThreadMoveTransferIntent } from "./ThreadMoveTransferIntent.ts";
+import { THREAD_TRANSFER_THIN_FORMATS } from "@t3tools/shared/threadTransferEncoding";
 
 const encodeJson = Schema.encodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const owner = { operationId: "move", threadId: "thread", environmentId: "source", generation: 2 };
@@ -104,7 +106,7 @@ it.effect("persists a source offer and immutable policy/hash across a database r
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
-it.effect("retains sealed legacy moves while accepting the Git-backed policy", () =>
+it.effect("retains sealed moves while accepting the Git-backed and thin policies", () =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* schema;
@@ -130,6 +132,20 @@ it.effect("retains sealed legacy moves while accepting the Git-backed policy", (
     expect(yield* intents.get(next)).toMatchObject({
       transferEncodingPolicy: "workspace-git-v3-8MiB",
       manifestSha256: "b".repeat(64),
+    });
+    const thin = { ...owner, operationId: "thin" };
+    yield* intents.create(thin, THREAD_TRANSFER_THIN_FORMATS);
+    expect(
+      yield* Effect.flip(intents.bind(thin, "workspace-git-thin-v4-8MiB", "c".repeat(64))),
+    ).toBeDefined();
+    yield* thinMigration;
+    yield* intents.bind(thin, "workspace-git-thin-v4-8MiB", "c".repeat(64));
+    expect(yield* intents.get(thin)).toMatchObject({
+      transferEncodingPolicy: "workspace-git-thin-v4-8MiB",
+      manifestSha256: "c".repeat(64),
+    });
+    expect(yield* intents.get(next)).toMatchObject({
+      transferEncodingPolicy: "workspace-git-v3-8MiB",
     });
     expect(yield* sql`PRAGMA foreign_key_check`).toEqual([]);
   }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
