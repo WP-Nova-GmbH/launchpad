@@ -99,6 +99,7 @@ import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as Jobs from "./jobs/Jobs.ts";
 import * as Workflows from "./jobs/Workflows.ts";
 import { workflowsApi } from "./http/WorkflowsApi.ts";
+import { boardsApi } from "./http/BoardsApi.ts";
 import { deliverPendingWorkflowJobs } from "./jobs/WorkflowDispatcher.ts";
 import { deliverLinearIssueStatuses } from "./workflowEvents/IssueStatus.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
@@ -192,6 +193,7 @@ const relayApiLayer = Layer.mergeAll(
   dpopClientApi,
   jobsApi,
   workflowsApi,
+  boardsApi,
   serverApi,
   projectCatalogServerApi,
   sourceControlServerApi,

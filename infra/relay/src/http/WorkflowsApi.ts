@@ -557,11 +557,18 @@ const encodeVmSubmissionKey = Schema.encodeSync(
     }),
   ),
 );
+const refuseBoardStageWorkflow = Effect.fnUntraced(function* (workflowId: string) {
+  if (yield* (yield* Workflows).ownedByBoard(workflowId))
+    return yield* new WorkflowInvalidError({
+      message: "This workflow belongs to a board stage. Change it on the board.",
+    });
+});
 export const saveRepositoryWorkflow = Effect.fn("WorkflowsApi.save")(function* (
   repositoryId: string,
   payload: typeof import("@t3tools/contracts/workflows").SaveRepositoryWorkflow.Type,
 ) {
   const membership = yield* authorizeWorkflowRepository(repositoryId, true);
+  yield* refuseBoardStageWorkflow(payload.workflowId);
   const store = yield* Workflows;
   const previous = yield* store.get(payload.workflowId);
   if (
@@ -627,6 +634,7 @@ export const runRepositoryWorkflow = Effect.fn("WorkflowsApi.run")(function* (
   payload: typeof RunRepositoryWorkflow.Type,
 ) {
   const membership = yield* authorizeWorkflowRepository(repositoryId);
+  yield* refuseBoardStageWorkflow(payload.workflowId);
   const store = yield* Workflows;
   const organizationId = membership.organization.organizationId;
   const scope = { organizationId, repositoryId, submitterUserId: membership.userId };

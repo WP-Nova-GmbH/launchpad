@@ -123,6 +123,7 @@ import { sourceControlServerApi } from "../src/http/SourceControlApi.ts";
 import { organizationApi, repositoriesApi } from "../src/http/TenancyApi.ts";
 import * as Workflows from "../src/jobs/Workflows.ts";
 import { workflowsApi } from "../src/http/WorkflowsApi.ts";
+import { boardsApi } from "../src/http/BoardsApi.ts";
 import { workflowVmPreparationLayer } from "../src/jobs/WorkflowVmPreparation.ts";
 import { deliverPendingWorkflowJobs } from "../src/jobs/WorkflowDispatcher.ts";
 import { deliverLinearIssueStatuses } from "../src/workflowEvents/IssueStatus.ts";
@@ -532,6 +533,7 @@ const relayApiLayer = Layer.mergeAll(
   dpopClientApi,
   jobsApi,
   workflowsApi,
+  boardsApi,
   serverApi,
   projectCatalogServerApi,
   sourceControlServerApi,

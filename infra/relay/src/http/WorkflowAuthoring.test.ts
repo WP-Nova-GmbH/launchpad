@@ -110,6 +110,7 @@ describe("manual target validation with explicit automation Off", () => {
           Layer.mock(Machines)({ getActiveByEnvironmentId: () => Effect.succeed(null) }),
           Layer.mock(OrganizationProjectCatalog)({ listForOrganization: () => Effect.succeed([]) }),
           Layer.mock(Workflows)({
+            ownedByBoard: () => Effect.succeed(false),
             get: () => Effect.succeed(baseline),
             save: () => {
               saves++;

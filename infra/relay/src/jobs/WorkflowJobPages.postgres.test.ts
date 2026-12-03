@@ -118,6 +118,7 @@ describe.skipIf(!url)("workflow run pages (PostgreSQL)", () => {
                 operation_id text, thread_id text, phase text, error_code text,
                 boot_recovery_started_at timestamptz, boot_receipt jsonb
               ) ON COMMIT DROP`;
+              yield* sql`ALTER TABLE relay_repository_workflows ADD COLUMN board_stage_id varchar(64)`;
 
               expect((yield* store.getJob(waiting.jobId))?.record.origin).toEqual({
                 kind: "manual",

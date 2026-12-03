@@ -25,6 +25,7 @@ import type {
   ThreadTransferEncodingPolicy,
 } from "@t3tools/contracts/relay";
 import { sql } from "drizzle-orm";
+import { relayBoardStages } from "./boardSchema.ts";
 import {
   bigint,
   bigserial,
@@ -900,6 +901,9 @@ export const relayRepositoryWorkflows = pgTable(
     routingGeneration: integer("routing_generation").notNull().default(0),
     effectiveAfter: text("effective_after"),
     targetCapability: jsonb("target_capability"),
+    boardStageId: varchar("board_stage_id", { length: 64 })
+      .unique()
+      .references(() => relayBoardStages.stageId),
   },
   (table) => [
     check(
@@ -2784,6 +2788,12 @@ export const relayThreadVmPreviews = pgTable(
 );
 
 export { relayThreadCurrentQueues } from "./threadQueueSchema.ts";
+export {
+  relayBoards,
+  relayBoardStages,
+  relayBoardCards,
+  relayBoardStageVisits,
+} from "./boardSchema.ts";
 
 /** Native workflow sources deliberately do not share personal MCP credentials. */
 export const relayWorkflowConnections = pgTable(

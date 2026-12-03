@@ -11,6 +11,10 @@
       "types": "./src/workflows.ts",
       "import": "./src/workflows.ts"
     },
+    "./boards": {
+      "types": "./src/boards.ts",
+      "import": "./src/boards.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"

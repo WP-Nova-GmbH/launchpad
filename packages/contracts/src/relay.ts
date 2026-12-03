@@ -67,6 +67,16 @@ import {
   WorkflowVmFollowUpPublishingResponse,
 } from "./workflows.ts";
 import {
+  BoardCardDetail,
+  BoardCardId,
+  BoardSnapshot,
+  BoardSourceList,
+  ClosedCardPage,
+  ClosedCardPageQuery,
+  CreateBoard,
+  SaveBoard,
+} from "./boards.ts";
+import {
   RepositoryPolicyProof,
   RepositoryPolicyAcknowledgement,
   RepositoryAccessRemovalStatus,
@@ -4639,6 +4649,49 @@ export const RelayWorkflowVmFollowUp = Schema.Union([
 ]);
 export type RelayWorkflowVmFollowUp = typeof RelayWorkflowVmFollowUp.Type;
 
+const RelayBoardsGroup = HttpApiGroup.make("boards")
+  .add(
+    HttpApiEndpoint.get("read", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("create", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: CreateBoard,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.put("save", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: SaveBoard,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("readCard", "/v1/repositories/:repositoryId/board/cards/:cardId", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      success: BoardCardDetail,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("pageClosedCards", "/v1/repositories/:repositoryId/board/cards", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      query: ClosedCardPageQuery,
+      success: ClosedCardPage,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("sources", "/v1/board-sources", {
+      headers: RelayBearerRequestHeaders,
+      success: BoardSourceList,
+      error: WorkflowErrors,
+    }),
+  )
+  .middleware(RelayClientAuth);
+
 const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
   .add(
     HttpApiEndpoint.get("pageActiveJobs", "/v1/workflow-jobs/active", {
@@ -5659,6 +5712,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayDpopClientGroup,
     RelayJobsGroup,
     RelayWorkflowsGroup,
+    RelayBoardsGroup,
     RelayWorkflowSourcesGroup,
     RelayServerGroup,
     RelayProjectCatalogServerGroup,

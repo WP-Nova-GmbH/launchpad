@@ -14,7 +14,7 @@ import {
 } from "@t3tools/shared/workflowStorage";
 import { WorkflowOrigin, sameWorkflowOrigin } from "@t3tools/contracts";
 import { DEFAULT_WORKFLOW_VM_LIMIT } from "@t3tools/contracts/relay";
-import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -327,8 +327,26 @@ export const make = Effect.gen(function* () {
         db
           .select({ record: relayRepositoryWorkflows.record })
           .from(relayRepositoryWorkflows)
-          .where(eq(relayRepositoryWorkflows.repositoryId, repositoryId)),
+          .where(
+            and(
+              eq(relayRepositoryWorkflows.repositoryId, repositoryId),
+              isNull(relayRepositoryWorkflows.boardStageId),
+            ),
+          ),
       ).pipe(Effect.map((rows) => rows.map((row) => normalizeStoredWorkflow(row.record)))),
+    ownedByBoard: (workflowId: string) =>
+      persist(
+        db
+          .select({ workflowId: relayRepositoryWorkflows.workflowId })
+          .from(relayRepositoryWorkflows)
+          .where(
+            and(
+              eq(relayRepositoryWorkflows.workflowId, workflowId),
+              isNotNull(relayRepositoryWorkflows.boardStageId),
+            ),
+          )
+          .limit(1),
+      ).pipe(Effect.map((rows) => rows.length > 0)),
     save: Effect.fn("Workflows.save")(function* (
       organizationId: string,
       repositoryId: string,
