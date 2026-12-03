@@ -1127,6 +1127,67 @@ it.effect("requests bounded workflow pages without losing the scoped cursor", ()
   }).pipe(Effect.provide(testLayer(fetchFn)));
 });
 
+it.effect("saves env files and keeps a rejected secret out of the failure", () => {
+  const secret = "env-file-secret-canary";
+  const payload = {
+    expectedRevision: 1,
+    mutation: {
+      kind: "saveFile",
+      path: "apps/web/.env",
+      entries: [
+        { kind: "variable", name: "APP_MODE", value: "test" },
+        { kind: "secret", name: "API_TOKEN", value: secret },
+      ],
+    },
+  } as const;
+  const saved = {
+    organizationId: "org",
+    repositoryId: "repo",
+    revision: 2,
+    files: [
+      {
+        path: "apps/web/.env",
+        entries: [
+          { kind: "variable", name: "APP_MODE", value: "test" },
+          { kind: "secret", name: "API_TOKEN" },
+        ],
+      },
+    ],
+  };
+  let conflict = false;
+  const fetchFn = (async (input, init) => {
+    const request = new Request(input, init);
+    expect(new URL(request.url).pathname).toBe("/v1/repositories/repo/env-files");
+    expect(request.method).toBe("PATCH");
+    expect(await request.json()).toEqual(payload);
+    return conflict
+      ? Response.json(
+          {
+            _tag: "RelayTenancyConflictError",
+            code: "tenancy_conflict",
+            reason: "env_files_changed",
+            traceId: "trace-test",
+          },
+          { status: 409 },
+        )
+      : Response.json(saved);
+  }) satisfies typeof globalThis.fetch;
+  return Effect.gen(function* () {
+    const client = yield* ManagedRelayTenancyClient;
+    const input = { clerkToken: "token", repositoryId: RelayRepositoryId.make("repo"), payload };
+    expect(yield* client.updateRepositoryEnvFiles(input)).toEqual(saved);
+    conflict = true;
+    const error = yield* client.updateRepositoryEnvFiles(input).pipe(Effect.flip);
+    expect(error).toMatchObject({
+      _tag: "ManagedRelayRequestFailedError",
+      action: "save env files",
+      relayError: { reason: "env_files_changed" },
+    });
+    expect(error.cause).toBeUndefined();
+    expect(error.message).not.toContain(secret);
+  }).pipe(Effect.provide(testLayer(fetchFn)));
+});
+
 it.effect("keeps legacy catalog capability unknown and retains the legacy array helper", () =>
   Effect.gen(function* () {
     const client = yield* ManagedRelayTenancy.ManagedRelayTenancyClient;

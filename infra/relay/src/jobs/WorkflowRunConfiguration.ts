@@ -3,7 +3,8 @@ import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import type { RelaySecretBox } from "../auth/SecretBox.ts";
-import { readWorkflowConfigurationForFreeze } from "./RepositoryWorkflowConfiguration.ts";
+import { readEnvFilesForFreeze } from "./RepositoryEnvFiles.ts";
+import { RelayWorkflowVmEnvFiles } from "@t3tools/contracts/relay";
 import { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 
 const identityFields = {
@@ -20,18 +21,13 @@ const identitySchema = Schema.Struct(identityFields);
 type RunIdentity = typeof identitySchema.Type;
 const metadataSchema = Schema.Struct(metadataFields);
 type RunConfigurationMetadata = typeof metadataSchema.Type;
+// v1 snapshots held one flat variable list; runs frozen with it become unavailable.
 const envelope = Schema.fromJsonString(
   Schema.Struct({
-    purpose: Schema.Literal("workflow-run-configuration-v1"),
+    purpose: Schema.Literal("workflow-run-configuration-v2"),
     ...identityFields,
     ...metadataFields,
-    values: Schema.Array(
-      Schema.Struct({
-        kind: Schema.Literals(["variable", "secret"]),
-        name: Schema.NonEmptyString,
-        value: Schema.String,
-      }),
-    ),
+    ...RelayWorkflowVmEnvFiles.fields,
   }),
 );
 const encodeEnvelope = Schema.encodeEffect(envelope);
@@ -56,7 +52,7 @@ export class WorkflowRunConfigurationError extends Schema.TaggedError<WorkflowRu
   override get message() {
     switch (this.reason) {
       case "not_allowed":
-        return "The submitter cannot prepare this workflow run with the selected configuration.";
+        return "The submitter no longer has access to this repository.";
       case "storage":
         return "The workflow run configuration could not be stored or read.";
       case "unavailable":
@@ -107,11 +103,16 @@ const openSnapshot = Effect.fnUntraced(function* (
     opened.threadId !== identity.threadId ||
     opened.sourceRevision !== snapshot.sourceRevision ||
     opened.hasSecrets !== snapshot.hasSecrets ||
-    opened.hasSecrets !== opened.values.some((entry) => entry.kind === "secret")
+    opened.hasSecrets !== secretValues(opened).length > 0
   )
     return yield* unavailable();
   return opened;
 });
+
+const secretValues = ({ files }: RelayWorkflowVmEnvFiles) =>
+  files.flatMap(({ entries }) =>
+    entries.filter(({ kind }) => kind === "secret").map(({ value }) => value),
+  );
 
 const requirePreparingJob = Effect.fnUntraced(function* (sql: PgClient, identity: RunIdentity) {
   const [job] = yield* sql`SELECT job_id FROM relay_workflow_jobs WHERE job_id=${identity.jobId}
@@ -170,24 +171,17 @@ export const withFrozenWorkflowRunConfiguration = <E, R>(
           return yield* denied();
         const {
           revision: sourceRevision,
-          values,
+          files,
           hasSecrets,
-        } = yield* readWorkflowConfigurationForFreeze(sql, box, { organizationId, repositoryId });
-        if (
-          job.userId !== null &&
-          hasSecrets &&
-          member?.role !== "admin" &&
-          grant?.role !== "maintainer"
-        )
-          return yield* denied();
+        } = yield* readEnvFilesForFreeze(sql, box, { organizationId, repositoryId });
 
         const sealedPayload = yield* box.seal(
           yield* encodeEnvelope({
-            purpose: "workflow-run-configuration-v1",
+            purpose: "workflow-run-configuration-v2",
             ...identity,
             sourceRevision,
             hasSecrets,
-            values,
+            files,
           }),
         );
         yield* sql`INSERT INTO relay_workflow_run_configurations
@@ -326,12 +320,8 @@ export const readWorkflowRunFollowUpConfiguration = Effect.fnUntraced(function* 
   box: RelaySecretBox["Service"],
   identity: RunIdentity,
 ) {
-  const opened = yield* openSnapshot(sql, box, identity);
-  return {
-    environment: Object.fromEntries(opened.values.map(({ name, value }) => [name, value])),
-    hasSecrets: opened.hasSecrets,
-    secretNames: opened.values.filter(({ kind }) => kind === "secret").map(({ name }) => name),
-  };
+  const { files } = yield* openSnapshot(sql, box, identity);
+  return { files } satisfies RelayWorkflowVmEnvFiles;
 }, Effect.mapError(safeError));
 
 /** For the exact live guest's server to check shared patches, including after completion. */
@@ -340,8 +330,5 @@ export const readWorkflowRunReviewSecrets = Effect.fnUntraced(function* (
   box: RelaySecretBox["Service"],
   binding: WorkflowVmDispatchBinding,
 ) {
-  const opened = yield* openSnapshot(sql, box, binding);
-  return Redacted.make(
-    opened.values.filter(({ kind }) => kind === "secret").map(({ value }) => value),
-  );
+  return Redacted.make(secretValues(yield* openSnapshot(sql, box, binding)));
 }, Effect.mapError(safeError));

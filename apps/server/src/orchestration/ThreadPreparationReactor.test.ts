@@ -27,8 +27,16 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import * as Schema from "effect/Schema";
+import { ChildProcessSpawner } from "effect/unstable/process";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+// @effect-diagnostics nodeBuiltinImport:off - Real Git seeds the workflow checkout.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeUtil from "node:util";
+import { WorkflowRun, WorkflowRunStore } from "../jobs/WorkflowRunStore.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { WorkflowVmAttemptError, WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { CheckoutAdmission, makeCheckoutCapture } from "../persistence/CheckoutCapture.ts";
 import { notifyCheckoutCaptureReleased } from "../workspace/CheckoutCaptureSignals.ts";
 import { resolveCheckoutPath } from "../workspace/CheckoutAccess.ts";
@@ -456,6 +464,62 @@ const makeHarness = Effect.fn("ThreadPreparationTest.makeHarness")(function* (op
       }),
   };
 });
+
+// Keep the developer's global Git config, such as a global excludes file, out of the checks.
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+const runGit = (cwd: string, args: ReadonlyArray<string>) =>
+  NodeChildProcess.spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
+const decodeWorkflowRun = Schema.decodeUnknownSync(WorkflowRun);
+const agentStep = {
+  id: "agent",
+  kind: "agent",
+  title: "Agent",
+  instruction: "Work",
+  modelSelection: null,
+} as const;
+const workflowVmRun = (baseSha: string, steps: ReadonlyArray<unknown> = [agentStep]) =>
+  decodeWorkflowRun({
+    jobId: "env-files-job",
+    userId: "user",
+    repositoryCanonicalKey: "github.com/acme/repo",
+    instruction: "Work",
+    modelSelection: { instanceId: "codex", model: "gpt-test" },
+    baseBranch: "main",
+    baseSha,
+    createdAt,
+    promptDispatched: true,
+    executionReserved: true,
+    worktreePath: null,
+    preparedHead: null,
+    approvedBy: null,
+    runtime: {
+      kind: "vm",
+      jobId: "env-files-job",
+      organizationId: "org",
+      repositoryId: "repo",
+      threadId,
+      allocationId: "allocation",
+      operationId: "operation",
+      environmentId: "workflow-vm",
+      projectId,
+      generation: 1,
+    },
+    workflow: {
+      workflowId: "workflow",
+      organizationId: "org",
+      repositoryId: "repo",
+      revision: 1,
+      archived: false,
+      createdAt,
+      updatedAt: createdAt,
+      definition: {
+        name: "Workflow",
+        target: { kind: "vm", baseBranch: null },
+        steps,
+      },
+    },
+    progress: { revision: 1, status: "preparing", threadId, detail: null, checkpoint: null },
+  });
 
 const testLayer = ServerConfig.layerTest(process.cwd(), { prefix: "t3-preparation-tests-" }).pipe(
   Layer.provideMerge(NodeServices.layer),
@@ -1278,5 +1342,205 @@ it.layer(testLayer, { excludeTestServices: true })("ThreadPreparationReactor", (
           );
         }).pipe(Effect.provide(h.layer));
       }),
+  );
+
+  it.effect("reports lost ownership without retrying a refused env file lookup", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const git = (...args: ReadonlyArray<string>) => runGit(h.projectCwd, args).stdout;
+      git("init", "--quiet");
+      git(
+        "-c",
+        "user.name=T3",
+        "-c",
+        "user.email=t3@example.com",
+        "commit",
+        "--allow-empty",
+        "-qm",
+        "base",
+      );
+      const run = workflowVmRun(git("rev-parse", "HEAD").trim());
+      let lookups = 0;
+      let refused = false;
+      const workflowVm = Layer.mergeAll(
+        Layer.succeed(WorkflowRunStore, {
+          ...WorkflowRunStore.defaultValue(),
+          get: () => Effect.succeed(run),
+          getByThread: () => Effect.succeed(run),
+          // The relay refused because the run moved on; the fence reports that from then on.
+          isVmFenceActive: () => Effect.sync(() => !refused),
+        }),
+        Layer.succeed(WorkflowVmAttempts, {
+          resolve: () =>
+            Effect.suspend(() => {
+              lookups++;
+              refused = true;
+              return Effect.fail(new WorkflowVmAttemptError());
+            }),
+          readReviewSecrets: () => Effect.die("Review secrets are not read during setup"),
+        }),
+        Layer.mock(GitVcsDriver)({
+          execute: (input) =>
+            Effect.sync(() => {
+              const result = runGit(input.cwd, input.args);
+              return {
+                exitCode: ChildProcessSpawner.ExitCode(result.status ?? 1),
+                stdout: result.stdout,
+                stderr: result.stderr,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              };
+            }),
+        }),
+      );
+      yield* h.dispatch({
+        type: "thread.prompt.enqueue",
+        commandId: CommandId.make("enqueue:workflow"),
+        threadId,
+        message: { messageId: MessageId.make("workflow"), text: "Work", attachments: [] },
+        author: { userId: "user", displayName: "user", imageUrl: null },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt,
+        bootstrap: {
+          createThread: {
+            projectId,
+            title: "Workflow",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          },
+          runSetupScript: true,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadPreparationReactor.ThreadPreparationReactor;
+        yield* reactor.start();
+        yield* h.awaitPreparation((preparation) => preparation.state === "failed");
+        yield* reactor.drain;
+      }).pipe(Effect.provide(h.layer.pipe(Layer.provide(workflowVm))));
+
+      expect(h.state().threads[0]!.promptQueue!.preparation?.failure?.detail).toContain(
+        "The workflow no longer owns this setup attempt.",
+      );
+      expect(lookups).toBe(1);
+    }),
+  );
+
+  it.effect("writes workflow env files before setup and warns about committed paths", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness();
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const git = (...args: ReadonlyArray<string>) => runGit(h.projectCwd, args).stdout;
+      git("init", "--quiet");
+      yield* fs.makeDirectory(path.join(h.projectCwd, "apps/web"), { recursive: true });
+      yield* fs.writeFileString(path.join(h.projectCwd, "apps/web/.env"), "COMMITTED=1\n");
+      git("add", "--all");
+      git("-c", "user.name=T3", "-c", "user.email=t3@example.com", "commit", "-qm", "base");
+      // The run opens on an Input step; setup still belongs to the first Agent step.
+      const run = workflowVmRun(git("rev-parse", "HEAD").trim(), [
+        { id: "brief", kind: "input", title: "Brief", question: "What changes?", role: "member" },
+        agentStep,
+      ]);
+      const resolved: string[] = [];
+      const secret = "api-token-value";
+      const workflowVm = Layer.mergeAll(
+        Layer.succeed(WorkflowRunStore, {
+          ...WorkflowRunStore.defaultValue(),
+          get: () => Effect.succeed(run),
+          getByThread: () => Effect.succeed(run),
+          isVmFenceActive: () => Effect.succeed(true),
+        }),
+        Layer.succeed(WorkflowVmAttempts, {
+          resolve: (_binding, input) =>
+            Effect.sync(() => {
+              resolved.push(`${input.purpose}:${input.stepId}`);
+              return {
+                files: [
+                  {
+                    path: "apps/web/.env",
+                    entries: [{ kind: "variable" as const, name: "PORT", value: "3000" }],
+                  },
+                  {
+                    path: "apps/api/.env",
+                    entries: [{ kind: "secret" as const, name: "API_TOKEN", value: secret }],
+                  },
+                ],
+                secretValues: [secret],
+                hasSecrets: true,
+              };
+            }),
+          readReviewSecrets: () => Effect.die("Review secrets are not read during setup"),
+        }),
+        Layer.mock(GitVcsDriver)({
+          execute: (input) =>
+            Effect.sync(() => {
+              const result = runGit(input.cwd, input.args);
+              return {
+                exitCode: ChildProcessSpawner.ExitCode(result.status ?? 1),
+                stdout: result.stdout,
+                stderr: result.stderr,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+              };
+            }),
+        }),
+      );
+      yield* h.dispatch({
+        type: "thread.prompt.enqueue",
+        commandId: CommandId.make("enqueue:workflow"),
+        threadId,
+        message: { messageId: MessageId.make("workflow"), text: "Work", attachments: [] },
+        author: { userId: "user", displayName: "user", imageUrl: null },
+        runtimeMode: "approval-required",
+        interactionMode: "default",
+        createdAt,
+        bootstrap: {
+          createThread: {
+            projectId,
+            title: "Workflow",
+            modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            createdAt,
+          },
+          runSetupScript: true,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const reactor = yield* ThreadPreparationReactor.ThreadPreparationReactor;
+        yield* reactor.start();
+        yield* h.awaitPreparation((preparation) => preparation.state === "ready");
+        yield* reactor.drain;
+      }).pipe(Effect.provide(h.layer.pipe(Layer.provide(workflowVm))));
+
+      // The starting commit has no launchpad.json, so no setup script ran.
+      expect(resolved).toEqual(["setup:agent"]);
+      expect(yield* h.pendingScripts).toBe(0);
+      expect(yield* fs.readFileString(path.join(h.projectCwd, "apps/web/.env"))).toBe(
+        "COMMITTED=1\n",
+      );
+      expect(
+        NodeUtil.parseEnv(yield* fs.readFileString(path.join(h.projectCwd, "apps/api/.env"))),
+      ).toEqual({ API_TOKEN: secret });
+      expect(git("status", "--porcelain")).toBe("");
+      expect(h.state().threads[0]!.activities).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            kind: "runtime.warning",
+            payload: {
+              message:
+                "The repository already has a file at or above apps/web/.env, so this run kept the repository's files and did not write that env file.",
+            },
+          }),
+        ]),
+      );
+    }),
   );
 });

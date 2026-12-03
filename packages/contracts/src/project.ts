@@ -271,6 +271,33 @@ export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileErro
   }
 }
 
+/** Finds env files in a checkout that could be imported as a repository's env files. */
+export const ProjectFindEnvFilesInput = Schema.Struct({ cwd: TrimmedNonEmptyString });
+export type ProjectFindEnvFilesInput = typeof ProjectFindEnvFilesInput.Type;
+
+export const ProjectEnvFileCandidate = Schema.Struct({
+  /** Checkout-relative path with `/` separators. */
+  path: TrimmedNonEmptyString,
+  contents: Schema.String,
+});
+export type ProjectEnvFileCandidate = typeof ProjectEnvFileCandidate.Type;
+
+export const ProjectFindEnvFilesResult = Schema.Struct({
+  files: Schema.Array(ProjectEnvFileCandidate),
+  /** True when more files were found than a repository's env files can hold; the rest are left out. */
+  truncated: Schema.Boolean,
+});
+export type ProjectFindEnvFilesResult = typeof ProjectFindEnvFilesResult.Type;
+
+export class ProjectFindEnvFilesError extends Schema.TaggedError<ProjectFindEnvFilesError>()(
+  "ProjectFindEnvFilesError",
+  {
+    cwd: TrimmedNonEmptyString,
+    message: TrimmedNonEmptyString,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
+
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
   relativePath: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_WRITE_FILE_PATH_MAX_LENGTH)),

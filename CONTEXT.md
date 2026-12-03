@@ -107,13 +107,21 @@ The actual environment running a particular workflow job, including a thread VM 
 A workflow's configured choice of where jobs run, such as an enrolled organization environment or
 a dedicated thread VM. It is separate from the environment allocated to a particular job.
 
-**Repository workflow configuration**:
-A repository's application settings and secrets, managed by repository maintainers and organization
-admins and supplied to job setup and agent commands. Each run keeps its starting values;
-GitHub repository authorization and the Codex account are separate.
+**Env file**:
+A dotenv file a repository keeps in the organization for one path in its checkout, such as
+`apps/web/.env`, managed by repository maintainers and organization admins. A workflow VM run
+writes each env file at its path and keeps the contents it started with. GitHub repository
+authorization and the Codex account are separate.
+_Avoid_: Workflow environment, repository workflow configuration
+
+**Env secret**:
+A key in an env file whose value can be replaced but never viewed once saved, and which run output
+hides when it is long enough to tell apart from ordinary text. Other keys in the same file stay
+readable.
+_Avoid_: Secret file
 
 **Secret-bearing workflow run**:
-A workflow VM run whose starting repository workflow configuration includes at least one secret.
+A workflow VM run whose starting env files include at least one env secret.
 
 **Workflow zone**:
 A visual grouping derived from a workflow's steps that distinguishes automatic work from

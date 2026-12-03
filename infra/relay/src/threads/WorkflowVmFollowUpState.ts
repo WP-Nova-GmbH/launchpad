@@ -23,7 +23,6 @@ export const latestWorkflowVmSavedDiskRestore = (sql: PgClient) => sql`
 export const hasWorkflowVmFollowUpRequest = (sql: PgClient) => sql`EXISTS (
   SELECT 1 FROM relay_workflow_vm_follow_ups f
   JOIN relay_organization_members m ON m.user_id=f.actor_user_id AND m.organization_id=t.organization_id
-  LEFT JOIN relay_workflow_run_configurations cfg ON cfg.job_id=j.job_id
   WHERE f.job_id=j.job_id AND f.operation_id=c.operation_id AND f.allocation_id=a.allocation_id
     AND f.generation=t.generation AND f.reclaim_operation_id IS NULL
     AND ${workflowVmExecutionReleased(sql)}
@@ -42,8 +41,7 @@ export const hasWorkflowVmFollowUpRequest = (sql: PgClient) => sql`EXISTS (
                 AND r.boot_ingress_recovery_claim_id IS NULL)))))
     AND (m.role='admin' OR EXISTS(SELECT 1 FROM relay_repository_access grant_access
       WHERE grant_access.user_id=m.user_id AND grant_access.organization_id=t.organization_id
-        AND grant_access.repository_id=t.repository_id
-        AND (grant_access.role='maintainer' OR (grant_access.role='developer' AND cfg.has_secrets=false))))
+        AND grant_access.repository_id=t.repository_id))
 )`;
 
 const readWorkflowVmFollowUpRequest = Effect.fnUntraced(function* (

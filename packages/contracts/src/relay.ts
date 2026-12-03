@@ -813,7 +813,7 @@ export const RelayTenancyConflictReason = Schema.Literals([
   "invitation_email_mismatch",
   "machine_limit_reached",
   "vm_policy_changed",
-  "workflow_configuration_changed",
+  "env_files_changed",
   "thread_command_conflict",
   "thread_artifact_conflict",
   "thread_checkpoint_conflict",
@@ -873,8 +873,8 @@ export class RelayTenancyConflictError extends Schema.TaggedError<RelayTenancyCo
 export const RelayTenancyInvalidReason = Schema.Literals([
   "skill_manifest_malformed",
   "skill_name_mismatch",
-  "workflow_configuration_invalid",
-  "workflow_configuration_limit",
+  "env_files_invalid",
+  "env_files_limit",
 ]);
 export type RelayTenancyInvalidReason = typeof RelayTenancyInvalidReason.Type;
 
@@ -1549,108 +1549,166 @@ export const RelayRepository = Schema.Struct({
 });
 export type RelayRepository = typeof RelayRepository.Type;
 
-export const RELAY_WORKFLOW_ENV_NAME_MAX_LENGTH = 128;
-export const RELAY_WORKFLOW_ENV_VALUE_MAX_BYTES = 4 * 1024;
-export const RELAY_WORKFLOW_ENV_MAX_ENTRIES = 64;
-export const RELAY_WORKFLOW_ENV_TOTAL_MAX_BYTES = 32 * 1024;
 /**
- * Output masking and review checks match secret text verbatim. Shorter values and
- * lines collide with ordinary output, so saves reject them and matching skips them.
+ * The one size limit: UTF-8 bytes of every path, key name and value across all of a
+ * repository's env files. Each run carries them all to its VM, so total size is what costs.
  */
-export const RELAY_WORKFLOW_SECRET_MIN_LENGTH = 8;
+export const RELAY_ENV_FILE_TOTAL_MAX_BYTES = 256 * 1024;
+/**
+ * Output masking and review checks match secret text verbatim. Shorter values and lines
+ * collide with ordinary output, so matching skips them; such secrets save but are not hidden.
+ */
+export const RELAY_ENV_SECRET_MASK_MIN_LENGTH = 8;
 
-// Workloads inherit these boundaries from the VM runtime, credential helper, and provider.
-const reservedWorkflowEnvironmentNames = new Set([
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "PWD",
-  "OLDPWD",
-  "TMPDIR",
-  "ENV",
-  "BASH_ENV",
-  "NODE_OPTIONS",
-  "NODE_PATH",
-  "GITHUB_TOKEN",
-  "GH_TOKEN",
-  "OPENAI_API_KEY",
-  "OPENAI_BASE_URL",
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
-]);
-const reservedWorkflowEnvironmentPrefixes = [
-  "T3CODE_",
-  "LAUNCHPAD_",
-  "CODEX_",
-  "GIT_",
-  "LD_",
-  "DYLD_",
-  "XDG_",
-  "BASH_FUNC_",
-];
-export const isAllowedWorkflowEnvironmentName = (name: string): boolean => {
-  const key = name.toUpperCase();
-  return (
-    name.length <= RELAY_WORKFLOW_ENV_NAME_MAX_LENGTH &&
-    /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) &&
-    !reservedWorkflowEnvironmentNames.has(key) &&
-    !reservedWorkflowEnvironmentPrefixes.some((prefix) => key.startsWith(prefix))
-  );
+const utf8 = new TextEncoder();
+
+export const isEnvFileKey = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name);
+
+/**
+ * A normalized relative path inside the checkout that never enters a `.git` directory. Each
+ * segment fits a Linux file name (255 bytes), so a run can always create it.
+ */
+export const isEnvFilePath = (path: string): boolean =>
+  path.length > 0 &&
+  // eslint-disable-next-line no-control-regex -- control characters are what this rejects.
+  !/[\\\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(path) &&
+  path
+    .split("/")
+    .every(
+      (segment) =>
+        utf8.encode(segment).byteLength <= 255 &&
+        segment !== "" &&
+        segment !== "." &&
+        segment !== ".." &&
+        segment.toLowerCase() !== ".git",
+    );
+
+/** The quote that makes dotenv parsers read a value back unchanged, or null when none does. */
+const envFileValueQuote = (value: string): string | null => {
+  // eslint-disable-next-line no-control-regex -- NUL and carriage returns cannot round-trip.
+  if (/[\u0000\r\uD800-\uDFFF]/u.test(value)) return null;
+  if (/^[A-Za-z0-9_./:@%+,=-]*$/u.test(value)) return "";
+  if (!value.includes("'")) return "'";
+  if (!value.includes('"') && !value.includes("\\")) return '"';
+  if (!value.includes("`")) return "`";
+  return null;
 };
 
-const RelayWorkflowEnvironmentName = Schema.String.check(
-  Schema.isMaxLength(RELAY_WORKFLOW_ENV_NAME_MAX_LENGTH),
-  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/u),
+export const isEnvFileValue = (value: string): boolean => envFileValueQuote(value) !== null;
+
+/** Renders entries so dotenv parsers read back the same values. Validate entries first. */
+export const renderEnvFile = (
+  entries: ReadonlyArray<{ readonly name: string; readonly value: string }>,
+): string =>
+  entries
+    .map(({ name, value }) => {
+      const quote = envFileValueQuote(value);
+      if (quote === null || !isEnvFileKey(name))
+        throw new Error("This env file entry cannot be written.");
+      return `${name}=${quote}${value}${quote}\n`;
+    })
+    .join("");
+
+const RelayEnvFileKey = Schema.String.check(
+  Schema.makeFilter(
+    (name) =>
+      isEnvFileKey(name) ||
+      "Start with a letter or underscore and use letters, numbers and underscores.",
+  ),
 );
-const RelayWorkflowConfigurationRevision = Schema.Int.check(
+const RelayEnvFilePath = Schema.String.check(
+  Schema.makeFilter(
+    (path) => isEnvFilePath(path) || "Use a relative path inside the repository, outside .git.",
+  ),
+);
+const RelayEnvFileValue = Schema.String.check(
+  Schema.makeFilter(
+    (value) => isEnvFileValue(value) || "This value cannot be written to an env file.",
+  ),
+);
+const RelayEnvFilesRevision = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: 2_147_483_647 }),
 );
-const RelayWorkflowEnvironmentEntry = Schema.Union([
+
+/** A saved key; secret values are never returned. */
+export const RelayEnvFileEntry = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("variable"),
-    name: RelayWorkflowEnvironmentName,
-    value: Schema.String,
+    name: RelayEnvFileKey,
+    value: RelayEnvFileValue,
   }),
-  Schema.Struct({ kind: Schema.Literal("secret"), name: RelayWorkflowEnvironmentName }),
+  Schema.Struct({ kind: Schema.Literal("secret"), name: RelayEnvFileKey }),
 ]);
+export type RelayEnvFileEntry = typeof RelayEnvFileEntry.Type;
 
-export const RelayRepositoryWorkflowConfiguration = Schema.Struct({
+export const RelayEnvFile = Schema.Struct({
+  path: RelayEnvFilePath,
+  entries: Schema.Array(RelayEnvFileEntry),
+});
+export type RelayEnvFile = typeof RelayEnvFile.Type;
+
+export const RelayRepositoryEnvFiles = Schema.Struct({
   organizationId: RelayOrganizationId,
   repositoryId: RelayRepositoryId,
-  revision: RelayWorkflowConfigurationRevision,
-  entries: Schema.Array(RelayWorkflowEnvironmentEntry).check(
-    Schema.isMaxLength(RELAY_WORKFLOW_ENV_MAX_ENTRIES),
-  ),
+  revision: RelayEnvFilesRevision,
+  files: Schema.Array(RelayEnvFile),
 });
-export type RelayRepositoryWorkflowConfiguration = typeof RelayRepositoryWorkflowConfiguration.Type;
+export type RelayRepositoryEnvFiles = typeof RelayRepositoryEnvFiles.Type;
 
-export const RelayUpdateRepositoryWorkflowConfiguration = Schema.Struct({
-  expectedRevision: RelayWorkflowConfigurationRevision,
+/** A key with its value, as written by maintainers and as opened for a workflow VM. */
+export const RelayEnvFileValueEntry = Schema.Struct({
+  kind: Schema.Literals(["variable", "secret"]),
+  name: RelayEnvFileKey,
+  value: RelayEnvFileValue,
+});
+export type RelayEnvFileValueEntry = typeof RelayEnvFileValueEntry.Type;
+
+/** A file's full new key list. `keepSecret` keeps the saved secret of that name in the same file. */
+const RelayEnvFileDraftEntries = Schema.Array(
+  Schema.Union([
+    RelayEnvFileValueEntry,
+    Schema.Struct({ kind: Schema.Literal("keepSecret"), name: RelayEnvFileKey }),
+  ]),
+).check(Schema.isMinLength(1));
+
+export const RelayUpdateRepositoryEnvFiles = Schema.Struct({
+  expectedRevision: RelayEnvFilesRevision,
   mutation: Schema.Union([
+    /** Creates or replaces the file at `path`. */
     Schema.Struct({
-      kind: Schema.Literals(["setVariable", "setSecret"]),
-      name: RelayWorkflowEnvironmentName,
-      value: Schema.String,
+      kind: Schema.Literal("saveFile"),
+      path: RelayEnvFilePath,
+      entries: RelayEnvFileDraftEntries,
     }),
-    Schema.Struct({ kind: Schema.Literal("delete"), name: RelayWorkflowEnvironmentName }),
+    Schema.Struct({ kind: Schema.Literal("deleteFile"), path: RelayEnvFilePath }),
+    /**
+     * Saves several files together. `replace` must match whether a file already exists at the
+     * path; an import that merges into one sends the merged keys and keeps its other secrets.
+     */
     Schema.Struct({
-      kind: Schema.Literal("import"),
-      entries: Schema.Array(
+      kind: Schema.Literal("importFiles"),
+      files: Schema.Array(
         Schema.Struct({
-          kind: Schema.Literals(["variable", "secret"]),
-          name: RelayWorkflowEnvironmentName,
-          value: Schema.String,
+          path: RelayEnvFilePath,
           replace: Schema.Boolean,
+          entries: RelayEnvFileDraftEntries,
         }),
-      ).check(Schema.isMinLength(1), Schema.isMaxLength(RELAY_WORKFLOW_ENV_MAX_ENTRIES)),
+      ).check(Schema.isMinLength(1)),
     }),
   ]),
 });
-export type RelayUpdateRepositoryWorkflowConfiguration =
-  typeof RelayUpdateRepositoryWorkflowConfiguration.Type;
+export type RelayUpdateRepositoryEnvFiles = typeof RelayUpdateRepositoryEnvFiles.Type;
+
+/** Every env file a workflow VM run started with, values opened for that VM only. */
+export const RelayWorkflowVmEnvFiles = Schema.Struct({
+  files: Schema.Array(
+    Schema.Struct({
+      path: RelayEnvFilePath,
+      entries: Schema.Array(RelayEnvFileValueEntry),
+    }),
+  ),
+});
+export type RelayWorkflowVmEnvFiles = typeof RelayWorkflowVmEnvFiles.Type;
 
 /** A repository plus the caller's own role on it; `null` for an admin with no grant. */
 export const RelayRepositorySummary = Schema.Struct({
@@ -3754,11 +3812,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
           stepGeneration: NonNegativeInt,
           commandId: TrimmedNonEmptyString.check(Schema.isMaxLength(256)),
         }),
-        success: Schema.Struct({
-          environment: Schema.Record(Schema.String, Schema.String),
-          hasSecrets: Schema.Boolean,
-          secretNames: Schema.Array(Schema.String),
-        }),
+        success: RelayWorkflowVmEnvFiles,
         error: RelayTenancyErrors,
       },
     ),
@@ -3782,11 +3836,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
       {
         params: RelayThreadOwnerParams,
         payload: Schema.Struct({ ...RelayThreadGeneration, userId: TrimmedNonEmptyString }),
-        success: Schema.Struct({
-          environment: Schema.Record(Schema.String, Schema.String),
-          hasSecrets: Schema.Boolean,
-          secretNames: Schema.Array(Schema.String),
-        }),
+        success: RelayWorkflowVmEnvFiles,
         error: RelayTenancyErrors,
       },
     ),
@@ -5024,27 +5074,19 @@ const RelayRepositoriesGroup = HttpApiGroup.make("repositories")
       success: RelayOkResponse,
       error: RelayTenancyErrors,
     }).annotate(OpenApi.Summary, "Remove a repository and its keys"),
-    HttpApiEndpoint.get(
-      "getRepositoryWorkflowConfiguration",
-      "/v1/repositories/:repositoryId/workflow-environment",
-      {
-        headers: RelayBearerRequestHeaders,
-        params: RelayRepositoryParams,
-        success: RelayRepositoryWorkflowConfiguration,
-        error: RelayTenancyErrors,
-      },
-    ).annotate(OpenApi.Summary, "Read repository workflow variables and secret names"),
-    HttpApiEndpoint.patch(
-      "updateRepositoryWorkflowConfiguration",
-      "/v1/repositories/:repositoryId/workflow-environment",
-      {
-        headers: RelayBearerRequestHeaders,
-        params: RelayRepositoryParams,
-        payload: RelayUpdateRepositoryWorkflowConfiguration,
-        success: RelayRepositoryWorkflowConfiguration,
-        error: RelayTenancyErrors,
-      },
-    ).annotate(OpenApi.Summary, "Update one repository workflow variable or secret"),
+    HttpApiEndpoint.get("getRepositoryEnvFiles", "/v1/repositories/:repositoryId/env-files", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      success: RelayRepositoryEnvFiles,
+      error: RelayTenancyErrors,
+    }).annotate(OpenApi.Summary, "Read repository env files without secret values"),
+    HttpApiEndpoint.patch("updateRepositoryEnvFiles", "/v1/repositories/:repositoryId/env-files", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: RelayUpdateRepositoryEnvFiles,
+      success: RelayRepositoryEnvFiles,
+      error: RelayTenancyErrors,
+    }).annotate(OpenApi.Summary, "Save, delete or import repository env files"),
     HttpApiEndpoint.post("addRepositoryAlias", "/v1/repositories/:repositoryId/aliases", {
       headers: RelayBearerRequestHeaders,
       params: RelayRepositoryParams,

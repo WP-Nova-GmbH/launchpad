@@ -177,6 +177,7 @@ import { deletePendingAttachment, issueAttachmentUploadUrl } from "./assets/Atta
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as WorkspaceEntries from "./workspace/WorkspaceEntries.ts";
 import * as WorkspaceFileSystem from "./workspace/WorkspaceFileSystem.ts";
+import { findProjectEnvFiles } from "./workspace/ProjectEnvFiles.ts";
 import { readWorkflowScript } from "./orchestration/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
@@ -1002,18 +1003,19 @@ const makeWsRpcLayer = (
         },
       >(input: Input) {
         if (!workflowVmFollowUp || !input.cwd) return input;
-        const env = yield* workflowVmFollowUp.readEnvironment(currentSession).pipe(
+        yield* workflowVmFollowUp.authorizeTerminal(currentSession).pipe(
           Effect.mapError(
             () =>
               new TerminalProcessExitError({
                 threadId: input.threadId,
                 terminalId: input.terminalId,
                 terminalPid: 0,
-                detail: "Launchpad could not authorize the workflow environment for this terminal.",
+                detail: "Launchpad could not authorize this workflow follow-up terminal.",
               }),
           ),
         );
-        return { ...input, env: { ...env }, providerInstanceId: undefined };
+        // Env files sit in the checkout; a follow-up terminal takes no client-supplied variables.
+        return { ...input, env: {}, providerInstanceId: undefined };
       });
       const observeRpcEffect = <A, E, R>(
         method: string,
@@ -4254,6 +4256,13 @@ const makeWsRpcLayer = (
                   }),
               ),
             ),
+            { "rpc.aggregate": "workspace" },
+            input,
+          ),
+        [WS_METHODS.projectsFindEnvFiles]: (input) =>
+          observeRpcEffect(
+            WS_METHODS.projectsFindEnvFiles,
+            findProjectEnvFiles(input),
             { "rpc.aggregate": "workspace" },
             input,
           ),

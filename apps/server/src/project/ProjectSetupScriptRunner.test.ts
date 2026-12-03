@@ -876,11 +876,7 @@ it.effect.each([
         preparationAttemptId: "attempt",
         preferredTerminalId: "setup-attempt",
         resolvedScript: { id: "setup", name: "Setup", command: "make setup", async: false },
-        runEnvironment: {
-          environment: hasSecrets ? { PRIVATE_KEY: "secret" } : {},
-          hasSecrets,
-          secretNames: hasSecrets ? ["PRIVATE_KEY"] : [],
-        },
+        secretBearing: hasSecrets,
         authorizeDelivery: Effect.sync(() => (authorized = true)),
         observeCompletion: hasSecrets
           ? {}
@@ -899,18 +895,15 @@ it.effect.each([0, 7])(
     Effect.gen(function* () {
       let listener: ((event: TerminalEvent) => Effect.Effect<void>) | undefined;
       let filter: ((chunk: string) => string) | undefined;
-      const canary = "secret-start\nsecret-finish";
       const layer = testLayer(makeProject([]), {
         open: (input) =>
           Effect.sync(() => {
-            expect(input.env?.PRIVATE_SETUP_KEY).toBe(canary);
             filter = input.filterSetupOutput;
             return managedSnapshot;
           }),
         write: () => Effect.die("unexpected untracked setup write"),
         writeSetup: (input) =>
           Effect.gen(function* () {
-            expect(input.data).not.toContain(canary);
             const sentinel = /__T3_SETUP_DONE___[a-f0-9]+:/u.exec(input.data)?.[0];
             expect(sentinel).toBeDefined();
             expect(filter!("secret-start\r\nsecret-")).toBe("");
@@ -941,11 +934,7 @@ it.effect.each([0, 7])(
           preparationAttemptId: "attempt",
           preferredTerminalId: "setup-attempt",
           resolvedScript: { id: "setup", name: "Setup", command: "make setup", async: false },
-          runEnvironment: {
-            environment: { PRIVATE_SETUP_KEY: canary },
-            hasSecrets: true,
-            secretNames: ["PRIVATE_SETUP_KEY"],
-          },
+          secretBearing: true,
           authorizeDelivery: Effect.succeed(true),
           observeCompletion: {
             onOutputLine: () => Effect.die("private setup output reached the tail"),

@@ -59,6 +59,7 @@ function SheetPopup({
   transitionDurationMs,
   side = "right",
   variant = "default",
+  size = "default",
   style,
   ...props
 }: SheetPrimitive.Popup.Props & {
@@ -67,6 +68,8 @@ function SheetPopup({
   transitionDurationMs?: number;
   side?: "right" | "left" | "top" | "bottom";
   variant?: "default" | "inset";
+  /** Width of a left or right sheet. `wide` fits a list beside its detail. */
+  size?: "default" | "wide";
 }) {
   const transitionStyle =
     transitionDurationMs === undefined
@@ -93,9 +96,10 @@ function SheetPopup({
             side === "top" &&
               "data-ending-style:-translate-y-8 data-starting-style:-translate-y-8 border-b",
             side === "left" &&
-              "data-ending-style:-translate-x-8 data-starting-style:-translate-x-8 w-[calc(100%-(--spacing(12)))] max-w-md border-e",
+              "data-ending-style:-translate-x-8 data-starting-style:-translate-x-8 w-[calc(100%-(--spacing(12)))] border-e",
             side === "right" &&
-              "col-start-2 w-[calc(100%-(--spacing(12)))] max-w-md border-s data-ending-style:translate-x-8 data-starting-style:translate-x-8",
+              "col-start-2 w-[calc(100%-(--spacing(12)))] border-s data-ending-style:translate-x-8 data-starting-style:translate-x-8",
+            (side === "left" || side === "right") && (size === "wide" ? "max-w-3xl" : "max-w-md"),
             variant === "inset" &&
               "before:hidden sm:rounded-2xl sm:border sm:before:rounded-[calc(var(--radius-2xl)-1px)] sm:**:data-[slot=sheet-footer]:rounded-b-[calc(var(--radius-2xl)-1px)]",
             instant &&

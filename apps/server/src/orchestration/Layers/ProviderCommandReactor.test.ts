@@ -586,7 +586,7 @@ describe("ProviderCommandReactor", () => {
       ),
       Layer.provide(
         Layer.succeed(WorkflowVmAttempts, {
-          resolve: () => Effect.succeed({ environment: {}, hasSecrets: false, secretNames: [] }),
+          resolve: () => Effect.succeed({ files: [], secretValues: [], hasSecrets: false }),
           readReviewSecrets: () => Effect.succeed(Redacted.make([])),
         }),
       ),

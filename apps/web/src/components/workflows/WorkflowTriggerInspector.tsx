@@ -1036,7 +1036,7 @@ export function WorkflowTriggerInspector({
             ) : null}
             {vmTarget && trigger && !sourceBlocked ? (
               <p className="text-xs text-muted-foreground">
-                Automatic VM runs can use this repository’s workflow variables and secrets.
+                Automatic VM runs write this repository’s env files, including their secrets.
               </p>
             ) : null}
             <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

@@ -1391,6 +1391,7 @@ function WorkflowRepositoryView({
           <WorkflowBuilder
             scope={scope}
             repositoryName={entry.repository.name}
+            repositoryCanonicalKeys={entry.repository.canonicalKeys}
             automationSupported={automationSupported}
             vmAutomationAvailable={vmAutomationAvailable}
             automationReason={

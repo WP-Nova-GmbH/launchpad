@@ -64,7 +64,8 @@ export interface ProjectSetupScriptRunnerInput {
   readonly preparationAttemptId?: string;
   /** A durable preparation executes the script selected before the attempt began. */
   readonly resolvedScript?: ThreadPreparation["script"];
-  readonly runEnvironment?: import("../relay/WorkflowVmAttempts.ts").WorkflowVmAttemptEnvironment;
+  /** The run's env files include a secret: setup output stays private and needs a tracked receipt. */
+  readonly secretBearing?: boolean;
   readonly authorizeDelivery?: Effect.Effect<boolean>;
   /**
    * Wrap the command so the shell reports its exit code back through the
@@ -404,12 +405,11 @@ export const make = Effect.gen(function* () {
     const env = projectScriptRuntimeEnv({
       project: { cwd: project.workspaceRoot },
       worktreePath: input.worktreePath,
-      ...(input.runEnvironment ? { extraEnv: input.runEnvironment.environment } : {}),
     });
     const observe = input.observeCompletion;
     const completionToken =
       observe && !workflowGuest ? NodeCrypto.randomUUID().replaceAll("-", "") : null;
-    if (input.runEnvironment?.hasSecrets && !observe)
+    if (input.secretBearing && !observe)
       return yield* new ProjectSetupScriptOperationError({
         ...errorContext,
         operation: "recordProcess",
@@ -455,7 +455,7 @@ export const make = Effect.gen(function* () {
             }
           : {}),
         ...(script.async === false ? { waitForProcessExitOnClose: true } : {}),
-        ...(input.runEnvironment?.hasSecrets
+        ...(input.secretBearing
           ? {
               filterSetupOutput: completionToken
                 ? filterPrivateSetupOutput(completionToken)

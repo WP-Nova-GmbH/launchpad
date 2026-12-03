@@ -1,11 +1,7 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import { normalizeStoredWorkflowJob } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
-import {
-  requireWorkflowVmMaintainer,
-  requireWorkflowVmViewer,
-  workflowVmHasSecrets,
-} from "./WorkflowVmBinding.ts";
+import { requireWorkflowVmMaintainer, requireWorkflowVmViewer } from "./WorkflowVmBinding.ts";
 import type { WorkflowJobRecord } from "./Workflows.ts";
 
 export function isWorkflowCheckpointResponse<T extends { operation: string }>(
@@ -97,11 +93,8 @@ export const authorizeWorkflowVmCheckpoint = Effect.fnUntraced(function* (
 ) {
   const pending = pendingWorkflowVmCheckpoint(row);
   if (!pending) return null;
-  const memberMayRespond =
-    pending.checkpoint.role === "member" &&
-    (pending.response.operation === "approve" || !(yield* workflowVmHasSecrets(sql, row.jobId)));
   return yield* (
-    memberMayRespond
+    pending.checkpoint.role === "member"
       ? requireWorkflowVmViewer(sql, row, pending.userId)
       : requireWorkflowVmMaintainer(sql, row, pending.userId)
   ).pipe(

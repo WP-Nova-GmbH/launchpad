@@ -202,8 +202,6 @@ Codex connection. VM workflows use the repository's default branch unless you en
 branch override, and use the organization's Codex connection when execution is available.
 With VM workflow execution enabled, you can run a VM workflow manually or trigger it from Linear.
 Connect the organization's Codex account and give its GitHub App read access to the repository.
-Only repository maintainers and organization admins can manually start a VM workflow that uses
-repository secrets.
 
 Add and order Agent, Review, Input, Push branch, and Open PR steps. Human zones show where work
 waits for a response. Each checkpoint can require a repository maintainer or allow anyone with
@@ -234,8 +232,7 @@ and Machine PR publishing supports GitHub.
 After a VM workflow finishes, choose **Continue in VM** to return to its conversation and checkout.
 Launchpad resumes or restores the workspace when it is still available. You can keep working in chat
 or the terminal, then commit and choose **Push** to update the run's branch and any pull request it
-already opened. Only maintainers and organization admins can continue in a VM that received repository
-secrets. **Saved results** opens the workflow's recorded changes even after its workspace expires.
+already opened. **Saved results** opens the workflow's recorded changes even after its workspace expires.
 
 Anyone with repository access can run a Machine workflow with a description of the task and inspect the
 shared job. Jobs wait while the selected machine is offline or busy. Each accepted job uses its own
@@ -254,7 +251,7 @@ Choose an allowed Linear workspace, a team, and either issue creation or entry i
 status. Optional labels must all match. Organization admins can connect Linear and grant
 repository access from the editor without leaving the draft. A VM target also requires the
 organization's GitHub App and Codex account.
-Automatic VM runs use the repository's workflow variables and secrets and wait for an organization VM slot.
+Automatic VM runs write the repository's env files and wait for an organization VM slot.
 
 **Save** applies the rule and its On/Off setting to future events. The catalog shows the saved
 state and any source or target problem. Turning Off preserves existing jobs and manual Run.
@@ -343,21 +340,36 @@ On mobile, open **Settings → Workflow jobs** to inspect a job, answer checkpoi
 request changes, open the PR, retry publishing, pause, resume, or cancel. Workflow creation
 and manual Run are available on web and desktop.
 
-### Workflow environment
+### Env files
 
-On web or desktop, repository maintainers and organization admins can open
-**Settings → Organization → Repositories → Workflow environment** to manage values for the
-repository's workflow VMs. In the VM workflow editor, the same panel is under
-**Workflow settings → Repository → Workflow environment**. Use a variable for ordinary settings
-and a secret for credentials.
-Saved secret values are hidden and can be replaced or deleted.
+Env files are the `.env` files a repository needs while it runs, such as one per app in a
+monorepo. On web or desktop, repository maintainers and organization admins manage them under
+**Settings → Organization → Repositories → Env files**, or in the VM workflow editor under
+**Workflow settings → Repository → Env files**. Add a file by its path from the repository root,
+such as `apps/web/.env`, then add its keys one by one or paste several lines at once.
 
-Use **Import .env** to paste several entries and review their types before saving. Names such as
-`DEPLOY_TOKEN` are suggested as secrets. Existing entries are skipped unless you choose
-**Replace**, which keeps the saved type. Import saves the selected entries together.
+When this machine has a checkout of the repository, **Import** finds its `.env` files that git
+doesn't track, skipping templates such as `.env.example`, and shows what each one would add or
+update. Chosen files merge into the saved env files: keys from the checkout update or add, and saved
+keys the checkout doesn't have stay. An empty value in the checkout never replaces a saved one. After you register a repository from a checkout on this machine,
+**Import env files** offers the same.
 
-A VM run keeps the settings it had when preparation began. If a run needs a new credential
-after rotation, update the repository setting and start a fresh run.
+Mark credentials as secret. A saved secret can be replaced but never viewed, and run output hides
+it. Secrets shorter than 8 characters are saved but not hidden from run output, because such short
+text also appears in ordinary output. Pasted keys with names such as `DEPLOY_TOKEN`, or URLs that
+contain a password, are suggested as secrets. All of a repository's env files together can hold
+up to 256 KiB of paths, keys and values.
+
+Every VM workflow run writes all of the repository's env files into its checkout before setup and
+keeps the files it started with. They never appear in the run's changes or pushes. If the
+repository already has something at an env file's path or where one of its folders would go,
+such as a committed `.env` or a symlink, the run keeps the repository's version, skips that env
+file and shows a warning. Values are not added to the environment of the setup script or the agent's
+commands, so a setup script that needs one should read the file. To rotate a credential, update
+the env file and start a fresh run.
+
+Anyone who can run or continue the repository's VM workflows can have the agent read these files,
+including their secrets.
 
 ## Machines
 

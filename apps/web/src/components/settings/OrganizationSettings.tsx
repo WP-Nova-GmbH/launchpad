@@ -103,7 +103,7 @@ import {
 import { searchableSetting } from "./settingsSearch";
 import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
 import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
-import { WorkflowEnvironmentButton } from "./WorkflowEnvironmentSettings";
+import { EnvFilesButton, EnvFilesImportButton } from "./EnvFilesSettings";
 
 const ORG_ROLE_LABELS: Readonly<Record<RelayOrgRole, string>> = {
   admin: "Admin",
@@ -601,11 +601,12 @@ function RepositoryRow({
             />
           ) : null}
           {canConfigure && state.snapshot ? (
-            <WorkflowEnvironmentButton
+            <EnvFilesButton
               accountId={state.snapshot.membership.userId}
               organizationId={entry.repository.organizationId}
               repositoryId={repositoryId}
               repositoryName={entry.repository.name}
+              canonicalKeys={entry.repository.canonicalKeys}
             />
           ) : null}
           <Button
@@ -1552,6 +1553,11 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 : null;
             const registered = checkout.canonicalKey === confirmedCheckoutKey;
             const checkOnly = state.unconfirmedRepositoryKeys.has(checkout.canonicalKey);
+            const registeredRepository = registered
+              ? snapshot.repositories.find((entry) =>
+                  entry.repository.canonicalKeys.includes(checkout.canonicalKey),
+                )?.repository
+              : undefined;
             return (
               <SettingsRow
                 key={checkout.canonicalKey}
@@ -1563,7 +1569,18 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
                 }
                 control={
                   registered ? (
-                    <Badge variant="secondary">Registered</Badge>
+                    <div className="flex items-center gap-2">
+                      <Badge variant="secondary">Registered</Badge>
+                      {registeredRepository ? (
+                        <EnvFilesImportButton
+                          accountId={snapshot.membership.userId}
+                          organizationId={registeredRepository.organizationId}
+                          repositoryId={registeredRepository.repositoryId}
+                          repositoryName={registeredRepository.name}
+                          canonicalKeys={registeredRepository.canonicalKeys}
+                        />
+                      ) : null}
+                    </div>
                   ) : (
                     <RepositoryRegistrationButton
                       registration={attempt}

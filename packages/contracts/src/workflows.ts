@@ -762,7 +762,11 @@ export const RepositoryWorkflowJob = Schema.Struct({
   queueReason: Schema.optional(Schema.NullOr(WorkflowQueueReason)),
   vmRecovery: Schema.optionalKey(WorkflowVmRecovery),
   vmAdmission: Schema.optional(
-    Schema.Struct({ codexConnectionId: TrimmedNonEmptyString, hasSecrets: Schema.Boolean }),
+    Schema.Struct({
+      codexConnectionId: TrimmedNonEmptyString,
+      /** Written by older relays only; access no longer depends on env secrets. */
+      hasSecrets: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   /** Marked before sending: absent on legacy offers means delivery may already have happened. */
   startAttempted: Schema.optional(Schema.Boolean),

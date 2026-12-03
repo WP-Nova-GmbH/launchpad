@@ -20,7 +20,7 @@ import * as HttpClientError from "effect/unstable/http/HttpClientError";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { RelayDb } from "../db.ts";
-import { readWorkflowVmBinding, workflowVmHasSecrets } from "./WorkflowVmBinding.ts";
+import { readWorkflowVmBinding } from "./WorkflowVmBinding.ts";
 import {
   authorizeWorkflowVmCheckpoint,
   authorizeWorkflowVmPublishingRetry,
@@ -539,11 +539,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         row!.submitterUserId === pending.userId &&
         (response.operation === "cancel" || response.operation === "retry_cancellation");
       const memberCheckpoint = checkpointResponse && job.progress?.checkpoint?.role === "member";
-      memberCanDeliver =
-        (memberCheckpoint && (!vm || response.operation === "approve")) ||
-        (Boolean(ownVmCancellation || (vm && memberCheckpoint)) &&
-          Option.isSome(db) &&
-          !(yield* workflowVmHasSecrets(db.value.$client, jobId)));
+      memberCanDeliver = memberCheckpoint || Boolean(ownVmCancellation);
       if (!(yield* canDeliverControl(row!, pending.userId, memberCanDeliver))) {
         if (
           !pending.checkpointDispatch ||

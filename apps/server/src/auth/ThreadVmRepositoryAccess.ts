@@ -12,7 +12,6 @@ import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { ThreadExecution } from "../relay/ThreadExecution.ts";
 import { WorkflowVmFollowUpPublisher } from "../relay/WorkflowVmFollowUpPush.ts";
-import { WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
@@ -148,15 +147,8 @@ export const makeThreadVmRepositoryAccess = Effect.fn("ThreadVmRepositoryAccess.
     });
   const requireFollowUp = (actor: RepositoryActor, fresh = false) =>
     workflowVm && actor.user ? authorize(actor.user.userId, fresh, true) : Effect.fail(denied());
-  const readEnvironment = Effect.fnUntraced(function* (actor: RepositoryActor) {
-    const { resolveFollowUp } = yield* WorkflowVmAttempts;
-    if (!actor.user || !resolveFollowUp) return yield* denied();
-    const run = yield* requireFollowUpLocal();
-    if (run.runtime.kind !== "vm") return yield* denied();
-    const configuration = yield* resolveFollowUp(run.runtime, actor.user.userId);
-    if (!configuration) return yield* denied();
-    return configuration.environment;
-  }, Effect.mapError(denied));
+  // A fresh follow-up check; opening a terminal never needs the run's env file values.
+  const authorizeTerminal = (actor: RepositoryActor) => requireFollowUp(actor, true);
   const prepareActor = Effect.fnUntraced(function* (actor: RepositoryActor) {
     const execution = yield* Effect.serviceOption(ThreadExecution);
     const publisher = yield* WorkflowVmFollowUpPublisher;
@@ -278,7 +270,7 @@ export const makeThreadVmRepositoryAccess = Effect.fn("ThreadVmRepositoryAccess.
             generation: vm.scope.generation,
             requireActor: requireFollowUp,
             prepareActor,
-            readEnvironment,
+            authorizeTerminal,
           },
         }
       : {}),

@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 import { useMemo } from "react";
 
 import { environmentCatalog } from "../connection/catalog";
+import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
 import { environmentPresentations, useEnvironmentPresentation } from "./presentation";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { relayEnvironmentDiscovery } from "./relay";
@@ -61,6 +62,23 @@ export function useEnvironments() {
 
 export function usePrimaryEnvironmentId(): EnvironmentId | null {
   return useAtomValue(primaryEnvironmentIdAtom);
+}
+
+/** Environments on this machine: the primary backend and desktop-local ones such as WSL. */
+export function useLocalEnvironmentIds(): ReadonlySet<EnvironmentId> {
+  const { entries } = useAtomValue(environmentCatalog.catalogValueAtom);
+  return useMemo(
+    () =>
+      new Set(
+        [...entries].flatMap(([environmentId, entry]) =>
+          entry.target._tag === "PrimaryConnectionTarget" ||
+          isDesktopLocalConnectionTarget(entry.target)
+            ? [environmentId]
+            : [],
+        ),
+      ),
+    [entries],
+  );
 }
 
 export function useEnvironment(

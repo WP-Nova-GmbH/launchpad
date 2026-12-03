@@ -9,7 +9,7 @@ import {
   RelayClientPrincipal,
   RelayEnvironmentPrincipal,
   RelayRepositoryId,
-  type RelayUpdateRepositoryWorkflowConfiguration,
+  type RelayUpdateRepositoryEnvFiles,
 } from "@t3tools/contracts/relay";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { WORKFLOW_PROTOCOL, type WorkflowJobProgress } from "@t3tools/contracts/workflows";
@@ -34,7 +34,7 @@ import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
 import { makeThreadVmProvisionStore } from "../threads/ThreadVmProvisionStore.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntime.ts";
 import { configLayer } from "../workflowSources/test-fixture.ts";
-import { updateRepositoryWorkflowConfiguration } from "./RepositoryWorkflowConfiguration.ts";
+import { updateRepositoryEnvFiles } from "./RepositoryEnvFiles.ts";
 import {
   purgeOneReleasedWorkflowConfiguration,
   resolveWorkflowRunAttemptConfiguration,
@@ -46,6 +46,7 @@ import {
   withWorkflowVmGuest,
 } from "./WorkflowVmBinding.ts";
 import { refreshWorkflowJob } from "./WorkflowDispatcher.ts";
+import { requireWorkflowVmFollowUpActor } from "./WorkflowVmFollowUpAccess.ts";
 import { advanceWorkflowVmPreparation } from "./WorkflowVmPreparation.ts";
 import { layer as workflows, Workflows } from "./Workflows.ts";
 
@@ -88,14 +89,11 @@ const fixture = Effect.fnUntraced(function* (role: "admin" | "member" = "admin")
   if (role === "member")
     yield* sql`INSERT INTO relay_repository_access(repository_id,organization_id,user_id,role,created_at,updated_at)
       VALUES (${repositoryId},${organizationId},${userId},'developer','2026','2026')`;
-  const write = (
-    expectedRevision: number,
-    mutation: RelayUpdateRepositoryWorkflowConfiguration["mutation"],
-  ) =>
+  const write = (expectedRevision: number, mutation: RelayUpdateRepositoryEnvFiles["mutation"]) =>
     sql.withTransaction(
       Effect.gen(function* () {
         yield* sql`SELECT repository_id FROM relay_repositories WHERE repository_id=${repositoryId} FOR NO KEY UPDATE`;
-        return yield* updateRepositoryWorkflowConfiguration(sql, box, scope, {
+        return yield* updateRepositoryEnvFiles(sql, box, scope, {
           expectedRevision,
           mutation,
         });
@@ -256,7 +254,18 @@ const fixture = Effect.fnUntraced(function* (role: "admin" | "member" = "admin")
   return { sql, box, scope, userId, write, queue };
 });
 
-const secret = (value: string) => ({ kind: "setSecret" as const, name: "NPM_TOKEN", value });
+const secretFile = (value: string) => ({
+  path: "apps/api/.env",
+  entries: [{ kind: "secret" as const, name: "NPM_TOKEN", value }],
+});
+const variableFile = (value: string) => ({
+  path: "apps/web/.env",
+  entries: [{ kind: "variable" as const, name: "APP_MODE", value }],
+});
+const save = (file: ReturnType<typeof secretFile> | ReturnType<typeof variableFile>) => ({
+  kind: "saveFile" as const,
+  ...file,
+});
 const encodePayload = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
 describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
@@ -427,16 +436,16 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
     it.effect("keeps the first snapshot across rotation, removal and replay", () =>
       Effect.gen(function* () {
         const f = yield* fixture();
-        yield* f.write(0, { kind: "setVariable", name: "APP_MODE", value: "  test\n" });
-        yield* f.write(1, secret("original-canary"));
+        yield* f.write(0, save(variableFile("  test\n")));
+        yield* f.write(1, save(secretFile("original-canary")));
         const first = yield* f.queue();
         expect(yield* first.freeze).toEqual({ sourceRevision: 2, hasSecrets: true });
         const { resolveSetup } = yield* first.install();
-        yield* f.write(2, secret("replacement-canary"));
+        yield* f.write(2, save(secretFile("replacement-canary")));
         const second = yield* f.queue(true);
         expect(yield* second.freeze).toEqual({ sourceRevision: 3, hasSecrets: true });
         const next = yield* second.install();
-        yield* f.write(3, { kind: "delete", name: "NPM_TOKEN" });
+        yield* f.write(3, { kind: "deleteFile", path: secretFile("").path });
         expect(
           yield* withFrozenWorkflowRunConfiguration(
             f.sql,
@@ -446,13 +455,10 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           ),
         ).toEqual({ sourceRevision: 2, hasSecrets: true });
         expect(yield* resolveSetup()).toEqual({
-          environment: { APP_MODE: "  test\n", NPM_TOKEN: "original-canary" },
-          hasSecrets: true,
-          secretNames: ["NPM_TOKEN"],
+          files: [secretFile("original-canary"), variableFile("  test\n")],
         });
-        expect((yield* next.resolveSetup()).environment).toEqual({
-          APP_MODE: "  test\n",
-          NPM_TOKEN: "replacement-canary",
+        expect(yield* next.resolveSetup()).toEqual({
+          files: [secretFile("replacement-canary"), variableFile("  test\n")],
         });
         const [stored] = yield* f.sql<{ sealed_payload: string }>`SELECT sealed_payload
           FROM relay_workflow_run_configurations WHERE job_id=${first.identity.jobId}`;
@@ -463,30 +469,54 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
     );
 
     it.effect(
-      "keeps an explicit empty snapshot and requires current maintainer access for secrets",
+      "keeps an explicit empty snapshot and lets a developer freeze env secrets while granted",
       () =>
         Effect.gen(function* () {
           const f = yield* fixture("member");
           const empty = yield* f.queue();
           expect(yield* empty.freeze).toEqual({ sourceRevision: 0, hasSecrets: false });
           const { resolveSetup } = yield* empty.install();
-          yield* f.write(0, secret("secret-canary"));
-          expect(yield* resolveSetup()).toEqual({
-            environment: {},
-            hasSecrets: false,
-            secretNames: [],
-          });
+          yield* f.write(0, save(secretFile("secret-canary")));
+          expect(yield* resolveSetup()).toEqual({ files: [] });
           const queued = yield* f.queue();
-          expect(yield* Effect.flip(queued.freeze)).toMatchObject({ reason: "not_allowed" });
+          expect(yield* queued.freeze).toEqual({ sourceRevision: 1, hasSecrets: true });
+
+          yield* f.sql`DELETE FROM relay_repository_access WHERE repository_id=${f.scope.repositoryId} AND user_id=${f.userId}`;
+          const revoked = yield* f.queue();
+          expect(yield* Effect.flip(revoked.freeze)).toMatchObject({ reason: "not_allowed" });
           expect(
-            yield* f.sql`SELECT status FROM relay_workflow_jobs WHERE job_id=${queued.identity.jobId}`,
+            yield* f.sql`SELECT status FROM relay_workflow_jobs WHERE job_id=${revoked.identity.jobId}`,
           ).toEqual([{ status: "queued" }]);
           expect(
-            yield* f.sql`SELECT 1 FROM relay_workflow_run_configurations WHERE job_id=${queued.identity.jobId}`,
+            yield* f.sql`SELECT 1 FROM relay_workflow_run_configurations WHERE job_id=${revoked.identity.jobId}`,
           ).toHaveLength(0);
-          yield* f.sql`UPDATE relay_repository_access SET role='maintainer' WHERE repository_id=${f.scope.repositoryId} AND user_id=${f.userId}`;
-          expect(yield* queued.freeze).toEqual({ sourceRevision: 1, hasSecrets: true });
         }),
+    );
+
+    it.effect("lets any repository member continue a released secret-bearing run", () =>
+      Effect.gen(function* () {
+        const f = yield* fixture("member");
+        yield* f.write(0, save(secretFile("follow-up-canary")));
+        const run = yield* f.queue();
+        expect(yield* run.freeze).toEqual({ sourceRevision: 1, hasSecrets: true });
+        const { binding } = yield* run.install();
+        const continueAs = (userId: string) =>
+          requireWorkflowVmFollowUpActor(f.sql, binding, userId).pipe(
+            Effect.as("allowed"),
+            Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed("denied")),
+          );
+        expect(yield* continueAs(f.userId)).toBe("denied");
+        yield* f.sql`UPDATE relay_workflow_jobs SET status='done',
+          record=jsonb_set(record || '{"status":"done"}','{progress}','{"status":"done","executionReleased":true}')
+          WHERE job_id=${binding.jobId}`;
+        expect(yield* continueAs(f.userId)).toBe("allowed");
+        const ungranted = NodeCrypto.randomUUID();
+        yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at)
+          VALUES (${f.scope.organizationId},${ungranted},'member','2026','2026')`;
+        expect(yield* continueAs(ungranted)).toBe("denied");
+        yield* f.sql`DELETE FROM relay_repository_access WHERE repository_id=${f.scope.repositoryId} AND user_id=${f.userId}`;
+        expect(yield* continueAs(f.userId)).toBe("denied");
+      }),
     );
 
     it.effect(
@@ -520,7 +550,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
       () =>
         Effect.gen(function* () {
           const f = yield* fixture();
-          yield* f.write(0, secret("p08-fixture-secret"));
+          yield* f.write(0, save(secretFile("p08-fixture-secret")));
           const run = yield* f.queue();
           yield* run.freeze;
           const { binding, computeRef } = yield* run.install();
@@ -628,8 +658,8 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           VALUES (${f.scope.organizationId},${viewer},'member','2026','2026')`;
         yield* f.sql`INSERT INTO relay_repository_access(repository_id,organization_id,user_id,role,created_at,updated_at)
           VALUES (${f.scope.repositoryId},${f.scope.organizationId},${viewer},'developer','2026','2026')`;
-        yield* f.write(0, { kind: "setVariable", name: "APP_MODE", value: "test" });
-        yield* f.write(1, secret("initial-canary"));
+        yield* f.write(0, save(variableFile("test")));
+        yield* f.write(1, save(secretFile("initial-canary")));
         const run = yield* f.queue();
         yield* run.freeze;
         const {
@@ -640,8 +670,8 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           activate,
         } = yield* run.install(false);
         const { jobId, repositoryId, organizationId, environmentId } = expected;
-        yield* f.write(2, { kind: "setVariable", name: "APP_MODE", value: "changed" });
-        yield* f.write(3, secret("rotated-canary"));
+        yield* f.write(2, save(variableFile("changed")));
+        yield* f.write(3, save(secretFile("rotated-canary")));
         const resolveBinding = readWorkflowVmBinding(f.sql, expected);
         expect((yield* resolveBinding.pipe(Effect.flip))._tag).toBe("RelayTenancyNotFoundError");
         yield* activate;
@@ -681,9 +711,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           resolveWorkflowRunAttemptConfiguration(f.sql, f.box, expected, attempt);
         for (const attempt of [setupAttempt, setupAttempt, agentAttempt])
           expect(yield* resolve(attempt)).toEqual({
-            environment: { APP_MODE: "test", NPM_TOKEN: "initial-canary" },
-            hasSecrets: true,
-            secretNames: ["NPM_TOKEN"],
+            files: [secretFile("initial-canary"), variableFile("test")],
           });
         expect(
           yield* resolve({ ...agentAttempt, stepGeneration: 1 }).pipe(Effect.flip),
@@ -748,16 +776,14 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
         yield* Effect.gen(function* () {
           const scope = { repositoryId, jobId };
           const response = { checkpointId: "review", expectedRevision: 1 };
-          expect(
-            (yield* respondToWorkflowJob(scope, {
-              operation: "request_changes",
-              ...response,
-              text: "Try again",
-            }).pipe(Effect.flip))._tag,
-          ).toBe("RelayTenancyForbiddenError");
+          // Developers answer member checkpoints on runs that started with env secrets.
           expect(
             yield* respondToWorkflowJob(scope, { operation: "approve", ...response }),
-          ).toMatchObject({ responsePending: true, pendingResponseOperation: "approve" });
+          ).toMatchObject({
+            responsePending: true,
+            pendingResponseOperation: "approve",
+            viewerControls: { canApprove: true, canRespond: true, canCancel: false },
+          });
           yield* authorizeWorkflowRepository(repositoryId);
           expect(yield* refreshWorkflowJobForClient(jobId)).toMatchObject({
             status: "awaiting_review",
@@ -829,21 +855,30 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
     it.effect("rejects a sealed entry without a kind or with a conflicting secret marker", () =>
       Effect.gen(function* () {
         const f = yield* fixture();
-        yield* f.write(0, secret("secret-canary"));
+        yield* f.write(0, save(secretFile("secret-canary")));
         const run = yield* f.queue();
         yield* run.freeze;
         const { resolveSetup } = yield* run.install();
         const entry = { name: "NPM_TOKEN", value: "secret-canary" };
-        for (const { values, reason } of [
-          { values: [entry], reason: "storage" },
-          { values: [{ ...entry, kind: "variable" }], reason: "unavailable" },
+        for (const { purpose, entries, reason } of [
+          { purpose: "workflow-run-configuration-v2", entries: [entry], reason: "storage" },
+          {
+            purpose: "workflow-run-configuration-v2",
+            entries: [{ ...entry, kind: "variable" }],
+            reason: "unavailable",
+          },
+          {
+            purpose: "workflow-run-configuration-v1",
+            entries: [{ ...entry, kind: "secret" }],
+            reason: "storage",
+          },
         ]) {
           const payload = yield* encodePayload({
-            purpose: "workflow-run-configuration-v1",
+            purpose,
             ...run.identity,
             sourceRevision: 1,
             hasSecrets: true,
-            values,
+            files: [{ path: ".env", entries }],
           });
           const sealed = yield* f.box.seal(payload);
           yield* f.sql`UPDATE relay_workflow_run_configurations SET sealed_payload=${sealed}
@@ -856,7 +891,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
     it.effect("holds the repository through the initial configuration freeze", () =>
       Effect.gen(function* () {
         const f = yield* fixture();
-        yield* f.write(0, secret("removal-canary"));
+        yield* f.write(0, save(secretFile("removal-canary")));
         const run = yield* f.queue();
         const entered = yield* Deferred.make<void>();
         const resume = yield* Deferred.make<void>();
@@ -890,7 +925,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
       () =>
         Effect.gen(function* () {
           const f = yield* fixture();
-          yield* f.write(0, secret("removal-canary"));
+          yield* f.write(0, save(secretFile("removal-canary")));
           const run = yield* f.queue();
           yield* run.freeze;
           const { binding, resolveSetup } = yield* run.install();
@@ -913,7 +948,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
             Effect.result,
             Effect.ensuring(Deferred.succeed(resume, undefined)),
           );
-          expect((yield* Fiber.join(reading)).environment).toEqual({ NPM_TOKEN: "removal-canary" });
+          expect(yield* Fiber.join(reading)).toEqual({ files: [secretFile("removal-canary")] });
           expect(probe).toMatchObject({
             _tag: "Failure",
             failure: { _tag: "SqlError", reason: { _tag: "LockTimeoutError" } },
@@ -931,7 +966,7 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
           );
           expect(removed).toBe(true);
           expect(
-            yield* f.sql`SELECT 1 FROM relay_repository_workflow_configurations WHERE repository_id=${f.scope.repositoryId}`,
+            yield* f.sql`SELECT 1 FROM relay_repository_env_files WHERE repository_id=${f.scope.repositoryId}`,
           ).toHaveLength(0);
           expect(
             yield* f.sql`SELECT has_secrets FROM relay_workflow_run_configurations WHERE job_id=${binding.jobId}`,

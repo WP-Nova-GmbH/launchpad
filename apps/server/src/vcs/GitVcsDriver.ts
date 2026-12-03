@@ -430,7 +430,8 @@ const GIT_BINARY_DIFF_SUMMARY = /(?:^|\n)Binary files [^\n]+ differ(?:\n|$)/;
 // Git deliberately skips symlinked worktree ignore files while still listing their paths.
 const GIT_SYMLINK_IGNORE_WARNING =
   /^warning: unable to access '(?:[^\0\r\n]+\/)?\.gitignore': Too many levels of symbolic links$/u;
-const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
+/** Lists files without the checkout's fsmonitor hook or untracked cache. */
+export const WORKSPACE_GIT_HARDENED_CONFIG_ARGS = [
   "-c",
   "core.fsmonitor=false",
   "-c",

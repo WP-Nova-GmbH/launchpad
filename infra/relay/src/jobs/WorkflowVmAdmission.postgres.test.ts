@@ -32,6 +32,13 @@ const request = {
   instruction: "Implement the issue.",
   requestId: "fixture-submission",
 } as const;
+// Admission records whether env files hold secrets without opening them.
+const secretFiles = [
+  {
+    path: "apps/web/.env",
+    entries: [{ kind: "secret", name: "NPM_TOKEN", sealed: "x", bytes: 8 }],
+  },
+];
 const withPrincipal = (userId: string) =>
   Effect.provideService(RelayClientPrincipal, { userId, token: "fixture" });
 
@@ -42,6 +49,7 @@ const setup = Effect.gen(function* () {
     "20260819121924_amused_blue_blade",
     "20261028130056_codex_vm_connections",
     "20261103125456_workflow_run_configuration",
+    "20261203081821_repository_env_files",
   ]) {
     const path = new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)
       .pathname;
@@ -167,8 +175,9 @@ describe.skipIf(!databaseUrl)("manual VM admission (PostgreSQL)", () => {
         expect(first).toMatchObject({
           status: "queued",
           runtime: null,
-          vmAdmission: { codexConnectionId: "codex", hasSecrets: false },
+          vmAdmission: { codexConnectionId: "codex" },
         });
+        expect(first).not.toHaveProperty("vmAdmission.hasSecrets");
         yield* saveRepositoryWorkflow("repo", {
           workflowId: request.workflowId,
           expectedRevision: 1,
@@ -177,8 +186,7 @@ describe.skipIf(!databaseUrl)("manual VM admission (PostgreSQL)", () => {
         }).pipe(withPrincipal("maintainer"));
         const sql = (yield* RelayDb).$client;
         yield* sql`UPDATE relay_codex_vm_connections SET status='disconnected' WHERE organization_id='org'`;
-        yield* sql`INSERT INTO relay_repository_workflow_configurations VALUES
-          ('repo',1,'[{"kind":"secret","name":"NPM_TOKEN","sealed":"fixture","bytes":7}]'::jsonb)`;
+        yield* sql`INSERT INTO relay_repository_env_files VALUES ('repo',1,${sql.json(secretFiles)})`;
         yield* setWorkflowVmLimit(0);
         const gateOff = Effect.provideService(ThreadVmRuntimeConfiguration, {
           settings: undefined,
@@ -490,48 +498,54 @@ describe.skipIf(!databaseUrl)("manual VM admission (PostgreSQL)", () => {
     ),
   );
 
-  it.live(
-    "allows the developer to cancel their admitted secret-free run after secrets are added",
-    () =>
-      testAdmission(
-        Effect.gen(function* () {
-          const queued = yield* runRepositoryWorkflow("repo", request);
-          const sql = (yield* RelayDb).$client;
-          const threadId = `workflow:${queued.jobId}`;
-          yield* sql`INSERT INTO relay_thread_placements
+  it.live("lets the developer start and cancel their own runs when env files hold secrets", () =>
+    testAdmission(
+      Effect.gen(function* () {
+        const queued = yield* runRepositoryWorkflow("repo", request);
+        const sql = (yield* RelayDb).$client;
+        const threadId = `workflow:${queued.jobId}`;
+        yield* sql`INSERT INTO relay_thread_placements
             (thread_id,workflow_job_id,organization_id,repository_id)
             VALUES (${threadId},${queued.jobId},'org','repo')`;
-          yield* sql`INSERT INTO relay_thread_vm_allocations VALUES
+        yield* sql`INSERT INTO relay_thread_vm_allocations VALUES
             (${queued.jobId},${threadId},'organization_workflow','creating',NULL,NULL)`;
-          yield* sql`INSERT INTO relay_thread_vm_capacity VALUES (${queued.jobId},${queued.jobId},'waiting')`;
-          yield* sql`INSERT INTO relay_organization_members(organization_id,user_id,role)
+        yield* sql`INSERT INTO relay_thread_vm_capacity VALUES (${queued.jobId},${queued.jobId},'waiting')`;
+        yield* sql`INSERT INTO relay_organization_members(organization_id,user_id,role)
           VALUES ('org','another-developer','member')`;
-          yield* sql`INSERT INTO relay_repository_access(repository_id,user_id,organization_id,role)
+        yield* sql`INSERT INTO relay_repository_access(repository_id,user_id,organization_id,role)
           VALUES ('repo','another-developer','org','developer')`;
-          const cancel = respondToWorkflowJob(
-            { repositoryId: "repo", jobId: queued.jobId },
+        const cancel = respondToWorkflowJob(
+          { repositoryId: "repo", jobId: queued.jobId },
+          { operation: "cancel" },
+        );
+        const other = yield* cancel.pipe(withPrincipal("another-developer"), Effect.flip);
+        expect(other._tag).toBe("RelayTenancyForbiddenError");
+        yield* sql`INSERT INTO relay_repository_env_files VALUES ('repo',1,${sql.json(secretFiles)})`;
+        const secretRun = yield* runRepositoryWorkflow("repo", {
+          ...request,
+          requestId: "another-run",
+        });
+        // Env secrets no longer change who may start a run, so admission does not record them.
+        expect(secretRun).toMatchObject({
+          status: "queued",
+          vmAdmission: { codexConnectionId: "codex" },
+        });
+        expect(secretRun).not.toHaveProperty("vmAdmission.hasSecrets");
+        expect(
+          (yield* respondToWorkflowJob(
+            { repositoryId: "repo", jobId: secretRun.jobId },
             { operation: "cancel" },
-          );
-          const other = yield* cancel.pipe(withPrincipal("another-developer"), Effect.flip);
-          expect(other._tag).toBe("RelayTenancyForbiddenError");
-          yield* sql`
-          INSERT INTO relay_repository_workflow_configurations VALUES
-            ('repo',1,'[{"kind":"secret","name":"NPM_TOKEN","sealed":"fixture","bytes":7}]'::jsonb)
-        `;
-          const denied = yield* runRepositoryWorkflow("repo", {
-            ...request,
-            requestId: "another-run",
-          }).pipe(Effect.flip);
-          expect(denied._tag).toBe("RelayTenancyForbiddenError");
-          const result = yield* cancel;
-          expect(result.status).toBe("cancelled");
-          expect(
-            yield* sql`SELECT state FROM relay_thread_vm_allocations WHERE allocation_id=${queued.jobId}`,
-          ).toEqual([{ state: "deleted" }]);
-          expect(
-            yield* sql`SELECT state FROM relay_thread_vm_capacity WHERE operation_id=${queued.jobId}`,
-          ).toEqual([{ state: "released" }]);
-        }),
-      ),
+          )).status,
+        ).toBe("cancelled");
+        const result = yield* cancel;
+        expect(result.status).toBe("cancelled");
+        expect(
+          yield* sql`SELECT state FROM relay_thread_vm_allocations WHERE allocation_id=${queued.jobId}`,
+        ).toEqual([{ state: "deleted" }]);
+        expect(
+          yield* sql`SELECT state FROM relay_thread_vm_capacity WHERE operation_id=${queued.jobId}`,
+        ).toEqual([{ state: "released" }]);
+      }),
+    ),
   );
 });

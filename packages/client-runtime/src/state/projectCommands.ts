@@ -98,6 +98,16 @@ export function createProjectEnvironmentAtoms<R, E>(
       idleTtlMs: 5 * 60_000,
     }),
     readFile,
+    /**
+     * Untracked `.env*` files in a local checkout, with their contents. Every mount or refresh
+     * scans again, and the contents leave memory once nothing reads them.
+     */
+    findEnvFiles: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:projects:find-env-files",
+      tag: WS_METHODS.projectsFindEnvFiles,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+    }),
     projectConfig: (target: { environmentId: EnvironmentId; cwd: string }) =>
       projectConfigFamily(JSON.stringify([target.environmentId, target.cwd])),
     optimisticFile: (target: OptimisticProjectFileTarget) =>
