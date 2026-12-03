@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import type { RelayPortableThreadPlacement } from "@t3tools/contracts/relay";
 import { emptyThreadPromptQueue } from "@t3tools/shared/threadPromptQueue";
+import { PortableThreadVmNotReadyError } from "@t3tools/client-runtime/relay/portableThreadLibrary";
 import * as Cause from "effect/Cause";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/unstable/reactivity";
@@ -439,6 +440,33 @@ describe("starting a private VM from a draft", () => {
       }),
     );
     expect(readPrivateVmLaunch(threadId)).toBeNull();
+  });
+
+  it("waits for a VM that is still getting ready instead of reporting a failure", async () => {
+    vi.useFakeTimers();
+    try {
+      writePrivateVmLaunch(threadId, {
+        ...launch,
+        phase: "send",
+        destination: { environmentId: target.environmentId, generation: 2 },
+      });
+      fixtures.placement = completed;
+      fixtures.actions.openPortableThreadChat.mockResolvedValueOnce({
+        _tag: "Failure",
+        cause: Cause.fail(new PortableThreadVmNotReadyError()),
+      } as const);
+      await mount();
+      expect(readPrivateVmLaunch(threadId)?.error ?? null).toBeNull();
+      expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_000);
+      });
+      expect(fixtures.actions.startTurn).toHaveBeenCalledOnce();
+      expect(readPrivateVmLaunch(threadId)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows recovery controls when the registered VM endpoint fails to reconnect", async () => {

@@ -12,7 +12,11 @@ import { PrimaryConnectionTarget } from "../connection/model.ts";
 import { managedRelaySessionAtom } from "./managedRelayState.ts";
 import { layer as tenancyLayer } from "./managedRelayTenancy.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
-import { openPortableThreadChat, portableThreadClientRouteAtom } from "./portableThreadLibrary.ts";
+import {
+  isPortableThreadVmNotReady,
+  openPortableThreadChat,
+  portableThreadClientRouteAtom,
+} from "./portableThreadLibrary.ts";
 
 const threadId = ThreadId.make("thread"),
   environmentId = EnvironmentId.make("current-vm");
@@ -111,8 +115,9 @@ describe("explicit saved-thread chat connection", () => {
           ),
         );
         const pending = yield* Effect.result(h.open);
-        expect(pending._tag).toBe("Failure");
-        if (pending._tag === "Failure") expect(pending.failure.message).toContain("reopening");
+        expect(pending._tag === "Failure" && isPortableThreadVmNotReady(pending.failure)).toBe(
+          true,
+        );
         expect(h.registered).toEqual([]);
         expect(h.enabled).toEqual([]);
         sourceActivationPending = false;
@@ -205,6 +210,28 @@ describe("explicit saved-thread chat connection", () => {
           ).toBe(target);
         }),
       ),
+  );
+  it.effect("tells a VM that is still getting ready apart from one that needs the user", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        for (const [status, notReady] of [
+          [{ ...ready, allocation: { ...ready.allocation, state: "creating" } }, true],
+          [{ ...ready, setupPhase: "pending" }, true],
+          [{ ...ready, setupPhase: "running" }, true],
+          [{ ...ready, setupPhase: "failed" }, false],
+          [{ ...ready, allocation: { ...ready.allocation, state: "paused" } }, false],
+        ] as const) {
+          const h = yield* harness(async (url) =>
+            Response.json(String(url).endsWith("vm-status") ? status : placement),
+          );
+          const result = yield* Effect.result(h.open);
+          expect(result._tag === "Failure" && isPortableThreadVmNotReady(result.failure)).toBe(
+            notReady,
+          );
+          expect(h.registered).toEqual([]);
+        }
+      }),
+    ),
   );
   it.effect("blocks paused, saved-only and incomplete VMs without any connection or resume", () =>
     Effect.scoped(

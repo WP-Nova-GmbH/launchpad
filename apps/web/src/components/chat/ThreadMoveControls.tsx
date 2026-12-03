@@ -19,9 +19,11 @@ import {
 } from "@t3tools/client-runtime/relay/threadMoveSubmission";
 import {
   privateVmOptionDetail,
+  threadLocationNotice,
   threadRunOnStatus,
   threadRunOnText,
 } from "@t3tools/client-runtime/relay/threadRunOn";
+import { isPortableThreadVmNotReady } from "@t3tools/client-runtime/relay/portableThreadLibrary";
 import { activeThreadMove } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import {
   recoverThreadMove,
@@ -108,6 +110,7 @@ function FollowThreadLocation({
   const [attempt, setAttempt] = useState(0),
     [busy, setBusy] = useState(false),
     [checking, setChecking] = useState(false),
+    [vmNotReady, setVmNotReady] = useState(false),
     [error, setError] = useState<string | null>(null);
   const [draftConflict, setDraftConflict] = useState<MovedThreadDraftConflict | null>(null);
   const draftChoice = useRef<
@@ -124,9 +127,13 @@ function FollowThreadLocation({
   }, []);
   useEffect(() => {
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     if (observeOnly || !destinationId || generation === undefined || !session || checking) {
       void Promise.resolve().then(() => {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) {
+          setBusy(false);
+          setVmNotReady(false);
+        }
       });
       return () => {
         cancelled = true;
@@ -146,8 +153,12 @@ function FollowThreadLocation({
       .then(async (result) => {
         if (!result || cancelled || appAtomRegistry.get(managedRelaySessionAtom) !== session)
           return;
-        if (result._tag === "Failure") {
-          const failure = squashAtomCommandFailure(result);
+        const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+        setVmNotReady(isPortableThreadVmNotReady(failure));
+        if (isPortableThreadVmNotReady(failure)) {
+          // The VM finishes on its own, so keep trying at the move status pace.
+          retry = setTimeout(() => setAttempt((value) => value + 1), 2_000);
+        } else if (result._tag === "Failure") {
           setError(
             failure instanceof Error
               ? failure.message
@@ -209,6 +220,7 @@ function FollowThreadLocation({
         if (!cancelled) {
           draftChoice.current = undefined;
           setDraftConflict(null);
+          setVmNotReady(false);
           setError(
             cause instanceof Error
               ? cause.message
@@ -221,6 +233,7 @@ function FollowThreadLocation({
       });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [
     location.state,
@@ -256,44 +269,33 @@ function FollowThreadLocation({
   const diagnostic = error ?? state.error;
   if (!recoverUnavailable && state.movePending && !diagnostic && !draftConflict && !busy)
     return null;
-  const unavailable = !busy && !pending && !state.movePending && !state.destination;
+  const notice = threadLocationNotice({
+    opening: busy,
+    checking: pending,
+    vmNotReady,
+    moving: state.movePending,
+    destination: !state.destination
+      ? null
+      : state.destination.environmentId === environmentId
+        ? "here"
+        : "elsewhere",
+    failed: !!diagnostic,
+  });
   return (
     <section
       role="status"
       className="mx-3 my-2 grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-x-3 gap-y-3 rounded-xl border border-border bg-card p-4 text-sm sm:grid-cols-[1rem_minmax(0,1fr)_auto]"
     >
       <span className="flex h-5 items-center" aria-hidden="true">
-        {diagnostic || unavailable ? (
+        {notice.warning ? (
           <TriangleAlertIcon className="size-4 text-warning" />
         ) : (
           <RefreshCwIcon className="size-4 text-muted-foreground" />
         )}
       </span>
       <div className="min-w-0 space-y-1">
-        <p className="font-medium">
-          {busy
-            ? "Opening thread…"
-            : pending
-              ? "Checking thread location…"
-              : state.movePending
-                ? "Thread is moving"
-                : state.destination
-                  ? diagnostic
-                    ? "Can’t open thread"
-                    : "Thread location found"
-                  : "Can’t check thread location"}
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {busy
-            ? "Connecting to the thread’s current location."
-            : pending
-              ? "Waiting for the latest thread status."
-              : state.movePending
-                ? "Check again when the move finishes."
-                : state.destination
-                  ? "Open this thread’s current location to continue."
-                  : "We couldn’t verify where this thread is running."}
-        </p>
+        <p className="font-medium">{notice.title}</p>
+        <p className="text-xs text-muted-foreground">{notice.detail}</p>
         {diagnostic ? (
           <details key={diagnostic} className="group pt-1 text-xs text-muted-foreground">
             <summary className="flex min-h-6 w-fit cursor-pointer list-none items-center gap-1 rounded-sm focus-visible:outline-2 focus-visible:outline-ring pointer-coarse:min-h-11 [&::-webkit-details-marker]:hidden">
@@ -330,57 +332,55 @@ function FollowThreadLocation({
           </div>
         </div>
       ) : null}
-      <div className="col-start-2 sm:col-start-3 sm:row-start-1">
-        <Button
-          size="compact"
-          variant="outline"
-          aria-busy={busy || pending}
-          disabled={busy || checking || state.isPending || !!draftConflict || !session || !relayUrl}
-          onClick={async () => {
-            if (!session || !relayUrl) return;
-            setChecking(true);
-            setError(null);
-            try {
-              const result = await checkLocation({
-                environmentId,
-                threadId,
-                accountId: session.accountId,
-                relayUrl,
-              });
-              if (
-                !mounted.current ||
-                appAtomRegistry.get(managedRelaySessionAtom) !== session ||
-                threadMoveRelayUrl() !== relayUrl
-              )
-                return;
-              if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-              setAttempt((value) => value + 1);
-            } catch (cause) {
-              if (
-                mounted.current &&
-                appAtomRegistry.get(managedRelaySessionAtom) === session &&
-                threadMoveRelayUrl() === relayUrl
-              )
-                setError(
-                  cause instanceof Error ? cause.message : "Could not check the current location.",
-                );
-            } finally {
-              if (mounted.current) setChecking(false);
+      {notice.action === null ? null : (
+        <div className="col-start-2 sm:col-start-3 sm:row-start-1">
+          <Button
+            size="compact"
+            variant="outline"
+            aria-busy={busy || pending}
+            disabled={
+              busy || checking || state.isPending || !!draftConflict || !session || !relayUrl
             }
-          }}
-        >
-          <RefreshCwIcon aria-hidden="true" />
-          {busy
-            ? "Opening…"
-            : pending
-              ? "Checking…"
-              : state.movePending
-                ? "Check status"
-                : state.destination && !diagnostic
-                  ? "Open thread"
-                  : "Retry"}
-        </Button>
-      </div>
+            onClick={async () => {
+              if (!session || !relayUrl) return;
+              setChecking(true);
+              setError(null);
+              try {
+                const result = await checkLocation({
+                  environmentId,
+                  threadId,
+                  accountId: session.accountId,
+                  relayUrl,
+                });
+                if (
+                  !mounted.current ||
+                  appAtomRegistry.get(managedRelaySessionAtom) !== session ||
+                  threadMoveRelayUrl() !== relayUrl
+                )
+                  return;
+                if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+                setAttempt((value) => value + 1);
+              } catch (cause) {
+                if (
+                  mounted.current &&
+                  appAtomRegistry.get(managedRelaySessionAtom) === session &&
+                  threadMoveRelayUrl() === relayUrl
+                )
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "Could not check the current location.",
+                  );
+              } finally {
+                if (mounted.current) setChecking(false);
+              }
+            }}
+          >
+            <RefreshCwIcon aria-hidden="true" />
+            {notice.action}
+          </Button>
+        </div>
+      )}
     </section>
   );
 }

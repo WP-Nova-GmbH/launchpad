@@ -44,6 +44,79 @@ export function privateVmOptionDetail(machineLabel: string | undefined) {
   return `Its own VM, with a copy of ${machineLabel ? `${machineLabel}’s` : "this"} checkout`;
 }
 
+/**
+ * The card that follows a thread to where it lives now. Waiting on the VM, or on the
+ * machine already on screen, reads as loading: neither needs the user to do anything.
+ */
+export function threadLocationNotice(input: {
+  /** Opening the destination right now. */
+  readonly opening: boolean;
+  /** Reading the thread's location right now. */
+  readonly checking: boolean;
+  /** The destination VM is still being created, set up or backed up. */
+  readonly vmNotReady: boolean;
+  readonly moving: boolean;
+  /** Where Launchpad Connect places the thread, relative to the machine on screen. */
+  readonly destination: "here" | "elsewhere" | null;
+  readonly failed: boolean;
+}) {
+  if (input.vmNotReady)
+    return {
+      title: "Opening thread…",
+      detail: "The VM is still getting this thread ready. It opens on its own.",
+      warning: false,
+      action: null,
+    } as const;
+  if (input.opening)
+    return {
+      title: "Opening thread…",
+      detail: "Connecting to the thread’s current location.",
+      warning: input.failed,
+      action: "Opening…",
+    } as const;
+  if (input.checking)
+    return {
+      title: "Checking thread location…",
+      detail: "Waiting for the latest thread status.",
+      warning: input.failed,
+      action: "Checking…",
+    } as const;
+  if (input.moving)
+    return {
+      title: "Thread is moving",
+      detail: "Check again when the move finishes.",
+      warning: input.failed,
+      action: "Check status",
+    } as const;
+  if (input.destination && input.failed)
+    return {
+      title: "Can’t open thread",
+      detail: "Open this thread’s current location to continue.",
+      warning: true,
+      action: "Retry",
+    } as const;
+  if (input.destination === "here")
+    return {
+      title: "Opening thread…",
+      detail: "Loading the thread on this machine.",
+      warning: false,
+      action: "Check again",
+    } as const;
+  if (input.destination)
+    return {
+      title: "Thread location found",
+      detail: "Open this thread’s current location to continue.",
+      warning: false,
+      action: "Open thread",
+    } as const;
+  return {
+    title: "Can’t check thread location",
+    detail: "We couldn’t verify where this thread is running.",
+    warning: true,
+    action: "Retry",
+  } as const;
+}
+
 /** Relay placement owns an admitted move. Before admission the queue controls order and status. */
 export function threadRunOnStatus({
   queue,

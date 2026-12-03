@@ -775,6 +775,20 @@ type PortableThreadChatInput = {
 const isRequestFailed = Schema.is(ManagedRelayRequestFailedError);
 const isNotFound = Schema.is(RelayTenancyNotFoundError);
 /** Explicit connection only: saved reads never call this or resume compute. */
+/**
+ * The thread lives on a VM that is still being created, set up or backed up. Nothing is
+ * wrong: opening succeeds once that finishes, so callers wait and try again.
+ */
+export class PortableThreadVmNotReadyError extends Schema.TaggedError<PortableThreadVmNotReadyError>()(
+  "PortableThreadVmNotReadyError",
+  {},
+) {
+  override get message() {
+    return "The VM is still getting this thread ready. Try again in a moment.";
+  }
+}
+export const isPortableThreadVmNotReady = Schema.is(PortableThreadVmNotReadyError);
+
 export const openPortableThreadChat = Effect.fnUntraced(function* (
   input: PortableThreadChatInput,
   registry: AtomRegistry.AtomRegistry,
@@ -849,10 +863,15 @@ export const openPortableThreadChat = Effect.fnUntraced(function* (
       status.generation !== placement.generation
     )
       return yield* changed();
-    if (status.allocation?.state === "running" && status.sourceActivationPending)
-      return yield* new OrchestrationDispatchCommandError({
-        message: "The VM is still reopening this conversation. Try again once it is ready.",
-      });
+    // A fresh VM backs itself up right after a move and pauses the thread meanwhile.
+    if (
+      status.allocation?.state === "creating" ||
+      (status.allocation?.state === "running" &&
+        (status.sourceActivationPending ||
+          status.setupPhase === "pending" ||
+          status.setupPhase === "running"))
+    )
+      return yield* new PortableThreadVmNotReadyError();
     if (
       status.allocation &&
       (status.allocation.state !== "running" ||

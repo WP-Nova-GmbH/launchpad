@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { threadVmRepositoryBlocker, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { threadCommandAcceptance } from "@t3tools/client-runtime/operations";
 import { portableThreadPlacementsAtom } from "@t3tools/client-runtime/relay/portableThreadPresentation";
+import { isPortableThreadVmNotReady } from "@t3tools/client-runtime/relay/portableThreadLibrary";
 import type { RelayPortableThreadPlacement } from "@t3tools/contracts/relay";
 import {
   squashAtomCommandFailure,
@@ -591,6 +592,14 @@ export function usePrivateVmStartup({
               opened?.generation !== destination.generation
             ) {
               const result = await openVm(request);
+              // A fresh VM can still be setting up or taking its first backup.
+              if (
+                result._tag === "Failure" &&
+                isPortableThreadVmNotReady(squashAtomCommandFailure(result))
+              ) {
+                later();
+                break;
+              }
               // Opening refuses paused and saved workspaces. Resolve the
               // relay route for the existing resume and restore controls.
               if (result._tag === "Failure" && isCurrent()) await refreshPlacement({ threadId });

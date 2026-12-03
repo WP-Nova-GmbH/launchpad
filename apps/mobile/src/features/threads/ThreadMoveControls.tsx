@@ -29,9 +29,11 @@ import {
 } from "@t3tools/client-runtime/relay/threadMoveRecovery";
 import {
   privateVmOptionDetail,
+  threadLocationNotice,
   threadRunOnStatus,
   threadRunOnText,
 } from "@t3tools/client-runtime/relay/threadRunOn";
+import { isPortableThreadVmNotReady } from "@t3tools/client-runtime/relay/portableThreadLibrary";
 import { activeThreadMove } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -113,6 +115,7 @@ function FollowThreadLocation({
   const [attempt, setAttempt] = useState(0),
     [busy, setBusy] = useState(false),
     [checking, setChecking] = useState(false),
+    [vmNotReady, setVmNotReady] = useState(false),
     [error, setError] = useState<string | null>(null);
   const [draftConflict, setDraftConflict] = useState<MovedThreadDraftConflict | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -142,9 +145,13 @@ function FollowThreadLocation({
   }, [session]);
   useEffect(() => {
     let cancelled = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     if (!destinationId || generation === undefined || !session || checking) {
       void Promise.resolve().then(() => {
-        if (!cancelled) setBusy(false);
+        if (!cancelled) {
+          setBusy(false);
+          setVmNotReady(false);
+        }
       });
       return () => {
         cancelled = true;
@@ -164,8 +171,12 @@ function FollowThreadLocation({
       .then(async (result) => {
         if (!result || cancelled || appAtomRegistry.get(managedRelaySessionAtom) !== session)
           return;
-        if (result._tag === "Failure") {
-          const failure = squashAtomCommandFailure(result);
+        const failure = result._tag === "Failure" ? squashAtomCommandFailure(result) : null;
+        setVmNotReady(isPortableThreadVmNotReady(failure));
+        if (isPortableThreadVmNotReady(failure)) {
+          // The VM finishes on its own, so keep trying at the move status pace.
+          retry = setTimeout(() => setAttempt((value) => value + 1), 2_000);
+        } else if (result._tag === "Failure") {
           setError(
             failure instanceof Error
               ? failure.message
@@ -210,6 +221,7 @@ function FollowThreadLocation({
         if (!cancelled) {
           draftChoice.current = undefined;
           setDraftConflict(null);
+          setVmNotReady(false);
           setError(
             cause instanceof Error
               ? cause.message
@@ -222,6 +234,7 @@ function FollowThreadLocation({
       });
     return () => {
       cancelled = true;
+      clearTimeout(retry);
     };
   }, [
     route.params,
@@ -255,7 +268,18 @@ function FollowThreadLocation({
   if (!recoverUnavailable && state.movePending && !diagnostic && !draftConflict && !busy)
     return null;
   const pending = checking || state.isPending;
-  const unavailable = !busy && !pending && !state.movePending && !state.destination;
+  const notice = threadLocationNotice({
+    opening: busy,
+    checking: pending,
+    vmNotReady,
+    moving: state.movePending,
+    destination: !state.destination
+      ? null
+      : state.destination.environmentId === environmentId
+        ? "here"
+        : "elsewhere",
+    failed: !!diagnostic,
+  });
   const disabled = busy || pending || !!draftConflict || !session || !relayUrl;
   return (
     <View
@@ -264,38 +288,14 @@ function FollowThreadLocation({
     >
       <View className="h-5 justify-center">
         <SymbolView
-          name={diagnostic || unavailable ? "exclamationmark.triangle" : "arrow.clockwise"}
+          name={notice.warning ? "exclamationmark.triangle" : "arrow.clockwise"}
           size={18}
-          tintColorClassName={
-            diagnostic || unavailable ? "accent-warning-foreground" : "accent-icon-muted"
-          }
+          tintColorClassName={notice.warning ? "accent-warning-foreground" : "accent-icon-muted"}
         />
       </View>
       <View className="min-w-0 flex-1 gap-1">
-        <Text className="text-sm font-t3-medium">
-          {busy
-            ? "Opening thread…"
-            : pending
-              ? "Checking thread location…"
-              : state.movePending
-                ? "Thread is moving"
-                : state.destination
-                  ? diagnostic
-                    ? "Can’t open thread"
-                    : "Thread location found"
-                  : "Can’t check thread location"}
-        </Text>
-        <Text className="text-xs text-muted-foreground">
-          {busy
-            ? "Connecting to the thread’s current location."
-            : pending
-              ? "Waiting for the latest thread status."
-              : state.movePending
-                ? "Check again when the move finishes."
-                : state.destination
-                  ? "Open this thread’s current location to continue."
-                  : "We couldn’t verify where this thread is running."}
-        </Text>
+        <Text className="text-sm font-t3-medium">{notice.title}</Text>
+        <Text className="text-xs text-muted-foreground">{notice.detail}</Text>
         {diagnostic ? (
           <View>
             <Pressable
@@ -348,60 +348,52 @@ function FollowThreadLocation({
             ))}
           </View>
         ) : null}
-        <Pressable
-          disabled={disabled}
-          accessibilityRole="button"
-          accessibilityState={{ disabled, busy: busy || pending }}
-          className="mt-2 min-h-11 flex-row items-center gap-2 self-start rounded-lg border border-border bg-subtle px-3 py-2"
-          style={{ opacity: disabled ? 0.5 : 1 }}
-          onPress={async () => {
-            if (busy || checking || !session || !relayUrl) return;
-            setChecking(true);
-            setError(null);
-            setDetailsOpen(false);
-            try {
-              const result = await checkLocation({
-                environmentId,
-                threadId,
-                accountId: session.accountId,
-                relayUrl,
-              });
-              if (!mounted.current || appAtomRegistry.get(managedRelaySessionAtom) !== session)
-                return;
-              if (result._tag === "Failure") {
-                const failure = squashAtomCommandFailure(result);
-                setError(
-                  failure instanceof Error
-                    ? failure.message
-                    : "Could not confirm this thread’s current location.",
-                );
-              } else setAttempt((value) => value + 1);
-            } catch (cause) {
-              if (mounted.current && appAtomRegistry.get(managedRelaySessionAtom) === session)
-                setError(
-                  cause instanceof Error
-                    ? cause.message
-                    : "Could not confirm this thread’s current location.",
-                );
-            } finally {
-              if (mounted.current && appAtomRegistry.get(managedRelaySessionAtom) === session)
-                setChecking(false);
-            }
-          }}
-        >
-          <SymbolView name="arrow.clockwise" size={14} tintColorClassName="accent-icon" />
-          <Text className="text-sm font-t3-medium">
-            {busy
-              ? "Opening…"
-              : pending
-                ? "Checking…"
-                : state.movePending
-                  ? "Check status"
-                  : state.destination && !diagnostic
-                    ? "Open thread"
-                    : "Retry"}
-          </Text>
-        </Pressable>
+        {notice.action === null ? null : (
+          <Pressable
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityState={{ disabled, busy: busy || pending }}
+            className="mt-2 min-h-11 flex-row items-center gap-2 self-start rounded-lg border border-border bg-subtle px-3 py-2"
+            style={{ opacity: disabled ? 0.5 : 1 }}
+            onPress={async () => {
+              if (busy || checking || !session || !relayUrl) return;
+              setChecking(true);
+              setError(null);
+              setDetailsOpen(false);
+              try {
+                const result = await checkLocation({
+                  environmentId,
+                  threadId,
+                  accountId: session.accountId,
+                  relayUrl,
+                });
+                if (!mounted.current || appAtomRegistry.get(managedRelaySessionAtom) !== session)
+                  return;
+                if (result._tag === "Failure") {
+                  const failure = squashAtomCommandFailure(result);
+                  setError(
+                    failure instanceof Error
+                      ? failure.message
+                      : "Could not confirm this thread’s current location.",
+                  );
+                } else setAttempt((value) => value + 1);
+              } catch (cause) {
+                if (mounted.current && appAtomRegistry.get(managedRelaySessionAtom) === session)
+                  setError(
+                    cause instanceof Error
+                      ? cause.message
+                      : "Could not confirm this thread’s current location.",
+                  );
+              } finally {
+                if (mounted.current && appAtomRegistry.get(managedRelaySessionAtom) === session)
+                  setChecking(false);
+              }
+            }}
+          >
+            <SymbolView name="arrow.clockwise" size={14} tintColorClassName="accent-icon" />
+            <Text className="text-sm font-t3-medium">{notice.action}</Text>
+          </Pressable>
+        )}
       </View>
     </View>
   );

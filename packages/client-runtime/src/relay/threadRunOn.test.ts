@@ -10,7 +10,11 @@ import {
 } from "@t3tools/contracts";
 import type { RelayPortableThreadPlacement } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "vite-plus/test";
-import { threadRunOnStatus, threadRunOnTargetAvailability } from "./threadRunOn.ts";
+import {
+  threadLocationNotice,
+  threadRunOnStatus,
+  threadRunOnTargetAvailability,
+} from "./threadRunOn.ts";
 import type { ThreadMoveSubmission } from "./threadMoveSubmission.ts";
 
 const move: ThreadMoveQueueEntry = {
@@ -157,5 +161,44 @@ describe("move target connections", () => {
         action: null,
         detail: "Access required",
       });
+  });
+});
+
+describe("thread location notice", () => {
+  const idle = {
+    opening: false,
+    checking: false,
+    vmNotReady: false,
+    moving: false,
+    destination: "elsewhere",
+    failed: false,
+  } as const;
+
+  it("waits for a VM that is still getting ready without a warning or a button", () => {
+    for (const opening of [true, false])
+      expect(threadLocationNotice({ ...idle, opening, vmNotReady: true })).toMatchObject({
+        title: "Opening thread…",
+        warning: false,
+        action: null,
+      });
+  });
+
+  it("reads a thread placed on the machine already on screen as loading, not moved", () => {
+    expect(threadLocationNotice({ ...idle, destination: "here" })).toMatchObject({
+      title: "Opening thread…",
+      warning: false,
+    });
+    expect(threadLocationNotice(idle).title).toBe("Thread location found");
+  });
+
+  it("still reports a real failure to open or to find the thread", () => {
+    expect(threadLocationNotice({ ...idle, destination: "here", failed: true })).toMatchObject({
+      title: "Can’t open thread",
+      warning: true,
+    });
+    expect(threadLocationNotice({ ...idle, destination: null })).toMatchObject({
+      title: "Can’t check thread location",
+      warning: true,
+    });
   });
 });
