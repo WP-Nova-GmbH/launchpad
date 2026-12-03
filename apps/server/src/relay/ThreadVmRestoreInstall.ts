@@ -46,6 +46,7 @@ import { inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import { prepareThreadVmWorkspace } from "./ThreadVmWorkspace.ts";
 import { isWorkflowBeforeAgent } from "../jobs/workflowSequence.ts";
 import { downloadThreadVmRepositoryUpload } from "./ThreadVmRepositoryUpload.ts";
+import { mintThreadVmRepositoryCredential } from "./ThreadVmRepositoryCredentials.ts";
 import { adoptThreadVmRestoreCheckout } from "./ThreadVmRestoreCheckout.ts";
 import { ThreadHistoryBaselineImporter } from "./ThreadHistoryBaseline.ts";
 import { make as makeWorkflowRunStore } from "../jobs/WorkflowRunStore.ts";
@@ -257,6 +258,16 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
             scratchRoot: path.join(config.stateDir, "repository-upload-staging"),
             readArtifact: input.readArtifact,
           });
+          const baseCommit = reset.repositoryUpload!.baseCommit;
+          const base =
+            baseCommit === undefined
+              ? {}
+              : {
+                  base: {
+                    commit: baseCommit,
+                    token: (yield* mintThreadVmRepositoryCredential(reset.canonicalKey)).token,
+                  },
+                };
           yield* prepareThreadVmWorkspace(
             {
               operationId: vm.operationId,
@@ -267,7 +278,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
             },
             workspaceRoot,
             "reset",
-            repository,
+            { ...repository, ...base },
           );
         }),
       );

@@ -3395,6 +3395,7 @@ export const RelayThreadVmRepositoryUpload = Schema.Struct({
   branch: ThreadWorkspaceManifest.fields.branch,
   revision: ThreadWorkspaceManifest.fields.head,
   objectFormat: ThreadWorkspaceManifest.fields.objectFormat,
+  baseCommit: ThreadWorkspaceManifest.fields.baseCommit,
   bundle: Schema.Struct({
     sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
     sizeBytes: NonNegativeInt,

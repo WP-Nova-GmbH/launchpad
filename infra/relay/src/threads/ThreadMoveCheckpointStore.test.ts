@@ -242,6 +242,18 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 expect((yield* f.placements.get(f.move.threadId))?.environmentId).toBe(
                   f.move.destinationEnvironmentId,
                 );
+                yield* f.placements.activated({
+                  ...f.move,
+                  environmentId: f.move.destinationEnvironmentId,
+                  generation: 2,
+                });
+                const checkpoint = makeThreadMoveCheckpointStore(
+                  yield* PgClient.PgClient,
+                  f.objects,
+                );
+                expect((yield* checkpoint.repositoryUpload(f.move.threadId))?.baseCommit).toBe(
+                  "d".repeat(40),
+                );
               }),
             ),
         );

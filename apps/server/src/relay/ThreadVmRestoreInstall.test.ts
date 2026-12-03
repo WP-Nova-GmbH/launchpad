@@ -1303,7 +1303,14 @@ it.effect(
       }),
     ).pipe(
       Effect.provide(
-        Layer.mergeAll(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServices.layer))),
+        Layer.mergeAll(
+          NodeServices.layer,
+          RunnerLayer.pipe(Layer.provide(NodeServices.layer)),
+          Layer.succeed(
+            HttpClient.HttpClient,
+            HttpClient.make(() => Effect.die("A complete reset bundle needs no repository access")),
+          ),
+        ),
       ),
     ),
 );

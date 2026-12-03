@@ -451,6 +451,9 @@ export function makeThreadMoveCheckpointStore(
                   branch: header.workspace.branch,
                   revision: header.workspace.head,
                   objectFormat: header.workspace.objectFormat,
+                  ...(header.workspace.baseCommit
+                    ? { baseCommit: header.workspace.baseCommit }
+                    : {}),
                   bundle: {
                     sha256: bundle.sha256,
                     sizeBytes: bundle.sizeBytes,

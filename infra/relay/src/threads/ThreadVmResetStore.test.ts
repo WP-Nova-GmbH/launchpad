@@ -17,6 +17,8 @@ import { RelayDb } from "../db.ts";
 import { ThreadArtifactObjectStorage } from "./ThreadArtifactObjects.ts";
 import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntime.ts";
 import { resetThreadVm, getThreadVmReset, cancelThreadVmReset } from "../http/ThreadVmResetApi.ts";
+import { mintThreadVmRepositoryToken } from "../http/ThreadEnvironmentApi.ts";
+import { GithubApp } from "../tenancy/GithubApp.ts";
 import { ThreadId, EnvironmentId } from "@t3tools/contracts";
 import { makeThreadVmResetEnrollmentStore } from "./ThreadVmResetEnrollmentStore.ts";
 import { makeThreadVmResetCancellationWorker } from "./ThreadVmResetCancellationWorker.ts";
@@ -1247,6 +1249,59 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               expect((yield* f.resets.get(f.input.operationId))?.phase).toBe("importing");
             }),
           ),
+      );
+      it.effect("a reset guest can read its repository from GitHub while it imports", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture(),
+              r = yield* importing(f);
+            yield* f.sql`INSERT INTO relay_github_installations(organization_id,installation_id,account_login,account_type,connected_by_user_id,created_at,updated_at)
+              VALUES('org','4242','reset','Organization',${f.input.actorUserId},'now','now')`;
+            const minted: Array<unknown> = [];
+            const github = GithubApp.of({
+              gitMetadata: Effect.succeed({ status: "unconfigured" }),
+              installUrl: Effect.succeed(null),
+              getInstallation: () => Effect.die("unexpected installation read"),
+              listRepositories: () => Effect.die("unexpected repository list"),
+              listInstallations: Effect.die("unexpected installation list"),
+              describe: () => Effect.die("unexpected app read"),
+              mintInstallationToken: () => Effect.die("installation-wide tokens forbidden"),
+              resolveRepositoryBranch: () => Effect.die("unexpected branch read"),
+              observeWorkflowPublication: () => Effect.die("unexpected publication observation"),
+              mintRepositoryToken: (scope) =>
+                Effect.sync(() => {
+                  minted.push(scope);
+                  return { token: "reset-read-token", expiresAt: "2099-01-01T00:00:00Z" };
+                }),
+            });
+            const request = (generation: number) =>
+              r.authorize(
+                mintThreadVmRepositoryToken({
+                  environmentId: r.environmentId,
+                  threadId: f.threadId,
+                  generation,
+                  canonicalKey: f.input.canonicalKey,
+                }).pipe(
+                  Effect.provideService(RelayEnvironmentPrincipal, {
+                    environmentId: r.environmentId,
+                    environmentPublicKey: "reset-key",
+                    credentialId: r.credentialId,
+                    threadVm: { ...r.recovery.scope, generation },
+                  }),
+                  Effect.provideService(GithubApp, github),
+                ),
+              );
+            expect(yield* request(2)).toMatchObject({
+              token: "reset-read-token",
+              canonicalKey: f.input.canonicalKey,
+            });
+            expect(minted).toEqual([
+              { installationId: "4242", canonicalKey: f.input.canonicalKey },
+            ]);
+            expect((yield* Effect.flip(request(1)))._tag).toMatch(/^RelayTenancy/);
+            expect((yield* f.resets.get(f.input.operationId))?.phase).toBe("importing");
+          }),
+        ),
       );
     });
   },

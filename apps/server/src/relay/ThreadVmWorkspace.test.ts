@@ -220,6 +220,42 @@ const fixture = Effect.fnUntraced(function* (
 });
 const test = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(Effect.scoped, Effect.provide(NodeServices.layer));
+const thinBundle = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof fixture>>,
+  newCommit: boolean,
+) {
+  const runner = yield* make();
+  const git = (args: ReadonlyArray<string>) =>
+    runner
+      .run({ command: "git", args, cwd: `${f.dir}/source` })
+      .pipe(Effect.map((result) => result.stdout.trim()));
+  const base = yield* git(["rev-parse", "HEAD"]);
+  if (newCommit) {
+    yield* f.fs.writeFileString(`${f.dir}/source/README.md`, "only in the bundle\n");
+    yield* git(["-c", "commit.gpgsign=false", "commit", "-am", "unpushed"]);
+  }
+  const revision = yield* git(["rev-parse", "HEAD"]);
+  const index = yield* git(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "index"]);
+  yield* git(["update-ref", "refs/t3/transfer/head", revision]);
+  yield* git(["update-ref", "refs/t3/transfer/index", index]);
+  const bundlePath = `${f.dir}/thin-${newCommit}.bundle`;
+  yield* git([
+    "bundle",
+    "create",
+    bundlePath,
+    "refs/t3/transfer/head",
+    "refs/t3/transfer/index",
+    `^${base}`,
+  ]);
+  const sha256 = NodeCrypto.createHash("sha256")
+    .update(yield* f.fs.readFile(bundlePath))
+    .digest("hex");
+  return {
+    input: { ...f.input, revision },
+    repository: { bundlePath, objectFormat: "sha1" as const, sha256 },
+    base,
+  };
+});
 
 it.effect("fetches only the frozen workflow commit and confines the Git credential to fetch", () =>
   test(
@@ -482,6 +518,84 @@ describe("uploaded VM reset workspace", () => {
             Object.keys(options).length === 0
               ? "repository_unavailable"
               : "unsupported_git_dependencies",
+          );
+        }
+      }),
+    ),
+  );
+  it.effect("fetches the history a thin bundle left on GitHub before returning to it", () =>
+    test(
+      Effect.gen(function* () {
+        for (const newCommit of [true, false]) {
+          const f = yield* fixture();
+          const thin = yield* thinBundle(f, newCommit);
+          const token = "reset-read-token";
+          const ready = yield* prepareThreadVmWorkspace(thin.input, f.workspace, "reset", {
+            ...thin.repository,
+            base: { commit: thin.base, token: Redacted.make(token) },
+          }).pipe(f.provide);
+          assert.equal(ready.state, "ready");
+          assert.equal(
+            yield* f.fs.readFileString(`${f.workspace}/README.md`),
+            newCommit ? "only in the bundle\n" : "later local changes\n",
+          );
+          assert.equal(
+            yield* f.fs.readFileString(`${f.workspace}/.git/HEAD`),
+            "ref: refs/heads/main\n",
+          );
+          assert.equal(
+            (yield* f.fs.readFileString(`${f.workspace}/.git/refs/heads/main`)).trim(),
+            thin.input.revision,
+          );
+          const authorized = f.calls.filter((call) =>
+            call.env?.GIT_CONFIG_VALUE_0?.startsWith("Authorization:"),
+          );
+          assert.lengthOf(authorized, 1);
+          assert.include(authorized[0]?.args ?? [], thin.base);
+          assert.notInclude(yield* f.fs.readFileString(`${f.workspace}/.git/config`), token);
+          assert.notInclude(
+            new TextDecoder().decode(f.values.get(THREAD_VM_WORKSPACE_SECRET)),
+            token,
+          );
+          assert.isFalse(f.calls.some((call) => call.args.some((arg) => arg.includes(token))));
+        }
+      }),
+    ),
+  );
+  it.effect("refuses a thin reset it cannot complete from GitHub", () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const thin = yield* thinBundle(f, true);
+        const base = { commit: thin.base, token: Redacted.make("reset-read-token") };
+        const reset = (input = thin.input, repository = { ...thin.repository, base }) =>
+          prepareThreadVmWorkspace(input, f.workspace, "reset", repository).pipe(
+            f.provide,
+            Effect.flip,
+          );
+        assert.equal(
+          (yield* reset({ ...thin.input, canonicalKey: "gitlab.com/acme/project" })).code,
+          "repository_unavailable",
+        );
+        assert.lengthOf(f.calls, 0);
+        assert.equal(
+          (yield* reset(thin.input, {
+            ...thin.repository,
+            base: { ...base, commit: "c".repeat(40) },
+          })).code,
+          "repository_unavailable",
+        );
+        for (const newCommit of [true, false]) {
+          const g = yield* fixture();
+          const other = yield* thinBundle(g, newCommit);
+          assert.equal(
+            (yield* prepareThreadVmWorkspace(
+              other.input,
+              g.workspace,
+              "reset",
+              other.repository,
+            ).pipe(g.provide, Effect.flip)).code,
+            "repository_unavailable",
           );
         }
       }),

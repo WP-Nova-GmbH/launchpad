@@ -84,8 +84,10 @@ provider-specific transfer support; existing resume
 cursors alone do not establish portability. Workspace data stored only on the saved disk is
 no longer recoverable after expiry. The initial Git baseline has independent thread-lifetime
 retention: an uploaded bundle for a local move, or the pinned starting commit retained for a fresh
-workflow VM. Reset VM can use that baseline without fetching the repository or reaching a local machine.
-Changes made in the VM are not added to this reset baseline. A subsequent successful local-to-VM move
+workflow VM. Reset VM never needs to reach a local machine. A move from a GitHub repository
+the organization's GitHub App can read uploads only the commits its default branch lacks, so
+resetting from that baseline fetches the older history from the repository again; any other
+uploaded bundle is complete on its own. Changes made in the VM are not added to this reset baseline. A subsequent successful local-to-VM move
 replaces the baseline only after its ownership cutover completes.
 Reading the conversation does not renew retention; restoring its VM
 cancels the expiry, and a fresh retention period begins when that VM is subsequently deleted.

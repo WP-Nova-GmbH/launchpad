@@ -57,6 +57,16 @@ export class ThreadVmWorkspaceError extends Schema.TaggedError<ThreadVmWorkspace
 }
 const isWorkspaceError = Schema.is(ThreadVmWorkspaceError);
 const failure = (code: ThreadVmWorkspaceError["code"]) => new ThreadVmWorkspaceError({ code });
+const GITHUB_REPOSITORY = /^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu;
+const githubFetchEnvironment = (token: Redacted.Redacted<string>) => ({
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
+  GIT_CONFIG_VALUE_0: `Authorization: Basic ${Encoding.encodeBase64(`x-access-token:${Redacted.value(token)}`)}`,
+  GIT_CONFIG_KEY_1: "http.followRedirects",
+  GIT_CONFIG_VALUE_1: "false",
+  GIT_TRACE_CURL: "0",
+  GIT_CURL_VERBOSE: "0",
+});
 const isCheckoutFailureCode = Schema.is(RelayThreadVmCheckoutFailureCode);
 const decodeSecret = (bytes: Uint8Array) =>
   Effect.try(() => new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -108,6 +118,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       readonly bundlePath: string;
       readonly objectFormat: "sha1" | "sha256";
       readonly sha256: string;
+      readonly base?: { readonly commit: string; readonly token: Redacted.Redacted<string> };
     },
     workflowGitToken?: Redacted.Redacted<string>,
   ) {
@@ -157,10 +168,10 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
     // The workflow-only credential permits fresh checkout; reset still consumes a bundle.
     if (
       purpose === "initial"
-        ? !workflowGitToken ||
-          !reviewGitDirectory ||
-          !/^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu.test(input.canonicalKey)
-        : !repository || workflowGitToken
+        ? !workflowGitToken || !reviewGitDirectory || !GITHUB_REPOSITORY.test(input.canonicalKey)
+        : !repository ||
+          workflowGitToken ||
+          (repository.base && !GITHUB_REPOSITORY.test(input.canonicalKey))
     )
       return yield* failure("repository_unavailable");
     // A fresh allocation has no inherited checkout. Never clean or overwrite a path on retry.
@@ -255,13 +266,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         const remote = `https://${input.canonicalKey}.git`;
         yield* reviewGit(["fetch", "--no-tags", "--no-write-fetch-head", remote, input.revision], {
           ...gitEnvironment,
-          GIT_CONFIG_COUNT: "2",
-          GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
-          GIT_CONFIG_VALUE_0: `Authorization: Basic ${Encoding.encodeBase64(`x-access-token:${Redacted.value(workflowGitToken)}`)}`,
-          GIT_CONFIG_KEY_1: "http.followRedirects",
-          GIT_CONFIG_VALUE_1: "false",
-          GIT_TRACE_CURL: "0",
-          GIT_CURL_VERBOSE: "0",
+          ...githubFetchEnvironment(workflowGitToken),
         });
         yield* reviewGit(["update-ref", BASELINE_REF, input.revision]);
         yield* reviewGit(["fsck", "--full", "--strict", "--no-reflogs"]);
@@ -280,18 +285,35 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       );
       const git = (args: ReadonlyArray<string>) =>
         run("git", ["-C", workspaceRoot, ...args], "repository_unavailable", gitEnvironment);
+      const base = repository?.base;
       if (initialBundle) {
+        if (base)
+          yield* run(
+            "git",
+            [
+              "-C",
+              workspaceRoot,
+              "fetch",
+              "--no-tags",
+              "--no-write-fetch-head",
+              `https://${input.canonicalKey}.git`,
+              base.commit,
+            ],
+            "repository_unavailable",
+            { ...gitEnvironment, ...githubFetchEnvironment(base.token) },
+          );
         yield* git(["bundle", "verify", initialBundle]);
         const head = (yield* git(["bundle", "list-heads", initialBundle, BASELINE_REF])).trim();
-        if (head !== `${input.revision} ${BASELINE_REF}`)
-          return yield* failure("repository_unavailable");
-        yield* git([
-          "fetch",
-          "--no-tags",
-          "--no-write-fetch-head",
-          initialBundle,
-          `${BASELINE_REF}:refs/heads/${input.branch}`,
-        ]);
+        if (head === `${input.revision} ${BASELINE_REF}`)
+          yield* git([
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            initialBundle,
+            `${BASELINE_REF}:refs/heads/${input.branch}`,
+          ]);
+        else if (head !== "" || !base) return yield* failure("repository_unavailable");
+        else yield* git(["merge-base", "--is-ancestor", input.revision, base.commit]);
       }
       if (workflowGitToken) {
         yield* git(["remote", "add", "origin", `https://${input.canonicalKey}.git`]);
