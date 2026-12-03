@@ -123,7 +123,10 @@ vi.mock("./WorkflowsPage", () => {
   }
   return { WorkflowEditorPage: EditorPage, WorkflowsPage: EditorPage };
 });
-vi.mock("../../lib/runtime", () => ({ runtime: {} }));
+vi.mock("../../lib/runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../lib/runtime")>()),
+  runtime: {},
+}));
 vi.mock("../../confirmDialog", () => ({ requestConfirmDialog: () => Promise.resolve(false) }));
 vi.mock("./WorkflowCanvas", async () => ({
   ...(await vi.importActual("./WorkflowCanvas")),

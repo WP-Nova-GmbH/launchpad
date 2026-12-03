@@ -114,6 +114,7 @@ describe("relay health VM capability", () => {
             ok: true,
             service: "relay",
             threadTransferFormats: ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"],
+            moveGitBackedWorkspace: true,
             threadVmConfigured: testCase.settings !== undefined,
             workflowVmCapabilities: { configuration: true, execution: false },
             threadVmCapabilities: {

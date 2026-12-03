@@ -625,8 +625,8 @@ describe.skipIf(!databaseUrl)("generation-bound VM Codex authentication (Postgre
               yield* vm.sql`UPDATE relay_thread_vm_allocations SET state='deleted',deleted_at='now' WHERE allocation_id=${allocationId}`;
               yield* vm.sql`UPDATE relay_thread_vm_bindings SET revoked_at=clock_timestamp(),deletion_endpoint_removed_at=clock_timestamp() WHERE allocation_id=${allocationId}`;
               yield* vm.sql`UPDATE relay_thread_placements SET operation_id='delete-operation' WHERE thread_id=${threadId}`;
-              yield* vm.sql`INSERT INTO relay_thread_deletions(thread_id,operation_id,owner_user_id,generation,host_id,phase,claim_id,claim_until)
-          VALUES(${threadId},'delete-operation',${userId},1,'host','cleaning','delete-claim',clock_timestamp()+interval '1 minute')`;
+              yield* vm.sql`INSERT INTO relay_thread_deletions(thread_id,operation_id,owner_user_id,requester_user_id,generation,host_id,phase,claim_id,claim_until)
+          VALUES(${threadId},'delete-operation',${userId},${userId},1,'host','cleaning','delete-claim',clock_timestamp()+interval '1 minute')`;
               expect(
                 yield* makeThreadDeletionStore(vm.sql).finish({
                   threadId,
