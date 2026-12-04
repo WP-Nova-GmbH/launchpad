@@ -852,6 +852,65 @@ it.layer(NodeServices.layer)("shared preparation decisions", (it) => {
       );
     }),
   );
+  it.effect("Stop keeps a ready workspace once a turn ran during background setup", () =>
+    Effect.gen(function* () {
+      let state = yield* bootstrap;
+      const initial = queue(state).preparation!;
+      state = yield* apply(state, {
+        type: "thread.preparation.update",
+        commandId: CommandId.make("ready"),
+        threadId,
+        createdAt,
+        expectedRevision: 0,
+        preparation: { ...initial, revision: 1, state: "ready", settled: false },
+      });
+      const stop = {
+        type: "thread.queue.pause" as const,
+        commandId: CommandId.make("stop"),
+        threadId,
+        createdAt,
+      };
+      expect(queue(yield* apply(state, stop)).preparation?.state).toBe("failed");
+      state = yield* apply(state, claim);
+      state = yield* apply(state, {
+        type: "thread.prompt.admit",
+        commandId: CommandId.make("admit"),
+        threadId,
+        attemptId: claim.commandId,
+        turnId: TurnId.make("turn-1"),
+        evidence: "provider-ack",
+        createdAt,
+      });
+      state = yield* apply(state, {
+        type: "thread.queue.finalize",
+        commandId: CommandId.make("finalize"),
+        threadId,
+        turnId: TurnId.make("turn-1"),
+        outcome: "completed",
+        checkpoint: "skipped",
+        createdAt,
+      });
+      state = yield* apply(state, stop);
+      const stopped = queue(state).preparation!;
+      expect(stopped).toMatchObject({ state: "ready", settled: false });
+      state = yield* apply(state, {
+        type: "thread.preparation.update",
+        commandId: CommandId.make("settle"),
+        threadId,
+        createdAt,
+        expectedRevision: stopped.revision,
+        preparation: { ...stopped, revision: stopped.revision + 1, settled: true },
+      });
+      state = yield* apply(state, {
+        type: "thread.queue.resume",
+        commandId: CommandId.make("resume"),
+        threadId,
+        createdAt,
+        expectedRevision: queue(state).revision,
+      });
+      expect(queue(state).enabled).toBe(true);
+    }),
+  );
   it.effect(
     "owns the worktree before readiness and keeps empty unfinished setup out of cleanup",
     () =>

@@ -721,7 +721,10 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
           ...(preparation &&
           (preparation.state === "pending" ||
             preparation.state === "running" ||
-            (preparation.state === "ready" && !preparation.settled))
+            (preparation.state === "ready" &&
+              !preparation.settled &&
+              !thread.latestTurn &&
+              thread.messages.length === 0))
             ? {
                 preparation: {
                   ...preparation,
