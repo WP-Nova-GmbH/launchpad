@@ -20,10 +20,12 @@ describe("board editor state", () => {
     const edited = { ...opened, draft: renameStage(opened.draft, "todo", "Backlog") };
     expect(boardEditorDirty(edited)).toBe(true);
     expect(openBoardEditor(edited, newer)).toBe(edited);
-    expect(hasUnsavedBoardWork({ accountId: "a", editors: { one: opened, two: edited } })).toBe(
-      true,
+    expect(
+      hasUnsavedBoardWork({ accountId: "a", editors: { one: opened, two: edited }, intake: {} }),
+    ).toBe(true);
+    expect(hasUnsavedBoardWork({ accountId: "a", editors: { one: opened }, intake: {} })).toBe(
+      false,
     );
-    expect(hasUnsavedBoardWork({ accountId: "a", editors: { one: opened } })).toBe(false);
     expect(boardEditorDirty({ ...opened, saving: true })).toBe(true);
   });
 

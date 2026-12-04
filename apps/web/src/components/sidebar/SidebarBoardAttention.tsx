@@ -8,7 +8,7 @@ import { runtime } from "../../lib/runtime";
 import { usePolled } from "../boards/boardHooks";
 import { useSidebar } from "../ui/sidebar";
 
-export function useBoardAttention(session: ManagedRelaySession, enabled: boolean) {
+export function useBoardAttention(session: ManagedRelaySession) {
   const store = useMemo(
     () =>
       createBoardAttentionStore((signal) =>
@@ -16,8 +16,13 @@ export function useBoardAttention(session: ManagedRelaySession, enabled: boolean
       ),
     [session],
   );
-  const state = usePolled(store, enabled);
-  return { cards: state.value?.cards ?? [], error: state.error, refresh: store.refresh };
+  const state = usePolled(store);
+  return {
+    list: state.value,
+    cards: state.value?.cards ?? [],
+    error: state.error,
+    refresh: store.refresh,
+  };
 }
 
 export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: string }) {

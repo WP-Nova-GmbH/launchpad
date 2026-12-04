@@ -363,6 +363,7 @@ export function ThreadRouteView({ target }: { target: ThreadRouteTarget }) {
             )}
             scope={effectiveOrigin}
             jobId={effectiveOrigin.jobId}
+            cardId={effectiveOrigin.cardId}
             title={workflowConversation?.title ?? serverThread?.title ?? "Workflow workspace"}
             organizationAdmin={workflowConversation?.organizationAdmin ?? false}
             runDetailsFallback

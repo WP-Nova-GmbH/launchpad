@@ -6,7 +6,7 @@ import {
   readActiveWorkflowRunsPage,
   type ManagedRelaySession,
 } from "@t3tools/client-runtime/relay";
-import { attentionReason } from "@t3tools/client-runtime/relay/board";
+import { attentionReason, workflowRunsTitle } from "@t3tools/client-runtime/relay/board";
 import { workflowRunStatus } from "@t3tools/client-runtime/relay/workflow-session";
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
 import type { ActiveWorkflowRun } from "@t3tools/contracts/workflows";
@@ -60,7 +60,28 @@ function subscribeAppState(listener: () => void) {
 
 function useAttentionCards(session: ManagedRelaySession, enabled: boolean) {
   const store = useAttentionStore(session);
-  return usePolledWhileFocused(store, enabled)?.value?.cards ?? [];
+  const state = usePolledWhileFocused(store, enabled);
+  return {
+    list: state?.value ?? null,
+    cards: state?.value?.cards ?? [],
+    error: state?.error ?? null,
+    refresh: () => void store?.refresh(),
+  };
+}
+
+function ShelfError(props: { message: string; muted: string; onRetry: () => void }) {
+  return (
+    <View className="flex-row items-center justify-between">
+      <Text className={cn("min-w-0 flex-1 text-xs", props.muted)}>{props.message}</Text>
+      <Pressable
+        accessibilityRole="button"
+        className="min-h-[44px] min-w-[44px] items-center justify-center px-2 android:min-h-[48px] android:min-w-[48px]"
+        onPress={props.onRetry}
+      >
+        <Text className={cn("text-sm", props.muted)}>Retry</Text>
+      </Pressable>
+    </View>
+  );
 }
 
 function AttentionCardRow(props: {
@@ -135,7 +156,7 @@ function WorkflowRunsShelf(props: {
     [session],
   );
   const page = useSyncExternalStore(runs.subscribe, runs.getSnapshot);
-  const cards = useAttentionCards(session, loaded && expanded);
+  const attention = useAttentionCards(session, loaded);
   const foreground = useSyncExternalStore(
     subscribeAppState,
     () => AppState.currentState === "active",
@@ -149,7 +170,7 @@ function WorkflowRunsShelf(props: {
   const sidebar = pane === "sidebar";
   const muted = sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted";
   const inset = sidebar ? "px-3" : "px-5";
-  const title = page.total === null ? "Workflow Runs" : `Workflow Runs (${page.total})`;
+  const title = workflowRunsTitle(page.total, attention.list);
   return (
     <View>
       <ThreadListV2Section
@@ -170,7 +191,7 @@ function WorkflowRunsShelf(props: {
       />
       {expanded && (
         <View className={inset}>
-          <AttentionCardRows cards={cards} sidebar={sidebar} onOpen={props.onOpenCard} />
+          <AttentionCardRows cards={attention.cards} sidebar={sidebar} onOpen={props.onOpenCard} />
           {page.jobs.map((job) => {
             const { label, kind } = workflowRunStatus(job);
             return (
@@ -208,20 +229,15 @@ function WorkflowRunsShelf(props: {
               </Pressable>
             );
           })}
+          {attention.error ? (
+            <ShelfError message={attention.error} muted={muted} onRetry={attention.refresh} />
+          ) : null}
           {page.error ? (
-            <View className="flex-row items-center justify-between">
-              <Text className={cn("min-w-0 flex-1 text-xs", muted)}>{page.error}</Text>
-              <Pressable
-                accessibilityRole="button"
-                className="min-h-[44px] min-w-[44px] items-center justify-center px-2 android:min-h-[48px] android:min-w-[48px]"
-                onPress={() => void runs.refresh()}
-              >
-                <Text className={cn("text-sm", muted)}>Retry</Text>
-              </Pressable>
-            </View>
-          ) : !page.jobs.length && !cards.length ? (
+            <ShelfError message={page.error} muted={muted} onRetry={() => void runs.refresh()} />
+          ) : null}
+          {!page.error && !attention.error && !page.jobs.length && !attention.cards.length ? (
             <Text className={cn("py-1.5 text-xs", muted)}>
-              {page.pending ? "Loading runs…" : "No active runs"}
+              {page.pending || !attention.list ? "Loading runs…" : "No active runs"}
             </Text>
           ) : null}
           {page.nextCursor && (

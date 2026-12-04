@@ -9,6 +9,7 @@ import {
   boardEditorAtom,
   boardEditorDirty,
   hasUnsavedBoardWork,
+  intakeEditorDirty,
 } from "@t3tools/client-runtime/relay/board";
 import {
   ClipboardCheckIcon,
@@ -131,6 +132,18 @@ export function WorkflowWindowCloseGuard() {
   );
 }
 
+function useBoardEdits() {
+  const boards = useAtomValue(boardEditorAtom);
+  return [
+    ...Object.entries(boards.editors)
+      .filter(([, editor]) => boardEditorDirty(editor))
+      .map(([key]) => ({ key: `board:${key}`, title: "Unsaved board edits" })),
+    ...Object.entries(boards.intake)
+      .filter(([, editor]) => intakeEditorDirty(editor))
+      .map(([key]) => ({ key: `intake:${key}`, title: "Unsaved intake settings" })),
+  ];
+}
+
 function WorkflowWindowCloseContent({
   quitting,
   confirmation,
@@ -147,9 +160,7 @@ function WorkflowWindowCloseContent({
   const drafts = useAtomValue(workflowDraftAtom);
   const reads = useAtomValue(workflowJobReadAtom);
   const summary = summarizeWorkflowClose(drafts, reads);
-  const boardEdits = Object.entries(useAtomValue(boardEditorAtom).editors).filter(([, editor]) =>
-    boardEditorDirty(editor),
-  );
+  const boardEdits = useBoardEdits();
   const unsent = summary.responses.filter((response) => !response.deliveryUnconfirmed);
   const hasEdits = boardEdits.length > 0;
   const hasLocalWork = hasEdits || unsent.length > 0;
@@ -174,12 +185,7 @@ function WorkflowWindowCloseContent({
         : "Your workflow work is up to date.";
   const StatusIcon = hasRequests ? Clock3Icon : unsent.length ? MessageSquareIcon : FilePenLineIcon;
   const items = [
-    ...boardEdits.map(([key]) => ({
-      key: `board:${key}`,
-      Icon: KanbanIcon,
-      title: "Unsaved board edits",
-      detail: null,
-    })),
+    ...boardEdits.map(({ key, title }) => ({ key, Icon: KanbanIcon, title, detail: null })),
     ...summary.responses.map((response) => ({
       key: `response:${response.jobKey}:${response.checkpointId}`,
       Icon: response.kind === "review" ? ClipboardCheckIcon : MessageSquareIcon,

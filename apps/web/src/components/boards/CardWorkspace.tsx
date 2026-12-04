@@ -43,6 +43,7 @@ export function CardWorkspace({
             key={conversationJobId}
             scope={scope}
             jobId={conversationJobId}
+            cardId={detail.card.cardId}
             title={detail.card.issue.title}
             organizationAdmin={organizationAdmin}
           />

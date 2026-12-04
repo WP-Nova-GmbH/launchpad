@@ -167,8 +167,8 @@ export function intakeNotice(snapshot: BoardSnapshot): "missing" | "off" | "need
   const intake = snapshot.board?.intake;
   if (!snapshot.board || !snapshot.canEdit) return null;
   if (!intake) return "missing";
-  if (intake.needsGrant) return "needs_grant";
-  return intake.enabled ? null : "off";
+  if (!intake.enabled) return "off";
+  return intake.needsGrant ? "needs_grant" : null;
 }
 
 export function agentRouteChoice(

@@ -1,4 +1,4 @@
-import type { BoardAttentionCard, CardStop } from "@t3tools/contracts/boards";
+import type { BoardAttentionCard, BoardAttentionList, CardStop } from "@t3tools/contracts/boards";
 
 export const attentionStopReasons: Record<CardStop["reason"], string> = {
   job_failed: "Failed",
@@ -68,4 +68,13 @@ export function groupAttentionCards(
         left.repositoryName.localeCompare(right.repositoryName) ||
         left.repositoryId.localeCompare(right.repositoryId),
     );
+}
+
+export function workflowRunsTitle(
+  runs: number | null,
+  attention: Pick<BoardAttentionList, "cards" | "truncated"> | null,
+) {
+  if (runs === null && attention === null) return "Workflow Runs";
+  const count = (runs ?? 0) + (attention?.cards.length ?? 0);
+  return `Workflow Runs (${count}${attention?.truncated ? "+" : ""})`;
 }

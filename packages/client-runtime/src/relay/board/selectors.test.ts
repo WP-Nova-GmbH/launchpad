@@ -146,13 +146,14 @@ describe("intake notice", () => {
     backfill: null,
     needsGrant: false,
   };
-  it("tells editors when intake is missing, off or lost its grant", () => {
+  it("tells editors when intake is missing, off or lost its grant, and turning it off clears the grant warning", () => {
     const board = testBoard(stages);
     const read = (overrides: Partial<typeof board>, canEdit = true) =>
       intakeNotice({ board: { ...board, ...overrides }, canEdit, cards: [], truncated: false });
     expect(read({ intake: null })).toBe("missing");
     expect(read({ intake: { ...intake, enabled: false } })).toBe("off");
     expect(read({ intake: { ...intake, needsGrant: true } })).toBe("needs_grant");
+    expect(read({ intake: { ...intake, enabled: false, needsGrant: true } })).toBe("off");
     expect(read({ intake })).toBeNull();
     expect(read({ intake: null }, false)).toBeNull();
   });

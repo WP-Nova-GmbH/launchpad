@@ -12,6 +12,7 @@ export type WorkflowResultCheckpoint = typeof ResultCheckpoint.Type;
 export interface WorkflowResultOrigin extends WorkflowScope {
   readonly jobId: string;
   readonly threadId: string;
+  readonly cardId?: string;
   readonly workflowVmResultReader?: true;
   readonly workflowVmFollowUpGeneration?: number;
   readonly savedDiffCheckpoint?: WorkflowResultCheckpoint;
@@ -24,6 +25,7 @@ const Origin = Schema.Struct({
   repositoryId: Schema.String,
   jobId: Schema.String,
   threadId: Schema.String,
+  cardId: Schema.optionalKey(Schema.String),
   workflowVmResultReader: Schema.optionalKey(Schema.Literal(true)),
   workflowVmFollowUpGeneration: Schema.optionalKey(Schema.Int),
   savedDiffCheckpoint: Schema.optionalKey(ResultCheckpoint),

@@ -1242,7 +1242,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                     // would strand them in the outbox.
                     sendBlockedReason={
                       props.selectedThread?.workflowJob && !activeUserInputRequestId
-                        ? "This thread belongs to a workflow. Use Workflow jobs in Settings."
+                        ? "This thread belongs to a workflow. Open its card from Settings → Needs you, or its run from Workflow Runs."
                         : props.creationState?.kind === "preparing"
                           ? "Starting the task…"
                           : null

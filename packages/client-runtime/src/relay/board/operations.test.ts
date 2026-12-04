@@ -57,6 +57,33 @@ describe("polled board store", () => {
     }
   });
 
+  it("keeps one poll running until the last watcher leaves", async () => {
+    vi.useFakeTimers();
+    const read = vi.fn(async () => snapshot(stages, []));
+    const store = createPolledStore(read, () => "Could not load the board.");
+    const stopBoard = store.watch();
+    const stopDrawer = store.watch();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).toHaveBeenCalledTimes(2);
+      stopDrawer();
+      stopDrawer();
+      await store.refresh();
+      expect(read).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).toHaveBeenCalledTimes(4);
+      stopBoard();
+      expect(store.refresh()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(read).toHaveBeenCalledTimes(4);
+    } finally {
+      stopBoard();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the last board and reports an error when a poll fails", async () => {
     const initial = snapshot(stages, []);
     const { store } = boardStore([Promise.resolve(initial), Promise.reject(new Error("offline"))]);

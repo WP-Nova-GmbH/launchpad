@@ -1533,6 +1533,7 @@ export function WorkflowJob({
       key={key}
       scope={scope}
       jobId={jobId}
+      cardId={selectedJob.origin?.kind === "board" ? selectedJob.origin.cardId : undefined}
       title={selectedJob.workflow?.definition.name ?? "Workflow workspace"}
       organizationAdmin={organizationAdmin}
       onWorkspaceUnavailable={onWorkspaceUnavailable}

@@ -398,7 +398,8 @@ function SharedPromptQueueContent({
       ) : null}
       {workflowControlled ? (
         <Text className="mb-2 text-xs text-foreground-muted">
-          Use this job’s review or Cancel controls in Settings → Workflow jobs.
+          Review or cancel this job from its card in Settings → Needs you, or from its run in
+          Workflow Runs.
         </Text>
       ) : null}
       {setupActive && !blockedByPreparation ? (

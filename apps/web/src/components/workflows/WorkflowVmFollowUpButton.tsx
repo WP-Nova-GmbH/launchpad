@@ -40,6 +40,7 @@ type FollowUpState =
 export function WorkflowVmFollowUpButton({
   scope,
   jobId,
+  cardId,
   title,
   organizationAdmin,
   onWorkspaceUnavailable,
@@ -48,6 +49,7 @@ export function WorkflowVmFollowUpButton({
 }: {
   scope: WorkflowScope;
   jobId: string;
+  cardId?: string | undefined;
   title: string;
   organizationAdmin: boolean;
   onWorkspaceUnavailable?: () => void;
@@ -107,6 +109,7 @@ export function WorkflowVmFollowUpButton({
         jobId,
         threadId: result.threadId,
         workflowVmFollowUpGeneration: result.generation,
+        ...(cardId ? { cardId } : {}),
       };
       setState({ state: "opening" });
       const connection = await connect({ ...result, title, origin });
@@ -118,7 +121,7 @@ export function WorkflowVmFollowUpButton({
         state: { workflowOrigin: origin },
       });
     },
-    [connect, jobId, navigate, onWorkspaceUnavailable, scope, title],
+    [cardId, connect, jobId, navigate, onWorkspaceUnavailable, scope, title],
   );
 
   const fail = useCallback(

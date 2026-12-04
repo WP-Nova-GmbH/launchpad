@@ -1,6 +1,7 @@
 import type { Board } from "@t3tools/contracts/boards";
 import { Atom, type AtomRegistry } from "effect/unstable/reactivity";
 import { boardDraftOf, sameBoardDraft, type BoardDraft } from "./draft.ts";
+import { intakeEditorDirty, type BoardIntakeEditor } from "./intakeDraft.ts";
 
 export interface BoardEditor {
   readonly baseline: Board;
@@ -13,11 +14,12 @@ export interface BoardEditor {
 export interface BoardEditorState {
   readonly accountId: string | null;
   readonly editors: Readonly<Record<string, BoardEditor>>;
+  readonly intake: Readonly<Record<string, BoardIntakeEditor>>;
 }
 
-export const boardEditorAtom = Atom.make<BoardEditorState>({ accountId: null, editors: {} }).pipe(
-  Atom.keepAlive,
-);
+const signedOut: BoardEditorState = { accountId: null, editors: {}, intake: {} };
+
+export const boardEditorAtom = Atom.make<BoardEditorState>(signedOut).pipe(Atom.keepAlive);
 
 export const boardEditorKey = (scope: {
   readonly organizationId: string;
@@ -28,7 +30,8 @@ export const boardEditorDirty = (editor: BoardEditor | undefined) =>
   !!editor && (editor.saving || !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft));
 
 export const hasUnsavedBoardWork = (state: BoardEditorState) =>
-  Object.values(state.editors).some(boardEditorDirty);
+  Object.values(state.editors).some(boardEditorDirty) ||
+  Object.values(state.intake).some(intakeEditorDirty);
 
 export function openBoardEditor(editor: BoardEditor | undefined, board: Board): BoardEditor {
   if (editor && boardEditorDirty(editor)) return editor;
@@ -68,14 +71,27 @@ export function reloadBoardEditor(editor: BoardEditor, keepEdits: boolean): Boar
   };
 }
 
+function accountEditors(registry: AtomRegistry.AtomRegistry, accountId: string) {
+  const state = registry.get(boardEditorAtom);
+  return state.accountId === accountId ? state : { ...signedOut, accountId };
+}
+
 export function updateBoardEditors(
   registry: AtomRegistry.AtomRegistry,
   accountId: string,
   update: (editors: BoardEditorState["editors"]) => BoardEditorState["editors"],
 ) {
-  const state = registry.get(boardEditorAtom);
-  const editors = state.accountId === accountId ? state.editors : {};
-  registry.set(boardEditorAtom, { accountId, editors: update(editors) });
+  const state = accountEditors(registry, accountId);
+  registry.set(boardEditorAtom, { ...state, editors: update(state.editors) });
+}
+
+export function updateBoardIntakeEditors(
+  registry: AtomRegistry.AtomRegistry,
+  accountId: string,
+  update: (intake: BoardEditorState["intake"]) => BoardEditorState["intake"],
+) {
+  const state = accountEditors(registry, accountId);
+  registry.set(boardEditorAtom, { ...state, intake: update(state.intake) });
 }
 
 export function setBoardEditorAccount(
@@ -83,5 +99,5 @@ export function setBoardEditorAccount(
   accountId: string | null,
 ) {
   if (registry.get(boardEditorAtom).accountId === accountId) return;
-  registry.set(boardEditorAtom, { accountId, editors: {} });
+  registry.set(boardEditorAtom, { ...signedOut, accountId });
 }

@@ -24,6 +24,8 @@ export function createPolledStore<A>(
 ): PolledStore<A> {
   let state: PolledState<A> = { value: null, pending: true, error: null };
   let generation = 0;
+  let watchers = 0;
+  let lifetime: AbortController | null = null;
   let active: AbortSignal | null = null;
   let request: { readonly generation: number; readonly promise: Promise<void> } | null = null;
   const listeners = new Set<() => void>();
@@ -67,15 +69,24 @@ export function createPolledStore<A>(
       publish({ ...state, value: change(state.value) });
     },
     watch() {
-      const lifetime = new AbortController();
-      active = lifetime.signal;
-      Effect.runFork(
-        Effect.sync(refresh).pipe(Effect.repeat(Schedule.spaced(BOARD_POLL_INTERVAL))),
-        { signal: lifetime.signal },
-      );
+      watchers++;
+      if (!lifetime) {
+        const poll = new AbortController();
+        lifetime = poll;
+        active = poll.signal;
+        Effect.runFork(
+          Effect.sync(refresh).pipe(Effect.repeat(Schedule.spaced(BOARD_POLL_INTERVAL))),
+          { signal: poll.signal },
+        );
+      }
+      let watching = true;
       return () => {
-        lifetime.abort();
-        if (active !== lifetime.signal) return;
+        if (!watching) return;
+        watching = false;
+        watchers--;
+        if (watchers > 0) return;
+        lifetime?.abort();
+        lifetime = null;
         active = null;
         request = null;
       };

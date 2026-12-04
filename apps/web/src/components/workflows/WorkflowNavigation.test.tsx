@@ -197,3 +197,10 @@ it("checks the same push and shows a conflict even when the receipt has no detai
     "The workflow branch changed on GitHub.",
   );
 });
+
+it("offers no Push for a card conversation, even before its job loads", async () => {
+  fixture.origin = { ...origin, workflowVmFollowUpGeneration: 3, cardId: "card" };
+  await mountHeader(null, "awaiting_review");
+  const labels = renderer!.root.findAllByType("button").flatMap((button) => button.children);
+  expect(labels).not.toContain("Push");
+});

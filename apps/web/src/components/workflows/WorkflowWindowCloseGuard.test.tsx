@@ -12,9 +12,12 @@ import {
 import {
   boardEditorAtom,
   boardEditorKey,
+  intakeFormOf,
   openBoardEditor,
+  openIntakeEditor,
   setBoardEditorAccount,
   updateBoardEditors,
+  updateBoardIntakeEditors,
 } from "@t3tools/client-runtime/relay/board";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { WorkflowWindowCloseGuard } from "./WorkflowWindowCloseGuard";
@@ -173,6 +176,24 @@ it("lists unsaved edits and keeps them when the user stays open", async () => {
 
   await act(() => closeBlocked!());
   expect(content(dialog()!)).toContain("Unsaved board edits");
+});
+
+it("protects unsaved intake settings and lists them", async () => {
+  const intake = openIntakeEditor(undefined, intakeFormOf(board, "grant"));
+  const browserWindow = await mount(true);
+  await act(() =>
+    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, () => ({
+      [editKey]: { ...intake, draft: { ...intake.draft, teamId: "team" } },
+    })),
+  );
+  const unload = new Event("beforeunload", { cancelable: true });
+  browserWindow.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  expect(setUnsavedWorkflowWork).toHaveBeenLastCalledWith(true);
+
+  await act(() => closeBlocked!());
+  expect(content(dialog()!)).toContain("Close window with unsaved edits?");
+  expect(content(dialog()!)).toContain("Unsaved intake settings");
 });
 
 it("keeps the same unsaved work when the user declines Quit and confirms Quit separately", async () => {

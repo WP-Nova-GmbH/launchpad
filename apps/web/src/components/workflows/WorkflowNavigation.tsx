@@ -167,7 +167,7 @@ export function WorkflowConversationHeader({
             {liveStatus}
           </Badge>
         ) : null}
-        {followUp && environmentId && conversation.job?.origin?.kind !== "board" ? (
+        {followUp && environmentId && !origin.cardId && job?.origin?.kind !== "board" ? (
           <WorkflowFollowUpPush
             key={origin.threadId + ":" + origin.workflowVmFollowUpGeneration}
             environmentId={environmentId}
