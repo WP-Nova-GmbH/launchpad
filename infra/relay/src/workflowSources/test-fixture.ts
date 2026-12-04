@@ -118,6 +118,8 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               "20261203150428_boards",
               "20261203170433_board_stage_runs",
               "20261204113409_board_intake",
+              "20261204122849_card_vms",
+              "20261204132945_card_rebuilds",
             ].map(
               (name) =>
                 new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)
@@ -129,8 +131,9 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               // This source harness only models VM recovery rows for run lists. Execute the actual current
               // workflow DDL; the complete migration chain has its own parity proof.
               if (
-                file.includes("workflow_execution_foundation") &&
-                statement.includes("relay_thread_")
+                (file.includes("workflow_execution_foundation") &&
+                  statement.includes("relay_thread_")) ||
+                (file.includes("card_vms") && statement.includes("relay_workflow_vm_publications"))
               )
                 continue;
               if (statement.trim()) yield* sql.unsafe(statement);

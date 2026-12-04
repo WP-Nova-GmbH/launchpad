@@ -8,6 +8,7 @@ import {
   type OrchestrationThread,
 } from "@t3tools/contracts";
 import type { RepositoryWorkflow } from "@t3tools/contracts/workflows";
+import { cardBranchName } from "@t3tools/shared/workflowStorage";
 import { assert } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -40,14 +41,17 @@ const encodePromptQueue = Schema.encodeEffect(Schema.fromJsonString(ThreadPrompt
 export const prepareVmWorkflow = Effect.fnUntraced(function* (
   h: Harness,
   steps: RepositoryWorkflow["definition"]["steps"] = workflow.definition.steps,
+  cardId?: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const fence = makeThreadExecutionFence(sql);
+  const branch = cardId === undefined ? "t3-job/job-1" : cardBranchName(cardId);
   const binding = {
     jobId: "job-1",
+    ...(cardId === undefined ? {} : { cardId }),
     organizationId: "org-1",
     repositoryId: "repo-1",
-    threadId: ThreadId.make("workflow:job-1"),
+    threadId: ThreadId.make(`workflow:${cardId ?? "job-1"}`),
     allocationId: "allocation",
     environmentId: EnvironmentId.make("guest"),
     generation: 1,
@@ -76,9 +80,9 @@ export const prepareVmWorkflow = Effect.fnUntraced(function* (
   yield* Ref.set(h.currentThread, {
     ...thread(),
     id: binding.threadId,
-    branch: "t3-job/job-1",
+    branch,
   });
-  yield* Ref.set(h.branch, "t3-job/job-1");
+  yield* Ref.set(h.branch, branch);
   yield* fence.prepare({ ...binding, relayUrl: "https://relay.test" });
   return { fence, binding, workflowVm, start };
 });

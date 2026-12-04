@@ -6957,6 +6957,32 @@ function continuityWorkflow(threadId: ThreadId, instanceId = codexInstanceId): W
 }
 const policyRuns = new Map<string, WorkflowRun>();
 const policyRouting = makeProviderServiceLayer({ workflowRuns: policyRuns });
+const cardSessionJob =
+  (threadId: ThreadId, cardId: string) =>
+  (jobId: string, model: string, previousCardJobId?: string) => ({
+    ...continuityWorkflow(threadId),
+    jobId,
+    ...(previousCardJobId ? { previousCardJobId } : {}),
+    modelSelection: { instanceId: codexInstanceId, model },
+    runtime: {
+      kind: "vm" as const,
+      jobId,
+      cardId,
+      organizationId: "org",
+      repositoryId: "repo",
+      threadId,
+      allocationId: "allocation",
+      environmentId: EnvironmentId.make("environment"),
+      generation: 1,
+      operationId: "operation",
+      projectId: ProjectId.make("project"),
+    },
+  });
+const releasedJob = (run: WorkflowRun): WorkflowRun => ({
+  ...run,
+  executionReserved: false,
+  progress: { ...run.progress, status: "done" },
+});
 policyRouting.layer("workflow provider lifetime", (it) => {
   it.effect.each(["done", "cancelled"] as const)(
     "expires strict resume after %s without deleting history",
@@ -7055,6 +7081,90 @@ policyRouting.layer("workflow provider lifetime", (it) => {
         })
         .pipe(Effect.result);
       assert.equal(result._tag, "Failure");
+    }),
+  );
+  it.effect("starts each job of a board card in a fresh provider conversation", () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderService.ProviderService;
+      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("workflow:card-sessions");
+      const cardJob = cardSessionJob(threadId, "card-sessions");
+      const start = (resumeCursor?: unknown) =>
+        service.startSession(threadId, {
+          threadId,
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          runtimeMode: "approval-required",
+          ...(resumeCursor === undefined ? {} : { resumeCursor }),
+        });
+      const lastStart = () => policyRouting.codex.startSession.mock.calls.at(-1)!;
+      const first = cardJob("card-job-1", "gpt-plan");
+      policyRuns.set(first.jobId, first);
+      yield* start({ opaque: "card-job-1-history" });
+      yield* start();
+      assert.deepEqual(lastStart()[0].resumeCursor, { opaque: "card-job-1-history" });
+      assert.equal(lastStart()[1]?.requireResume, true);
+      yield* service.stopSession({ threadId });
+      policyRuns.set(first.jobId, releasedJob(first));
+      const second = cardJob("card-job-2", "gpt-build", first.jobId);
+      policyRuns.set(second.jobId, second);
+      yield* start({ opaque: "card-job-1-history" });
+      assert.notProperty(lastStart()[0], "resumeCursor");
+      assert.equal(lastStart()[1]?.requireResume, false);
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      const saved = yield* decodeRuntimeContinuation(binding.runtimePayload);
+      assert.propertyVal(saved.providerContinuation, "workflowJobId", second.jobId);
+      assert.notDeepEqual(binding.resumeCursor, { opaque: "card-job-1-history" });
+      yield* start();
+      assert.deepEqual(lastStart()[0].resumeCursor, binding.resumeCursor);
+      assert.equal(lastStart()[1]?.requireResume, true);
+      yield* service.stopSession({ threadId });
+      assert.isTrue(
+        yield* service.isWorkflowSessionStopConfirmed({ jobId: second.jobId, threadId }),
+      );
+    }),
+  );
+  it.effect("starts the next card job fresh after a person continued the card between jobs", () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderService.ProviderService;
+      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("workflow:card-conversation");
+      const cardJob = cardSessionJob(threadId, "card-conversation");
+      const start = (resumeCursor?: unknown) =>
+        service.startSession(threadId, {
+          threadId,
+          provider: CODEX_DRIVER,
+          providerInstanceId: codexInstanceId,
+          runtimeMode: "approval-required",
+          ...(resumeCursor === undefined ? {} : { resumeCursor }),
+        });
+      const lastStart = () => policyRouting.codex.startSession.mock.calls.at(-1)!;
+      const continuation = Effect.gen(function* () {
+        const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+        return {
+          binding,
+          saved: (yield* decodeRuntimeContinuation(binding.runtimePayload)).providerContinuation,
+        };
+      });
+      const first = cardJob("card-conversation-1", "gpt-plan");
+      policyRuns.set(first.jobId, first);
+      yield* start({ opaque: "card-conversation-1-history" });
+      yield* service.stopSession({ threadId });
+      policyRuns.set(first.jobId, releasedJob(first));
+      yield* start();
+      assert.deepEqual(lastStart()[0].resumeCursor, { opaque: "card-conversation-1-history" });
+      const person = yield* continuation;
+      assert.notProperty(person.saved, "workflowJobId");
+      const second = cardJob("card-conversation-2", "gpt-build", first.jobId);
+      policyRuns.set(second.jobId, second);
+      yield* start(person.binding.resumeCursor);
+      assert.notProperty(lastStart()[0], "resumeCursor");
+      assert.equal(lastStart()[1]?.requireResume, false);
+      assert.propertyVal((yield* continuation).saved, "workflowJobId", second.jobId);
+      yield* service.stopSession({ threadId });
+      assert.isTrue(
+        yield* service.isWorkflowSessionStopConfirmed({ jobId: second.jobId, threadId }),
+      );
     }),
   );
 });

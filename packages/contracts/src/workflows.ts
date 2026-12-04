@@ -242,6 +242,7 @@ export const WorkflowRuntime = Schema.Union([
 export type WorkflowRuntime = typeof WorkflowRuntime.Type;
 export const WorkflowVmDispatchBinding = Schema.Struct({
   jobId: TrimmedNonEmptyString,
+  cardId: Schema.optionalKey(TrimmedNonEmptyString),
   organizationId: TrimmedNonEmptyString,
   repositoryId: TrimmedNonEmptyString,
   threadId: ThreadId,
@@ -1082,6 +1083,7 @@ export const WorkflowControl = Schema.Union([
     runtime: WorkflowRuntime,
     issueKey: Schema.optional(WorkflowIssueSnapshot.fields.identifier),
     routes: Schema.optional(WorkflowStageRoutes),
+    cardPublishedHead: Schema.optional(Schema.NullOr(WorkflowGitObjectId)),
   }),
   Schema.Struct({
     ...ControlBinding,

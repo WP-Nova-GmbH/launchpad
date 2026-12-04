@@ -32,6 +32,7 @@ import {
   summaryNeedsAttention,
   workflowRunCompletionState,
 } from "./WorkflowRunStatus.ts";
+import { clearCardAttach } from "../boards/CardVmSql.ts";
 import { RelayDb } from "../db.ts";
 import { relayRepositoryWorkflows, relayWorkflowJobs } from "../persistence/schema.ts";
 import { recheckWorkflowVmGitHub, type WorkflowVmGitHubResolution } from "./WorkflowVmGithub.ts";
@@ -324,6 +325,7 @@ export const make = Effect.gen(function* () {
     if (allocation)
       yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
         WHERE operation_id=${row.jobId} AND allocation_id=${row.jobId} AND state='waiting'`;
+    if (row.record.origin?.kind === "board") yield* clearCardAttach(sql, row.jobId);
   });
   return {
     get,

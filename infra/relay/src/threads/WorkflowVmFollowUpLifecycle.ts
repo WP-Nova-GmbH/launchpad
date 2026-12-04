@@ -2,6 +2,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import type { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
+import { lockOpenCardConversation } from "../boards/CardVmSql.ts";
 import { RelayDb } from "../db.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import { readWorkflowVmBinding } from "../jobs/WorkflowVmBinding.ts";
@@ -21,6 +22,7 @@ import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntimeConfiguration.ts"
 import { hasReboundWorkflowCheckpoint } from "./WorkflowVmWorkspace.ts";
 import {
   authorizeWorkflowVmFollowUpRequest,
+  cardVmWake,
   latestWorkflowVmSavedDiskRestore,
   workflowVmExecutionReleased,
 } from "./WorkflowVmFollowUpState.ts";
@@ -148,6 +150,9 @@ const lockSource = Effect.fnUntraced(function* (sql: PgClient, input: WorkflowVm
   )
     return yield* tenancyNotFound("thread_not_found");
   yield* requireWorkflowVmFollowUpActor(sql, input, input.userId);
+  const origin = job.record.origin;
+  if (origin?.kind === "board" && !(yield* lockOpenCardConversation(sql, origin.cardId)).length)
+    return null;
   const [source] = yield* sql<Source>`SELECT t.thread_id AS "threadId",t.generation,
       t.operation_id AS "placementOperationId",a.allocation_id AS "allocationId",
       a.state AS "allocationState",r.phase AS "resumePhase",c.state AS "capacityState",
@@ -441,6 +446,7 @@ export const discardRevokedWorkflowVmFollowUp = Effect.fn(
       FROM relay_workflow_vm_follow_ups f JOIN relay_workflow_jobs j USING(job_id)
       JOIN relay_thread_vm_capacity c ON c.operation_id=f.operation_id AND c.allocation_id=f.allocation_id
       JOIN relay_thread_vm_allocations a ON a.allocation_id=c.allocation_id
+      LEFT JOIN relay_thread_placements t ON t.thread_id=a.thread_id
       LEFT JOIN relay_thread_vm_restores r ON r.operation_id=f.operation_id AND r.allocation_id=f.allocation_id
       LEFT JOIN relay_codex_vm_connections x ON x.organization_id=j.organization_id
         AND x.connection_id=j.record#>>'{vmAdmission,codexConnectionId}'
@@ -448,11 +454,12 @@ export const discardRevokedWorkflowVmFollowUp = Effect.fn(
         (c.kind='resume' AND c.state IN ('waiting','reserved')) OR
         (c.kind='create' AND c.state IN ('waiting','reserved','started')
           AND r.phase IN ('pending','preparing','prepared','committed','creating','bootstrapping','booted','importing')))
-        AND (x.connection_id IS NULL OR NOT EXISTS(SELECT 1 FROM relay_organization_members m
+        AND (x.connection_id IS NULL OR (NOT ${cardVmWake(sql)}
+          AND NOT EXISTS(SELECT 1 FROM relay_organization_members m
           WHERE m.user_id=f.actor_user_id AND m.organization_id=j.organization_id
             AND (m.role='admin' OR EXISTS(SELECT 1 FROM relay_repository_access g
               WHERE g.user_id=m.user_id AND g.organization_id=j.organization_id
-                AND g.repository_id=j.repository_id))))
+                AND g.repository_id=j.repository_id)))))
       ORDER BY f.requested_at LIMIT 8`;
   for (const row of candidates)
     yield* sql.withTransaction(

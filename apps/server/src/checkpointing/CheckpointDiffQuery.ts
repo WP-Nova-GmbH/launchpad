@@ -70,6 +70,11 @@ export class CheckpointDiffQuery extends Context.Service<
       binding: WorkflowVmDispatchBinding,
       capture: WorkflowResultCapture,
     ) => Effect.Effect<string, CheckpointServiceError>;
+    readonly getCardWorkflowResultDiff: (
+      binding: WorkflowVmDispatchBinding,
+      capture: WorkflowResultCapture,
+      baseCommitId: string,
+    ) => Effect.Effect<string, CheckpointServiceError>;
   }
 >()("t3/checkpointing/CheckpointDiffQuery") {}
 
@@ -153,11 +158,14 @@ export const make = Effect.gen(function* () {
   ) {
     const threadId = binding.threadId;
     if (turnCount === 0) {
-      const pin = yield* workflowRuns.getCheckpointPinForRun(
-        binding,
-        "",
-        checkpointRefForThreadTurn(threadId, 0),
-      );
+      const pin =
+        binding.cardId === undefined
+          ? yield* workflowRuns.getCheckpointPinForRun(
+              binding,
+              "",
+              checkpointRefForThreadTurn(threadId, 0),
+            )
+          : yield* workflowRuns.getThreadBaselinePin(threadId);
       if (pin) return CheckpointRef.make(pin.commitId);
     } else {
       // A failed provider turn can still have a verified Git pin for the next turn's diff.
@@ -221,6 +229,44 @@ export const make = Effect.gen(function* () {
     const diff = yield* readDiff(binding, threadId, capture.turnCount, {
       cwd,
       fromCheckpointRef: CheckpointRef.make(pin.baselineCommitId),
+      toCheckpointRef: CheckpointRef.make(pin.commitId),
+      pinned: true,
+      requireComplete: true,
+      ignoreWhitespace: false,
+      fallbackFromToHead: false,
+    });
+    yield* verifySharedPatch(binding, diff);
+    return diff;
+  });
+
+  const getCardWorkflowResultDiff = Effect.fn("getCardWorkflowResultDiff")(function* (
+    binding: WorkflowVmDispatchBinding,
+    capture: WorkflowResultCapture,
+    baseCommitId: string,
+  ) {
+    const threadId = binding.threadId;
+    const unavailable = () =>
+      new CheckpointWorkflowPinUnavailableError({ threadId, turnCount: capture.turnCount });
+    const pin = yield* workflowRuns.getCapturedWorkflowTurn(binding, capture.turnId);
+    if (!pin || pin.turnCount !== capture.turnCount || !samePin(pin, capture))
+      return yield* unavailable();
+    const context = yield* projectionSnapshotQuery.getThreadCheckpointContext(threadId);
+    if (Option.isNone(context)) return yield* unavailable();
+    const checkpoint = context.value.checkpoints.find(
+      (entry) => entry.checkpointTurnCount === capture.turnCount,
+    );
+    if (
+      capture.outcome === "completed" &&
+      (checkpoint?.turnId !== capture.turnId ||
+        checkpoint.status !== "ready" ||
+        checkpoint.checkpointRef !== pin.checkpointRef)
+    )
+      return yield* unavailable();
+    const cwd = context.value.worktreePath ?? context.value.workspaceRoot;
+    if (!cwd) return yield* unavailable();
+    const diff = yield* readDiff(binding, threadId, capture.turnCount, {
+      cwd,
+      fromCheckpointRef: CheckpointRef.make(baseCommitId),
       toCheckpointRef: CheckpointRef.make(pin.commitId),
       pinned: true,
       requireComplete: true,
@@ -508,6 +554,7 @@ export const make = Effect.gen(function* () {
     getTurnDiff,
     getFullThreadDiff,
     getSavedWorkflowCaptureDiff,
+    getCardWorkflowResultDiff,
   });
 });
 

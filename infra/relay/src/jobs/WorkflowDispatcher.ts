@@ -35,6 +35,7 @@ import { AutomaticOffers } from "../workflowEvents/AutomaticOffer.ts";
 import { blocked, originalAuthority, WorkflowQueued } from "../workflowEvents/OriginalAuthority.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
+import { readCardPublishedHead } from "../boards/CardVmPublishing.ts";
 import { hasReboundWorkflowCheckpoint } from "../threads/WorkflowVmWorkspace.ts";
 import {
   makeWorkflowVmRecovery,
@@ -79,15 +80,22 @@ const isWorkflowQueued = Schema.is(WorkflowQueued);
 
 const publishingRunnerUpdate = "Update the workflow VM runner before publishing.";
 const boardRunnerUpdate = "Update the workflow VM runner before running board stages.";
+const cardConversationBusy = "Waiting for the card's current conversation turn to finish.";
 
 function vmStartControl(
   job: RepositoryWorkflowJob,
   origin: WorkflowOrigin,
   control: WorkflowControl,
+  cardPublishedHead: string | null | undefined,
 ): WorkflowControl {
   if (control.operation !== "start") return control;
   if (origin.kind === "board" && job.board)
-    return { ...control, issueKey: job.board.issueKey, routes: job.board.routes };
+    return {
+      ...control,
+      issueKey: job.board.issueKey,
+      routes: job.board.routes,
+      ...(cardPublishedHead === undefined ? {} : { cardPublishedHead }),
+    };
   if (origin.kind === "automation" && job.issueSnapshot)
     return { ...control, issueKey: job.issueSnapshot.identifier };
   return control;
@@ -313,6 +321,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       }
       if (
         Option.isSome(db) &&
+        !(vm.binding.cardId !== undefined && job.progress === null) &&
         !(yield* hasReboundWorkflowCheckpoint(db.value.$client, vm.binding).pipe(
           Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
         ))
@@ -322,6 +331,14 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         row!.pendingControl?.checkpointDispatch ??
         row!.pendingControl?.supersededCheckpoint?.dispatch;
       if (attemptedCheckpoint && !sameWorkflowVmDispatch(attemptedCheckpoint, vm.binding))
+        return job;
+      if (
+        job.origin?.kind === "board" &&
+        job.startAttempted === false &&
+        !row!.pendingControl &&
+        job.queueReason?.code === "environment_busy" &&
+        (job.queueReason.retryAt ?? 0) > Date.parse(now)
+      )
         return job;
       if (automaticVm && job.startAttempted === false && !row!.pendingControl) {
         if ((job.queueReason?.retryAt ?? 0) > Date.parse(now)) return job;
@@ -495,6 +512,13 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       return yield* new WorkflowInvalidError({
         message: "The offered repository binding is missing.",
       });
+    const cardId = vm?.binding.cardId;
+    const cardPublishedHead =
+      cardId !== undefined && Option.isSome(db)
+        ? yield* readCardPublishedHead(db.value.$client, cardId).pipe(
+            Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
+          )
+        : undefined;
     const dispatch = (workflowControl: WorkflowControl) =>
       connector
         .dispatchJob({
@@ -504,7 +528,9 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           repositoryCanonicalKey: canonicalKey,
           baseBranch: vm?.snapshot.branch ?? "HEAD",
           instruction: job.instruction,
-          workflowControl: vm ? vmStartControl(job, origin, workflowControl) : workflowControl,
+          workflowControl: vm
+            ? vmStartControl(job, origin, workflowControl, cardPublishedHead)
+            : workflowControl,
           ...(vm ? { workflowVmBinding: vm.binding } : {}),
         })
         .pipe(
@@ -1013,6 +1039,14 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         updatedAt: now,
       })).record;
     }
+    if (control.operation === "start" && origin.kind === "board" && outcome.outcome === "busy")
+      return (yield* update(row!, {
+        ...job,
+        startAttempted: false,
+        queueReason: { code: "environment_busy", retryAt: Date.parse(now) + 10_000 },
+        detail: outcome.detail ?? cardConversationBusy,
+        updatedAt: now,
+      })).record;
     if (
       control.operation === "start" &&
       mayRetireOffer &&

@@ -920,7 +920,7 @@ const make = Effect.gen(function* () {
           operation: "dispatch-job",
         });
       const subject = jobOrigin
-        ? `workflow:${input.jobId}`
+        ? (input.workflowVmBinding?.threadId ?? `workflow:${input.jobId}`)
         : (input.requestedBy ?? input.userId ?? (origin?.kind === "manual" ? origin.userId : ""));
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,

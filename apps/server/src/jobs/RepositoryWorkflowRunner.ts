@@ -34,7 +34,11 @@ import {
   type WorkflowControl,
   type WorkflowControlResult,
 } from "@t3tools/contracts/workflows";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import {
+  LAUNCHPAD_JOB_BRANCH_PREFIX,
+  cardBranchName,
+  jobBranchName,
+} from "@t3tools/shared/workflowStorage";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -84,6 +88,12 @@ import {
   withConversationAnswerSummaries,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
+import {
+  cardJobAdmission,
+  cardThreadTurnRunning,
+  isLaterCardJob,
+  workflowRunBranch,
+} from "./workflowCard.ts";
 import { agentRouteEntry, personRouteEntry, workflowRoutePrompt } from "./workflowRoute.ts";
 import {
   WORKFLOW_FREE_TEXT_QUESTION,
@@ -764,6 +774,7 @@ export const make = Effect.gen(function* () {
       )
         detail = "The Agent provider's continuation identity changed.";
       else if (
+        !(isLaterCardJob(run) && !run.sequence?.started) &&
         existing?.session &&
         current &&
         (current.instanceId !== selection.instanceId || current.model !== selection.model) &&
@@ -881,7 +892,9 @@ export const make = Effect.gen(function* () {
                   }
                 : { author: { userId: run.userId!, displayName: null, imageUrl: null } }),
             ...(!run.sequence?.started && run.runtime.kind === "vm"
-              ? { bootstrap: { runSetupScript: true } }
+              ? isLaterCardJob(run)
+                ? {}
+                : { bootstrap: { runSetupScript: true } }
               : !run.sequence?.started
                 ? {
                     bootstrap: {
@@ -946,11 +959,7 @@ export const make = Effect.gen(function* () {
     if (!run.worktreePath || !run.progress.checkpoint || run.progress.checkpoint.kind === "input")
       return "The saved result is unavailable. Cancel the job and run it again.";
     if (
-      (yield* readWorkflowHead(
-        git,
-        run.worktreePath,
-        jobBranchName(run.jobId, run.jobBranchPrefix),
-      )) !== run.preparedHead
+      (yield* readWorkflowHead(git, run.worktreePath, workflowRunBranch(run))) !== run.preparedHead
     )
       return "The prepared branch changed after this review was created. Cancel the job and run it again.";
     const cwd = run.worktreePath;
@@ -1000,10 +1009,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.ignoreCause({ log: true })),
         ),
       );
-    if (
-      (yield* readWorkflowHead(git, cwd, jobBranchName(run.jobId, run.jobBranchPrefix))) !==
-      run.preparedHead
-    )
+    if ((yield* readWorkflowHead(git, cwd, workflowRunBranch(run))) !== run.preparedHead)
       return "The prepared branch changed after this review was created. Cancel the job and run it again.";
     return current.treeId !== reviewedTree
       ? "Prepared files changed after this review was created. Cancel the job and run it again."
@@ -1958,11 +1964,7 @@ export const make = Effect.gen(function* () {
     }
     if (run.progress.status !== "awaiting_review" && next.progress.status === "awaiting_review") {
       const head = next.worktreePath
-        ? yield* readWorkflowHead(
-            git,
-            next.worktreePath,
-            jobBranchName(next.jobId, next.jobBranchPrefix),
-          )
+        ? yield* readWorkflowHead(git, next.worktreePath, workflowRunBranch(next))
         : null;
       next =
         head !== null
@@ -2580,6 +2582,10 @@ export const make = Effect.gen(function* () {
         if (subjectIssue) return result(null, "invalid_configuration", subjectIssue);
         if (yield* store.isExecuting())
           return result(null, "busy", "Another workflow is executing on this environment.");
+        const cardId = vm?.binding.cardId;
+        const card = vm ? yield* cardJobAdmission(store, vm.binding, request.jobId, origin) : null;
+        if (card?.refusal) return result(null, card.refusal.outcome, card.refusal.detail);
+        const previousCardJobId = card?.previousCardJobId;
         if (!vm)
           yield* (
             origin.kind === "manual"
@@ -2710,16 +2716,23 @@ export const make = Effect.gen(function* () {
         let baseSha: string;
         if (vm) {
           const thread = yield* query.getThreadDetailById(vm.binding.threadId).pipe(Effect.orDie);
+          if (cardId !== undefined && Option.isSome(thread) && cardThreadTurnRunning(thread.value))
+            return result(null, "busy", "A person's turn on this card is still running.");
+          const branch =
+            cardId === undefined
+              ? jobBranchName(
+                  request.jobId,
+                  publishing.length ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined,
+                )
+              : cardBranchName(cardId);
           if (
             Option.isNone(thread) ||
             thread.value.projectId !== vm.binding.projectId ||
             thread.value.worktreePath !== null ||
-            thread.value.branch !==
-              jobBranchName(
-                request.jobId,
-                publishing.length ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined,
-              ) ||
-            (yield* readWorkflowHead(git, vm.workspaceRoot, thread.value.branch)) !== vm.baseSha
+            thread.value.branch !== branch ||
+            (previousCardJobId === undefined
+              ? (yield* readWorkflowHead(git, vm.workspaceRoot, branch)) !== vm.baseSha
+              : (yield* readWorkflowHead(git, vm.workspaceRoot, branch)) === null)
           )
             return result(
               null,
@@ -2753,6 +2766,7 @@ export const make = Effect.gen(function* () {
         }
         run = {
           jobId: request.jobId,
+          ...(previousCardJobId === undefined ? {} : { previousCardJobId }),
           ...(runtime.kind === "machine" || publishing.length
             ? { jobBranchPrefix: LAUNCHPAD_JOB_BRANCH_PREFIX }
             : {}),
@@ -2777,7 +2791,8 @@ export const make = Effect.gen(function* () {
                 publication: {
                   remoteName: remote,
                   remoteUrl: identity.locator.remoteUrl,
-                  publishedHead: null,
+                  publishedHead:
+                    cardId === undefined ? null : (request.control.cardPublishedHead ?? null),
                   pullRequestUrl: null,
                 },
               }
@@ -3157,11 +3172,8 @@ export const make = Effect.gen(function* () {
             if (
               !run.worktreePath ||
               !run.preparedHead ||
-              (yield* readWorkflowHead(
-                git,
-                run.worktreePath,
-                jobBranchName(run.jobId, run.jobBranchPrefix),
-              )) !== run.preparedHead
+              (yield* readWorkflowHead(git, run.worktreePath, workflowRunBranch(run))) !==
+                run.preparedHead
             )
               return result(
                 run,

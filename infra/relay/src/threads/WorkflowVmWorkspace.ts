@@ -8,10 +8,12 @@ import * as Effect from "effect/Effect";
 import { workflowVmExecutionReleased } from "./WorkflowVmFollowUpState.ts";
 
 /** The placement's run keeps its workspace until execution and cleanup are released. */
-export const workflowOwnsWorkspace = (sql: PgClient) => sql`EXISTS(
+export const workflowOwnsWorkspace = (sql: PgClient) => sql`(EXISTS(
   SELECT 1 FROM relay_workflow_jobs j WHERE j.job_id=t.workflow_job_id
     AND (j.status NOT IN ('done','failed','cancelled')
-      OR j.record#>>'{progress,executionReleased}' IS DISTINCT FROM 'true'))`;
+      OR j.record#>>'{progress,executionReleased}' IS DISTINCT FROM 'true'))
+  OR EXISTS(SELECT 1 FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
+    WHERE cv.thread_id=t.thread_id AND card.state='open'))`;
 
 /** Call with placement locked. A queued response doesn't change the checkpoint. */
 export const readCurrentWorkflowCheckpoint = Effect.fnUntraced(function* (

@@ -7,12 +7,14 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { initial } from "../jobs/WorkflowActions.test-fixture.ts";
+import { CARD_CONVERSATION_CLOSED } from "../jobs/workflowCard.ts";
 import { WorkflowRun, make as makeStore } from "../jobs/WorkflowRunStore.ts";
 import { SqlitePersistenceMemory } from "./Layers/Sqlite.ts";
 import { makeThreadExecutionFence } from "./ThreadExecutionFence.ts";
 import {
   matchesWorkflowVmLifecycleCheckpoint,
   requireWorkflowVmLifecycleCheckpoint,
+  workflowFollowUpRefusal,
 } from "./WorkflowThreadOwnership.ts";
 
 const encode = Schema.encodeSync(Schema.fromJsonString(WorkflowRun));
@@ -485,4 +487,35 @@ it.effect(
       yield* fence.beginDrain(move);
       assert.equal(yield* fence.freeze(move), 0);
     }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistenceMemory, NodeServices.layer))),
+);
+
+it.effect("tells a person on a board card that a stage job closed the conversation", () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const classic = released();
+    yield* sql`INSERT INTO repository_workflow_jobs VALUES (${classic.jobId},'thread','done',0,${encode(classic)})`;
+    assert.equal(
+      yield* workflowFollowUpRefusal(sql, "thread"),
+      "This workflow VM follow-up command is no longer authorized.",
+    );
+    const card: WorkflowRun = {
+      ...released(),
+      jobId: "card-job",
+      runtime: {
+        kind: "vm",
+        jobId: "card-job",
+        cardId: "card",
+        organizationId: "org",
+        repositoryId: "repo",
+        threadId: ThreadId.make("thread"),
+        allocationId: "allocation",
+        environmentId: EnvironmentId.make("environment"),
+        generation: 1,
+        operationId: "enroll",
+        projectId: ProjectId.make("project"),
+      },
+    };
+    yield* sql`INSERT INTO repository_workflow_jobs VALUES ('card-job','thread','running',1,${encode(card)})`;
+    assert.equal(yield* workflowFollowUpRefusal(sql, "thread"), CARD_CONVERSATION_CLOSED);
+  }).pipe(Effect.provide(SqlitePersistenceMemory)),
 );

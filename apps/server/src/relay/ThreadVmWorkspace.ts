@@ -17,6 +17,12 @@ import { ProcessRunner } from "../processRunner.ts";
 import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
 import {
+  applyCardRebuildPatch,
+  cardRebuildDigest,
+  importCardPublishedHead,
+  type ThreadVmCardRebuild,
+} from "./ThreadVmCardRebuild.ts";
+import {
   decodeInstalledThreadVm,
   readInstalledThreadVm,
   THREAD_VM_IDENTITY_SECRET,
@@ -28,6 +34,7 @@ const WorkspaceRecord = Schema.Struct({
   input: ThreadVmWorkspaceInput,
   purpose: Schema.optionalKey(Schema.Literals(["initial", "reset"])),
   repositoryBundleSha256: Schema.optionalKey(Schema.String),
+  cardRebuildSha256: Schema.optionalKey(Schema.String),
   workspaceRoot: Schema.NonEmptyString,
   createdAt: Schema.String,
   state: Schema.Literals(["started", "ready", "failed"]),
@@ -110,6 +117,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       readonly sha256: string;
     },
     workflowGitToken?: Redacted.Redacted<string>,
+    cardRebuild?: Pick<ThreadVmCardRebuild, "patch">,
   ) {
     const vm = yield* readInstalledThreadVm().pipe(
       Effect.mapError(() => failure("identity_changed")),
@@ -136,6 +144,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         (!path.isAbsolute(repository.bundlePath) || !/^[0-9a-f]{64}$/u.test(repository.sha256)))
     )
       return yield* failure("identity_changed");
+    const rebuildSha256 = cardRebuild && cardRebuildDigest(cardRebuild);
     const prior = yield* secrets
       .get(THREAD_VM_WORKSPACE_SECRET)
       .pipe(Effect.mapError(() => failure("setup_unconfirmed")));
@@ -147,6 +156,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         record.workspaceRoot !== workspaceRoot ||
         (record.purpose ?? "initial") !== purpose ||
         encodeInput(record.input) !== encodeInput(input) ||
+        record.cardRebuildSha256 !== rebuildSha256 ||
         (purpose === "reset" &&
           (!repository || record.repositoryBundleSha256 !== repository.sha256))
       )
@@ -160,7 +170,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         ? !workflowGitToken ||
           !reviewGitDirectory ||
           !/^github\.com\/[a-z0-9-]+\/[a-z0-9_.-]+$/iu.test(input.canonicalKey)
-        : !repository || workflowGitToken
+        : !repository || workflowGitToken || cardRebuild
     )
       return yield* failure("repository_unavailable");
     // A fresh allocation has no inherited checkout. Never clean or overwrite a path on retry.
@@ -199,6 +209,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       input,
       purpose,
       ...(repository ? { repositoryBundleSha256: repository.sha256 } : {}),
+      ...(rebuildSha256 ? { cardRebuildSha256: rebuildSha256 } : {}),
       workspaceRoot,
       createdAt: DateTime.formatIso(yield* DateTime.now),
       state: "started" as const,
@@ -253,7 +264,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
             env,
           );
         const remote = `https://${input.canonicalKey}.git`;
-        yield* reviewGit(["fetch", "--no-tags", "--no-write-fetch-head", remote, input.revision], {
+        const authorized = {
           ...gitEnvironment,
           GIT_CONFIG_COUNT: "2",
           GIT_CONFIG_KEY_0: "http.https://github.com/.extraHeader",
@@ -262,8 +273,18 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
           GIT_CONFIG_VALUE_1: "false",
           GIT_TRACE_CURL: "0",
           GIT_CURL_VERBOSE: "0",
-        });
+        };
+        yield* reviewGit(
+          ["fetch", "--no-tags", "--no-write-fetch-head", remote, input.revision],
+          authorized,
+        );
         yield* reviewGit(["update-ref", BASELINE_REF, input.revision]);
+        if (cardRebuild)
+          yield* importCardPublishedHead(
+            reviewGit,
+            { remote, branch: input.branch, env: authorized },
+            failure("repository_unavailable"),
+          );
         yield* reviewGit(["fsck", "--full", "--strict", "--no-reflogs"]);
         const staging = yield* fs.makeTempDirectoryScoped({ prefix: "launchpad-workflow-" });
         initialBundle = path.join(staging, "repository.bundle");
@@ -327,6 +348,11 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         filters.stdout.includes("\0filter\0lfs\0")
       )
         return yield* failure("unsupported_git_dependencies");
+      if (
+        cardRebuild?.patch &&
+        !(yield* applyCardRebuildPatch(runner, workspaceRoot, cardRebuild.patch, gitEnvironment))
+      )
+        return yield* failure("setup_failed");
       // Project setup runs after the retained conversation and history are installed.
       const ready = { ...record, state: "ready" as const };
       yield* save(ready);

@@ -17,6 +17,17 @@ export function jobBranchName(
   return `${prefix}/${sanitized.length > 0 ? sanitized : "job"}`;
 }
 
+export const cardBranchName = (cardId: string) =>
+  jobBranchName(cardId, LAUNCHPAD_JOB_BRANCH_PREFIX);
+
+export const workflowPullMarker = (owner: {
+  readonly jobId: string;
+  readonly cardId?: string | undefined;
+}) =>
+  owner.cardId === undefined
+    ? `<!-- launchpad-workflow-job:${owner.jobId} -->`
+    : `<!-- launchpad-workflow-card:${owner.cardId} -->`;
+
 const LegacyDefinition = Schema.Struct({
   name: WorkflowDefinition.fields.name,
   steps: WorkflowDefinition.fields.steps,

@@ -11,6 +11,7 @@ import {
   WorkflowOrigin,
   TrimmedNonEmptyString,
   TurnId,
+  type ThreadId,
   sameWorkflowOrigin,
 } from "@t3tools/contracts";
 import {
@@ -38,10 +39,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { checkpointRefForThreadTurn } from "../checkpointing/Utils.ts";
 import { getPromptQueue } from "../persistence/ProjectionPromptQueues.ts";
 import { BootEvidence } from "../terminal/SetupProcessAdapter.ts";
 import { resolveCheckoutPath } from "../workspace/CheckoutAccess.ts";
 import { ownershipReleased } from "./workflowOwnership.ts";
+import { workflowJobPromptPrefix } from "./workflowCard.ts";
 import { classifyApprovalRequest } from "./approvalClassification.ts";
 import {
   admittedWorkflowTurnId,
@@ -151,6 +154,7 @@ export const WorkflowRun = Schema.Struct({
     }),
   ),
   jobId: Schema.String,
+  previousCardJobId: Schema.optional(Schema.String),
   /** Existing runs without this field keep the branch chosen before the prefix change. */
   jobBranchPrefix: Schema.optional(Schema.Literals([LAUNCHPAD_JOB_BRANCH_PREFIX, "launchpad-job"])),
   origin: Schema.optional(WorkflowOrigin),
@@ -343,11 +347,16 @@ export const make = Effect.gen(function* () {
       Effect.map((rows) => rows[0] ?? null),
       Effect.orDie,
     );
-  const noPromptHandoff = (threadId: string) => sql`NOT EXISTS (
+  const noPromptHandoff = (binding: WorkflowVmDispatchBinding) => sql`NOT EXISTS (
     SELECT 1 FROM orchestration_events
-    WHERE aggregate_kind='thread' AND stream_id=${threadId}
+    WHERE aggregate_kind='thread' AND stream_id=${binding.threadId}
       AND event_type='thread.prompt-queue-changed'
-      AND json_extract(payload_json, '$.handoff.attemptId') IS NOT NULL)`;
+      AND json_extract(payload_json, '$.handoff.attemptId') IS NOT NULL
+      AND ${
+        binding.cardId === undefined
+          ? sql`TRUE`
+          : sql`instr(json_extract(payload_json, '$.handoff.messageId'), ${workflowJobPromptPrefix(binding.jobId)})=1`
+      })`;
   const recoveryRecord = Effect.fn("WorkflowRunStore.recoveryRecord")(function* (run: WorkflowRun) {
     if (run.runtime.kind !== "vm")
       return yield* Effect.die("Only VM runs have saved recovery records.");
@@ -410,7 +419,11 @@ export const make = Effect.gen(function* () {
         const [prior] = yield* sql<{
           record: string;
         }>`SELECT record_json AS record FROM repository_workflow_jobs
-        WHERE job_id=${binding.jobId} OR thread_id=${binding.threadId}`;
+        WHERE job_id=${binding.jobId} OR (thread_id=${binding.threadId} AND ${
+          binding.cardId === undefined
+            ? sql`TRUE`
+            : sql`(status NOT IN ('done','cancelled','failed') OR execution_reserved=1)`
+        })`;
         if (prior && prior.record !== record) return false;
         if (!prior) {
           yield* sql`INSERT INTO repository_workflow_jobs (job_id,thread_id,status,execution_reserved,record_json)
@@ -489,6 +502,17 @@ export const make = Effect.gen(function* () {
     ).pipe(
       Effect.orDie,
       Effect.map((rows) => rows.map((row) => decode(row.record_json))),
+    );
+  const currentThreadRun = (threadId: string, vmOnly = false) =>
+    sql<{ record_json: string }>`SELECT record_json FROM repository_workflow_jobs
+      WHERE thread_id=${threadId}
+        AND ${vmOnly ? sql`json_extract(record_json, '$.runtime.kind')='vm'` : sql`TRUE`}
+      ORDER BY rowid DESC`.pipe(
+      Effect.orDie,
+      Effect.map((rows) => {
+        const runs = rows.map((row) => decode(row.record_json));
+        return runs.find((run) => !ownershipReleased(run)) ?? runs[0] ?? null;
+      }),
     );
   const owners = () =>
     sql<{
@@ -596,8 +620,16 @@ export const make = Effect.gen(function* () {
         Effect.orDie,
       ),
     canPinInitialCheckpoint: (binding: WorkflowVmDispatchBinding) =>
-      sql`SELECT 1 WHERE ${activeVmFence(binding)} AND ${noPromptHandoff(binding.threadId)}`.pipe(
+      sql`SELECT 1 WHERE ${activeVmFence(binding)} AND ${noPromptHandoff(binding)}`.pipe(
         Effect.map((rows) => rows.length > 0),
+        Effect.orDie,
+      ),
+    getThreadBaselinePin: (threadId: ThreadId) =>
+      sql<WorkflowCheckpointPin>`SELECT ${pinColumns} FROM workflow_vm_checkpoint_pins p
+        WHERE p.thread_id=${threadId} AND p.turn_id=''
+          AND p.checkpoint_ref=${checkpointRefForThreadTurn(threadId, 0)}
+        ORDER BY p.rowid DESC LIMIT 1`.pipe(
+        Effect.map((rows) => rows[0] ?? null),
         Effect.orDie,
       ),
     getCheckpointPinForTurn: (threadId: string, turnId: string, turnCount: number) =>
@@ -635,7 +667,7 @@ export const make = Effect.gen(function* () {
               AND json_extract(j.record_json,'$.runtime.environmentId')=${binding.environmentId}
               AND json_extract(j.record_json,'$.runtime.generation')=${binding.generation}
               AND ${activeVmFence(binding)}
-              AND ${turnId === "" ? noPromptHandoff(binding.threadId) : sql`TRUE`}
+              AND ${turnId === "" ? noPromptHandoff(binding) : sql`TRUE`}
               AND ${
                 expectedPreparationRevision === undefined
                   ? sql`TRUE`
@@ -732,23 +764,19 @@ export const make = Effect.gen(function* () {
         )
         .pipe(Effect.orDie),
     getByThread: (threadId: string) =>
-      sql<{
-        record_json: string;
-      }>`SELECT record_json FROM repository_workflow_jobs WHERE thread_id = ${threadId}`.pipe(
-        Effect.orDie,
-        Effect.map((rows) => {
-          const run = rows[0] ? decode(rows[0].record_json) : null;
-          return run && !ownershipReleased(run) ? run : null;
-        }),
+      currentThreadRun(threadId).pipe(
+        Effect.map((run) => (run && !ownershipReleased(run) ? run : null)),
       ),
+    getLatestByThread: (threadId: string) => currentThreadRun(threadId),
     getVmBindingForThread: (threadId: string) =>
-      sql<{ record_json: string }>`SELECT record_json FROM repository_workflow_jobs
-        WHERE thread_id=${threadId} AND json_extract(record_json, '$.runtime.kind')='vm'`.pipe(
+      currentThreadRun(threadId, true).pipe(
+        Effect.map((run) => (run?.runtime.kind === "vm" ? run.runtime : null)),
+      ),
+    hasCapturedTurn: (binding: WorkflowVmDispatchBinding) =>
+      sql`SELECT 1 FROM workflow_vm_checkpoint_pins p
+        WHERE ${pinBinding(binding)} AND p.turn_count>0 LIMIT 1`.pipe(
+        Effect.map((rows) => rows.length > 0),
         Effect.orDie,
-        Effect.map(([row]) => {
-          const runtime = row ? decode(row.record_json).runtime : null;
-          return runtime?.kind === "vm" ? runtime : null;
-        }),
       ),
     isExecuting: (exceptJobId = "") =>
       sql`SELECT 1 FROM repository_workflow_jobs WHERE execution_reserved = 1 AND job_id != ${exceptJobId} LIMIT 1`.pipe(
@@ -920,13 +948,16 @@ export class WorkflowRunStore extends Context.Reference<WorkflowRunStoreShape>(
       getWorkflowIgnoreRules: () => Effect.succeed(null),
       canPinInitialCheckpoint: () => Effect.succeed(false),
       getCheckpointPinForTurn: () => Effect.succeed(null),
+      getThreadBaselinePin: () => Effect.succeed(null),
       saveCheckpointPin: () => Effect.succeed(null),
       getCancellation: () => Effect.succeed(null),
       isWorkflowVmThread: () => Effect.succeed(false),
       isVmFenceActive: () => Effect.succeed(false),
       cancelBeforeAcceptance: () => Effect.succeed({ run: null, cancellation: null }),
       getByThread: () => Effect.succeed(null),
+      getLatestByThread: () => Effect.succeed(null),
       getVmBindingForThread: () => Effect.succeed(null),
+      hasCapturedTurn: () => Effect.succeed(false),
       active: () => Effect.succeed([]),
       owners: () => Effect.succeed([]),
       isExecuting: () => Effect.succeed(false),

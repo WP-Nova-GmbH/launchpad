@@ -86,6 +86,25 @@ describe("thread execution authority transport", () => {
     );
   }
 
+  it.effect("says plainly when a person's message is refused because the thread is closed", () =>
+    Effect.gen(function* () {
+      const refused = { _tag: "RelayTenancyNotFoundError", code: "tenancy_not_found" };
+      const body = { ...refused, reason: "thread_not_found", traceId: "trace" };
+      const authority = yield* uploadAuthority(
+        HttpClient.make((request) =>
+          Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status: 404 }))),
+        ),
+      );
+      const person = yield* Effect.flip(authority.admit({ ...work, followUpUserId: "user-1" }));
+      assert.include(
+        person.detail,
+        "isn’t taking new messages right now, so this one was not sent",
+      );
+      assert.notOk(person.retryableAdmission);
+      assert.include((yield* Effect.flip(authority.admit(work))).detail, "wasn’t confirmed");
+    }),
+  );
+
   it.effect("retries a structured unavailable admission and a transport failure", () =>
     Effect.gen(function* () {
       const unavailable = yield* uploadAuthority(

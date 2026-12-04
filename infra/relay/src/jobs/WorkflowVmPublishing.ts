@@ -11,9 +11,10 @@ import {
   type WorkflowVmPublishingRequest,
   type WorkflowVmPublishingResponse,
 } from "@t3tools/contracts/workflows";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import { workflowPullMarker } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { cardPullRequestTaken, publishedBranch } from "../boards/CardVmPublishing.ts";
 import { RelayDb } from "../db.ts";
 import { relayInternalErrorResponse } from "../http/Api.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
@@ -46,10 +47,14 @@ class WorkflowVmPublishingWaiting extends Schema.TaggedError<WorkflowVmPublishin
   {},
 ) {}
 
-const readPreviousPush = Effect.fnUntraced(function* (sql: PgClient, jobId: string) {
+const readPreviousPush = Effect.fnUntraced(function* (
+  sql: PgClient,
+  owner: Pick<WorkflowVmDispatchBinding, "jobId" | "cardId">,
+) {
   const [previous] = yield* sql<{ record: WorkflowVmPublication; commitObject: string | null }>`
     SELECT record,commit_object AS "commitObject" FROM relay_workflow_vm_publications
-    WHERE job_id=${jobId} AND record->>'operation'='push'
+    WHERE ${owner.cardId === undefined ? sql`job_id=${owner.jobId}` : sql`card_id=${owner.cardId}`}
+      AND record->>'operation'='push'
       AND record #>> '{outcome,commitSha}' IS NOT NULL ORDER BY ordinal DESC LIMIT 1`;
   return previous ?? null;
 });
@@ -178,7 +183,7 @@ const observePublication = Effect.fn("WorkflowVmPublishing.observe")(function* (
   if (observed.value.kind === "branch")
     return observed.value.sha === commitSha ? { commitSha, pullRequestUrl: null } : null;
   const repository = canonicalKey.slice("github.com/".length).toLowerCase();
-  const marker = `<!-- launchpad-workflow-job:${binding.jobId} -->`;
+  const marker = workflowPullMarker(binding);
   const [pull, ...others] = observed.value.pullRequests;
   if (
     !pull ||
@@ -327,7 +332,7 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             canonicalKey: snapshot.canonicalKey,
             installationId: snapshot.installationId,
             baseBranch: snapshot.branch,
-            branch: jobBranchName(binding.jobId, LAUNCHPAD_JOB_BRANCH_PREFIX),
+            branch: publishedBranch(binding),
             recoverySource: previous?.recoverySource ?? null,
             outcome: previous?.outcome ?? null,
           });
@@ -363,7 +368,7 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
           }
           return existing.record;
         }
-        const previousPush = yield* readPreviousPush(sql, binding.jobId);
+        const previousPush = yield* readPreviousPush(sql, binding);
         if ((previousPush?.record.outcome?.commitSha ?? null) !== publication.oldRemoteSha)
           return yield* unavailable();
         if (
@@ -383,8 +388,8 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             resultTreeId: publication.tree,
           }));
         const record = { ...publication, recoverySource };
-        yield* sql`INSERT INTO relay_workflow_vm_publications(job_id,action_id,record,commit_object)
-          VALUES (${binding.jobId},${actionId},${sql.json(record)},${commitObject})`;
+        yield* sql`INSERT INTO relay_workflow_vm_publications(job_id,action_id,record,commit_object,card_id)
+          VALUES (${binding.jobId},${actionId},${sql.json(record)},${commitObject},${binding.cardId ?? null})`;
         yield* releaseWorkflowPublishingRecovery(
           sql,
           binding.jobId,
@@ -533,7 +538,7 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             if (!provision || action.operation !== "push" || !action.commitSha)
               return yield* unavailable();
             if (action.commitSha === action.oldRemoteSha) {
-              const previous = yield* readPreviousPush(sql, input.jobId);
+              const previous = yield* readPreviousPush(sql, publication.binding);
               if (
                 previous?.record.outcome?.commitSha !== action.commitSha ||
                 previous.record.tree !== action.tree ||
@@ -576,6 +581,8 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
               if (prior.record.pullRequestUrl) return yield* unavailable();
               const seen = yield* readWorkflowVmPublishCommands(sql, input.jobId, action.actionId);
               if (seen.some((command) => !command.rejected)) return yield* unavailable();
+              if (yield* cardPullRequestTaken(sql, publication.binding, action.actionId))
+                return yield* unavailable();
             }
             if (
               !(yield* claimWorkflowVmPublishCommand(
@@ -600,9 +607,11 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             if (action.operation !== "open_pull_request") return yield* unavailable();
             const prior = yield* readWorkflowVmPublishing(sql, input.jobId, action.actionId);
             const seen = yield* readWorkflowVmPublishCommands(sql, input.jobId, action.actionId);
+            const taken = yield* cardPullRequestTaken(sql, publication.binding, action.actionId);
             return {
               kind: "can_create_pull",
-              allowed: !prior?.pullRequestUrl && seen.every((command) => command.rejected),
+              allowed:
+                !taken && !prior?.pullRequestUrl && seen.every((command) => command.rejected),
             } as const;
           }
           case "reject_pull_authorization": {

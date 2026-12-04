@@ -158,3 +158,20 @@ export const relayBoardCardStatusWrites = pgTable(
       .where(sql`settled_at IS NULL`),
   ],
 );
+
+export const relayBoardCardVms = pgTable("relay_board_card_vms", {
+  cardId: varchar("card_id", { length: 64 })
+    .primaryKey()
+    .references(() => relayBoardCards.cardId, { onDelete: "cascade" }),
+  threadId: text("thread_id").notNull().unique(),
+  baseCommit: text("base_commit").notNull(),
+  previousJobId: varchar("previous_job_id", { length: 64 }),
+  attachJobId: varchar("attach_job_id", { length: 64 }),
+  wakeOperationId: text("wake_operation_id"),
+  latestResultJobId: varchar("latest_result_job_id", { length: 64 }),
+  latestResultId: text("latest_result_id"),
+  rebuildAllocationId: varchar("rebuild_allocation_id", { length: 64 }),
+  rebuildResultId: text("rebuild_result_id"),
+  rebuildPatch: text("rebuild_patch"),
+  createdAt: text("created_at").notNull(),
+});

@@ -42,7 +42,7 @@ const runner = (protocol: WorkflowControlResult["protocol"], controls: Array<Wor
           progress: {
             revision: 1,
             status: "preparing",
-            threadId: ThreadId.make(vmThread(input.jobId)),
+            threadId: ThreadId.make(input.workflowVmBinding?.threadId ?? vmThread(input.jobId)),
             detail: null,
             checkpoint: null,
           },

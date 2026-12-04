@@ -27,6 +27,7 @@ import { TerminalManager } from "../../terminal/Manager.ts";
 import { SetupProcessJournal } from "../../terminal/SetupProcessJournal.ts";
 import { GitVcsDriver } from "../../vcs/GitVcsDriver.ts";
 import { checkpointRefForThreadTurn } from "../../checkpointing/Utils.ts";
+import { workflowBaselineRef } from "../../jobs/workflowCard.ts";
 import {
   setMcpProviderSession,
   clearAllMcpProviderSessions,
@@ -53,6 +54,7 @@ import {
 import { createModelSelection } from "@t3tools/shared/model";
 import {
   ApprovalRequestId,
+  type CheckpointRef,
   CommandId,
   ComposerContextId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
@@ -302,7 +304,7 @@ describe("ProviderCommandReactor", () => {
       model: "gpt-5-codex",
     };
     const startSessionEffect = input?.startSessionEffect;
-    const startSession = vi.fn((_: unknown, input: unknown) => {
+    const startSession = vi.fn((_: unknown, input: unknown, _options?: unknown) => {
       const sessionIndex = nextSessionIndex++;
       const resumeCursor =
         typeof input === "object" && input !== null && "resumeCursor" in input
@@ -8513,6 +8515,124 @@ describe("ProviderCommandReactor", () => {
           ).progress.status,
         ).toBe("cancelled");
       }
+    }),
+  );
+
+  effectIt.effect("a later board card job pins its own baseline from the current workspace", () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-1");
+      const capture = vi.fn((input: { readonly checkpointRef: CheckpointRef }) =>
+        Effect.succeed({
+          checkpointRef: input.checkpointRef,
+          commitId: "card-job-2-baseline",
+          treeId: "card-job-2-tree",
+          workflowIgnoreRules: new Uint8Array(),
+        }),
+      );
+      const harness = yield* Effect.promise(() =>
+        createHarness({
+          deferReactorStart: true,
+          captureCheckpoint: capture,
+          resolvePinnedTree: () => Effect.succeed("card-job-2-tree"),
+        }),
+      );
+      const cardJob = (jobId: string) => ({
+        ...continuityQueueRun(jobId),
+        worktreePath: harness.stateDir,
+        providerContinuation: {
+          driver: ProviderDriverKind.make("codex"),
+          continuationKey: "codex:home:/shared-codex",
+        },
+        runtime: {
+          kind: "vm" as const,
+          jobId,
+          cardId: "card",
+          threadId,
+          organizationId: "org",
+          repositoryId: "repo",
+          allocationId: "allocation",
+          operationId: "operation",
+          environmentId: EnvironmentId.make("workflow-vm"),
+          projectId: ProjectId.make("project-1"),
+          generation: 1,
+        },
+      });
+      const earlier = cardJob("card-job-1");
+      const later = cardJob("card-job-2");
+      const run: WorkflowRun = { ...later, previousCardJobId: earlier.jobId };
+      yield* harness.sql`INSERT INTO thread_execution_fences
+          (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
+          VALUES (${threadId}, 'https://relay.example', ${run.runtime.environmentId},
+            ${run.runtime.projectId}, 1, 'operation', 'active')`;
+      const store = yield* Effect.promise(() => harness.runEffect(WorkflowRunStore));
+      yield* store.save({
+        ...earlier,
+        executionReserved: false,
+        progress: { ...earlier.progress, status: "done" },
+      });
+      yield* store.save(run);
+      const earlierPrompt = `workflow:${earlier.jobId}:prompt`;
+      yield* enqueueContinuity(harness, earlierPrompt, run.modelSelection);
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.claim",
+        commandId: CommandId.make("card-job-1-claim"),
+        threadId,
+        messageId: MessageId.make(earlierPrompt),
+        expectedRevision: 1,
+        expectedControlRevision: 0,
+        createdAt: run.createdAt,
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.release",
+        commandId: CommandId.make("card-job-1-release"),
+        threadId,
+        attemptId: CommandId.make("card-job-1-claim"),
+        detail: "Finished in the earlier stage.",
+        createdAt: run.createdAt,
+      });
+      const queued = (yield* Effect.promise(harness.readModel)).threads[0]!.promptQueue!;
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.remove",
+        commandId: CommandId.make("card-job-1-remove"),
+        threadId,
+        messageId: MessageId.make(earlierPrompt),
+        expectedRevision: queued.entries[0]!.revision,
+        createdAt: run.createdAt,
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.message.user.append",
+        commandId: CommandId.make("card-job-1-message"),
+        threadId,
+        message: {
+          messageId: MessageId.make(`${earlierPrompt}:message`),
+          text: "Earlier stage",
+          attachments: [],
+        },
+        createdAt: run.createdAt,
+      });
+      const prompt = `workflow:${run.jobId}:prompt`;
+      yield* enqueueContinuity(harness, prompt, run.modelSelection);
+      const milestone = yield* queueMilestone(harness, prompt, "admitted");
+      yield* Effect.promise(harness.startReactor);
+      yield* Fiber.join(milestone);
+      yield* Effect.promise(harness.drain);
+      const baselineRef = workflowBaselineRef(run);
+      expect(baselineRef).not.toBe(checkpointRefForThreadTurn(threadId, 0));
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(capture.mock.calls[0]![0]).toMatchObject({
+        cwd: harness.stateDir,
+        checkpointRef: baselineRef,
+      });
+      expect(yield* store.getCheckpointPinForRun(later.runtime, "", baselineRef)).toEqual({
+        checkpointRef: baselineRef,
+        commitId: "card-job-2-baseline",
+        treeId: "card-job-2-tree",
+        baselineCommitId: "card-job-2-baseline",
+      });
+      expect(harness.startSession.mock.calls[0]?.[2]).toMatchObject({
+        workflowContinuation: { jobId: run.jobId, firstSession: true },
+      });
+      expect(harness.sendTurn).toHaveBeenCalledTimes(1);
     }),
   );
 

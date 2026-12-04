@@ -15,7 +15,10 @@ import { WorkflowVmFollowUpPublisher } from "../relay/WorkflowVmFollowUpPush.ts"
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { requireReleasedWorkflowVmRun } from "../persistence/WorkflowThreadOwnership.ts";
+import {
+  readActiveWorkflowCardJob,
+  requireReleasedWorkflowVmRun,
+} from "../persistence/WorkflowThreadOwnership.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { makeExecutorRelayApiClient } from "../relay/executorRelayClient.ts";
 import type { InstalledThreadVm } from "../relay/ThreadVmEnrollment.ts";
@@ -97,6 +100,17 @@ export const makeThreadVmRepositoryAccess = Effect.fn("ThreadVmRepositoryAccess.
       Effect.mapError(denied),
     );
   });
+  const activeCardJob = Effect.fnUntraced(function* () {
+    if (!workflowVm || Option.isNone(sql)) return null;
+    return yield* readActiveWorkflowCardJob(sql.value, { ...vm.scope, environmentId }).pipe(
+      Effect.mapError(denied),
+    );
+  });
+  const viewerClosed = Effect.fnUntraced(function* () {
+    if (!liveViewerClosed || (yield* activeCardJob()) === null) return liveViewerClosed;
+    liveViewerClosed = false;
+    return false;
+  });
   const requireLiveViewer = Effect.fnUntraced(function* () {
     if (!workflowVm) return;
     if (!liveViewerClosed && Option.isSome(sql))
@@ -119,7 +133,8 @@ export const makeThreadVmRepositoryAccess = Effect.fn("ThreadVmRepositoryAccess.
         Effect.gen(function* () {
           if (!workflowVm && ownerUserId !== undefined && userId !== ownerUserId)
             return yield* denied();
-          if (!followUp && liveViewerClosed) return yield* denied();
+          if (followUp ? (yield* activeCardJob()) !== null : yield* viewerClosed())
+            return yield* denied();
           const startedAt = (yield* DateTime.now).epochMilliseconds;
           if (!force && startedAt < (validThrough.get(key) ?? 0)) return;
           if (!followUp) yield* requireLiveViewer();

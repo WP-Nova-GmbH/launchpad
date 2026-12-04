@@ -2,7 +2,6 @@ import { readInstalledThreadVm } from "../relay/ThreadVmEnrollment.ts";
 import { readThreadVmInitialState } from "../relay/ThreadVmInitialStateRecord.ts";
 import { readThreadVmRestoreState } from "../relay/ThreadVmRestoreInstall.ts";
 import { readThreadVmRepositoryBinding } from "../relay/ThreadVmRepositoryBinding.ts";
-import { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import { applyRepositoryPolicyProof } from "./repositoryPolicy.ts";
 import { RepositoryAccess } from "../auth/RepositoryAccess.ts";
 import * as NodeCrypto from "node:crypto";
@@ -93,6 +92,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { JobRunner } from "../jobs/Services/JobRunner.ts";
 import { RepositoryWorkflowRunner } from "../jobs/RepositoryWorkflowRunner.ts";
 import { m0Workflow } from "../jobs/workflow.ts";
+import {
+  installedWorkflowAcceptsBinding,
+  restoredWorkflowAcceptsBinding,
+  workflowProofSubject,
+} from "../jobs/workflowCard.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -1997,7 +2001,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
           restored?.phase !== "activated" ||
           !restored.workflowBase ||
           !restoredBinding ||
-          !Schema.toEquivalence(WorkflowVmDispatchBinding)(restoredBinding, binding) ||
+          !restoredWorkflowAcceptsBinding(restoredBinding, binding) ||
           repository?.canonicalKey !== proof.repositoryCanonicalKey ||
           repository.operationId !== binding.operationId ||
           repository.environmentId !== binding.environmentId ||
@@ -2022,7 +2026,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
         if (
           !state?.input.workflow ||
           !receipt ||
-          state.input.workflow.jobId !== binding.jobId ||
+          !installedWorkflowAcceptsBinding(state.input.workflow, binding) ||
           state.input.workflow.organizationId !== binding.organizationId ||
           state.input.workspace.canonicalKey !== proof.repositoryCanonicalKey ||
           receipt.projectId !== binding.projectId ||
@@ -2050,7 +2054,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
       (origin !== undefined && !proof.workflowControl) ||
       (workflowOrigin &&
         ((!workflowVm && (workflowOrigin.kind === "board" || principal?.kind !== "machine")) ||
-          proof.sub !== `workflow:${proof.jobId}` ||
+          proof.sub !== workflowProofSubject(proof.jobId, workflowVm?.binding) ||
           workflowOrigin.organizationId !== proof.workflowControl?.organizationId ||
           workflowOrigin.repositoryId !== proof.workflowControl?.repositoryId ||
           (proof.workflowControl.operation === "start" &&

@@ -1,3 +1,4 @@
+import { admitClosedCardDeletions } from "../boards/CardVmClose.ts";
 import { makeThreadDeletionStore } from "./ThreadDeletionStore.ts";
 import * as Option from "effect/Option";
 import { ManagedEndpointProvider } from "../environments/ManagedEndpointProvider.ts";
@@ -280,6 +281,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
   const compute = makeE2BThreadVmCompute(settings.compute);
   if (settings.permanentDeleteEnabled)
     yield* makeThreadDeletionStore(sql).admitMirrored(settings.hostId);
+  yield* admitClosedCardDeletions(sql, settings.hostId);
   const deleting =
     yield* sql`SELECT 1 FROM relay_thread_deletions WHERE host_id=${settings.hostId} AND phase!='completed' AND retry_at<=clock_timestamp() LIMIT 1`;
   if (deleting.length)

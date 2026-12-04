@@ -7,6 +7,7 @@ import {
   type StageVisit,
 } from "@t3tools/contracts/boards";
 import { WorkflowInvalidError, type WorkflowQueueReason } from "@t3tools/contracts/workflows";
+import { cardBranchName } from "@t3tools/shared/workflowStorage";
 import { inArray, sql as drizzleSql } from "drizzle-orm";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -15,6 +16,7 @@ import { summaryNeedsAttention } from "../jobs/WorkflowRunStatus.ts";
 import type { BoardCardRecord } from "../persistence/boardSchema.ts";
 import { relayWorkflowJobs as jobs } from "../persistence/schema.ts";
 import { inSnapshot, toPersistenceError, withSql } from "./BoardStore.ts";
+import { cardConversationOpen } from "./CardVmSql.ts";
 
 type CardRow = Omit<BoardCard, keyof BoardCardRecord> & { record: BoardCardRecord };
 
@@ -72,6 +74,43 @@ export const openCards = Effect.fn("BoardCardReads.openCards")(function* (boardI
   };
 });
 
+const pullRequestOf = (url: string | null) => {
+  const number = url?.match(/\/pull\/([1-9][0-9]{0,9})$/u)?.[1];
+  return url && number ? { number: Number(number), url } : null;
+};
+
+const readCardWorkspace = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
+  const [vm] = yield* sql`SELECT 1 FROM relay_board_card_vms WHERE card_id=${cardId}`;
+  if (!vm) return null;
+  const [row] = yield* sql<{
+    threadId: string;
+    pullRequestUrl: string | null;
+    conversationJobId: string | null;
+  }>`SELECT cv.thread_id AS "threadId",
+    (SELECT COALESCE(w.record#>>'{outcome,pullRequestUrl}',w.record->>'pullRequestUrl')
+      FROM relay_workflow_vm_publications w
+      WHERE w.card_id=cv.card_id AND w.record->>'operation'='open_pull_request'
+        AND COALESCE(w.record#>>'{outcome,pullRequestUrl}',w.record->>'pullRequestUrl') IS NOT NULL
+      ORDER BY w.ordinal DESC LIMIT 1) AS "pullRequestUrl",
+    CASE WHEN ${cardConversationOpen(sql)} AND j.status IN ('done','failed','cancelled')
+      AND j.pending_control IS NULL AND j.record#>>'{progress,executionReleased}'='true'
+      AND COALESCE(j.record#>'{progress,resultSaving}','null'::jsonb)='null'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM relay_thread_deletions d WHERE d.thread_id=cv.thread_id)
+      THEN j.job_id END AS "conversationJobId"
+    FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
+    LEFT JOIN relay_thread_placements t ON t.thread_id=cv.thread_id
+    LEFT JOIN relay_workflow_jobs j ON j.job_id=t.workflow_job_id
+      AND j.record#>>'{runtime,threadId}'=cv.thread_id
+    WHERE cv.card_id=${cardId}`;
+  if (!row) return null;
+  return {
+    threadId: row.threadId,
+    branch: cardBranchName(cardId),
+    pullRequest: pullRequestOf(row.pullRequestUrl),
+    conversationJobId: row.conversationJobId,
+  };
+});
+
 export const readCard = Effect.fn("BoardCardReads.readCard")(function* (
   repositoryId: string,
   cardId: string,
@@ -82,7 +121,7 @@ export const readCard = Effect.fn("BoardCardReads.readCard")(function* (
       if (!card || card.repositoryId !== repositoryId) return null;
       const visits = yield* sql<StageVisit>`SELECT ${visitColumns(sql)}
         FROM relay_board_stage_visits WHERE card_id=${cardId} ORDER BY sequence`;
-      return { card, visits };
+      return { card, visits, workspace: yield* readCardWorkspace(sql, cardId) };
     }),
   );
 });

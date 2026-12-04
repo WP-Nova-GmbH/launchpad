@@ -241,9 +241,18 @@ export const BoardSnapshot = Schema.Struct({
 });
 export type BoardSnapshot = typeof BoardSnapshot.Type;
 
+export const BoardCardWorkspace = Schema.Struct({
+  threadId: TrimmedNonEmptyString,
+  branch: TrimmedNonEmptyString,
+  pullRequest: Schema.NullOr(Schema.Struct({ number: Schema.Int, url: TrimmedNonEmptyString })),
+  conversationJobId: Schema.NullOr(TrimmedNonEmptyString),
+});
+export type BoardCardWorkspace = typeof BoardCardWorkspace.Type;
+
 export const BoardCardDetail = Schema.Struct({
   card: BoardCard,
   visits: Schema.Array(StageVisit),
+  workspace: Schema.optionalKey(Schema.NullOr(BoardCardWorkspace)),
 });
 export type BoardCardDetail = typeof BoardCardDetail.Type;
 

@@ -2178,6 +2178,7 @@ export const RelayThreadVmInitialThread = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type RelayThreadVmInitialThread = typeof RelayThreadVmInitialThread.Type;
+export const CARD_REBUILD_PATCH_MAX_LENGTH = 4_000_000;
 export const RelayThreadVmWorkspaceInput = Schema.Struct({
   operationId: TrimmedNonEmptyString,
   scope: RelayThreadVmCredentialScope,
@@ -2191,6 +2192,15 @@ export const RelayThreadVmSetupInput = Schema.Struct({
   workflow: Schema.optionalKey(
     Schema.Struct({
       jobId: TrimmedNonEmptyString,
+      cardId: Schema.optionalKey(TrimmedNonEmptyString),
+      cardRebuild: Schema.optionalKey(
+        Schema.Struct({
+          resultId: Schema.NullOr(TrimmedNonEmptyString),
+          patch: Schema.NullOr(
+            Schema.String.check(Schema.isMaxLength(CARD_REBUILD_PATCH_MAX_LENGTH)),
+          ),
+        }),
+      ),
       organizationId: RelayOrganizationId,
       installationId: TrimmedNonEmptyString,
       baseBranch: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),

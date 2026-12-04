@@ -140,8 +140,14 @@ export const relayWorkflowVmPublications = pgTable(
     actionId: text("action_id").notNull(),
     record: jsonb("record").notNull(),
     commitObject: text("commit_object"),
+    cardId: varchar("card_id", { length: 64 }),
   },
-  (table) => [primaryKey({ columns: [table.jobId, table.actionId] })],
+  (table) => [
+    primaryKey({ columns: [table.jobId, table.actionId] }),
+    index("idx_workflow_vm_publications_card")
+      .on(table.cardId, table.ordinal)
+      .where(sql`card_id IS NOT NULL`),
+  ],
 );
 
 export const relayWorkflowVmPublishCommands = pgTable(
@@ -1971,6 +1977,7 @@ export const relayThreadVmProvisions = pgTable(
       readonly commitSha: string;
       readonly templateBuildId: string;
       readonly workflowPublishing?: true;
+      readonly cardId?: string;
     }>(),
     creationIdentityFenced: boolean("creation_identity_fenced").notNull().default(false),
     ingressRecoveryClaimId: varchar("ingress_recovery_claim_id", { length: 64 }),
@@ -2803,6 +2810,7 @@ export {
   relayBoardCards,
   relayBoardStageVisits,
   relayBoardCardStatusWrites,
+  relayBoardCardVms,
 } from "./boardSchema.ts";
 
 /** Native workflow sources deliberately do not share personal MCP credentials. */

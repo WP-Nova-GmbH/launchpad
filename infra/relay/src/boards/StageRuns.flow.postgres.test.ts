@@ -18,10 +18,10 @@ type Report = Omit<WorkflowJobProgress, "threadId" | "checkpoint" | "detail"> & 
 
 const progressOf = (
   control: WorkflowControl,
-  jobId: string,
+  thread: string,
   report: Report | undefined,
 ): WorkflowJobProgress | null => {
-  const threadId = ThreadId.make(vmThread(jobId));
+  const threadId = ThreadId.make(thread);
   if (control.operation === "start")
     return { revision: 1, status: "preparing", threadId, detail: null, checkpoint: null };
   return report ? { ...report, threadId, detail: report.detail ?? null, checkpoint: null } : null;
@@ -32,7 +32,8 @@ const scriptedRunner = (reports: Map<string, Report>, controls: Array<WorkflowCo
     Effect.sync(() => {
       const control = input.workflowControl!;
       controls.push(control);
-      const progress = progressOf(control, input.jobId, reports.get(input.jobId));
+      const thread = input.workflowVmBinding?.threadId ?? vmThread(input.jobId);
+      const progress = progressOf(control, thread, reports.get(input.jobId));
       return {
         accepted: progress !== null,
         workflowResult: {
@@ -44,11 +45,12 @@ const scriptedRunner = (reports: Map<string, Report>, controls: Array<WorkflowCo
       } as const;
     })) satisfies DispatchJob;
 
-const startOnVm = Effect.fnUntraced(function* () {
+const startOnVm = Effect.fnUntraced(function* (attach = false) {
   const { started } = yield* StageRuns.sweep();
   const [jobId] = started;
   if (!jobId || started.length !== 1) throw new Error("One stage job starts.");
-  yield* bringUpVm(jobId);
+  if (attach) yield* refreshWorkflowJob(jobId);
+  else yield* bringUpVm(jobId);
   yield* refreshWorkflowJob(jobId);
   return jobId;
 });
@@ -94,7 +96,7 @@ describe.skipIf(!databaseUrl)("a card's trip through stage jobs (PostgreSQL)", (
           });
           expect(finished?.status).toBe("done");
 
-          const reviewJob = yield* startOnVm();
+          const reviewJob = yield* startOnVm(true);
           expect(yield* readCard(card.cardId)).toMatchObject({ stageId: "review", stop: null });
           expect((yield* visitsOf(card.cardId)).slice(-2)).toMatchObject([
             { stageName: "Implement", active: false },
@@ -120,7 +122,7 @@ describe.skipIf(!databaseUrl)("a card's trip through stage jobs (PostgreSQL)", (
           });
 
           yield* BoardCards.requestRun(card.cardId, stopped?.revision ?? 0);
-          const rerun = yield* startOnVm();
+          const rerun = yield* startOnVm(true);
           expect(rerun).not.toBe(reviewJob);
           expect(yield* readCard(card.cardId)).toMatchObject({ stageId: "review", stop: null });
           expect(yield* currentVisit(card.cardId)).toMatchObject({ jobId: rerun, jobCount: 2 });

@@ -3,9 +3,13 @@ import {
   encodeThreadVmInitialState as encodeState,
   decodeThreadVmInitialState as decodeState,
 } from "./ThreadVmInitialStateRecord.ts";
-import { CommandId, ProjectId } from "@t3tools/contracts";
+import { CommandId, EventId, ProjectId } from "@t3tools/contracts";
 import { RelayThreadVmSetupInput, RelayThreadVmSetupReceipt } from "@t3tools/contracts/relay";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import {
+  LAUNCHPAD_JOB_BRANCH_PREFIX,
+  cardBranchName,
+  jobBranchName,
+} from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
@@ -16,6 +20,8 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
+import { cardThreadId } from "../jobs/workflowCard.ts";
+import { cardRebuildNotice } from "./ThreadVmCardRebuild.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
 import { prepareThreadVmWorkspace, ThreadVmWorkspaceError } from "./ThreadVmWorkspace.ts";
 
@@ -45,6 +51,16 @@ export class ThreadVmInitialStateError extends Schema.TaggedError<ThreadVmInitia
 const isInitialStateError = Schema.is(ThreadVmInitialStateError);
 const isWorkspaceError = Schema.is(ThreadVmWorkspaceError);
 const fail = (code: ThreadVmInitialStateError["code"]) => new ThreadVmInitialStateError({ code });
+type SetupWorkflow = NonNullable<ThreadVmInitialStateInput["workflow"]>;
+const workflowVmThreadId = (workflow: SetupWorkflow) =>
+  workflow.cardId === undefined ? `workflow:${workflow.jobId}` : cardThreadId(workflow.cardId);
+const workflowVmBranch = (workflow: SetupWorkflow) =>
+  workflow.cardId === undefined
+    ? jobBranchName(
+        workflow.jobId,
+        workflow.workflowPublishing ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined,
+      )
+    : cardBranchName(workflow.cardId);
 
 /** Offline guest bootstrap only: no provider/terminal reactors may be running in this process. */
 export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepare")(
@@ -66,12 +82,9 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       vm.scope.repositoryId !== input.workspace.scope.repositoryId ||
       input.workspace.scope.generation !== 1 ||
       (input.workflow &&
-        (input.workspace.scope.threadId !== `workflow:${input.workflow.jobId}` ||
-          input.workspace.branch !==
-            jobBranchName(
-              input.workflow.jobId,
-              input.workflow.workflowPublishing ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined,
-            ))) ||
+        (input.workspace.scope.threadId !== workflowVmThreadId(input.workflow) ||
+          input.workspace.branch !== workflowVmBranch(input.workflow) ||
+          (input.workflow.cardRebuild !== undefined && input.workflow.cardId === undefined))) ||
       (!input.workflow && gitToken !== undefined)
     )
       return yield* fail("identity_changed");
@@ -110,12 +123,14 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       return state.receipt;
     }
     if (input.workflow && !gitToken) return yield* fail("baseline_import_failed");
+    const rebuild = input.workflow?.cardRebuild;
     const workspace = yield* prepareThreadVmWorkspace(
       input.workspace,
       workspaceRoot,
       "initial",
       undefined,
       gitToken,
+      rebuild,
     );
     const snapshot = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
     if (snapshot.projects.length || snapshot.threads.length || (yield* fence.get(owner.threadId)))
@@ -149,6 +164,23 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       worktreePath: null,
       createdAt: input.createdAt,
     });
+    const notice =
+      rebuild &&
+      (yield* engine.dispatch({
+        type: "thread.activity.append",
+        commandId: CommandId.make(`vm-setup:${vm.operationId}:rebuilt`),
+        threadId: owner.threadId,
+        activity: {
+          id: EventId.make(`vm-setup:${vm.operationId}:rebuilt`),
+          tone: "info",
+          kind: "workspace.rebuilt",
+          summary: cardRebuildNotice(rebuild),
+          payload: { revision: input.workspace.revision, resultId: rebuild.resultId },
+          turnId: null,
+          createdAt: input.createdAt,
+        },
+        createdAt: input.createdAt,
+      }));
     yield* fence.prepare(owner);
     const receipt: typeof ThreadVmInitialStateReceipt.Type = {
       version: 1,
@@ -158,7 +190,7 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       scope: input.workspace.scope,
       workspaceRoot,
       revision: input.workspace.revision,
-      sequence: thread.sequence,
+      sequence: (notice || thread).sequence,
       execution: "frozen",
     };
     yield* secrets.set(

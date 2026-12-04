@@ -106,9 +106,16 @@ export const withVmChain = <A, E, R>(
 
 export const vmThread = (jobId: string) => `workflow:${jobId}`;
 
+export const jobThread = Effect.fnUntraced(function* (jobId: string) {
+  const sql = (yield* RelayDb).$client;
+  const [row] = yield* sql<{ threadId: string | null }>`
+    SELECT record#>>'{runtime,threadId}' AS "threadId" FROM relay_workflow_jobs WHERE job_id=${jobId}`;
+  return row?.threadId ?? vmThread(jobId);
+});
+
 export const bringUpVm = Effect.fnUntraced(function* (jobId: string) {
   const sql = (yield* RelayDb).$client;
-  const threadId = vmThread(jobId);
+  const threadId = yield* jobThread(jobId);
   const environmentId = `environment-${jobId}`;
   const credentialId = `credential-${jobId}`;
   const sandboxId = `sandbox-${jobId}`;
