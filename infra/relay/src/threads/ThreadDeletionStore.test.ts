@@ -561,6 +561,29 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
+      it.effect("a delete without an expected generation targets the current placement", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const { expectedGeneration, ...withoutGeneration } = f.payload;
+            expect(
+              yield* Effect.flip(
+                f.authorized(
+                  permanentlyDeleteThread(f.threadId, {
+                    ...f.payload,
+                    expectedGeneration: expectedGeneration + 1,
+                  }),
+                ),
+              ),
+            ).toMatchObject({ reason: "thread_deletion_conflict" });
+            expect(yield* f.deletions.get(f.threadId)).toBeNull();
+            const deletion = yield* f.authorized(
+              permanentlyDeleteThread(f.threadId, withoutGeneration),
+            );
+            expect(deletion).toMatchObject({ generation: expectedGeneration, phase: "stopping" });
+          }),
+        ),
+      );
       it.effect("the deletion lookup reports only the caller's deleted threads", () =>
         Effect.scoped(
           Effect.gen(function* () {

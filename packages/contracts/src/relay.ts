@@ -2410,7 +2410,7 @@ export type RelayThreadVmResetResponse = typeof RelayThreadVmResetResponse.Type;
 
 export const RelayThreadDeletionRequest = Schema.Struct({
   operationId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
-  expectedGeneration: Schema.Int.check(Schema.isGreaterThan(0)),
+  expectedGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
   confirmWorkspaceLoss: Schema.Literal(true),
 });
 export type RelayThreadDeletionRequest = typeof RelayThreadDeletionRequest.Type;

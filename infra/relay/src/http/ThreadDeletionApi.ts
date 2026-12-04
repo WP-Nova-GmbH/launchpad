@@ -32,13 +32,17 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
         }>`SELECT workflow_job_id AS "jobId",repository_id AS "repositoryId" FROM relay_thread_placements WHERE thread_id=${threadId} AND audience='repository'`;
         if (hint?.jobId)
           yield* sql`SELECT job_id FROM relay_workflow_jobs WHERE job_id=${hint.jobId} FOR UPDATE`;
-        yield* sql`SELECT thread_id FROM relay_thread_placements WHERE thread_id=${threadId} FOR UPDATE`;
+        const [placement] = yield* sql<{
+          generation: number;
+        }>`SELECT generation FROM relay_thread_placements WHERE thread_id=${threadId} FOR UPDATE`;
         const prior = yield* store.get(threadId);
         if (prior) {
           if (prior.requesterUserId !== userId && prior.ownerUserId !== userId)
             return yield* tenancyNotFound("thread_not_found");
           return serialize(prior);
         }
+        const generation = input.expectedGeneration ?? placement?.generation;
+        if (generation === undefined) return yield* tenancyNotFound("thread_not_found");
         const operationId =
           input.operationId ??
           (yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(
@@ -57,7 +61,7 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
                     operationId,
                     ownerUserId: null,
                     requesterUserId: userId,
-                    generation: input.expectedGeneration,
+                    generation,
                     hostId: settings.hostId,
                     workflow: {
                       jobId,
@@ -75,7 +79,7 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
               threadId,
               operationId,
               ownerUserId: userId,
-              generation: input.expectedGeneration,
+              generation,
               hostId: settings.hostId,
             })
             .pipe(Effect.map(serialize)),

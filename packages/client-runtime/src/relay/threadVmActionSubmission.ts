@@ -114,7 +114,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
             receipt.threadId !== threadId ||
             receipt.operationId !== request.operationId ||
             receipt.allocationId !== action.payload.allocationId ||
-            receipt.generation !== request.expectedGeneration + 1
+            receipt.generation !== action.payload.expectedGeneration + 1
           )
             throw new Error("A different VM operation was confirmed.");
           finished = true;
