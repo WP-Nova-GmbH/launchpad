@@ -1,6 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodePath from "node:path";
-import type { OrchestrationCommand } from "@t3tools/contracts";
+import { deletesRetiredThreadCopy, type OrchestrationCommand } from "@t3tools/contracts";
 import type { RelayThreadVmWorkflowCheckpoint } from "@t3tools/contracts/relay";
 import type { WorkflowVmPublishingRestore } from "@t3tools/contracts/workflows";
 import {
@@ -72,12 +72,10 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
       FROM thread_execution_fences WHERE thread_id = ${threadId}`;
     return row ?? null;
   });
-  const deletesRetiredCopy = (row: Fence, commandType?: OrchestrationCommand["type"]) =>
-    row.phase === "retired" && commandType === "thread.delete";
   const assertDirectClientAllowed = Effect.fn("ThreadExecutionFence.assertDirectClientAllowed")(
     function* (threadId: string, commandType?: OrchestrationCommand["type"]) {
       const row = yield* get(threadId);
-      if (row && !deletesRetiredCopy(row, commandType))
+      if (row && !deletesRetiredThreadCopy(row, commandType))
         return yield* fail(threadId, "Send this thread's commands through the relay inbox.");
       // A local move creates its durable queue before relay enrollment. Until
       // then, direct turns must not bypass paused work or a waiting move.
@@ -509,7 +507,7 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
       row &&
       row.phase !== "active" &&
       row.phase !== "draining" &&
-      !deletesRetiredCopy(row, commandType)
+      !deletesRetiredThreadCopy(row, commandType)
     )
       return yield* fail(
         threadId,

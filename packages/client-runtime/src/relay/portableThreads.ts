@@ -3,6 +3,7 @@ import type {
   RelayThreadPendingCommandPage,
 } from "@t3tools/contracts/relay";
 import {
+  deletesRetiredThreadCopy,
   OrchestrationDispatchCommandError,
   PortableThreadCommand,
   type ClientOrchestrationCommand,
@@ -303,8 +304,10 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
       });
       return {
         remember,
-        isPortable: (threadId: ThreadId, environmentId: EnvironmentId) =>
-          routes.has(routeKey(threadId, environmentId)),
+        isPortable: (threadId, environmentId, commandType) => {
+          const route = routes.get(routeKey(threadId, environmentId));
+          return route !== undefined && !deletesRetiredThreadCopy(route, commandType);
+        },
         dispatch,
         receipt: Effect.fn("PortableThreadCommands.receipt")(
           function* (threadId, commandId, environmentId) {

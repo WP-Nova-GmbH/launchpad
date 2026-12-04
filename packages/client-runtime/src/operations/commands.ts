@@ -128,7 +128,7 @@ const dispatch = Effect.fn("EnvironmentCommands.dispatch")(function* (
   const routing = yield* ThreadCommandRouting;
   if ("threadId" in command && routing) {
     const supervisor = yield* EnvironmentSupervisor;
-    if (routing.isPortable(command.threadId, supervisor.target.environmentId))
+    if (routing.isPortable(command.threadId, supervisor.target.environmentId, command.type))
       return yield* routing.dispatch(command, supervisor.target.environmentId);
   }
   return yield* request(ORCHESTRATION_WS_METHODS.dispatchCommand, command);

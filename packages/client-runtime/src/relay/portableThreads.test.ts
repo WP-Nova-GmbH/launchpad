@@ -8,6 +8,7 @@ import {
   ProviderInstanceId,
   ThreadId,
   type OrchestrationShellSnapshot,
+  type ThreadRelayRouting,
 } from "@t3tools/contracts";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
@@ -24,6 +25,7 @@ import {
   threadCommandAcceptance,
   pauseThreadQueue,
   cancelThreadMove,
+  deleteThread,
   settleThread,
   startThreadTurn,
 } from "../operations/commands.ts";
@@ -88,6 +90,13 @@ const guestSnapshot: OrchestrationShellSnapshot = {
     },
   })),
 };
+const routedSnapshot = (phase: ThreadRelayRouting["phase"]): OrchestrationShellSnapshot => ({
+  ...snapshot,
+  threads: snapshot.threads.map((thread) => ({
+    ...thread,
+    relayRouting: { relayUrl, generation: 1, phase },
+  })),
+});
 const placementSummary = (env: string = environmentId, generation = 1) => ({
   title: "Portable",
   modelSelection: snapshot.threads[0]!.modelSelection,
@@ -219,6 +228,54 @@ describe("portable command routing", () => {
             sequence: 10,
           });
           expect(h.direct).toHaveLength(1);
+        }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
+  it.effect("deletes a retired copy through its own environment", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* harness(async () => {
+          throw new Error("A retired copy's delete must not use the relay");
+        });
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(routedSnapshot("retired"), environmentId);
+          expect(yield* deleteThread({ threadId, commandId })).toEqual({ sequence: 10 });
+          expect(h.direct).toEqual([{ type: "thread.delete", threadId, commandId }]);
+        }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
+  it.effect("keeps other changes to a retired copy on the relay", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* harness(async () => Response.json(pending));
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(routedSnapshot("retired"), environmentId);
+          expect(yield* pauseThreadQueue({ threadId, commandId, createdAt })).toEqual({
+            relay: pending,
+          });
+          expect(h.direct).toEqual([]);
+        }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
+  it.effect("never deletes an active portable thread directly", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* harness(async () => {
+          throw new Error("Relay must not be called");
+        });
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(routedSnapshot("active"), environmentId);
+          yield* Effect.flip(deleteThread({ threadId, commandId }));
+          expect(h.direct).toEqual([]);
         }).pipe(Effect.provide(h.layer));
       }),
     ),

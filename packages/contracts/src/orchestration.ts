@@ -1218,6 +1218,10 @@ export const ThreadRelayRouting = Schema.Struct({
   phase: Schema.Literals(["active", "draining", "frozen", "retired"]),
 });
 export type ThreadRelayRouting = typeof ThreadRelayRouting.Type;
+export const deletesRetiredThreadCopy = (
+  route: Pick<ThreadRelayRouting, "phase">,
+  commandType: OrchestrationCommand["type"] | undefined,
+) => route.phase === "retired" && commandType === "thread.delete";
 
 export const OrchestrationThreadShell = Schema.Struct({
   relayRouting: Schema.optional(ThreadRelayRouting),

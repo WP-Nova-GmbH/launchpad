@@ -19,7 +19,11 @@ export class ThreadCommandRouting extends Context.Reference<{
     snapshot: Pick<OrchestrationShellSnapshot, "threads">,
     environmentId: EnvironmentId,
   ) => void;
-  readonly isPortable: (threadId: ThreadId, environmentId: EnvironmentId) => boolean;
+  readonly isPortable: (
+    threadId: ThreadId,
+    environmentId: EnvironmentId,
+    commandType?: ClientOrchestrationCommand["type"],
+  ) => boolean;
   readonly receipt: (
     threadId: ThreadId,
     commandId: string,
