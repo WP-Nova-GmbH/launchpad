@@ -10,12 +10,16 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { RelayDb } from "../db.ts";
-import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
+import {
+  ThreadVmRuntimeConfiguration,
+  type ThreadVmRuntimeSettings,
+} from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { createConnection } from "../workflowSources/test-fixture.ts";
 import * as Boards from "./Boards.ts";
 import { generateBoards } from "./GenerateBoards.ts";
 import { awaitUntil } from "./test-board.ts";
 import { databaseUrl, withDatabase } from "./test-fixture.ts";
+import { vmSettings } from "./test-stage.ts";
 
 const agent = (
   instruction = "Do the work",
@@ -107,9 +111,9 @@ const stageWorkflowCount = Effect.gen(function* () {
   return row?.count ?? 0;
 });
 
-const generate = generateBoards().pipe(
-  Effect.provideService(ThreadVmRuntimeConfiguration, { settings: undefined }),
-);
+const generateWith = (settings: ThreadVmRuntimeSettings | undefined) =>
+  generateBoards().pipe(Effect.provideService(ThreadVmRuntimeConfiguration, { settings }));
+const generate = generateWith(undefined);
 
 const readBoard = (repositoryId: string) =>
   Boards.read(repositoryId).pipe(
@@ -183,7 +187,7 @@ describe.skipIf(!databaseUrl)("generated boards (PostgreSQL)", () => {
     ),
   );
 
-  it.effect("leaves out a workflow the board's VM checks refuse, with the reason", () =>
+  it.effect("waits for a model catalog before generating a board with a pinned model", () =>
     withDatabase(
       Effect.gen(function* () {
         yield* insertClassic({ workflowId: "w-a", name: "Implement", createdAt: "2026-01-01" });
@@ -195,19 +199,34 @@ describe.skipIf(!databaseUrl)("generated boards (PostgreSQL)", () => {
             agent("Do the work", { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" }),
           ],
         });
+        yield* insertClassic({
+          workflowId: "w-c",
+          name: "Ship",
+          createdAt: "2026-01-01",
+          repositoryId: "repo-2",
+        });
 
-        yield* generate;
+        expect(yield* generate).toEqual({ created: ["repo-2"] });
+
+        expect(yield* Boards.read("repo")).toBeNull();
+        expect((yield* classicRows).map(({ record }) => record.archived)).toEqual([
+          false,
+          false,
+          true,
+        ]);
+
+        expect(yield* generateWith(vmSettings)).toEqual({ created: ["repo"] });
 
         const { board } = yield* Boards.snapshot("repo");
         expect(board && stageNames(board)).toEqual(["Todo", "Implement", "Done"]);
         expect(board?.leftOutWorkflows).toEqual([
-          {
-            name: "Pinned model",
-            reason:
-              "This VM build has no verified model catalog. Verify its models or choose the managed default before saving.",
-          },
+          { name: "Pinned model", reason: "Choose a model supported by this VM build." },
         ]);
-        expect((yield* classicRows).map(({ record }) => record.archived)).toEqual([true, true]);
+        expect((yield* classicRows).map(({ record }) => record.archived)).toEqual([
+          true,
+          true,
+          true,
+        ]);
       }),
     ),
   );

@@ -8,6 +8,7 @@ import {
 import * as Effect from "effect/Effect";
 import { openCards } from "./BoardCardReads.ts";
 import { boardVmDefinitionIssue } from "./BoardSave.ts";
+import { cardTrails } from "./BoardTrails.ts";
 import {
   type BoardScope,
   inSnapshot,
@@ -77,7 +78,12 @@ export const snapshot = Effect.fn("Boards.snapshot")(function* (repositoryId: st
     Effect.gen(function* () {
       const board = yield* loadBoard(sql, repositoryId);
       if (!board) return { board, cards: [], truncated: false };
-      return { board, ...(yield* openCards(board.boardId)) };
+      const open = yield* openCards(board.boardId);
+      const trails = yield* cardTrails(
+        sql,
+        open.cards.map(({ cardId }) => cardId),
+      );
+      return { board, ...open, trails };
     }),
   );
 });

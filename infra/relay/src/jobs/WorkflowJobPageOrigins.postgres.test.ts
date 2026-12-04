@@ -65,12 +65,12 @@ const jobIds = (query: WorkflowJobPageQuery) =>
   page(query).pipe(Effect.map(({ jobs }) => jobs.map(({ jobId }) => jobId)));
 
 describe.skipIf(!databaseUrl)("workflow job pages by origin (PostgreSQL)", () => {
-  it.effect("lists only classic jobs or only board jobs when asked", () =>
+  it.effect("lists classic jobs unless board jobs are asked for", () =>
     withDatabase(
       Effect.gen(function* () {
         yield* seed;
 
-        expect(yield* jobIds({ view: "history" })).toEqual(["automation", "board", "manual"]);
+        expect(yield* jobIds({ view: "history" })).toEqual(["automation", "manual"]);
         expect(yield* jobIds({ view: "history", origin: "classic" })).toEqual([
           "automation",
           "manual",
@@ -84,12 +84,13 @@ describe.skipIf(!databaseUrl)("workflow job pages by origin (PostgreSQL)", () =>
     withDatabase(
       Effect.gen(function* () {
         yield* seed;
-        const first = yield* page({ view: "history", origin: "classic", limit: 1 });
+        const first = yield* page({ view: "history", limit: 1 });
         expect(first.jobs.map(({ jobId }) => jobId)).toEqual(["automation"]);
         const cursor = first.nextCursor ?? "";
 
+        expect(yield* jobIds({ view: "history", cursor })).toEqual(["manual"]);
         expect(yield* jobIds({ view: "history", origin: "classic", cursor })).toEqual(["manual"]);
-        const refused = yield* Effect.flip(page({ view: "history", cursor }));
+        const refused = yield* Effect.flip(page({ view: "history", origin: "board", cursor }));
         expect(refused._tag).toBe("WorkflowInvalidError");
       }),
     ),

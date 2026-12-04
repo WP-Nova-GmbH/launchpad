@@ -213,6 +213,9 @@ const archiveClassicWorkflows = (
         ELSE '{}'::jsonb END
   WHERE workflow_id IN ${sql.in(workflowIds)}`;
 
+const pinsModel = ({ workflow }: VmWorkflow) =>
+  workflow.definition.steps.some((step) => step.kind === "agent" && step.modelSelection !== null);
+
 const generateForRepository = Effect.fnUntraced(function* (
   repository: PendingRepository,
   catalog: WorkflowVmModelCatalog | null,
@@ -228,10 +231,13 @@ const generateForRepository = Effect.fnUntraced(function* (
         ORDER BY workflow_id FOR UPDATE`;
       if (rows.length === 0) return false;
       const workflows = yield* readVmWorkflows(rows);
-      const created =
+      const generating =
         organizationId !== null &&
         workflows.length > 0 &&
-        (yield* loadBoard(sql, repositoryId)) === null &&
+        (yield* loadBoard(sql, repositoryId)) === null;
+      if (generating && catalog === null && workflows.some(pinsModel)) return false;
+      const created =
+        generating &&
         (yield* insertGeneratedBoard(
           sql,
           { organizationId, repositoryId },

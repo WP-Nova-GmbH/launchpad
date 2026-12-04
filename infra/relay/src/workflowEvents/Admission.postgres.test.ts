@@ -336,9 +336,9 @@ describe("verified event admission (PostgreSQL)", () => {
             401,
           );
           expect(yield* counts).toEqual({ occurrences: 0, jobs: 0, admissions: 0 });
-          expect((yield* receive(issue(time, { action: "remove", data: undefined }))).status).toBe(
-            200,
-          );
+          expect(
+            (yield* receive(issue(time, { action: "remove", data: { id: "issue" } }))).status,
+          ).toBe(200);
           expect((yield* counts).occurrences).toBe(0);
           expect((yield* receive(issue(time))).status).toBe(200);
           expect((yield* counts).occurrences).toBe(0);

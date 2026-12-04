@@ -87,10 +87,39 @@ describe("Linear event identity", () => {
       });
     }),
   );
+  it.effect("keys a removed issue by its id, with or without the rest of its data", () =>
+    Effect.gen(function* () {
+      const sparse = yield* normalize(
+        issue(time, { action: "remove", data: { id: "issue" } }),
+        "native-app",
+      );
+      expect(sparse).toMatchObject({
+        kind: "removal",
+        facts: { issueId: "issue", issueUpdatedAt: Store.iso(time) },
+      });
+      const later = Store.iso(time - 1000);
+      const full = yield* normalize(
+        issue(time, { action: "remove", data: { ...issue(time).data, updatedAt: later } }),
+        "native-app",
+      );
+      expect(full).toMatchObject({ kind: "removal", facts: { issueUpdatedAt: later } });
+      expect(full.kind !== "ignored" && full.eventKey).not.toBe(
+        sparse.kind !== "ignored" && sparse.eventKey,
+      );
+      expect(
+        yield* normalize(issue(time, { action: "remove", data: undefined }), "native-app").pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({ status: 400 });
+    }),
+  );
   it.effect("classifies irrelevant events before Issue data and binds revocation to the app", () =>
     Effect.gen(function* () {
       expect(
-        yield* normalize(issue(time, { action: "remove", data: undefined }), "native-app"),
+        yield* normalize(
+          issue(time, { type: "Comment", action: "remove", data: undefined }),
+          "native-app",
+        ),
       ).toMatchObject({ kind: "ignored" });
       expect(yield* normalize(revocation(time), "native-app")).toMatchObject({
         kind: "revocation",

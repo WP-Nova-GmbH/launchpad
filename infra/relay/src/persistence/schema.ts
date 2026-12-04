@@ -2923,6 +2923,12 @@ export const relayWorkflowOccurrences = pgTable(
     index("workflow_linear_status_occurrence")
       .on(t.applicationId, t.workspaceId, sql`(${t.facts}->>'issueId')`, t.occurredAt)
       .where(sql`${t.facts} ? 'launchpadStatusWrite'`),
+    index("workflow_occurrence_issue_update").on(
+      t.applicationId,
+      t.workspaceId,
+      sql`(${t.facts}->>'issueId')`,
+      sql`(${t.facts}->>'issueUpdatedAt')`,
+    ),
   ],
 );
 export const relayWorkflowLinearStatus = pgTable("relay_workflow_linear_status", {

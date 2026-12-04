@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 import { RelayDb } from "../db.ts";
 import type { BoardIntakeRecord } from "../persistence/boardSchema.ts";
 import * as Fence from "../workflowEvents/Fence.ts";
-import type { IssueEvent } from "../workflowEvents/Linear.ts";
+import type { IssueEvent, RemovalEvent } from "../workflowEvents/Linear.ts";
 import type * as Store from "../workflowSources/Store.ts";
 import * as BoardCards from "./BoardCards.ts";
 import { withSql } from "./BoardStore.ts";
@@ -105,17 +105,45 @@ const boardIssue = ({ workspaceId, issueId, identifier, title, url }: IntakeIssu
   url,
 });
 
+const olderThanCard = (card: { readonly issueUpdatedAt: string | null }, updatedAt: string) =>
+  card.issueUpdatedAt !== null && Date.parse(updatedAt) < Date.parse(card.issueUpdatedAt);
+
+const laterAtSameUpdate = (sql: PgClient, issue: IntakeIssue, occurredAt: string | null) =>
+  occurredAt === null
+    ? sql``
+    : sql`OR (facts->>'issueUpdatedAt'=${issue.issueUpdatedAt} AND occurred_at > ${occurredAt})`;
+
+const newerOccurrence = (
+  sql: PgClient,
+  connection: Store.Connection,
+  issue: IntakeIssue,
+  occurredAt: string | null,
+) => sql`
+  SELECT 1 FROM relay_workflow_occurrences
+  WHERE application_id=${connection.application_id} AND workspace_id=${connection.workspace_id}
+    AND facts->>'issueId'=${issue.issueId}
+    AND (facts->>'issueUpdatedAt' > ${issue.issueUpdatedAt}
+      ${laterAtSameUpdate(sql, issue, occurredAt)})
+  LIMIT 1`;
+
+const supersededEvent = Effect.fnUntraced(function* (
+  sql: PgClient,
+  source: IntakeSource,
+  issue: IntakeIssue,
+  feed: Feed,
+) {
+  if (feed.kind === "backfill") return false;
+  return (yield* newerOccurrence(sql, source.connection, issue, feed.occurredAt)).length > 0;
+});
+
 const applyToBoard = Effect.fnUntraced(function* (
+  sql: PgClient,
   row: BoardMatch,
   issue: IntakeIssue,
   source: IntakeSource,
   feed: Feed,
 ) {
-  if (
-    row.issueUpdatedAt !== null &&
-    Date.parse(issue.issueUpdatedAt) <= Date.parse(row.issueUpdatedAt)
-  )
-    return false;
+  if (olderThanCard(row, issue.issueUpdatedAt)) return false;
   const decides = feed.kind === "backfill" || !feed.launchpadStatusWrite;
   let cardId = row.cardId;
   let changed = false;
@@ -124,7 +152,11 @@ const applyToBoard = Effect.fnUntraced(function* (
       yield* BoardCards.closeCard(row.cardId, cancelCardJob);
       changed = true;
     }
-  } else if (decides && admits(row, issue, source, feed)) {
+  } else if (
+    decides &&
+    admits(row, issue, source, feed) &&
+    !(yield* supersededEvent(sql, source, issue, feed))
+  ) {
     if (cardId === null)
       cardId = (yield* BoardCards.createCard(row, boardIssue(issue))).card.cardId;
     else yield* BoardCards.reopenCard(cardId);
@@ -144,7 +176,7 @@ const applyIssue = Effect.fnUntraced(function* (
   const repositoryId = feed.kind === "backfill" ? feed.repositoryId : null;
   let changed = 0;
   for (const row of yield* boardsFor(sql, source, issue, repositoryId))
-    if (yield* applyToBoard(row, issue, source, feed)) changed++;
+    if (yield* applyToBoard(sql, row, issue, source, feed)) changed++;
   return changed;
 });
 
@@ -174,11 +206,38 @@ export const applyIssueEvent = Effect.fn("CardIntake.applyIssueEvent")(function*
   });
 });
 
-const newerOccurrence = (sql: PgClient, connection: Store.Connection, issue: IntakeIssue) => sql`
-  SELECT 1 FROM relay_workflow_occurrences
-  WHERE application_id=${connection.application_id} AND workspace_id=${connection.workspace_id}
-    AND facts->>'issueId'=${issue.issueId} AND facts->>'issueUpdatedAt' > ${issue.issueUpdatedAt}
-  LIMIT 1`;
+type IssueCard = {
+  readonly cardId: string;
+  readonly cardState: "open" | "closed";
+  readonly issueUpdatedAt: string | null;
+  readonly issue: BoardIssue;
+};
+
+const issueCards = (sql: PgClient, source: IntakeSource, event: RemovalEvent) => sql<IssueCard>`
+  SELECT card_id AS "cardId", state AS "cardState", issue_updated_at AS "issueUpdatedAt",
+    record->'issue' AS issue
+  FROM relay_board_cards
+  WHERE organization_id=${source.organizationId} AND issue_workspace_id=${event.workspaceId}
+    AND issue_id=${event.facts.issueId}
+  ORDER BY board_id`;
+
+export const applyIssueRemoval = Effect.fn("CardIntake.applyIssueRemoval")(function* (
+  source: IntakeSource,
+  event: RemovalEvent,
+) {
+  const sql = (yield* RelayDb).$client;
+  const { issueUpdatedAt } = event.facts;
+  let closed = 0;
+  for (const card of yield* issueCards(sql, source, event)) {
+    if (olderThanCard(card, issueUpdatedAt)) continue;
+    if (card.cardState === "open") {
+      yield* BoardCards.closeCard(card.cardId, cancelCardJob);
+      closed++;
+    }
+    yield* BoardCards.recordIssue(card.cardId, card.issue, issueUpdatedAt);
+  }
+  return closed;
+});
 
 export const applyBackfill = Effect.fn("CardIntake.applyBackfill")(function* (
   source: IntakeSource,
@@ -191,7 +250,7 @@ export const applyBackfill = Effect.fn("CardIntake.applyBackfill")(function* (
         yield* Fence.lock(source.connection.application_id, source.connection.workspace_id);
         let created = 0;
         for (const issue of issues) {
-          if ((yield* newerOccurrence(sql, source.connection, issue)).length > 0) continue;
+          if ((yield* newerOccurrence(sql, source.connection, issue, null)).length > 0) continue;
           created += yield* applyIssue(source, issue, { kind: "backfill", repositoryId });
         }
         return created;

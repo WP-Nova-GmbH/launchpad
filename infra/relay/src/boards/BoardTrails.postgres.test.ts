@@ -7,6 +7,7 @@ import {
 import * as Effect from "effect/Effect";
 import { RelayDb } from "../db.ts";
 import * as BoardCards from "./BoardCards.ts";
+import * as Boards from "./Boards.ts";
 import { cardTrails } from "./BoardTrails.ts";
 import { activeVisit, openCard, person, setupBoard } from "./test-board.ts";
 import { databaseUrl, withDatabase } from "./test-fixture.ts";
@@ -63,6 +64,31 @@ describe.skipIf(!databaseUrl)("board card trails (PostgreSQL)", () => {
           },
         });
         expect(yield* trailsOf([])).toEqual({});
+      }),
+    ),
+  );
+
+  it.effect("returns the trails of the board's open cards with the board read", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const { todo, implement } = yield* setupBoard;
+        const card = yield* openCard("1");
+        yield* move(card, implement.stageId);
+        const closed = yield* openCard("2");
+        yield* BoardCards.closeCard(closed.cardId);
+
+        const read = yield* Boards.snapshot("repo");
+
+        expect(read.cards.map(({ cardId }) => cardId)).toEqual([card.cardId]);
+        expect("trails" in read ? read.trails : undefined).toEqual({
+          [card.cardId]: {
+            visitCount: 2,
+            visits: [
+              { stageId: todo.stageId, stageName: "Todo", by: "linear", stopped: false },
+              { stageId: implement.stageId, stageName: "Implement", by: "person", stopped: false },
+            ],
+          },
+        });
       }),
     ),
   );

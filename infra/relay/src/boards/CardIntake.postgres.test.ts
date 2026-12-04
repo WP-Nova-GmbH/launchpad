@@ -4,7 +4,7 @@ import { RelayDb } from "../db.ts";
 import * as Boards from "./Boards.ts";
 import * as BoardCards from "./BoardCards.ts";
 import * as StageRuns from "./StageRuns.ts";
-import { clock } from "../workflowEvents/test-fixture.ts";
+import { clock, issue } from "../workflowEvents/test-fixture.ts";
 import * as Store from "../workflowSources/Store.ts";
 import { setupBoard } from "./test-board.ts";
 import { databaseUrl } from "./test-fixture.ts";
@@ -45,6 +45,15 @@ const runningJob = Effect.fnUntraced(function* (issueId: string, stageId: string
   if (!jobId) throw new Error("The stage job should start.");
   return jobId;
 });
+
+const closingUpdate = (data: Record<string, unknown>) => (time: number) =>
+  linearIssue(time + 2, data, { updatedFrom: { stateId: "todo" } });
+
+const trashedAtSameUpdate = (time: number) =>
+  linearIssue(time + 2, { trashed: true, updatedAt: Store.iso(time + 1) });
+
+const removed = (time: number, data: Record<string, unknown>) =>
+  issue(time, { action: "remove", data });
 
 const jobStatus = Effect.fnUntraced(function* (jobId: string) {
   const sql = (yield* RelayDb).$client;
@@ -170,18 +179,25 @@ describe.skipIf(!databaseUrl)("card intake from Linear events (PostgreSQL)", () 
   );
 
   it.effect.each([
-    ["it is done", { stateId: "done", state: { type: "completed" } }],
-    ["it is cancelled", { stateId: "gone", state: { type: "canceled" } }],
-    ["it loses the intake label", { labelIds: [] }],
-    ["it is trashed", { trashed: true }],
-    ["it moves to another team", { teamId: "other-team" }],
-  ] as const)("closes the card and cancels its job when %s", ([, change]) =>
+    ["it is done", closingUpdate({ stateId: "done", state: { type: "completed" } })],
+    ["it is cancelled", closingUpdate({ stateId: "gone", state: { type: "canceled" } })],
+    ["it loses the intake label", closingUpdate({ labelIds: [] })],
+    ["it is trashed", closingUpdate({ trashed: true })],
+    ["it is trashed without a newer updatedAt", trashedAtSameUpdate],
+    ["it moves to another team", closingUpdate({ teamId: "other-team" })],
+    ["Linear removes it with only its id", (time: number) => removed(time + 2, { id: "issue" })],
+    [
+      "Linear archives it",
+      (time: number) =>
+        linearIssue(time + 2, { archivedAt: Store.iso(time + 2) }, { action: "remove" }),
+    ],
+  ] as const)("closes the card and cancels its job when %s", ([, payload]) =>
     withIntake(
       Effect.gen(function* () {
         const { implement, time } = yield* setup;
         yield* deliver(linearIssue(time + 1));
         const jobId = yield* runningJob("issue", implement.stageId);
-        yield* deliver(linearIssue(time + 2, change, { updatedFrom: { stateId: "todo" } }));
+        yield* deliver(payload(time));
         const closed = yield* openCardFor("issue");
         expect(closed.state).toBe("closed");
         expect(yield* jobStatus(jobId)).toMatchObject({
@@ -190,6 +206,47 @@ describe.skipIf(!databaseUrl)("card intake from Linear events (PostgreSQL)", () 
         expect((yield* jobStatus(jobId))?.status).toMatch(/^cancel/);
         yield* StageRuns.sweep();
         expect(yield* openCardFor("issue")).toMatchObject({ state: "closed", stop: null });
+      }),
+    ),
+  );
+
+  it.effect("ignores a replay of events that share the issue's updatedAt", () =>
+    withIntake(
+      Effect.gen(function* () {
+        const { time } = yield* setup;
+        const entered = linearIssue(time + 1);
+        const trashed = trashedAtSameUpdate(time);
+        yield* deliver(entered);
+        yield* deliver(trashed);
+        const closed = yield* openCardFor("issue");
+        expect(closed.state).toBe("closed");
+        yield* deliver(entered);
+        yield* deliver(trashed);
+        expect(yield* openCardFor("issue")).toMatchObject({
+          state: "closed",
+          revision: closed.revision,
+          closedAt: closed.closedAt,
+        });
+        expect(yield* cardCount).toBe(1);
+      }),
+    ),
+  );
+
+  it.effect("keeps a late retry from opening a card for an issue that moved on", () =>
+    withIntake(
+      Effect.gen(function* () {
+        const { time } = yield* setup;
+        const done = { stateId: "done", state: { type: "completed" } };
+        yield* deliver(linearIssue(time + 2, done));
+        yield* deliver(linearIssue(time + 1, {}, { webhookTimestamp: time + 3 }));
+        yield* deliver(
+          linearIssue(time + 2, { id: "b", trashed: true, updatedAt: Store.iso(time + 1) }),
+        );
+        yield* deliver(linearIssue(time + 1, { id: "b" }, { webhookTimestamp: time + 3 }));
+        yield* deliver(removed(time + 2, { id: "c" }));
+        yield* deliver(linearIssue(time + 1, { id: "c" }, { webhookTimestamp: time + 3 }));
+        expect(yield* cardCount).toBe(0);
+        expect((yield* StageRuns.sweep()).started).toEqual([]);
       }),
     ),
   );

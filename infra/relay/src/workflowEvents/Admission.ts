@@ -87,17 +87,18 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           !connection.payload_sealed
         )
           return { duplicate: false, cards: 0 };
+        const source = { organizationId, connection, admissionEnabled: config.admissionEnabled };
+        if (event.kind === "removal") {
+          yield* storeOccurrence(event.facts);
+          return { duplicate: false, cards: yield* CardIntake.applyIssueRemoval(source, event) };
+        }
         const launchpadStatusWrite =
           event.entered && !!event.actorId && event.actorId === connection.viewer_id;
         yield* storeOccurrence({
           ...event.facts,
           ...(event.entered ? { launchpadStatusWrite } : {}),
         });
-        const cards = yield* CardIntake.applyIssueEvent(
-          { organizationId, connection, admissionEnabled: config.admissionEnabled },
-          event,
-          launchpadStatusWrite,
-        );
+        const cards = yield* CardIntake.applyIssueEvent(source, event, launchpadStatusWrite);
         if (
           launchpadStatusWrite ||
           !event.eligible ||

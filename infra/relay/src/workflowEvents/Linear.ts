@@ -40,9 +40,11 @@ const Issue = Schema.Struct({
   archivedAt: Schema.optional(Schema.NullOr(Time)),
   state: Schema.optional(Schema.NullOr(Schema.Struct({ type: Schema.optional(Id) }))),
 });
+const RemovedIssue = Schema.Struct({ id: Id, updatedAt: Schema.optional(Time) });
 const OldState = Schema.Struct({ stateId: Schema.optional(Schema.NullOr(Id)) });
 const decodeEnvelope = Schema.decodeUnknownEffect(Envelope);
 const decodeIssue = Schema.decodeUnknownEffect(Issue);
+const decodeRemovedIssue = Schema.decodeUnknownEffect(RemovedIssue);
 const decodeOldState = Schema.decodeEffect(OldState);
 const invalid = () => new WebhookError({ status: 400, code: "invalid_event" });
 // Keep the 120-code-unit bound without creating a lone surrogate for jsonb.
@@ -59,6 +61,26 @@ export const hash = (input: string) =>
       ).join(""),
     catch: () => new WebhookError({ status: 500, code: "digest_failed" }),
   });
+const isoTime = (time: string) => DateTime.formatIso(DateTime.makeUnsafe(time));
+const removal = Effect.fnUntraced(function* (
+  e: typeof Envelope.Type,
+  base: { readonly workspaceId: string; readonly occurredAt: string; readonly deliveredAt: number },
+  applicationId: string,
+) {
+  const data = yield* decodeRemovedIssue(e.data).pipe(Effect.mapError(invalid));
+  const facts = {
+    issueId: data.id,
+    occurredAt: base.occurredAt,
+    issueUpdatedAt: isoTime(data.updatedAt ?? e.createdAt),
+  };
+  const identity = { applicationId, workspaceId: e.organizationId, type: e.type, action: e.action };
+  return {
+    ...base,
+    kind: "removal" as const,
+    eventKey: "v1:" + (yield* hash(stableStringify({ ...identity, ...facts }))),
+    facts,
+  };
+});
 export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* (
   value: unknown,
   applicationId: string,
@@ -66,7 +88,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
   const e = yield* decodeEnvelope(value).pipe(Effect.mapError(invalid));
   const base = {
     workspaceId: e.organizationId,
-    occurredAt: DateTime.formatIso(DateTime.makeUnsafe(e.createdAt)),
+    occurredAt: isoTime(e.createdAt),
     deliveredAt: e.webhookTimestamp,
   };
   if (e.type === "OAuthApp" && e.action === "revoked") {
@@ -87,6 +109,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
         )),
     };
   }
+  if (e.type === "Issue" && e.action === "remove") return yield* removal(e, base, applicationId);
   if (e.type !== "Issue" || !["create", "update"].includes(e.action))
     return { ...base, kind: "ignored" as const };
   const data = yield* decodeIssue(e.data).pipe(Effect.mapError(invalid));
@@ -101,7 +124,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
     title,
     url: data.url,
     occurredAt: base.occurredAt,
-    issueUpdatedAt: DateTime.formatIso(DateTime.makeUnsafe(data.updatedAt)),
+    issueUpdatedAt: isoTime(data.updatedAt),
     ...(old.stateId !== undefined ? { previousStateId: old.stateId } : {}),
     ...(data.state?.type ? { stateType: data.state.type } : {}),
   };
@@ -137,6 +160,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
 });
 export type NormalizedEvent = Effect.Success<ReturnType<typeof normalize>>;
 export type IssueEvent = Extract<NormalizedEvent, { kind: "issue" }>;
+export type RemovalEvent = Extract<NormalizedEvent, { kind: "removal" }>;
 export const verify = (bytes: Uint8Array, signature: string | undefined, secret: string) =>
   Effect.tryPromise({
     try: async () => {

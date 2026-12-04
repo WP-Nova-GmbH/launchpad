@@ -328,11 +328,12 @@ export const make = Effect.gen(function* () {
                   }),
               ),
             );
+      const origin = query.origin ?? "classic";
       if (
         cursor &&
         (cursor.repositoryId !== repositoryId ||
           cursor.view !== query.view ||
-          cursor.origin !== query.origin)
+          (cursor.origin ?? "classic") !== origin)
       )
         return yield* new WorkflowInvalidError({
           message: "This cursor belongs to a different run list. Refresh the list.",
@@ -377,11 +378,9 @@ export const make = Effect.gen(function* () {
                 ? sql`${jobs.status} IN ('done','cancelled','failed')`
                 : sql`${jobs.status} NOT IN ('done','cancelled','failed')`,
               query.view === "attention" ? needsAttention : undefined,
-              query.origin === undefined
-                ? undefined
-                : query.origin === "board"
-                  ? sql`${jobs.record}#>>'{origin,kind}' = 'board'`
-                  : sql`${jobs.record}#>>'{origin,kind}' IS DISTINCT FROM 'board'`,
+              origin === "board"
+                ? sql`${jobs.record}#>>'{origin,kind}' = 'board'`
+                : sql`${jobs.record}#>>'{origin,kind}' IS DISTINCT FROM 'board'`,
               cursor
                 ? history
                   ? sql`(${jobs.createdAt}, ${jobs.jobId}) < (${cursor.createdAt}, ${cursor.jobId})`
@@ -444,7 +443,7 @@ export const make = Effect.gen(function* () {
                 version: 1,
                 repositoryId,
                 view: query.view,
-                ...(query.origin === undefined ? {} : { origin: query.origin }),
+                origin,
                 createdAt: last.createdAt,
                 jobId: last.jobId,
               })
