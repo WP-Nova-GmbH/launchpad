@@ -342,6 +342,21 @@ const makeHarness = Effect.gen(function* () {
   };
 });
 
+const retireHere = Effect.fn("TestDeletion.retireHere")(function* (threadId: ThreadId) {
+  const fence = makeThreadExecutionFence(yield* SqlClient.SqlClient);
+  const owner = {
+    threadId,
+    projectId,
+    relayUrl: "https://relay.example",
+    environmentId: "here",
+    generation: 1,
+    operationId: `moved-${threadId}`,
+  };
+  yield* fence.prepare(owner);
+  yield* fence.retire(owner);
+  return fence;
+});
+
 const deleteThread = (
   threadId: ThreadId,
   id: string,
@@ -466,6 +481,48 @@ describe("deletion dispatch preflight", () => {
       expect((yield* h.read(threadId)).deletedAt).toBeNull();
       expect((yield* fence.get(threadId))?.phase).toBe("active");
       expect(yield* Queue.size(h.drains)).toBe(0);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("deletes a retired local copy but refuses to archive it", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      const threadId = ThreadId.make("retired-copy");
+      yield* h.engine.dispatch(createThread(threadId, "create-retired-copy"));
+      const fence = yield* retireHere(threadId);
+      const archive = {
+        type: "thread.archive" as const,
+        threadId,
+        commandId: CommandId.make("archive-retired-copy"),
+      };
+      const error = yield* h.dispatch(actor, archive).pipe(Effect.flip);
+      expect(error._tag).toBe("ThreadExecutionFenceError");
+      expect((yield* h.read(threadId)).archivedAt).toBeNull();
+      yield* h.dispatch(actor, deleteThread(threadId, "delete-retired-copy"));
+      expect((yield* h.read(threadId)).deletedAt).not.toBeNull();
+      expect((yield* fence.get(threadId))?.phase).toBe("retired");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("refuses a project cascade over a retired copy before stopping any setup", () =>
+    Effect.gen(function* () {
+      const h = yield* makeHarness;
+      const local = yield* h.seed("local-beside-retired-copy");
+      const retired = ThreadId.make("retired-copy-in-project");
+      yield* h.engine.dispatch(createThread(retired, "create-retired-copy-in-project"));
+      yield* retireHere(retired);
+      const before = yield* h.query.getCommandReadModel();
+      const command = {
+        type: "project.delete" as const,
+        projectId,
+        force: true,
+        commandId: CommandId.make("project-delete-retired-copy"),
+      };
+      const error = yield* h.dispatch(actor, command).pipe(Effect.flip);
+      expect(error.message).toContain("managed threads through Launchpad Connect");
+      expect(yield* Queue.size(h.drains)).toBe(0);
+      expect((yield* h.query.getCommandReadModel()).snapshotSequence).toBe(before.snapshotSequence);
+      for (const id of [local, retired]) expect((yield* h.read(id)).deletedAt).toBeNull();
     }).pipe(Effect.provide(testLayer)),
   );
 

@@ -72,9 +72,12 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
       FROM thread_execution_fences WHERE thread_id = ${threadId}`;
     return row ?? null;
   });
+  const deletesRetiredCopy = (row: Fence, commandType?: OrchestrationCommand["type"]) =>
+    row.phase === "retired" && commandType === "thread.delete";
   const assertDirectClientAllowed = Effect.fn("ThreadExecutionFence.assertDirectClientAllowed")(
     function* (threadId: string, commandType?: OrchestrationCommand["type"]) {
-      if (yield* get(threadId))
+      const row = yield* get(threadId);
+      if (row && !deletesRetiredCopy(row, commandType))
         return yield* fail(threadId, "Send this thread's commands through the relay inbox.");
       // A local move creates its durable queue before relay enrollment. Until
       // then, direct turns must not bypass paused work or a waiting move.
@@ -491,6 +494,7 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
   const assertMutable = Effect.fn("ThreadExecutionFence.assertMutable")(function* (
     threadId: string,
     expectedOwnership?: { readonly environmentId: string; readonly generation: number } | null,
+    commandType?: OrchestrationCommand["type"],
   ) {
     const row = yield* get(threadId);
     if (
@@ -501,7 +505,12 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
           row.generation !== expectedOwnership.generation)
     )
       return yield* fail(threadId, "Provider output belongs to a previous thread ownership.");
-    if (row && row.phase !== "active" && row.phase !== "draining")
+    if (
+      row &&
+      row.phase !== "active" &&
+      row.phase !== "draining" &&
+      !deletesRetiredCopy(row, commandType)
+    )
       return yield* fail(
         threadId,
         "This thread is frozen or has moved. Waiting for its current environment.",

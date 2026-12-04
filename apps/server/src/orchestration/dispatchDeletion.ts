@@ -1,4 +1,5 @@
 import {
+  AuthOrchestrationReadScope,
   authSessionAuthor,
   CommandId,
   EnvironmentAuthorizationError,
@@ -10,6 +11,7 @@ import { SetupProcessJournal } from "../terminal/SetupProcessJournal.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import {
   authorizeOrchestrationCommand,
   replayAuthorizedOrchestrationCommand,
@@ -26,6 +28,7 @@ import { ThreadPreparationReactor } from "./ThreadPreparationReactor.ts";
 import { OrchestrationCommandReceiptRepository } from "../persistence/Services/OrchestrationCommandReceipts.ts";
 import { OrchestrationEventStore } from "../persistence/Services/OrchestrationEventStore.ts";
 import { ProjectionThreadRepository } from "../persistence/Services/ProjectionThreads.ts";
+import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { ThreadDeletionReactor } from "./Services/ThreadDeletionReactor.ts";
 
 type DeleteCommand = Extract<
@@ -71,6 +74,7 @@ export const makeDeletionDispatcher = Effect.gen(function* () {
   const journal = yield* SetupProcessJournal;
   const terminal = yield* TerminalManager;
   const access = yield* RepositoryAccess;
+  const fences = makeThreadExecutionFence(yield* SqlClient.SqlClient);
   const receiptContext = yield* Effect.context<
     OrchestrationCommandReceiptRepository | OrchestrationEventStore | ProjectionThreadRepository
   >();
@@ -92,6 +96,18 @@ export const makeDeletionDispatcher = Effect.gen(function* () {
             threadId: thread.id,
           })
           .pipe(
+            Effect.andThen(fences.get(thread.id)),
+            Effect.flatMap((owner) =>
+              owner?.phase === "retired"
+                ? Effect.fail(
+                    new EnvironmentAuthorizationError({
+                      message: "This thread has moved to another environment.",
+                      requiredScope: AuthOrchestrationReadScope,
+                      reason: "portable-thread",
+                    }),
+                  )
+                : Effect.void,
+            ),
             Effect.mapError((error) =>
               error.reason === "portable-thread"
                 ? new EnvironmentAuthorizationError({

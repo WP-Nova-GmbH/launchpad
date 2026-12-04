@@ -96,6 +96,43 @@ describe("durable thread execution ownership", () => {
     }).pipe(Effect.provide(SqlitePersistenceMemory)),
   );
 
+  it.effect("lets a client delete a retired copy and nothing else", () =>
+    Effect.gen(function* () {
+      const { fence } = yield* fixture;
+      const threadId = enrollment.threadId;
+      const refusesDelete = Effect.gen(function* () {
+        assert.instanceOf(
+          yield* Effect.flip(fence.assertDirectClientAllowed(threadId, "thread.delete")),
+          ThreadExecutionFenceError,
+        );
+      });
+      yield* refusesDelete;
+      assert.instanceOf(
+        yield* Effect.flip(fence.assertMutable(threadId, undefined, "thread.delete")),
+        ThreadExecutionFenceError,
+      );
+      yield* fence.activate(enrollment);
+      yield* refusesDelete;
+      yield* fence.beginDrain(move);
+      yield* refusesDelete;
+      yield* fence.freeze(move);
+      yield* refusesDelete;
+      yield* fence.retire(move);
+      yield* fence.assertDirectClientAllowed(threadId, "thread.delete");
+      yield* fence.assertMutable(threadId, undefined, "thread.delete");
+      for (const commandType of [undefined, "thread.archive", "thread.meta.update"] as const) {
+        assert.instanceOf(
+          yield* Effect.flip(fence.assertDirectClientAllowed(threadId, commandType)),
+          ThreadExecutionFenceError,
+        );
+        assert.instanceOf(
+          yield* Effect.flip(fence.assertMutable(threadId, undefined, commandType)),
+          ThreadExecutionFenceError,
+        );
+      }
+    }).pipe(Effect.provide(SqlitePersistenceMemory)),
+  );
+
   it.effect("reuses only an aborted destination generation with a confirmed cleanup receipt", () =>
     Effect.gen(function* () {
       const { sql, fence } = yield* fixture;

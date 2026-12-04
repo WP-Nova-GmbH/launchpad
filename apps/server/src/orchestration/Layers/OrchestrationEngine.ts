@@ -216,7 +216,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
       yield* (
         aggregateRef.aggregateKind === "thread"
           ? executionFence
-              .assertMutable(aggregateRef.aggregateId, envelope.options?.expectedThreadOwnership)
+              .assertMutable(
+                aggregateRef.aggregateId,
+                envelope.options?.expectedThreadOwnership,
+                envelope.command.type,
+              )
               .pipe(
                 Effect.andThen(
                   envelope.options?.directClientCommand
