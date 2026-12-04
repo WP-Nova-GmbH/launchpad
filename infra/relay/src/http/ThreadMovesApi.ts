@@ -619,8 +619,15 @@ export const pendingPortableThreadMoves = Effect.fn("relay.api.thread_moves.pend
               detail:
                 "The source and destination do not share a supported transfer format. Update the destination or cancel this move.",
             });
+          const [vmSource] = yield* sql<{ found: boolean }>`SELECT EXISTS (
+            SELECT 1 FROM relay_thread_vm_bindings WHERE thread_id=${move.threadId}
+              AND environment_id=${move.sourceEnvironmentId} AND generation=${move.expectedGeneration}
+          ) AS found`;
           return yield* store.selectEncoding({
             ...move,
+            ...(vmSource?.found
+              ? { allowGitBackedWorkspace: true as const, allowThinWorkspace: true as const }
+              : {}),
             destinationThreadTransferFormats: destination,
           });
         });

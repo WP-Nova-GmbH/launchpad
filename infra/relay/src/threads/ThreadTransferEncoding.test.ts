@@ -5,6 +5,7 @@ import type { ThreadTransferFormat } from "@t3tools/contracts/threadTransferForm
 import {
   THREAD_TRANSFER_GIT_BACKED_FORMATS,
   THREAD_TRANSFER_SUPPORTED_FORMATS,
+  THREAD_TRANSFER_THIN_FORMATS,
 } from "@t3tools/shared/threadTransferEncoding";
 import { describe, expect, layer } from "@effect/vitest";
 import * as PgClient from "@effect/sql-pg/PgClient";
@@ -228,6 +229,28 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 ?.transferEncodingPolicy,
             ).toBe("workspace-raw-v2-8MiB");
           }),
+      );
+      it.effect("lets a VM source and a desktop receiver agree on the Git formats", () =>
+        Effect.gen(function* () {
+          for (const [attested, policy] of [
+            [THREAD_TRANSFER_SUPPORTED_FORMATS, "workspace-raw-v2-8MiB"],
+            [THREAD_TRANSFER_GIT_BACKED_FORMATS, "workspace-git-v3-8MiB"],
+            [THREAD_TRANSFER_THIN_FORMATS, "workspace-git-thin-v4-8MiB"],
+          ] as const) {
+            const f = yield* fixture(THREAD_TRANSFER_THIN_FORMATS);
+            const allocationId = NodeCrypto.randomUUID();
+            yield* f.sql`INSERT INTO relay_thread_vm_allocations
+              (allocation_id,thread_id,organization_id,owner_user_id,template_id,compute_ref,state)
+              VALUES(${allocationId},${f.intent.threadId},${f.organizationId},${f.owner},'template',${`vm-${allocationId}`},'running')`;
+            yield* f.sql`INSERT INTO relay_thread_vm_bindings
+              (environment_id,allocation_id,thread_id,repository_id,generation,environment_public_key,credential_id)
+              VALUES(${f.source.environmentId},${allocationId},${f.intent.threadId},${f.repositoryId},1,
+                ${f.source.environmentPublicKey},${f.source.credentialId})`;
+            expect(
+              (yield* f.poll(f.destination, attested)).entries[0]?.transferEncodingPolicy,
+            ).toBe(policy);
+          }
+        }),
       );
       it.effect("uses the legacy v1 receiver contract when a destination poll omits formats", () =>
         Effect.gen(function* () {
