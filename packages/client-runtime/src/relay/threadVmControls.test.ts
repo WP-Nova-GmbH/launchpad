@@ -4727,7 +4727,7 @@ describe("deletion from ordinary thread entry points", () => {
     ),
   );
 
-  it.effect("guards an active route with its generation and leaves its environment alone", () =>
+  it.effect("lets the relay target an active route and leaves its environment alone", () =>
     Effect.scoped(
       Effect.gen(function* () {
         const calls: string[] = [],
@@ -4751,9 +4751,7 @@ describe("deletion from ordinary thread entry points", () => {
           (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
         ).toBe("Success");
         expect(calls).toEqual([]);
-        expect(bodies).toEqual([
-          { operationId, confirmWorkspaceLoss: true, expectedGeneration: 3 },
-        ]);
+        expect(bodies).toEqual([{ operationId, confirmWorkspaceLoss: true }]);
       }),
     ),
   );

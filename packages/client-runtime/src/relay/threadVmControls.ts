@@ -357,21 +357,16 @@ export function withPortableThreadDeletion<
       return settlePromise(async () => {
         if (!registry.get(managedRelaySessionAtom))
           throw new Error("Sign in to Launchpad Connect before deleting this thread.");
-        const retiredCopy = route.phase === "retired";
         const deleted = await action.run(registry, {
           environmentId: input.environmentId,
           threadId,
           action: {
             type: "delete",
-            payload: {
-              operationId: operationId(),
-              confirmWorkspaceLoss: true,
-              ...(retiredCopy ? {} : { expectedGeneration: route.generation }),
-            },
+            payload: { operationId: operationId(), confirmWorkspaceLoss: true },
           },
         });
         if (deleted._tag === "Failure") throw squashAtomCommandFailure(deleted);
-        if (retiredCopy) {
+        if (route.phase === "retired") {
           const purged = await local.run(registry, input);
           if (purged._tag === "Failure") throw squashAtomCommandFailure(purged);
         }
