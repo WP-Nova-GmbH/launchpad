@@ -18,6 +18,7 @@ import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
 import {
   applyCardRebuildPatch,
+  CARD_PUBLISHED_HEAD_REF,
   cardRebuildDigest,
   importCardPublishedHead,
   type ThreadVmCardRebuild,
@@ -239,6 +240,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       const objectFormat =
         repository?.objectFormat ?? (input.revision.length === 40 ? "sha1" : "sha256");
       let initialBundle = repository?.bundlePath;
+      let publishedHead: string | null = null;
       if (workflowGitToken && reviewGitDirectory) {
         const trusted = (
           command: string,
@@ -280,7 +282,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         );
         yield* reviewGit(["update-ref", BASELINE_REF, input.revision]);
         if (cardRebuild)
-          yield* importCardPublishedHead(
+          publishedHead = yield* importCardPublishedHead(
             reviewGit,
             { remote, branch: input.branch, env: authorized },
             failure("repository_unavailable"),
@@ -288,7 +290,13 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         yield* reviewGit(["fsck", "--full", "--strict", "--no-reflogs"]);
         const staging = yield* fs.makeTempDirectoryScoped({ prefix: "launchpad-workflow-" });
         initialBundle = path.join(staging, "repository.bundle");
-        yield* reviewGit(["bundle", "create", initialBundle, BASELINE_REF]);
+        yield* reviewGit([
+          "bundle",
+          "create",
+          initialBundle,
+          BASELINE_REF,
+          ...(publishedHead ? [CARD_PUBLISHED_HEAD_REF] : []),
+        ]);
         yield* fs.chmod(initialBundle, 0o444);
         yield* fs.chmod(staging, 0o711);
         yield* trusted("/opt/launchpad/bin/launchpad-workload-exec", ["prepare-workspace"]);
@@ -312,6 +320,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
           "--no-write-fetch-head",
           initialBundle,
           `${BASELINE_REF}:refs/heads/${input.branch}`,
+          ...(publishedHead ? [`${CARD_PUBLISHED_HEAD_REF}:${CARD_PUBLISHED_HEAD_REF}`] : []),
         ]);
       }
       if (workflowGitToken) {

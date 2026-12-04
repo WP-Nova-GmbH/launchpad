@@ -273,6 +273,10 @@ export const harness = Effect.gen(function* () {
   });
   const receipts = new Map<string, OrchestrationCommandInvariantError | null>();
   const receiptThreads = new Map<string, ThreadId>();
+  const decider = yield* Ref.make<
+    | ((command: OrchestrationCommand) => Effect.Effect<void, OrchestrationCommandInvariantError>)
+    | null
+  >(null);
   const retryMode = yield* Ref.make<"normal" | "before_retry" | "after_retry" | "reject_retry">(
     "normal",
   );
@@ -418,6 +422,17 @@ export const harness = Effect.gen(function* () {
             });
           yield* Ref.update(commands, (previous) => [...previous, command]);
           yield* Queue.offer(dispatched, command);
+          const decide = yield* Ref.get(decider);
+          if (decide) {
+            const decided = yield* decide(command).pipe(Effect.result);
+            if (decided._tag === "Failure") {
+              receipts.set(command.commandId, decided.failure);
+              return yield* decided.failure;
+            }
+            receipts.set(command.commandId, null);
+            if (command.type === "thread.prompt.enqueue") yield* Queue.offer(prompts, command);
+            return { sequence: 1 };
+          }
           if (command.type === "thread.preparation.update") {
             const settlement = yield* Ref.get(settlementMode);
             if (settlement === "reject")
@@ -633,6 +648,7 @@ export const harness = Effect.gen(function* () {
   );
   return {
     mocks,
+    decider,
     cleanups,
     confirmedCleanup,
     providerProof,

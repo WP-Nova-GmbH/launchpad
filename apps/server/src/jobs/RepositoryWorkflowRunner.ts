@@ -89,6 +89,8 @@ import {
 import { workflowTask } from "./workflowTask.ts";
 import {
   cardJobAdmission,
+  cardThreadHandover,
+  cardThreadHandoverPending,
   cardThreadTurnRunning,
   isLaterCardJob,
   workflowRunBranch,
@@ -700,6 +702,24 @@ export const make = Effect.gen(function* () {
               }),
             ),
     );
+  const takeOverCardThread = Effect.fn("RepositoryWorkflowRunner.takeOverCardThread")(function* (
+    run: WorkflowRun,
+  ) {
+    const queue = (yield* readThread(run))?.promptQueue;
+    for (const command of cardThreadHandover(run, queue, yield* timestamp)) {
+      const acknowledgement = yield* engine.dispatch(command).pipe(Effect.result);
+      if (acknowledgement._tag === "Success") continue;
+      const error = acknowledgement.failure;
+      if (!isOrchestrationCommandRejection(error) && !isPreviouslyRejected(error))
+        return yield* new WorkflowRunnerError({ message: error.message });
+      break;
+    }
+    return run;
+  });
+  const recoverCardThreadHandover = (run: WorkflowRun) =>
+    cardThreadHandoverPending(run) && workflowAllowsPrompt(run, workflowPromptId(run))
+      ? withExecutionAccess(run, takeOverCardThread)
+      : Effect.succeed(run);
   const dispatchPrompt = Effect.fn("RepositoryWorkflowRunner.dispatchPrompt")(function* (
     run: WorkflowRun,
   ) {
@@ -783,6 +803,7 @@ export const make = Effect.gen(function* () {
             },
           });
         }
+        if (cardThreadHandoverPending(run)) yield* takeOverCardThread(run);
         const pass = workflowSkillPass(run);
         const selection = pass ? yield* skills.stage(pass).pipe(Effect.result) : null;
         if (selection?._tag === "Failure") {
@@ -1859,6 +1880,7 @@ export const make = Effect.gen(function* () {
       }
       run = yield* reconcileCancellation(run, recovering);
     }
+    yield* recoverCardThreadHandover(run);
     const thread = yield* readReconciliationThread(run);
     if (
       run.progress.status === "cancelling" &&

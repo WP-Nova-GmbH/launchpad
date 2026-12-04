@@ -1,7 +1,15 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  ThreadId,
+  type ThreadPromptQueue,
+} from "@t3tools/contracts";
 import type { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import { assert, describe, it } from "@effect/vitest";
 import {
+  cardThreadHandover,
   existingWorkflowPull,
   restoredWorkflowAcceptsBinding,
   workflowProofSubject,
@@ -89,6 +97,75 @@ describe("existing workflow PR", () => {
     assert.equal(
       existingWorkflowPull(classicRun, [pull(1, "open", cardMarker)], target),
       "conflict",
+    );
+  });
+});
+
+describe("card thread handover", () => {
+  const run = {
+    jobId: "job-2",
+    progress: {
+      revision: 0,
+      status: "preparing" as const,
+      threadId: ThreadId.make("workflow:card"),
+      detail: null,
+      checkpoint: null,
+    },
+  };
+  const prompt = (messageId: string) => ({
+    kind: "prompt" as const,
+    messageId: MessageId.make(messageId),
+    text: messageId,
+    attachments: [],
+    runtimeMode: "approval-required" as const,
+    interactionMode: "default" as const,
+    revision: 2,
+    acceptedSequence: 1,
+    createdAt: "2026-12-04T00:00:00.000Z",
+    state: "pending" as const,
+  });
+  const preparation = (attemptId: string, state: "ready" | "failed") => ({
+    originalCommandId: CommandId.make(attemptId),
+    attemptId: CommandId.make(attemptId),
+    revision: 3,
+    state,
+    settled: true,
+    recipe: { projectCwd: "/repo", runSetupScript: true },
+  });
+  const queue = (overrides: Partial<ThreadPromptQueue>): ThreadPromptQueue => ({
+    enabled: false,
+    revision: 4,
+    pauseReason: { code: "stopped", detail: "Stopped" },
+    entries: [],
+    handoff: null,
+    awaitingTurnId: null,
+    admissions: [],
+    finalizedTurnId: null,
+    ...overrides,
+  });
+  const plan = (value: ThreadPromptQueue) =>
+    cardThreadHandover(run, value, "2026-12-04T00:00:00.000Z").map((command) => command.type);
+
+  it("drops only earlier jobs' prompts, then resumes or re-runs failed setup", () => {
+    const entries = [prompt("workflow:job-1:prompt"), prompt("person-message")];
+    assert.deepEqual(
+      plan(queue({ entries, preparation: preparation("workflow:job-1:start", "ready") })),
+      ["thread.prompt.remove", "thread.queue.resume"],
+    );
+    assert.deepEqual(plan(queue({ preparation: preparation("workflow:job-1:start", "failed") })), [
+      "thread.preparation.retry",
+    ]);
+  });
+
+  it("leaves this job's own setup failure, a runnable queue and unknown delivery alone", () => {
+    assert.deepEqual(
+      plan(queue({ preparation: preparation("workflow:job-2:handover:setup:2", "failed") })),
+      [],
+    );
+    assert.deepEqual(plan(queue({ enabled: true, pauseReason: null })), []);
+    assert.deepEqual(
+      plan(queue({ pauseReason: { code: "delivery-unknown", detail: "Unknown" } })),
+      [],
     );
   });
 });

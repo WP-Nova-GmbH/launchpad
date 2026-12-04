@@ -31,11 +31,18 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
     reviewGitDir = `${dir}/review.git`;
   const runner = yield* make();
   yield* fs.makeDirectory(source);
-  const gitIn = (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) =>
-    runner.run({ command: "git", args, cwd, ...(env ? { env } : {}) }).pipe(
-      Effect.tap((result) => Effect.sync(() => assert.equal(result.code, 0, result.stderr))),
-      Effect.map((result) => result.stdout.trim()),
-    );
+  const gitIn = (
+    cwd: string,
+    args: ReadonlyArray<string>,
+    env?: NodeJS.ProcessEnv,
+    stdin?: string,
+  ) =>
+    runner
+      .run({ command: "git", args, cwd, ...(env ? { env } : {}), ...(stdin ? { stdin } : {}) })
+      .pipe(
+        Effect.tap((result) => Effect.sync(() => assert.equal(result.code, 0, result.stderr))),
+        Effect.map((result) => result.stdout.trim()),
+      );
   const git = (args: ReadonlyArray<string>) => gitIn(source, args);
   const commit = (message: string) =>
     git(["add", "-A"]).pipe(
@@ -143,9 +150,14 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
     calls,
     prepare,
     workingTree,
-    workspaceGit: (args: ReadonlyArray<string>) => gitIn(workspace, args),
-    reviewGit: (args: ReadonlyArray<string>) =>
-      runner.run({ command: "git", args: ["--git-dir", reviewGitDir, ...args] }),
+    workspaceGit: (args: ReadonlyArray<string>, stdin?: string) =>
+      gitIn(workspace, args, undefined, stdin),
+    reviewGit: (args: ReadonlyArray<string>, stdin?: string) =>
+      runner.run({
+        command: "git",
+        args: ["--git-dir", reviewGitDir, ...args],
+        ...(stdin ? { stdin } : {}),
+      }),
   };
 });
 const test = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -203,6 +215,32 @@ describe("card VM rebuild", () => {
           (yield* f.prepare({ patch: stale }).pipe(Effect.flip)).code,
           "setup_unconfirmed",
         );
+      }),
+    ),
+  );
+});
+
+describe("card VM rebuild with a published branch", () => {
+  it.effect("keeps the published head so the next push's catch-up commit has its parent", () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture({ published: true });
+        yield* f.prepare({ patch: f.patch });
+        yield* f.fs.writeFileString(`${f.workspace}/src/next.ts`, "export const next = 2;\n");
+        const tree = yield* f.workingTree;
+        const identity = "Launchpad <launchpad@users.noreply.github.com> 0 +0000";
+        const raw = `tree ${tree}\nparent ${f.result}\nauthor ${identity}\ncommitter ${identity}\n\nNext stage\n`;
+        const pushed = (yield* f.reviewGit(["hash-object", "-t", "commit", "--stdin"], raw)).stdout;
+        const branch = "refs/heads/launchpad/card-1";
+        const stored = yield* f.workspaceGit(["hash-object", "-w", "-t", "commit", "--stdin"], raw);
+        assert.equal(stored, pushed.trim());
+        yield* f.workspaceGit(["update-ref", "--no-deref", branch, stored, f.base]);
+        assert.deepEqual((yield* f.workspaceGit(["log", "--format=%H", branch])).split("\n"), [
+          stored,
+          f.result,
+          f.base,
+        ]);
+        yield* f.workspaceGit(["fsck", "--full", "--strict", "--no-reflogs"]);
       }),
     ),
   );

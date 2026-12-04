@@ -1,4 +1,10 @@
-import { CheckpointRef, type WorkflowOrigin } from "@t3tools/contracts";
+import {
+  CheckpointRef,
+  CommandId,
+  type OrchestrationCommand,
+  type ThreadPromptQueue,
+  type WorkflowOrigin,
+} from "@t3tools/contracts";
 import { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import { cardBranchName, jobBranchName, workflowPullMarker } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
@@ -49,6 +55,74 @@ export const workflowJobPromptPrefix = (jobId: string) => `workflow:${jobId}:`;
 
 export const isLaterCardJob = (run: Pick<WorkflowRun, "runtime" | "previousCardJobId">) =>
   workflowRunCardId(run) !== undefined && run.previousCardJobId !== undefined;
+
+export const cardThreadHandoverPending = (
+  run: Pick<
+    WorkflowRun,
+    "runtime" | "previousCardJobId" | "sequence" | "promptDispatched" | "progress"
+  >,
+) =>
+  isLaterCardJob(run) &&
+  !run.sequence?.started &&
+  !run.promptDispatched &&
+  run.progress.status === "preparing";
+
+export const cardThreadHandover = (
+  run: Pick<WorkflowRun, "jobId" | "progress">,
+  queue: ThreadPromptQueue | undefined,
+  createdAt: string,
+): ReadonlyArray<OrchestrationCommand> => {
+  if (!queue || queue.pauseReason?.code === "delivery-unknown") return [];
+  const own = workflowJobPromptPrefix(run.jobId);
+  const commandId = (step: string) => CommandId.make(`${own}handover:${step}`);
+  const threadId = run.progress.threadId;
+  const removals = queue.entries.flatMap((entry) =>
+    entry.kind !== "move" &&
+    entry.state === "pending" &&
+    entry.messageId.startsWith("workflow:") &&
+    !entry.messageId.startsWith(own)
+      ? [
+          {
+            type: "thread.prompt.remove" as const,
+            commandId: commandId(`remove:${entry.messageId}:${entry.revision}`),
+            threadId,
+            messageId: entry.messageId,
+            expectedRevision: entry.revision,
+            createdAt,
+          },
+        ]
+      : [],
+  );
+  const preparation = queue.preparation;
+  if (
+    preparation?.state === "failed" &&
+    preparation.settled &&
+    !preparation.attemptId.startsWith(own)
+  )
+    return [
+      ...removals,
+      {
+        type: "thread.preparation.retry",
+        commandId: commandId(`setup:${preparation.revision}`),
+        threadId,
+        expectedRevision: preparation.revision,
+        expectedControlRevision: queue.revision,
+        createdAt,
+      },
+    ];
+  if (queue.enabled || (preparation !== undefined && preparation.state !== "ready"))
+    return removals;
+  return [
+    ...removals,
+    {
+      type: "thread.queue.resume",
+      commandId: commandId(`resume:${queue.revision}`),
+      threadId,
+      expectedRevision: queue.revision,
+      createdAt,
+    },
+  ];
+};
 
 export const workflowBaselineRef = (
   run: Pick<WorkflowRun, "jobId" | "runtime" | "previousCardJobId" | "progress">,
