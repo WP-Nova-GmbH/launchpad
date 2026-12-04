@@ -32,8 +32,7 @@ const repository = (repositoryId: string) => ({
   createdAt: "2026",
 });
 
-export const boardTenancy = Layer.mergeAll(
-  Layer.succeed(ThreadVmRuntimeConfiguration, { settings: undefined }),
+export const boardMembers = Layer.mergeAll(
   Layer.mock(Organizations)({
     getMembershipForUser: ({ userId }) =>
       Effect.succeed({
@@ -53,6 +52,19 @@ export const boardTenancy = Layer.mergeAll(
       Effect.succeed(new Map(Object.entries(repositoryRoles[userId] ?? {}))),
   }),
 );
+
+export const boardTenancy = Layer.mergeAll(
+  Layer.succeed(ThreadVmRuntimeConfiguration, { settings: undefined }),
+  boardMembers,
+);
+
+export const asMember =
+  (userId: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provide(boardMembers),
+      Effect.provideService(RelayClientPrincipal, { userId, token: "token" }),
+    );
 
 export const asUser =
   (userId: string) =>

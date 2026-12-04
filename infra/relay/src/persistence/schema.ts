@@ -968,6 +968,7 @@ export const relayWorkflowJobs = pgTable(
     pendingControl: jsonb("pending_control").$type<{
       userId: string;
       response: typeof RespondToWorkflowJob.Type;
+      authority?: "board";
       responseId?: string;
       checkpointDispatch?: WorkflowCheckpointDispatch;
       supersededCheckpoint?: {
@@ -1001,7 +1002,15 @@ export const relayWorkflowJobs = pgTable(
         AND length(trim("record"#>>'{origin,source,connectionId}')) > 0
         AND length(trim("record"#>>'{origin,source,grantId}')) > 0
         AND length(trim("record"#>>'{origin,occurrenceId}')) > 0
-        AND "record"->'requiredProtocol' IN ('8'::jsonb,'9'::jsonb))
+        AND "record"->'requiredProtocol' IN ('8'::jsonb,'9'::jsonb,'10'::jsonb))
+      OR ("record"#>>'{origin,kind}' = 'board' AND "submitter_user_id" IS NULL
+        AND "record"#>>'{origin,organizationId}' = "organization_id"
+        AND "record"#>>'{origin,repositoryId}' = "repository_id"
+        AND "record"#>>'{origin,workflowId}' = "record"->>'workflowId'
+        AND length(trim("record"#>>'{origin,boardId}')) > 0
+        AND length(trim("record"#>>'{origin,cardId}')) > 0
+        AND length(trim("record"#>>'{origin,visitId}')) > 0
+        AND "record"->'requiredProtocol' = '10'::jsonb)
     ) IS TRUE`,
     ),
     index("idx_workflow_jobs_repository").on(table.repositoryId, table.createdAt),

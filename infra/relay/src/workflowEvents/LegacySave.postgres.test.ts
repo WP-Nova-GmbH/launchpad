@@ -39,7 +39,7 @@ const result = {
   accepted: false,
   threadId: null,
   workflowResult: {
-    protocol: 9,
+    protocol: 10,
     outcome: "missing",
     detail: null,
     progress: null,

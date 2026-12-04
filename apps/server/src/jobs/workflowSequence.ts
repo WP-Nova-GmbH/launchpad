@@ -229,6 +229,8 @@ export function workflowProgress(run: WorkflowRun): WorkflowRun["progress"] {
               : ("waiting" as const)
             : ("pending" as const),
         ...(completed?.endedByAgent ? { endedByAgent: completed.endedByAgent } : {}),
+        ...(completed?.route ? { route: completed.route } : {}),
+        ...(completed?.handoffNote ? { handoffNote: completed.handoffNote } : {}),
       };
     }),
     pullRequestUrl: run.publication?.pullRequestUrl ?? null,

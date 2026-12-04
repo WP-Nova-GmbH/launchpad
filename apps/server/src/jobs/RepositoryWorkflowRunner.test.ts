@@ -16,7 +16,6 @@ import {
   MessageId,
   ProviderDriverKind,
   ProviderInstanceId,
-  ThreadPromptQueue,
   ThreadId,
   TurnId,
   EventId,
@@ -40,7 +39,6 @@ import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { workflowVmCancellationSeal } from "../relay/WorkflowVmCancellation.ts";
 import * as Store from "./WorkflowRunStore.ts";
 import * as Layer from "effect/Layer";
@@ -56,11 +54,9 @@ import {
 } from "../relay/OrganizationSkillDelivery.ts";
 import { decodeWorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 const decodeRecovery = Schema.decodeUnknownEffect(Schema.fromJsonString(Store.WorkflowRunRecovery));
-const encodePromptQueue = Schema.encodeEffect(Schema.fromJsonString(ThreadPromptQueue));
 import {
   make,
   type WorkflowRequest,
-  type WorkflowRunnerError,
   type RepositoryWorkflowRunnerShape,
 } from "./RepositoryWorkflowRunner.ts";
 import { decidePromptQueueCommand } from "../orchestration/promptQueueDecider.ts";
@@ -71,7 +67,6 @@ import {
   MODEL,
   PROJECT,
   workflow,
-  thread,
   request,
   control,
   retryRequest,
@@ -82,6 +77,7 @@ import {
   test,
   workflowAccess,
 } from "./RepositoryWorkflowRunner.test-fixture.ts";
+import { capacityFixture, prepareVmWorkflow } from "./RepositoryWorkflowRunner.vm-fixture.ts";
 
 it.effect.each(["cancel", "repository change"] as const)(
   "serves controls during a Machine fetch and rechecks admission after %s",
@@ -1520,169 +1516,6 @@ const settleResponse = Effect.fn(function* (
       projectId: response.control.projectId,
     },
   });
-});
-
-const prepareVmWorkflow = Effect.fnUntraced(function* (
-  h: Effect.Success<typeof harness>,
-  steps: RepositoryWorkflow["definition"]["steps"] = workflow.definition.steps,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const fence = makeThreadExecutionFence(sql);
-  const binding = {
-    jobId: "job-1",
-    organizationId: "org-1",
-    repositoryId: "repo-1",
-    threadId: ThreadId.make("workflow:job-1"),
-    allocationId: "allocation",
-    environmentId: EnvironmentId.make("guest"),
-    generation: 1,
-    operationId: "operation",
-    projectId: PROJECT,
-  };
-  const workflowVm = {
-    binding,
-    workspaceRoot: "/repo",
-    baseBranch: "main",
-    baseSha: "base-sha",
-  };
-  const original = request();
-  const start: WorkflowRequest = {
-    ...original,
-    workflowVm,
-    control: {
-      ...original.control,
-      runtime: { kind: "vm", threadId: binding.threadId },
-      workflow: {
-        ...workflow,
-        definition: { ...workflow.definition, steps, target: { kind: "vm", baseBranch: null } },
-      },
-    },
-  };
-  yield* Ref.set(h.currentThread, {
-    ...thread(),
-    id: binding.threadId,
-    branch: "t3-job/job-1",
-  });
-  yield* Ref.set(h.branch, "t3-job/job-1");
-  yield* fence.prepare({ ...binding, relayUrl: "https://relay.test" });
-  return { fence, binding, workflowVm, start };
-});
-
-const capacityFixture = Effect.fnUntraced(function* (
-  steps?: RepositoryWorkflow["definition"]["steps"],
-) {
-  const h = yield* harness;
-  const { binding, fence, workflowVm, start } = yield* prepareVmWorkflow(h, steps);
-  yield* fence.activate(binding);
-  const store = yield* Store.WorkflowRunStore;
-  const scope = yield* Scope.make();
-  yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
-  const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-  assert.equal((yield* runner.handle(start)).outcome, "accepted");
-  const status = { ...control("status"), workflowVm };
-  const baseline = {
-    checkpointRef: CheckpointRef.make("refs/t3/checkpoints/workflow-base"),
-    commitId: "pinned-baseline",
-    treeId: "baseline-tree",
-    baselineCommitId: "pinned-baseline",
-  };
-  yield* store.saveCheckpointPin(binding, "", 0, baseline, null, undefined, new Uint8Array());
-
-  const changeQueue = Effect.fnUntraced(function* (
-    command: Parameters<typeof decidePromptQueueCommand>[1],
-  ) {
-    const thread = (yield* Ref.get(h.currentThread))!;
-    const events = yield* decidePromptQueueCommand(thread, command, false);
-    let state: OrchestrationReadModel = { ...createEmptyReadModel(NOW), threads: [thread] };
-    for (const event of events)
-      state = yield* projectEvent(state, { ...event, sequence: state.snapshotSequence + 1 });
-    yield* Ref.set(h.currentThread, state.threads[0]!);
-    return state.threads[0]!;
-  });
-
-  // As in the real failure, the user message survives admission cleanup and
-  // the partial Git pin exists even though the provider turn ended in error.
-  const finalize = Effect.fnUntraced(function* (
-    outcome: "model-capacity" | "unclassified" | "checkpoint-error" | "no-pin" | "completed",
-    onSessionError?: Effect.Effect<void, WorkflowRunnerError>,
-  ) {
-    const prompt = (yield* h.starts).at(-1)!;
-    const previous = (yield* Ref.get(h.currentThread))!;
-    const current = completed(previous, prompt.message.messageId);
-    const point = current.checkpoints.at(-1)!;
-    const { turnId } = point;
-    const failed = outcome !== "completed";
-    const admitted = {
-      ...current,
-      worktreePath: null,
-      session: { ...current.session!, status: failed ? ("error" as const) : ("ready" as const) },
-      latestTurn: {
-        ...current.latestTurn!,
-        state: failed ? ("error" as const) : ("completed" as const),
-      },
-      checkpoints: current.checkpoints.map((entry) =>
-        failed && entry.turnId === turnId ? { ...entry, status: "error" as const } : entry,
-      ),
-      messages: [
-        ...previous.messages,
-        {
-          id: prompt.message.messageId,
-          turnId,
-          text: prompt.message.text,
-          role: "user" as const,
-          streaming: false,
-          createdAt: NOW,
-          updatedAt: NOW,
-        },
-      ],
-      promptQueue: {
-        ...current.promptQueue!,
-        entries: [],
-        awaitingTurnId: turnId,
-        finalizedTurnId: previous.promptQueue!.finalizedTurnId,
-      },
-    };
-    if (onSessionError) {
-      yield* Ref.set(h.currentThread, {
-        ...admitted,
-        latestTurn: { ...admitted.latestTurn, state: "running", completedAt: null },
-        checkpoints: previous.checkpoints,
-      });
-      // A paused run can pin a late checkpoint only for a durably admitted turn.
-      const queueJson = yield* encodePromptQueue(admitted.promptQueue);
-      yield* (yield* SqlClient.SqlClient)`INSERT INTO projection_thread_prompt_queues(thread_id,state_json)
-        VALUES (${binding.threadId},${queueJson})`;
-      yield* onSessionError;
-    }
-    if (outcome !== "no-pin" && outcome !== "checkpoint-error")
-      assert.isNotNull(
-        yield* store.saveCheckpointPin(binding, turnId, point.checkpointTurnCount, {
-          ...baseline,
-          checkpointRef: point.checkpointRef,
-          commitId: `commit-${turnId}`,
-          treeId: "prepared-tree",
-        }),
-      );
-    yield* Ref.set(h.currentThread, admitted);
-    const finalized = yield* changeQueue({
-      type: "thread.queue.finalize",
-      commandId: CommandId.make(`finalize-${turnId}`),
-      threadId: binding.threadId,
-      turnId,
-      createdAt: NOW,
-      outcome: failed ? "failed" : "completed",
-      checkpoint: outcome === "checkpoint-error" ? "error" : "ready",
-      ...(failed && outcome !== "unclassified" ? { failureReason: "model-capacity" as const } : {}),
-      ...(failed
-        ? { detail: outcome === "unclassified" ? "Rate limit reached" : "Model is at capacity" }
-        : {}),
-    });
-    assert.equal(finalized.promptQueue?.finalizedTurnId, turnId);
-    assert.isEmpty(finalized.promptQueue!.admissions);
-    if (failed) assert.isFalse(finalized.promptQueue!.enabled);
-    return turnId;
-  });
-  return { h, binding, workflowVm, scope, runner, status, finalize, changeQueue };
 });
 
 it.effect.each(["queued", "admitted before restart"] as const)(
@@ -4261,7 +4094,7 @@ it.effect("publishing runs outside the control mutex and keeps Pause at the acti
           },
         },
       };
-      assert.equal((yield* runner.handle(start)).protocol, 9);
+      assert.equal((yield* runner.handle(start)).protocol, 10);
       yield* h.complete;
       const review = (yield* runner.handle(control("status"))).progress!;
       yield* runner.handle(approve(review));
@@ -5027,8 +4860,8 @@ it.effect(
           Effect.provideService(Scope.Scope, scoped),
         );
         const start = automated(request());
-        assert.equal((yield* runner.handle(start)).protocol, 9);
-        assert.equal((yield* runner.handle(start)).protocol, 9);
+        assert.equal((yield* runner.handle(start)).protocol, 10);
+        assert.equal((yield* runner.handle(start)).protocol, 10);
         assert.lengthOf(yield* h.starts, 1);
         const first = (yield* h.starts)[0]!;
         assert.isUndefined(first.author);
@@ -5206,7 +5039,7 @@ it.effect.each([false, true])(
           }),
         );
         const check = (response: WorkflowControlResult) =>
-          assert.equal(decodeWorkflowResult(response).protocol, 9);
+          assert.equal(decodeWorkflowResult(response).protocol, 10);
         check(yield* runner.handle(control("status")));
         check(yield* runner.handle(request()));
         yield* h.complete;
@@ -5223,7 +5056,7 @@ it.effect.each([false, true])(
             ...control("status"),
             origin: { kind: "manual", userId: "user-1" },
           })).protocol,
-          9,
+          10,
         );
         check(yield* runner.handle(control("cancel")));
       }),

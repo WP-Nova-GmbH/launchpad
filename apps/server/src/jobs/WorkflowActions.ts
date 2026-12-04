@@ -246,17 +246,17 @@ export const make = Effect.gen(function* () {
         return yield* new WorkflowActionError({ message: "This workflow no longer owns its VM." });
     } else {
       yield* (
-        workflowRunOrigin(run).kind === "automation"
-          ? access.requireWorkflowProject({
+        workflowRunOrigin(run).kind === "manual"
+          ? access.requireProject(
+              { user: { userId: run.userId!, displayName: null, imageUrl: null } },
+              run.runtime.projectId,
+            )
+          : access.requireWorkflowProject({
               organizationId: run.workflow.organizationId,
               repositoryId: run.workflow.repositoryId,
               projectId: run.runtime.projectId,
               repositoryCanonicalKey: run.repositoryCanonicalKey,
             })
-          : access.requireProject(
-              { user: { userId: run.userId!, displayName: null, imageUrl: null } },
-              run.runtime.projectId,
-            )
       ).pipe(Effect.mapError(error));
     }
     if (

@@ -218,7 +218,7 @@ const seed = Effect.fnUntraced(function* (input: {
             },
           }
         : { kind: "manual", userId: ownerUserId },
-      requiredProtocol: 9,
+      requiredProtocol: 10,
       instruction: "Implement",
       status: "preparing",
       detail: null,
@@ -1829,7 +1829,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                     return {
                       accepted: true,
                       workflowResult: {
-                        protocol: 9,
+                        protocol: 10,
                         outcome: "accepted" as const,
                         detail: null,
                         progress:
@@ -2932,7 +2932,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               dispatched.push(input.workflowControl!.operation);
               return {
                 accepted: false,
-                workflowResult: { protocol: 9, outcome: "missing", detail: null, progress: null },
+                workflowResult: { protocol: 10, outcome: "missing", detail: null, progress: null },
               };
             }),
           );
@@ -2996,7 +2996,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               return {
                 accepted: false,
                 workflowResult: {
-                  protocol: 9,
+                  protocol: 10,
                   actions: ["push"],
                   outcome: "missing",
                   detail: null,
@@ -3047,14 +3047,14 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   });
                 return {
                   accepted: false,
-                  workflowResult: { protocol: 9, outcome: "busy", detail: null, progress: null },
+                  workflowResult: { protocol: 10, outcome: "busy", detail: null, progress: null },
                 } as const;
               }
               return statusConfirmed
                 ? ({
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "accepted",
                       detail: null,
                       progress: {
@@ -3069,7 +3069,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                 : ({
                     accepted: false,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "missing",
                       detail: null,
                       progress: null,
@@ -3133,7 +3133,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               return {
                 accepted: false,
                 workflowResult: {
-                  protocol: 9,
+                  protocol: 10,
                   outcome: operation === "start" ? "invalid_configuration" : "missing",
                   detail: operation === "start" ? detail : null,
                   progress: null,
@@ -3199,7 +3199,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   return {
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "cancelled",
                       detail: null,
                       progress: null,
@@ -5880,7 +5880,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                     return {
                       accepted: true,
                       workflowResult: {
-                        protocol: 9,
+                        protocol: 10,
                         outcome: "accepted",
                         detail: null,
                         progress: reported,
@@ -5991,7 +5991,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   return {
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "accepted",
                       detail: null,
                       progress:
@@ -6048,7 +6048,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               const record = {
                 ...current.record,
                 status,
-                requiredProtocol: 9,
+                requiredProtocol: 10,
                 progress: {
                   revision: 1,
                   threadId: ThreadId.make(f.threadId),
@@ -6113,7 +6113,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
           const record = {
             ...current!.record,
             status: "cancelled" as const,
-            requiredProtocol: 9,
+            requiredProtocol: 10,
             progress: {
               revision: 1,
               threadId: ThreadId.make(f.threadId),
@@ -6195,7 +6195,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                       return {
                         accepted: true,
                         workflowResult: {
-                          protocol: 9,
+                          protocol: 10,
                           outcome: "accepted",
                           detail: null,
                           // A guest cannot reopen terminal execution, even with a newer revision.

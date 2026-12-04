@@ -53,6 +53,7 @@ import { GithubApp } from "../tenancy/GithubApp.ts";
 import { resolveWorkflowVmGitHub } from "../jobs/WorkflowVmGithub.ts";
 import { readWorkflowVmBinding, requireWorkflowVmViewer } from "../jobs/WorkflowVmBinding.ts";
 import { RelayDb } from "../db.ts";
+import { approvedRouteOf, recordBoardApproval, withoutApprovedRoute } from "../boards/StageJobs.ts";
 import { Repositories } from "../tenancy/Repositories.ts";
 import {
   resolveMembership,
@@ -240,6 +241,12 @@ export const respondToWorkflowJob = Effect.fn("WorkflowsApi.respond")(function* 
   )
     return yield* tenancyNotFound("repository_not_found");
   const checkpointResponse = isWorkflowCheckpointResponse(payload);
+  const approvedRoute = approvedRouteOf(payload);
+  if (approvedRoute !== undefined && row.record.origin?.kind !== "board")
+    return yield* new WorkflowInvalidError({
+      message: "Only a board stage's review can choose a route.",
+    });
+  const response = withoutApprovedRoute(payload);
   const vmCheckpoint =
     checkpointResponse &&
     row.record.runtime?.kind === "vm" &&
@@ -265,7 +272,7 @@ export const respondToWorkflowJob = Effect.fn("WorkflowsApi.respond")(function* 
     vmCheckpoint &&
     row.pendingControl?.responseId &&
     row.pendingControl.userId === membership.userId &&
-    sameWorkflowResponse(row.pendingControl.response, payload)
+    sameWorkflowResponse(row.pendingControl.response, response)
   )
     return yield* refreshForViewer(row.pendingControl.responseId);
   if (payload.operation === "retry_action") {
@@ -433,7 +440,7 @@ export const respondToWorkflowJob = Effect.fn("WorkflowsApi.respond")(function* 
       : undefined;
   const pendingControl = {
     userId: membership.userId,
-    response: payload,
+    response,
     ...(vmCheckpoint || (row.record.runtime?.kind === "vm" && payload.operation === "retry_action")
       ? {
           responseId: yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(
@@ -502,6 +509,7 @@ export const respondToWorkflowJob = Effect.fn("WorkflowsApi.respond")(function* 
                 message: "The workflow VM is recovering. Respond to the checkpoint to continue.",
               });
           }
+          if (payload.operation === "approve") yield* recordBoardApproval(sql, row, approvedRoute);
           return yield* save;
         }),
       )

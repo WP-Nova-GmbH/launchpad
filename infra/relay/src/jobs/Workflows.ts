@@ -44,6 +44,10 @@ export type WorkflowDispatchScope = {
   environmentId?: string;
 };
 export type WorkflowJobRecord = Omit<typeof relayWorkflowJobs.$inferSelect, "summary">;
+export const boardAuthorizesCancel = (row: Pick<WorkflowJobRecord, "record" | "pendingControl">) =>
+  row.record.origin?.kind === "board" &&
+  row.pendingControl?.authority === "board" &&
+  row.pendingControl.response.operation === "cancel";
 type WorkflowVmSubmissionScope = Pick<
   WorkflowJobRecord,
   "organizationId" | "repositoryId" | "submitterUserId"
@@ -84,7 +88,8 @@ function validateOrigin(row: WorkflowJobRecord, record = row.record) {
         origin.organizationId !== row.organizationId ||
         origin.repositoryId !== row.repositoryId ||
         origin.workflowId !== record.workflowId ||
-        (record.requiredProtocol ?? 0) < 8
+        (record.requiredProtocol ?? 0) < (origin.kind === "board" ? 10 : 8) ||
+        (origin.kind === "board") !== (record.board !== undefined)
   )
     throw new Error("Invalid workflow origin binding.");
   return { ...record, origin };
@@ -187,6 +192,7 @@ export const make = Effect.gen(function* () {
     return membership.role === "admin" || grant?.role === "maintainer";
   });
   const canSettleVmCancellation = Effect.fnUntraced(function* (row: WorkflowJobRecord) {
+    if (boardAuthorizesCancel(row)) return true;
     const requester = row.pendingControl?.userId;
     if (!requester || !row.record.vmAdmission) return false;
     const canManage = yield* requireVisibleWorkflowRepository(row, requester, true).pipe(

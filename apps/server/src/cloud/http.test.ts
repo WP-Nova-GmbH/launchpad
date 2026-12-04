@@ -1575,9 +1575,8 @@ describe("cloudDispatchJobHandler", () => {
       Effect.provide(NodeServices.layer),
     );
 
-  it.effect("signs bounded workflow controls only for the guest's exact setup binding", () =>
+  const seedWorkflowVmGuest = (h: DispatchHarness) =>
     Effect.gen(function* () {
-      const h = yield* makeDispatchHarness();
       const binding = {
         jobId: "job-1",
         organizationId: "org-1",
@@ -1643,6 +1642,13 @@ describe("cloudDispatchJobHandler", () => {
           }),
         ),
       );
+      return { binding, threadId, revision };
+    });
+
+  it.effect("signs bounded workflow controls only for the guest's exact setup binding", () =>
+    Effect.gen(function* () {
+      const h = yield* makeDispatchHarness();
+      const { binding, threadId, revision } = yield* seedWorkflowVmGuest(h);
       const calls: unknown[] = [];
       let workflowResult: WorkflowControlResult = {
         protocol: WORKFLOW_PROTOCOL,
@@ -1895,6 +1901,95 @@ describe("cloudDispatchJobHandler", () => {
           (yield* Effect.flip(cloudDispatchJobHandler(dependencies, { proof }, true)))._tag,
         ).toBe("EnvironmentHttpConflictError");
       }).pipe(provideDispatchHarness),
+  );
+
+  const boardOrigin = {
+    kind: "board",
+    organizationId: "org-1",
+    repositoryId: "repo-1",
+    workflowId: "flow",
+    boardId: "board",
+    cardId: "card",
+    visitId: "visit",
+  } as const;
+  const boardStatus: WorkflowControl = {
+    operation: "status",
+    organizationId: "org-1",
+    repositoryId: "repo-1",
+    projectId: PROJECT_ID,
+  };
+
+  it.effect("verifies board subjects and origins only on the job's workflow VM", () =>
+    Effect.gen(function* () {
+      const origin = boardOrigin;
+      const workflowControl = boardStatus;
+      const calls: unknown[] = [];
+      const missing: WorkflowControlResult = {
+        protocol: WORKFLOW_PROTOCOL,
+        outcome: "missing",
+        detail: null,
+        progress: null,
+      };
+      const withRunner = (harness: DispatchHarness) =>
+        ({
+          ...harness.dependencies,
+          workflowRunner: {
+            handle: (request: import("../jobs/RepositoryWorkflowRunner.ts").WorkflowRequest) => {
+              calls.push(request);
+              return Effect.succeed(missing);
+            },
+          },
+        }) satisfies CloudDispatchJobDependencies;
+      const machine = yield* makeDispatchHarness();
+      yield* machine.dependencies.secrets.set(
+        CLOUD_MACHINE_IDENTITY,
+        encode(
+          yield* encodeCloudMachineIdentityJson({
+            machineId: "machine-1",
+            organizationId: "org-1",
+            role: "agent_executor",
+          }),
+        ),
+      );
+      const onMachine = yield* signDispatchProof({
+        subject: "workflow:job-1",
+        workflowOrigin: origin,
+        workflowControl,
+      });
+      expect(
+        (yield* Effect.flip(
+          cloudDispatchJobHandler(withRunner(machine), { proof: onMachine }, true),
+        ))._tag,
+      ).toBe("EnvironmentHttpUnauthorizedError");
+      const guest = yield* makeDispatchHarness();
+      const { binding } = yield* seedWorkflowVmGuest(guest);
+      for (const options of [
+        { subject: LINKED_CLOUD_USER_ID, workflowOrigin: origin },
+        { subject: "workflow:job-1", workflowOrigin: { ...origin, organizationId: "other" } },
+      ]) {
+        const proof = yield* signDispatchProof({
+          ...options,
+          workflowControl,
+          workflowVmBinding: binding,
+        });
+        expect(
+          (yield* Effect.flip(cloudDispatchJobHandler(withRunner(guest), { proof }, true)))._tag,
+        ).toBe("EnvironmentHttpUnauthorizedError");
+      }
+      expect(calls).toEqual([]);
+      const proof = yield* signDispatchProof({
+        subject: "workflow:job-1",
+        workflowOrigin: origin,
+        workflowControl,
+        workflowVmBinding: binding,
+        requestedBy: "bob",
+      });
+      yield* cloudDispatchJobHandler(withRunner(guest), { proof }, true);
+      expect(calls).toEqual([
+        expect.objectContaining({ origin, requestedBy: "bob", workflowVm: expect.anything() }),
+      ]);
+      expect(calls[0]).not.toHaveProperty("userId");
+    }).pipe(provideDispatchHarness),
   );
 
   it.effect(

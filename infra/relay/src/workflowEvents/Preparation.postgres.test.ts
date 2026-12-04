@@ -68,7 +68,7 @@ describe("automation enable preparation (PostgreSQL)", () => {
               accepted: false,
               threadId: null,
               workflowResult: {
-                protocol: 9,
+                protocol: 10,
                 outcome: "missing",
                 detail: null,
                 progress: null,
@@ -124,7 +124,12 @@ describe("automation enable preparation (PostgreSQL)", () => {
                 Effect.succeed({
                   accepted: false,
                   threadId: null,
-                  workflowResult: { protocol: 9, outcome: "missing", detail: null, progress: null },
+                  workflowResult: {
+                    protocol: 10,
+                    outcome: "missing",
+                    detail: null,
+                    progress: null,
+                  },
                 }),
             }),
           ]),
@@ -209,8 +214,8 @@ describe("automation enable preparation (PostgreSQL)", () => {
         }),
       ),
   );
-  it.live.each([8, 9] as const)(
-    "requires protocol 9 and each selected publishing action (protocol %s)",
+  it.live.each([9, 10] as const)(
+    "requires protocol 10 and each selected publishing action (protocol %s)",
     (protocol) =>
       testDb(
         Effect.gen(function* () {
@@ -310,7 +315,12 @@ describe("automation enable preparation (PostgreSQL)", () => {
                 Effect.succeed({
                   accepted: false,
                   threadId: null,
-                  workflowResult: { protocol: 9, outcome: "missing", progress: null, detail: null },
+                  workflowResult: {
+                    protocol: 10,
+                    outcome: "missing",
+                    progress: null,
+                    detail: null,
+                  },
                 }),
             }),
           ),
@@ -376,7 +386,7 @@ describe("automation enable preparation (PostgreSQL)", () => {
                       accepted: false,
                       threadId: null,
                       workflowResult: {
-                        protocol: 9,
+                        protocol: 10,
                         outcome: "missing",
                         detail: null,
                         progress: null,

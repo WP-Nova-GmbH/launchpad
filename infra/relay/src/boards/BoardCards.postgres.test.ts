@@ -4,6 +4,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { RelayDb } from "../db.ts";
+import * as BoardCardReads from "./BoardCardReads.ts";
 import * as BoardCards from "./BoardCards.ts";
 import * as Boards from "./Boards.ts";
 import {
@@ -387,7 +388,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
         expect(yield* visitsOf(card.cardId)).toEqual([
           { stageName: "Todo", entry: { by: "linear" }, jobIds: [], active: true },
         ]);
-        const { cards } = yield* BoardCards.openCards(board.boardId);
+        const { cards } = yield* BoardCardReads.openCards(board.boardId);
         expect(cards.map(({ cardId }) => cardId)).toEqual([card.cardId]);
       }),
     ),

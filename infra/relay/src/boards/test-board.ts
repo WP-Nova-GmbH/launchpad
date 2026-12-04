@@ -5,6 +5,7 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { RelayDb } from "../db.ts";
+import * as BoardCardReads from "./BoardCardReads.ts";
 import * as BoardCards from "./BoardCards.ts";
 import * as Boards from "./Boards.ts";
 import * as BoardSave from "./BoardSave.ts";
@@ -65,7 +66,7 @@ export const visitsOf = (cardId: string) =>
   });
 
 export const readCard = (cardId: string) =>
-  BoardCards.readCard(scope.repositoryId, cardId).pipe(
+  BoardCardReads.readCard(scope.repositoryId, cardId).pipe(
     Effect.map((detail) => detail?.card ?? null),
   );
 

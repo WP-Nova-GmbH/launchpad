@@ -120,11 +120,14 @@ import type {
   RespondToWorkflowJob,
 } from "@t3tools/contracts/workflows";
 import type {
+  BoardCard,
   BoardCardDetail,
   BoardSnapshot,
   BoardSourceList,
   ClosedCardPage,
   CreateBoard,
+  MoveBoardCard,
+  RunBoardStageAgain,
   SaveBoard,
 } from "@t3tools/contracts/boards";
 import * as Context from "effect/Context";
@@ -294,6 +297,18 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly repositoryId: RelayRepositoryId;
       readonly cardId: string;
     }) => Effect.Effect<BoardCardDetail, ManagedRelayClientError>;
+    readonly moveBoardCard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+      readonly payload: MoveBoardCard;
+    }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
+    readonly runBoardStageAgain: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+      readonly payload: RunBoardStageAgain;
+    }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
     readonly pageClosedCards: (input: {
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
@@ -742,6 +757,8 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     createBoard: unavailable("clientRuntime.managedRelayTenancy.createBoard"),
     saveBoard: unavailable("clientRuntime.managedRelayTenancy.saveBoard"),
     readBoardCard: unavailable("clientRuntime.managedRelayTenancy.readBoardCard"),
+    moveBoardCard: unavailable("clientRuntime.managedRelayTenancy.moveBoardCard"),
+    runBoardStageAgain: unavailable("clientRuntime.managedRelayTenancy.runBoardStageAgain"),
     pageClosedCards: unavailable("clientRuntime.managedRelayTenancy.pageClosedCards"),
     listBoardSources: unavailable("clientRuntime.managedRelayTenancy.listBoardSources"),
     renameOrganization: unavailable("clientRuntime.managedRelayTenancy.renameOrganization"),
@@ -1238,6 +1255,32 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           timeoutRelayRequest("readBoardCard"),
         );
     }),
+    moveBoardCard: Effect.fn("clientRuntime.managedRelayTenancy.moveBoardCard")(function* (input) {
+      return yield* client.boards
+        .moveCard({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId, cardId: input.cardId },
+          payload: input.payload,
+        })
+        .pipe(
+          Effect.mapError(relayRequestError("moveBoardCard")),
+          timeoutRelayRequest("moveBoardCard"),
+        );
+    }),
+    runBoardStageAgain: Effect.fn("clientRuntime.managedRelayTenancy.runBoardStageAgain")(
+      function* (input) {
+        return yield* client.boards
+          .runAgain({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId, cardId: input.cardId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("runBoardStageAgain")),
+            timeoutRelayRequest("runBoardStageAgain"),
+          );
+      },
+    ),
     pageClosedCards: Effect.fn("clientRuntime.managedRelayTenancy.pageClosedCards")(
       function* (input) {
         return yield* client.boards

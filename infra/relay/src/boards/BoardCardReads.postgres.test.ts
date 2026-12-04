@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { WorkflowQueueReason } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import { make as makeWorkflows, type WorkflowJobRecord } from "../jobs/Workflows.ts";
+import * as BoardCardReads from "./BoardCardReads.ts";
 import * as BoardCards from "./BoardCards.ts";
 import { activeVisit, openCard, person, resave, setupBoard } from "./test-board.ts";
 import { databaseUrl, withDatabase } from "./test-fixture.ts";
@@ -66,7 +67,7 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
         yield* BoardCards.recordVisitJob(activeVisit(waitingForVm), "vm");
         yield* BoardCards.recordVisitJob(activeVisit(blocked), "preparing");
 
-        const snapshot = yield* BoardCards.openCards(board.boardId);
+        const snapshot = yield* BoardCardReads.openCards(board.boardId);
         expect(snapshot.truncated).toBe(false);
         expect(
           Object.fromEntries(snapshot.cards.map(({ issue, job }) => [issue.identifier, job])),
@@ -105,10 +106,10 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
       Effect.gen(function* () {
         const { board } = yield* setupBoard;
         yield* Effect.forEach(range(500), openCard, { concurrency: 8, discard: true });
-        const full = yield* BoardCards.openCards(board.boardId);
+        const full = yield* BoardCardReads.openCards(board.boardId);
         expect([full.cards.length, full.truncated]).toEqual([500, false]);
         yield* openCard("one-more");
-        const capped = yield* BoardCards.openCards(board.boardId);
+        const capped = yield* BoardCardReads.openCards(board.boardId);
         expect([capped.cards.length, capped.truncated]).toEqual([500, true]);
       }),
     ),
@@ -139,7 +140,7 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
         });
         yield* resave(renamed, [todo, done], todo.stageId);
 
-        const detail = yield* BoardCards.readCard("repo", card.cardId);
+        const detail = yield* BoardCardReads.readCard("repo", card.cardId);
         expect(detail?.card.stageId).toBe(done.stageId);
         expect(
           detail?.visits.map(({ stageId, stageName, handoffNote }) => [
@@ -152,8 +153,8 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
           [implement.stageId, "Implement", "Built the feature."],
           [done.stageId, "Done", null],
         ]);
-        expect(yield* BoardCards.readCard("repo-2", card.cardId)).toBeNull();
-        expect(yield* BoardCards.readCard("repo", "missing")).toBeNull();
+        expect(yield* BoardCardReads.readCard("repo-2", card.cardId)).toBeNull();
+        expect(yield* BoardCardReads.readCard("repo", "missing")).toBeNull();
       }),
     ),
   );
@@ -166,10 +167,10 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
         yield* openCard("still-open");
         const closed = yield* Effect.forEach(cards, ({ cardId }) => BoardCards.closeCard(cardId));
 
-        const first = yield* BoardCards.pageClosedCards("repo", undefined);
+        const first = yield* BoardCardReads.pageClosedCards("repo", undefined);
         expect(first.cards).toHaveLength(50);
         expect(first.nextCursor).toEqual(expect.any(String));
-        const second = yield* BoardCards.pageClosedCards("repo", first.nextCursor ?? undefined);
+        const second = yield* BoardCardReads.pageClosedCards("repo", first.nextCursor ?? undefined);
         expect([second.cards.length, second.nextCursor]).toEqual([3, null]);
 
         const paged = [...first.cards, ...second.cards];
@@ -180,10 +181,10 @@ describe.skipIf(!databaseUrl)("board card reads (PostgreSQL)", () => {
         expect(paged).toEqual(newestFirst);
 
         for (const cursor of [first.nextCursor ?? "", "not a cursor"])
-          expect((yield* Effect.flip(BoardCards.pageClosedCards("repo-2", cursor)))._tag).toBe(
+          expect((yield* Effect.flip(BoardCardReads.pageClosedCards("repo-2", cursor)))._tag).toBe(
             "WorkflowInvalidError",
           );
-        expect(yield* BoardCards.pageClosedCards("repo-2", undefined)).toEqual({
+        expect(yield* BoardCardReads.pageClosedCards("repo-2", undefined)).toEqual({
           cards: [],
           nextCursor: null,
         });

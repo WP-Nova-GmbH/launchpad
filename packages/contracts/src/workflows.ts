@@ -29,6 +29,10 @@ export const WORKFLOW_AGENT_MESSAGE_PAGE_SIZE = 20;
 export const WORKFLOW_CONVERSATION_ROUND_LIMIT = 50;
 export const WORKFLOW_CONVERSATION_DETAILS_LIMIT = 8_000;
 export const WORKFLOW_CONVERSATION_REASON_LIMIT = 500;
+export const WORKFLOW_ROUTE_REASON_LIMIT = 500;
+export const WORKFLOW_HANDOFF_NOTE_LIMIT = 8_000;
+export const WORKFLOW_STAGE_DESCRIPTION_LIMIT = 500;
+export const WORKFLOW_MAX_STAGE_ROUTES = 19;
 export const WORKFLOW_CONVERSATION_OPTION_LIMIT = 4;
 /** The `value` of a Conversation option that ends the step instead of answering. */
 export const WORKFLOW_CONVERSATION_FINISH = "workflow:finish";
@@ -248,7 +252,7 @@ export const WorkflowVmDispatchBinding = Schema.Struct({
   projectId: ProjectId,
 });
 export type WorkflowVmDispatchBinding = typeof WorkflowVmDispatchBinding.Type;
-export const WORKFLOW_PROTOCOL = 9;
+export const WORKFLOW_PROTOCOL = 10;
 export const WORKFLOW_VM_PUBLISHING_PROTOCOL = 2;
 const WorkflowVmPublishingProtocol = Schema.Int.check(Schema.isGreaterThan(0));
 
@@ -683,6 +687,25 @@ export const WorkflowResponseSummary = Schema.Struct({
   text: Schema.NullOr(Schema.String),
   createdAt: Schema.String,
 });
+const StageRouteId = TrimmedNonEmptyString.check(Schema.isMaxLength(64));
+export const WorkflowStageRoute = Schema.Struct({
+  stageId: StageRouteId,
+  name: Label,
+  description: Schema.String.check(Schema.isMaxLength(WORKFLOW_STAGE_DESCRIPTION_LIMIT)),
+  isDefault: Schema.Boolean,
+});
+export type WorkflowStageRoute = typeof WorkflowStageRoute.Type;
+export const WorkflowStageRoutes = Schema.Array(WorkflowStageRoute).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(WORKFLOW_MAX_STAGE_ROUTES),
+);
+const RouteReason = Schema.String.check(Schema.isMaxLength(WORKFLOW_ROUTE_REASON_LIMIT));
+export const WorkflowRouteOutcome = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("none") }),
+  Schema.Struct({ kind: Schema.Literal("invalid"), reason: RouteReason }),
+  Schema.Struct({ kind: Schema.Literal("chosen"), stageId: StageRouteId, reason: RouteReason }),
+]);
+export type WorkflowRouteOutcome = typeof WorkflowRouteOutcome.Type;
 export const WorkflowStepProgress = Schema.Struct({
   stepId: Label,
   generation: Revision,
@@ -692,6 +715,10 @@ export const WorkflowStepProgress = Schema.Struct({
     Schema.Struct({
       reason: Schema.String.check(Schema.isMaxLength(WORKFLOW_CONVERSATION_REASON_LIMIT)),
     }),
+  ),
+  route: Schema.optional(WorkflowRouteOutcome),
+  handoffNote: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(WORKFLOW_HANDOFF_NOTE_LIMIT)),
   ),
 });
 export const WorkflowManualControl = Schema.Struct({
@@ -828,10 +855,16 @@ export const RepositoryWorkflowJob = Schema.Struct({
     Schema.Struct({ authorizationEpoch: Revision, grantGeneration: Revision }),
   ),
   event: Schema.optional(WorkflowEventFacts),
+  board: Schema.optional(
+    Schema.Struct({
+      issueKey: WorkflowIssueSnapshot.fields.identifier,
+      routes: WorkflowStageRoutes,
+    }),
+  ),
   origin: Schema.optional(WorkflowOrigin),
   originSummary: Schema.optional(WorkflowOriginSummary),
   /** Pinned with the offer so a downgrade cannot acknowledge newer lifecycle semantics. */
-  requiredProtocol: Schema.optional(Schema.Literals([2, 3, 4, 5, 6, 7, 8, 9])),
+  requiredProtocol: Schema.optional(Schema.Literals([2, 3, 4, 5, 6, 7, 8, 9, 10])),
   jobId: TrimmedNonEmptyString,
   repositoryId: TrimmedNonEmptyString,
   workflowId: TrimmedNonEmptyString,
@@ -1048,6 +1081,7 @@ export const WorkflowControl = Schema.Union([
     workflow: RepositoryWorkflow,
     runtime: WorkflowRuntime,
     issueKey: Schema.optional(WorkflowIssueSnapshot.fields.identifier),
+    routes: Schema.optional(WorkflowStageRoutes),
   }),
   Schema.Struct({
     ...ControlBinding,
@@ -1089,7 +1123,7 @@ export const WorkflowControlResult = Schema.Struct({
   organizationSkillPrompts: Schema.optional(Schema.Literal(true)),
   conversationSteps: Schema.optional(Schema.Literal(true)),
   actions: Schema.optional(Schema.Array(Schema.Literals(["push", "open_pull_request"]))),
-  protocol: Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8, 9]),
+  protocol: Schema.Literals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
   vmPublishingProtocol: Schema.optional(WorkflowVmPublishingProtocol),
   outcome: Schema.Literals([
     "accepted",
@@ -1140,6 +1174,7 @@ export const RespondToWorkflowJob = Schema.Union([
     operation: Schema.Literal("approve"),
     checkpointId: TrimmedNonEmptyString,
     expectedRevision: Revision,
+    routeStageId: Schema.optional(StageRouteId),
   }),
   Schema.Struct({
     operation: Schema.Literal("input"),

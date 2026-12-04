@@ -1,11 +1,20 @@
-import type { ClosedCardPageQuery, CreateBoard, SaveBoard } from "@t3tools/contracts/boards";
+import type {
+  ClosedCardPageQuery,
+  CreateBoard,
+  MoveBoardCard,
+  RunBoardStageAgain,
+  SaveBoard,
+} from "@t3tools/contracts/boards";
 import { WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as BoardCardReads from "../boards/BoardCardReads.ts";
 import * as BoardCards from "../boards/BoardCards.ts";
 import * as Boards from "../boards/Boards.ts";
 import * as BoardSave from "../boards/BoardSave.ts";
+import * as StageRuns from "../boards/StageRuns.ts";
+import { wakeWorkflows } from "../jobs/WorkflowWake.ts";
 import { Repositories } from "../tenancy/Repositories.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { mapRelayCommonApiErrors } from "./Api.ts";
@@ -60,9 +69,44 @@ export const readBoardCard = Effect.fn("BoardsApi.readCard")(function* (
   cardId: string,
 ) {
   yield* authorizeWorkflowRepository(repositoryId);
-  const detail = yield* BoardCards.readCard(repositoryId, cardId);
+  const detail = yield* BoardCardReads.readCard(repositoryId, cardId);
   if (!detail) return yield* tenancyNotFound("repository_not_found");
   return detail;
+});
+
+const requireRepositoryCard = Effect.fnUntraced(function* (repositoryId: string, cardId: string) {
+  const membership = yield* authorizeWorkflowRepository(repositoryId);
+  if (!(yield* BoardCardReads.readCard(repositoryId, cardId)))
+    return yield* tenancyNotFound("repository_not_found");
+  return membership;
+});
+
+export const moveBoardCard = Effect.fn("BoardsApi.moveCard")(function* (
+  repositoryId: string,
+  cardId: string,
+  request: MoveBoardCard,
+) {
+  const { userId } = yield* requireRepositoryCard(repositoryId, cardId);
+  const card = yield* StageRuns.movePersonCard({
+    cardId,
+    expectedRevision: request.expectedRevision,
+    stageId: request.stageId,
+    userId,
+    cancelRunningJob: request.cancelRunningJob === true,
+  });
+  yield* wakeWorkflows();
+  return card;
+});
+
+export const runBoardStageAgain = Effect.fn("BoardsApi.runAgain")(function* (
+  repositoryId: string,
+  cardId: string,
+  request: RunBoardStageAgain,
+) {
+  yield* requireRepositoryCard(repositoryId, cardId);
+  const card = yield* BoardCards.requestRun(cardId, request.expectedRevision);
+  yield* wakeWorkflows();
+  return card;
 });
 
 export const pageClosedBoardCards = Effect.fn("BoardsApi.pageClosedCards")(function* (
@@ -70,7 +114,7 @@ export const pageClosedBoardCards = Effect.fn("BoardsApi.pageClosedCards")(funct
   query: ClosedCardPageQuery,
 ) {
   yield* authorizeWorkflowRepository(repositoryId);
-  return yield* BoardCards.pageClosedCards(repositoryId, query.cursor);
+  return yield* BoardCardReads.pageClosedCards(repositoryId, query.cursor);
 });
 
 export const listBoardSources = Effect.fn("BoardsApi.sources")(function* () {
@@ -104,6 +148,12 @@ export const boardsApi = HttpApiBuilder.group(RelayApi, "boards", (handlers) =>
     .handle("save", ({ params, payload }) => saveBoard(params.repositoryId, payload).pipe(errors))
     .handle("readCard", ({ params }) =>
       readBoardCard(params.repositoryId, params.cardId).pipe(errors),
+    )
+    .handle("moveCard", ({ params, payload }) =>
+      moveBoardCard(params.repositoryId, params.cardId, payload).pipe(errors),
+    )
+    .handle("runAgain", ({ params, payload }) =>
+      runBoardStageAgain(params.repositoryId, params.cardId, payload).pipe(errors),
     )
     .handle("pageClosedCards", ({ params, query }) =>
       pageClosedBoardCards(params.repositoryId, query).pipe(errors),

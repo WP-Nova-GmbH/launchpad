@@ -1,8 +1,7 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import {
-  BOARD_CLOSED_CARD_PAGE_SIZE,
   BOARD_HANDOFF_NOTE_LIMIT,
-  BOARD_SNAPSHOT_CARD_LIMIT,
+  BOARD_STOP_DETAIL_LIMIT,
   BoardCardJob,
   BoardIssue,
   CardStop,
@@ -10,27 +9,12 @@ import {
   type BoardCard,
   type StageVisit,
 } from "@t3tools/contracts/boards";
-import {
-  WorkflowConflictError,
-  WorkflowInvalidError,
-  type WorkflowQueueReason,
-} from "@t3tools/contracts/workflows";
-import { inArray, sql as drizzleSql } from "drizzle-orm";
+import { WorkflowConflictError, WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { RelayDb } from "../db.ts";
-import { summaryNeedsAttention } from "../jobs/WorkflowRunStatus.ts";
 import type { BoardCardRecord } from "../persistence/boardSchema.ts";
-import { relayWorkflowJobs as jobs } from "../persistence/schema.ts";
-import {
-  type BoardScope,
-  inSnapshot,
-  inTransaction,
-  newId,
-  now,
-  toPersistenceError,
-  withSql,
-} from "./BoardStore.ts";
+import { selectCard, visitColumns } from "./BoardCardReads.ts";
+import { type BoardScope, inTransaction, newId, now } from "./BoardStore.ts";
 
 export type CardMove = {
   readonly cardId: string;
@@ -38,8 +22,6 @@ export type CardMove = {
   readonly stageId: string;
   readonly entry: VisitEntry;
 };
-
-type CardRow = Omit<BoardCard, keyof BoardCardRecord> & { record: BoardCardRecord };
 
 const missingCard = () =>
   new WorkflowConflictError({ message: "This card no longer exists. Reload the board." });
@@ -55,20 +37,6 @@ const decodeIssue = Schema.decodeUnknownEffect(BoardIssue);
 const decodeStop = Schema.decodeUnknownEffect(Schema.NullOr(CardStop));
 const decodeEntry = Schema.decodeUnknownEffect(VisitEntry);
 const decodeJobId = Schema.decodeUnknownEffect(BoardCardJob.fields.jobId);
-
-const selectCards = (sql: PgClient, extraColumns = sql``) => sql`SELECT c.card_id AS "cardId",
-    c.board_id AS "boardId", c.repository_id AS "repositoryId", c.stage_id AS "stageId",
-    c.state, c.revision, c.record, c.opened_at AS "openedAt", c.closed_at AS "closedAt",
-    v.visit_id AS "activeVisitId" ${extraColumns}
-  FROM relay_board_cards c
-  LEFT JOIN relay_board_stage_visits v ON v.card_id=c.card_id AND v.left_at IS NULL`;
-
-const toCard = ({ record, ...row }: CardRow): BoardCard => ({ ...row, ...record });
-
-const selectCard = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
-  const [row] = yield* sql<CardRow>`${selectCards(sql)} WHERE c.card_id=${cardId}`;
-  return row ? toCard(row) : null;
-});
 
 const requireCard = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
   const card = yield* selectCard(sql, cardId);
@@ -114,9 +82,13 @@ const annotateCard = Effect.fnUntraced(function* (sql: PgClient, card: BoardCard
   return yield* requireCard(sql, card.cardId);
 });
 
+type LiveStage = { readonly stageId: string; readonly name: string; readonly hasSteps: boolean };
+
 const liveStage = Effect.fnUntraced(function* (sql: PgClient, boardId: string, stageId: string) {
-  const [stage] = yield* sql<{ stageId: string; name: string }>`
-    SELECT stage_id AS "stageId", record->>'name' AS name FROM relay_board_stages
+  const [stage] = yield* sql<LiveStage>`
+    SELECT stage_id AS "stageId", record->>'name' AS name,
+      jsonb_array_length(record->'steps') > 0 AS "hasSteps"
+    FROM relay_board_stages
     WHERE stage_id=${stageId} AND board_id=${boardId} AND removed_at IS NULL`;
   return stage ?? null;
 });
@@ -132,25 +104,21 @@ const landingStage = Effect.fnUntraced(function* (sql: PgClient, boardId: string
 const startVisit = Effect.fnUntraced(function* (
   sql: PgClient,
   cardId: string,
-  stage: { readonly stageId: string; readonly name: string },
+  stage: LiveStage,
   entry: VisitEntry,
   timestamp: string,
 ) {
   const visitId = yield* newId;
   yield* sql`INSERT INTO relay_board_stage_visits
-      (visit_id, card_id, stage_id, sequence, stage_name, entry, entered_at)
+      (visit_id, card_id, stage_id, sequence, stage_name, entry, run_requested, entered_at)
     SELECT ${visitId}, ${cardId}, ${stage.stageId}, COALESCE(max(sequence), 0) + 1,
-      ${stage.name}, ${sql.json(entry)}, ${timestamp}
+      ${stage.name}, ${sql.json(entry)}, ${stage.hasSteps}, ${timestamp}
     FROM relay_board_stage_visits WHERE card_id=${cardId}`;
 });
 
 const endVisit = (sql: PgClient, cardId: string, timestamp: string) =>
   sql`UPDATE relay_board_stage_visits SET left_at=${timestamp}
     WHERE card_id=${cardId} AND left_at IS NULL`;
-
-const visitColumns = (sql: PgClient) => sql`visit_id AS "visitId", card_id AS "cardId",
-  stage_id AS "stageId", stage_name AS "stageName", entry, job_ids AS "jobIds",
-  handoff_note AS "handoffNote", entered_at AS "enteredAt", left_at AS "leftAt"`;
 
 const requireVisit = Effect.fnUntraced(function* (sql: PgClient, visitId: string) {
   const [visit] = yield* sql<StageVisit>`SELECT ${visitColumns(sql)}
@@ -201,33 +169,39 @@ export const createCard = Effect.fn("BoardCards.create")(function* (
   );
 });
 
-export const moveCard = Effect.fn("BoardCards.move")(function* (move: CardMove) {
-  const entry = yield* decodeEntry(move.entry).pipe(
-    Effect.mapError(
-      invalid(
-        "A move needs to say who moved the card, and an agent's reason must be short enough.",
+export const moveCard = <E = never, R = never>(
+  move: CardMove,
+  leave: (sql: PgClient, card: BoardCard) => Effect.Effect<void, E, R> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    const entry = yield* decodeEntry(move.entry).pipe(
+      Effect.mapError(
+        invalid(
+          "A move needs to say who moved the card, and an agent's reason must be short enough.",
+        ),
       ),
-    ),
-  );
-  const timestamp = yield* now;
-  return yield* inTransaction((sql) =>
-    Effect.gen(function* () {
-      const card = yield* lockCard(sql, move.cardId);
-      if (card.state === "closed") return yield* closedCard();
-      if (card.revision !== move.expectedRevision)
-        return yield* new WorkflowConflictError({
-          message: "This card changed. Reload the board before moving it.",
-        });
-      if (entry.by === "agent" && entry.fromVisitId !== card.activeVisitId) return yield* movedOn();
-      const stage = yield* liveStage(sql, card.boardId, move.stageId);
-      if (!stage)
-        return yield* new WorkflowInvalidError({ message: "That stage is not on this board." });
-      yield* endVisit(sql, card.cardId, timestamp);
-      yield* startVisit(sql, card.cardId, stage, entry, timestamp);
-      return yield* writeCard(sql, { ...card, stageId: stage.stageId, stop: null });
-    }),
-  );
-});
+    );
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockCard(sql, move.cardId);
+        if (card.state === "closed") return yield* closedCard();
+        if (card.revision !== move.expectedRevision)
+          return yield* new WorkflowConflictError({
+            message: "This card changed. Reload the board before moving it.",
+          });
+        if (entry.by === "agent" && entry.fromVisitId !== card.activeVisitId)
+          return yield* movedOn();
+        const stage = yield* liveStage(sql, card.boardId, move.stageId);
+        if (!stage)
+          return yield* new WorkflowInvalidError({ message: "That stage is not on this board." });
+        yield* leave(sql, card);
+        yield* endVisit(sql, card.cardId, timestamp);
+        yield* startVisit(sql, card.cardId, stage, entry, timestamp);
+        return yield* writeCard(sql, { ...card, stageId: stage.stageId, stop: null });
+      }),
+    );
+  }).pipe(Effect.withSpan("BoardCards.move"));
 
 export const setStop = Effect.fn("BoardCards.setStop")(function* (
   visitId: string,
@@ -314,6 +288,193 @@ export const recordVisitJob = Effect.fn("BoardCards.recordVisitJob")(function* (
   );
 });
 
+export type OwedRunStart =
+  | { readonly kind: "admitted"; readonly job: { readonly jobId: string } }
+  | { readonly kind: "refused"; readonly reason: string }
+  | { readonly kind: "retry" };
+
+const owesRun = Effect.fnUntraced(function* (sql: PgClient, visitId: string) {
+  const [visit] = yield* sql<{ owed: boolean }>`
+    SELECT v.run_requested AND NOT EXISTS (
+      SELECT 1 FROM relay_workflow_jobs j
+      WHERE j.job_id IN (SELECT jsonb_array_elements_text(v.job_ids))
+        AND j.status NOT IN ('done', 'failed', 'cancelled')) AS owed
+    FROM relay_board_stage_visits v WHERE v.visit_id=${visitId}`;
+  return visit?.owed === true;
+});
+
+export const startOwedRun = <E, R>(
+  visitId: string,
+  start: (sql: PgClient, card: BoardCard) => Effect.Effect<OwedRunStart, E, R>,
+) =>
+  Effect.gen(function* () {
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockActiveVisitCard(sql, visitId).pipe(
+          Effect.catchTag("WorkflowConflictError", () => Effect.succeed(null)),
+        );
+        if (card?.state !== "open" || card.stop !== null || !(yield* owesRun(sql, visitId)))
+          return { kind: "skipped" } as const;
+        const outcome = yield* start(sql, card);
+        if (outcome.kind === "retry") return outcome;
+        const started = outcome.kind === "admitted" ? [outcome.job.jobId] : [];
+        yield* sql`UPDATE relay_board_stage_visits SET run_requested=false,
+          approved_route_stage_id=NULL, job_ids=job_ids || ${sql.json(started)}
+          WHERE visit_id=${visitId}`;
+        if (outcome.kind === "refused") {
+          const detail = outcome.reason.slice(0, BOARD_STOP_DETAIL_LIMIT);
+          yield* annotateCard(sql, {
+            ...card,
+            stop: { reason: "job_failed", detail, at: timestamp },
+          });
+        }
+        return outcome;
+      }),
+    );
+  });
+
+export const unendedVisitJob = Effect.fnUntraced(function* (sql: PgClient, visitId: string | null) {
+  if (!visitId) return null;
+  const [job] = yield* sql<{ jobId: string }>`
+    SELECT j.job_id AS "jobId" FROM relay_board_stage_visits v
+    JOIN relay_workflow_jobs j ON j.job_id=v.job_ids ->> -1
+    WHERE v.visit_id=${visitId} AND j.status NOT IN ('done', 'failed', 'cancelled')`;
+  return job?.jobId ?? null;
+});
+
+export const requestRun = Effect.fn("BoardCards.requestRun")(function* (
+  cardId: string,
+  expectedRevision: number,
+) {
+  return yield* inTransaction((sql) =>
+    Effect.gen(function* () {
+      const card = yield* lockCard(sql, cardId);
+      if (card.state === "closed") return yield* closedCard();
+      if (card.revision !== expectedRevision)
+        return yield* new WorkflowConflictError({
+          message: "This card changed. Reload the board before running its stage again.",
+        });
+      const stage = yield* liveStage(sql, card.boardId, card.stageId);
+      if (!stage?.hasSteps)
+        return yield* new WorkflowInvalidError({ message: "This stage has no steps to run." });
+      if (yield* unendedVisitJob(sql, card.activeVisitId))
+        return yield* new WorkflowConflictError({
+          message: "This card's stage job has not finished yet.",
+        });
+      yield* sql`UPDATE relay_board_stage_visits SET run_requested=true,
+        settled_job_id=COALESCE(job_ids ->> -1, settled_job_id)
+        WHERE visit_id=${card.activeVisitId}`;
+      return yield* annotateCard(sql, { ...card, stop: null });
+    }),
+  );
+});
+
+export const stopSteplessVisit = <E, R>(
+  visitId: string,
+  detail: string,
+  cancelUnstarted: (sql: PgClient, jobId: string) => Effect.Effect<boolean, E, R>,
+) =>
+  Effect.gen(function* () {
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockActiveVisitCard(sql, visitId).pipe(
+          Effect.catchTag("WorkflowConflictError", () => Effect.succeed(null)),
+        );
+        const stage =
+          card?.state === "open" ? yield* liveStage(sql, card.boardId, card.stageId) : null;
+        if (!card || !stage || stage.hasSteps) return null;
+        const [visit] = yield* sql<{ runRequested: boolean; jobId: string | null }>`
+          SELECT run_requested AS "runRequested",
+            CASE WHEN settled_job_id IS DISTINCT FROM job_ids ->> -1 THEN job_ids ->> -1 END
+              AS "jobId"
+          FROM relay_board_stage_visits WHERE visit_id=${visitId}`;
+        const cancelled = visit?.jobId ? yield* cancelUnstarted(sql, visit.jobId) : false;
+        if (!visit?.runRequested && !cancelled) return null;
+        yield* sql`UPDATE relay_board_stage_visits SET run_requested=false,
+          settled_job_id=COALESCE(${cancelled ? visit?.jobId : null}, settled_job_id)
+          WHERE visit_id=${visitId}`;
+        return yield* applySettlement(
+          sql,
+          card,
+          visitId,
+          { kind: "stop", reason: "job_cancelled", detail, note: null },
+          timestamp,
+        );
+      }),
+    );
+  });
+
+export type VisitSettlement = { readonly note: string | null } & (
+  | { readonly kind: "move"; readonly stageId: string; readonly reason: string }
+  | { readonly kind: "stop"; readonly reason: CardStop["reason"]; readonly detail: string }
+);
+
+export type SettlingVisit = {
+  readonly visitId: string;
+  readonly stageId: string;
+  readonly approvedRouteStageId: string | null;
+};
+
+const unsettledVisit = Effect.fnUntraced(function* (sql: PgClient, visitId: string, jobId: string) {
+  const [visit] = yield* sql<SettlingVisit & { unsettled: boolean }>`
+    SELECT visit_id AS "visitId", stage_id AS "stageId",
+      approved_route_stage_id AS "approvedRouteStageId",
+      job_ids ->> -1 = ${jobId} AND settled_job_id IS DISTINCT FROM ${jobId} AS unsettled
+    FROM relay_board_stage_visits WHERE visit_id=${visitId}`;
+  return visit?.unsettled ? visit : null;
+});
+
+const applySettlement = Effect.fnUntraced(function* (
+  sql: PgClient,
+  card: BoardCard,
+  visitId: string,
+  settlement: VisitSettlement,
+  timestamp: string,
+) {
+  if (settlement.kind === "stop") {
+    const detail = settlement.detail.slice(0, BOARD_STOP_DETAIL_LIMIT);
+    return yield* annotateCard(sql, {
+      ...card,
+      stop: { reason: settlement.reason, detail, at: timestamp },
+    });
+  }
+  const stage = yield* liveStage(sql, card.boardId, settlement.stageId);
+  if (!stage) return yield* Effect.die(new Error("A settled route leads to a live stage."));
+  const entry = { by: "agent", fromVisitId: visitId, reason: settlement.reason } as const;
+  yield* endVisit(sql, card.cardId, timestamp);
+  yield* startVisit(sql, card.cardId, stage, entry, timestamp);
+  return yield* writeCard(sql, { ...card, stageId: stage.stageId, stop: null });
+});
+
+export const settleVisitJob = <E, R>(
+  visitId: string,
+  jobId: string,
+  decide: (
+    sql: PgClient,
+    card: BoardCard,
+    visit: SettlingVisit,
+  ) => Effect.Effect<VisitSettlement, E, R>,
+) =>
+  Effect.gen(function* () {
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockActiveVisitCard(sql, visitId).pipe(
+          Effect.catchTag("WorkflowConflictError", () => Effect.succeed(null)),
+        );
+        const visit = card?.state === "open" ? yield* unsettledVisit(sql, visitId, jobId) : null;
+        if (!card || !visit) return null;
+        const settlement = yield* decide(sql, card, visit);
+        yield* sql`UPDATE relay_board_stage_visits SET settled_job_id=${jobId},
+          handoff_note=COALESCE(${settlement.note}, handoff_note)
+          WHERE visit_id=${visitId}`;
+        return yield* applySettlement(sql, card, visitId, settlement, timestamp);
+      }),
+    );
+  });
+
 export const setHandoffNote = Effect.fn("BoardCards.setHandoffNote")(function* (
   visitId: string,
   note: string,
@@ -332,94 +493,4 @@ export const setHandoffNote = Effect.fn("BoardCards.setHandoffNote")(function* (
       return yield* requireVisit(sql, visitId);
     }),
   );
-});
-
-const currentJobs = Effect.fnUntraced(function* (jobIds: ReadonlyArray<string>) {
-  if (jobIds.length === 0) return new Map<string, BoardCardJob>();
-  const db = yield* RelayDb;
-  const rows = yield* db
-    .select({
-      jobId: jobs.jobId,
-      status: jobs.status,
-      queueReason: drizzleSql<WorkflowQueueReason | null>`${jobs.summary}->'queueReason'`,
-      needsAttention: summaryNeedsAttention,
-    })
-    .from(jobs)
-    .where(inArray(jobs.jobId, [...jobIds]))
-    .pipe(Effect.mapError(toPersistenceError));
-  return new Map(rows.map((job): [string, BoardCardJob] => [job.jobId, job]));
-});
-
-export const openCards = Effect.fn("BoardCards.openCards")(function* (boardId: string) {
-  const rows = yield* withSql(
-    (sql) =>
-      sql<CardRow & { currentJobId: string | null }>`
-      ${selectCards(sql, sql`, v.job_ids ->> -1 AS "currentJobId"`)}
-      WHERE c.board_id=${boardId} AND c.state='open'
-      ORDER BY v.entered_at, c.card_id
-      LIMIT ${BOARD_SNAPSHOT_CARD_LIMIT + 1}`,
-  );
-  const shown = rows.slice(0, BOARD_SNAPSHOT_CARD_LIMIT);
-  const jobsById = yield* currentJobs(shown.flatMap(({ currentJobId }) => currentJobId ?? []));
-  return {
-    cards: shown.map(({ currentJobId, ...row }) => ({
-      ...toCard(row),
-      job: (currentJobId === null ? undefined : jobsById.get(currentJobId)) ?? null,
-    })),
-    truncated: rows.length > BOARD_SNAPSHOT_CARD_LIMIT,
-  };
-});
-
-export const readCard = Effect.fn("BoardCards.readCard")(function* (
-  repositoryId: string,
-  cardId: string,
-) {
-  return yield* inSnapshot((sql) =>
-    Effect.gen(function* () {
-      const card = yield* selectCard(sql, cardId);
-      if (!card || card.repositoryId !== repositoryId) return null;
-      const visits = yield* sql<StageVisit>`SELECT ${visitColumns(sql)}
-        FROM relay_board_stage_visits WHERE card_id=${cardId} ORDER BY sequence`;
-      return { card, visits };
-    }),
-  );
-});
-
-const ClosedCardCursor = Schema.Struct({
-  version: Schema.Literal(1),
-  repositoryId: Schema.String,
-  closedAt: Schema.String.check(Schema.isMaxLength(64)),
-  cardId: Schema.String.check(Schema.isMaxLength(64)),
-});
-const decodeCursor = Schema.decodeEffect(Schema.fromJsonString(ClosedCardCursor));
-const encodeCursor = Schema.encodeSync(Schema.fromJsonString(ClosedCardCursor));
-const staleCursor = invalid("This list of closed cards is out of date. Reload it.");
-
-export const pageClosedCards = Effect.fn("BoardCards.pageClosedCards")(function* (
-  repositoryId: string,
-  cursorText: string | undefined,
-) {
-  const cursor =
-    cursorText === undefined
-      ? null
-      : yield* decodeCursor(cursorText).pipe(Effect.mapError(staleCursor));
-  if (cursor && cursor.repositoryId !== repositoryId) return yield* staleCursor();
-  const rows = yield* withSql(
-    (sql) =>
-      sql<CardRow>`${selectCards(sql)}
-      WHERE c.board_id=(SELECT board_id FROM relay_boards WHERE repository_id=${repositoryId})
-        AND c.state='closed'
-        ${cursor ? sql`AND (c.closed_at, c.card_id) < (${cursor.closedAt}, ${cursor.cardId})` : sql``}
-      ORDER BY c.closed_at DESC, c.card_id DESC
-      LIMIT ${BOARD_CLOSED_CARD_PAGE_SIZE + 1}`,
-  );
-  const cards = rows.slice(0, BOARD_CLOSED_CARD_PAGE_SIZE).map(toCard);
-  const last = cards.at(-1);
-  return {
-    cards,
-    nextCursor:
-      rows.length > BOARD_CLOSED_CARD_PAGE_SIZE && last?.closedAt
-        ? encodeCursor({ version: 1, repositoryId, closedAt: last.closedAt, cardId: last.cardId })
-        : null,
-  };
 });

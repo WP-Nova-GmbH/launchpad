@@ -424,7 +424,8 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
     const definition = yield* store.get(job.workflowId);
     if (!definition || definition.archived || definition.definition.target.kind !== "vm")
       return job;
-    const subjectIssue = !automatic && workflowCommitSubjectStartIssue(definition.definition);
+    const subjectIssue =
+      !automatic && workflowCommitSubjectStartIssue(definition.definition, job.board?.issueKey);
     if (subjectIssue)
       return (yield* store.rejectQueuedVmStart(
         row,

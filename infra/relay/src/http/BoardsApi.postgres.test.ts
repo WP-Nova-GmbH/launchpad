@@ -2,16 +2,29 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as BoardCards from "../boards/BoardCards.ts";
 import * as Boards from "../boards/Boards.ts";
-import { openCard } from "../boards/test-board.ts";
+import * as StageRuns from "../boards/StageRuns.ts";
+import { openCard, readCard, visitsOf } from "../boards/test-board.ts";
 import { asUser, databaseUrl, withDatabase } from "../boards/test-fixture.ts";
+import { currentVisit, endJob, enterStage, setupFlow } from "../boards/test-settle.ts";
+import { withStages } from "../boards/test-stage.ts";
+import { RelayDb } from "../db.ts";
 import {
   createBoard,
   listBoardSources,
+  moveBoardCard,
   pageClosedBoardCards,
   readBoard,
   readBoardCard,
+  runBoardStageAgain,
   saveBoard,
 } from "./BoardsApi.ts";
+
+const pendingControlOf = Effect.fnUntraced(function* (jobId: string) {
+  const sql = (yield* RelayDb).$client;
+  const [row] = yield* sql<{ status: string; pending: unknown }>`
+    SELECT status, pending_control AS pending FROM relay_workflow_jobs WHERE job_id=${jobId}`;
+  return row;
+});
 
 describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
   it.effect("lets anyone with repository access read and only maintainers or admins create", () =>
@@ -167,6 +180,159 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
         expect(
           (yield* Effect.flip(asUser("maintainer")(readBoardCard("repo-2", card.cardId))))._tag,
         ).toBe("RelayTenancyNotFoundError");
+      }),
+    ),
+  );
+
+  it.effect("lets anyone with repository access move a card with the revision they saw", () =>
+    withStages(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const card = yield* openCard("1");
+        const request = { expectedRevision: card.revision, stageId: "plan" };
+        for (const [userId, repositoryId] of [
+          ["stranger", "repo"],
+          ["newcomer", "repo"],
+          ["maintainer", "repo-2"],
+        ] as const) {
+          const denied = yield* Effect.flip(
+            asUser(userId)(moveBoardCard(repositoryId, card.cardId, request)),
+          );
+          expect([userId, denied._tag]).toEqual([userId, "RelayTenancyNotFoundError"]);
+        }
+        const missing = { ...request, stageId: "missing" };
+        expect(
+          yield* Effect.flip(asUser("developer")(moveBoardCard("repo", card.cardId, missing))),
+        ).toMatchObject({
+          _tag: "WorkflowInvalidError",
+          message: "That stage is not on this board.",
+        });
+        const moved = yield* asUser("developer")(moveBoardCard("repo", card.cardId, request));
+        expect(moved).toMatchObject({ stageId: "plan", revision: card.revision + 1 });
+        expect((yield* visitsOf(card.cardId)).at(-1)?.entry).toEqual({
+          by: "person",
+          userId: "developer",
+        });
+        expect(
+          yield* Effect.flip(asUser("developer")(moveBoardCard("repo", card.cardId, request))),
+        ).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message: "This card changed. Reload the board before moving it.",
+        });
+      }),
+    ),
+  );
+
+  it.effect("moves a card past a running job only when the move confirms cancelling it", () =>
+    withStages(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const { card, jobId } = yield* enterStage("1", "implement");
+        const request = { expectedRevision: card.revision, stageId: "plan" };
+        expect(
+          yield* Effect.flip(asUser("developer")(moveBoardCard("repo", card.cardId, request))),
+        ).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message:
+            "This card's stage job has not finished. Confirm cancelling it to move the card.",
+        });
+        expect((yield* readCard(card.cardId))?.stageId).toBe("implement");
+        const confirmed = { ...request, cancelRunningJob: true };
+        const moved = yield* asUser("developer")(moveBoardCard("repo", card.cardId, confirmed));
+        expect(moved).toMatchObject({ stageId: "plan", stop: null });
+        expect(yield* pendingControlOf(jobId)).toEqual({
+          status: "cancelling",
+          pending: { userId: "developer", authority: "board", response: { operation: "cancel" } },
+        });
+        expect((yield* StageRuns.sweep()).started).toHaveLength(1);
+        yield* endJob(jobId, { status: "cancelled" });
+        expect((yield* StageRuns.sweep()).settled).toEqual([]);
+        expect(yield* readCard(card.cardId)).toMatchObject({ stageId: "plan", stop: null });
+      }),
+    ),
+  );
+
+  it.effect("runs a stopped card's stage again in the same visit without staling a move", () =>
+    withStages(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const { card, visitId } = yield* enterStage("1", "implement");
+        const reasons = [
+          "job_failed",
+          "job_cancelled",
+          "route_invalid",
+          "needs_attention",
+        ] as const;
+        for (const [index, reason] of reasons.entries()) {
+          const { jobId } = yield* currentVisit(card.cardId);
+          yield* endJob(jobId!, { status: "failed", detail: "The agent crashed." });
+          yield* StageRuns.sweep();
+          const stop = { reason, detail: "Stopped.", at: "2026-12-03T00:00:00.000Z" };
+          const stopped = yield* BoardCards.setStop(visitId, stop);
+          expect(stopped.stop?.reason).toBe(reason);
+          const again = yield* asUser("developer")(
+            runBoardStageAgain("repo", card.cardId, { expectedRevision: stopped.revision }),
+          );
+          expect(again).toMatchObject({ stop: null, revision: card.revision });
+          expect((yield* StageRuns.sweep()).started).toHaveLength(1);
+          expect(yield* currentVisit(card.cardId)).toMatchObject({ visitId, jobCount: index + 2 });
+        }
+        const seenBefore = { expectedRevision: card.revision, stageId: "plan" };
+        const moved = yield* asUser("maintainer")(
+          moveBoardCard("repo", card.cardId, { ...seenBefore, cancelRunningJob: true }),
+        );
+        expect(moved).toMatchObject({ stageId: "plan", revision: card.revision + 1 });
+      }),
+    ),
+  );
+
+  it.effect("keeps a Run again pressed before the ended job settled", () =>
+    withStages(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const { card, jobId } = yield* enterStage("1", "implement");
+        yield* endJob(jobId, { status: "failed", detail: "The agent crashed." });
+        yield* asUser("developer")(
+          runBoardStageAgain("repo", card.cardId, { expectedRevision: card.revision }),
+        );
+        const swept = yield* StageRuns.sweep();
+        expect(swept).toMatchObject({ settled: [] });
+        expect(swept.started).toHaveLength(1);
+        expect(yield* readCard(card.cardId)).toMatchObject({ stageId: "implement", stop: null });
+      }),
+    ),
+  );
+
+  it.effect("refuses Run again without a finished job in a stage with steps on an open card", () =>
+    withStages(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const run = (userId: string, card: { cardId: string; revision: number }) =>
+          Effect.flip(
+            asUser(userId)(
+              runBoardStageAgain("repo", card.cardId, { expectedRevision: card.revision }),
+            ),
+          );
+        const { card: running } = yield* enterStage("1", "implement");
+        expect(yield* run("developer", running)).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message: "This card's stage job has not finished yet.",
+        });
+        expect(yield* run("developer", { ...running, revision: 0 })).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message: "This card changed. Reload the board before running its stage again.",
+        });
+        expect((yield* run("stranger", running))._tag).toBe("RelayTenancyNotFoundError");
+        const holding = yield* openCard("2");
+        expect(yield* run("developer", holding)).toMatchObject({
+          _tag: "WorkflowInvalidError",
+          message: "This stage has no steps to run.",
+        });
+        const closed = yield* BoardCards.closeCard(running.cardId);
+        expect(yield* run("developer", closed)).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message: "This card is closed. Reload the board.",
+        });
       }),
     ),
   );

@@ -181,8 +181,8 @@ it.effect.each([false, true])(
         const f = yield* signedHarness(publishing);
         for (const input of [control("status"), request()]) {
           const { response, signed } = yield* f.send(input);
-          assert.equal(decodeResponse(response).workflowResult?.protocol, 9);
-          assert.equal(decodeProof(signed).workflowResult?.protocol, 9);
+          assert.equal(decodeResponse(response).workflowResult?.protocol, 10);
+          assert.equal(decodeProof(signed).workflowResult?.protocol, 10);
         }
         yield* f.h.complete;
         const review = yield* f.send({ ...control("status"), userId: "bob" });
@@ -194,7 +194,7 @@ it.effect.each([false, true])(
           ...control("status"),
           origin: { kind: "manual", userId: "user-1" },
         });
-        assert.equal(modern.response.workflowResult?.protocol, 9);
+        assert.equal(modern.response.workflowResult?.protocol, 10);
       }),
     ),
 );
@@ -215,7 +215,7 @@ it.effect("real signed cancellation persists before acceptance with revoked poli
       assert.equal(missingHuman.response.workflowResult?.outcome, "conflict");
       const cancel = yield* f.send({ ...automated(control("cancel")), requestedBy: "bob" });
       assert.equal(cancel.response.workflowResult?.outcome, "cancelled");
-      assert.equal(cancel.response.workflowResult?.protocol, 9);
+      assert.equal(cancel.response.workflowResult?.protocol, 10);
       assert.isTrue(yield* f.invoke(cancel.proof).pipe(Effect.isFailure));
       const restarted = yield* f.h.newRunner.pipe(
         Effect.provideService(RepositoryAccess, f.auth.access),
@@ -728,8 +728,8 @@ it.effect.each([false, true])(
         for (const operation of ["cancel", "status"] as const) {
           const result = yield* f.send({ ...control(operation), userId: "bob" });
           assert.equal(result.response.workflowResult?.outcome, "cancelled");
-          assert.equal(decodeResponse(result.response).workflowResult?.protocol, 9);
-          assert.equal(decodeProof(result.signed).workflowResult?.protocol, 9);
+          assert.equal(decodeResponse(result.response).workflowResult?.protocol, 10);
+          assert.equal(decodeProof(result.signed).workflowResult?.protocol, 10);
           assert.isTrue(yield* f.invoke(result.proof).pipe(Effect.isFailure));
         }
         const wrongOrigin = yield* f.send({

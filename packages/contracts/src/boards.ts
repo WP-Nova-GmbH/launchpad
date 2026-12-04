@@ -3,17 +3,20 @@ import { TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   RepositoryWorkflowJob,
   WORKFLOW_CONVERSATION_REASON_LIMIT,
+  WORKFLOW_HANDOFF_NOTE_LIMIT,
   WORKFLOW_MAX_STEPS,
+  WORKFLOW_STAGE_DESCRIPTION_LIMIT,
   WorkflowQueueReason,
   WorkflowStep,
   workflowDefinitionError,
 } from "./workflows.ts";
 
 export const BOARD_MAX_STAGES = 20;
-export const BOARD_STAGE_DESCRIPTION_LIMIT = 500;
-export const BOARD_HANDOFF_NOTE_LIMIT = 8_000;
+export const BOARD_STAGE_DESCRIPTION_LIMIT = WORKFLOW_STAGE_DESCRIPTION_LIMIT;
+export const BOARD_HANDOFF_NOTE_LIMIT = WORKFLOW_HANDOFF_NOTE_LIMIT;
 export const BOARD_SNAPSHOT_CARD_LIMIT = 500;
 export const BOARD_CLOSED_CARD_PAGE_SIZE = 50;
+export const BOARD_STOP_DETAIL_LIMIT = 2_000;
 
 const Label = TrimmedNonEmptyString.check(Schema.isMaxLength(120));
 const Revision = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -111,7 +114,7 @@ export type BoardIssue = typeof BoardIssue.Type;
 
 export const CardStop = Schema.Struct({
   reason: Schema.Literals(["job_failed", "job_cancelled", "route_invalid", "needs_attention"]),
-  detail: Schema.String.check(Schema.isMaxLength(2_000)),
+  detail: Schema.String.check(Schema.isMaxLength(BOARD_STOP_DETAIL_LIMIT)),
   at: Timestamp,
 });
 export type CardStop = typeof CardStop.Type;
@@ -199,6 +202,16 @@ export const BoardCardDetail = Schema.Struct({
   visits: Schema.Array(StageVisit),
 });
 export type BoardCardDetail = typeof BoardCardDetail.Type;
+
+export const MoveBoardCard = Schema.Struct({
+  expectedRevision: Revision,
+  stageId: BoardStageId,
+  cancelRunningJob: Schema.optional(Schema.Boolean),
+});
+export type MoveBoardCard = typeof MoveBoardCard.Type;
+
+export const RunBoardStageAgain = Schema.Struct({ expectedRevision: Revision });
+export type RunBoardStageAgain = typeof RunBoardStageAgain.Type;
 
 export const ClosedCardPageQuery = Schema.Struct({
   state: Schema.Literal("closed"),

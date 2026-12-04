@@ -1,6 +1,7 @@
 import type { BoardStage, CardStop, BoardIssue, VisitEntry } from "@t3tools/contracts/boards";
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   index,
   integer,
@@ -98,6 +99,9 @@ export const relayBoardStageVisits = pgTable(
       .$type<ReadonlyArray<string>>()
       .default(sql`'[]'::jsonb`),
     handoffNote: text("handoff_note"),
+    runRequested: boolean("run_requested").notNull().default(false),
+    settledJobId: text("settled_job_id"),
+    approvedRouteStageId: varchar("approved_route_stage_id", { length: 64 }),
     enteredAt: text("entered_at").notNull(),
     leftAt: text("left_at"),
   },

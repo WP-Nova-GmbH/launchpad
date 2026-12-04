@@ -15,6 +15,7 @@ import * as Wake from "./WorkflowWake.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { RelayDb } from "../db.ts";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
+import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { configLayer, defaultTransport } from "../workflowSources/test-fixture.ts";
 
 it.effect("coalesces wake bursts and periodic overlap through the same drain gate", () =>
@@ -78,6 +79,7 @@ it.effect("keeps Node wake work alive after the HTTP child scope returns", () =>
       // This unscoped wake only drains the fake Workflows service.
       Layer.succeed(RelayDb, {} as RelayDb["Service"]),
       Layer.mock(RelaySecretBox)({}),
+      Layer.succeed(ThreadVmRuntimeConfiguration, { settings: undefined }),
       NodeCrypto.layer,
       configLayer,
       defaultTransport,

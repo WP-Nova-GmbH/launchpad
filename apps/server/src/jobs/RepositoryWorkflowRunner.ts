@@ -84,6 +84,7 @@ import {
   withConversationAnswerSummaries,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
+import { agentRouteEntry, personRouteEntry, workflowRoutePrompt } from "./workflowRoute.ts";
 import {
   WORKFLOW_FREE_TEXT_QUESTION,
   parseWorkflowQuestion,
@@ -167,16 +168,20 @@ function resolvedWorkflowTurnId(thread: OrchestrationThread | null, promptId: st
   return thread?.promptQueue?.finalizedTurnId === turnId ? turnId : null;
 }
 
-/** The part of one turn's assistant messages that holds its Conversation question. */
-function conversationTurnText(thread: OrchestrationThread | null, turnId: string) {
-  return workflowQuestionText(
+function assistantTurnTexts(thread: OrchestrationThread | null, turnId: string) {
+  return (
     thread?.messages
       .filter(
         (message) =>
           message.role === "assistant" && message.turnId === turnId && message.text.trim(),
       )
-      .map((message) => message.text) ?? [],
+      .map((message) => message.text) ?? []
   );
+}
+
+/** The part of one turn's assistant messages that holds its Conversation question. */
+function conversationTurnText(thread: OrchestrationThread | null, turnId: string) {
+  return workflowQuestionText(assistantTurnTexts(thread, turnId));
 }
 
 function workflowPromptCommandId(run: WorkflowRun) {
@@ -661,17 +666,17 @@ export const make = Effect.gen(function* () {
     return scope;
   };
   const requireExecution = (run: WorkflowRun) =>
-    workflowRunOrigin(run).kind === "automation"
-      ? access.requireWorkflowProject({
+    workflowRunOrigin(run).kind === "manual"
+      ? access.requireProject(
+          { user: { userId: run.userId!, displayName: null, imageUrl: null } },
+          run.runtime.projectId,
+        )
+      : access.requireWorkflowProject({
           organizationId: run.workflow.organizationId,
           repositoryId: run.workflow.repositoryId,
           projectId: run.runtime.projectId,
           repositoryCanonicalKey: run.repositoryCanonicalKey,
-        })
-      : access.requireProject(
-          { user: { userId: run.userId!, displayName: null, imageUrl: null } },
-          run.runtime.projectId,
-        );
+        });
   const blockedExecutionDetail =
     "Repository access is unavailable. Cancel this run or restore its repository binding.";
   // Fence new work against policy changes; completion evidence and owned cleanup stay outside.
@@ -830,6 +835,7 @@ export const make = Effect.gen(function* () {
               `Job context:\n${task.jobContext}`,
               task.reviewConstraint,
               ...(conversation ? [workflowConversationProtocol(0)] : []),
+              ...workflowRoutePrompt(run, step),
             ];
         const acknowledgement = yield* engine
           .dispatch({
@@ -864,7 +870,7 @@ export const make = Effect.gen(function* () {
             // A Conversation answer is the person's own message, not the workflow's.
             ...(answer
               ? { author: { userId: answer.userId, displayName: null, imageUrl: null } }
-              : workflowRunOrigin(run).kind === "automation"
+              : workflowRunOrigin(run).kind !== "manual"
                 ? {
                     workflowOrigin: {
                       kind: "automation" as const,
@@ -2050,7 +2056,11 @@ export const make = Effect.gen(function* () {
             },
           },
         };
-      } else if (step?.kind === "agent")
+      } else if (step?.kind === "agent") {
+        const routed = result
+          ? agentRouteEntry(next, step.id, assistantTurnTexts(thread, result.turnId))
+          : null;
+        const skipDetails = routed ? (routed.handoffNote ?? null) : (asked?.details ?? null);
         next = advanceWorkflow({
           ...next,
           sequence: {
@@ -2066,12 +2076,14 @@ export const make = Effect.gen(function* () {
                 checkpoint: result,
                 head: next.preparedHead,
                 ...(skipped
-                  ? { endedByAgent: { reason: workflowQuestionSkipReason(asked.details) } }
+                  ? { endedByAgent: { reason: workflowQuestionSkipReason(skipDetails) } }
                   : {}),
+                ...routed,
               },
             ],
           },
         });
+      }
     }
     const review = next.progress.checkpoint;
     if (
@@ -2292,13 +2304,15 @@ export const make = Effect.gen(function* () {
         !origin ||
         (run && !sameWorkflowOrigin(workflowRunOrigin(run), origin)) ||
         (run && run.repositoryCanonicalKey !== request.repositoryCanonicalKey) ||
-        (origin.kind === "automation" &&
+        ((origin.kind === "automation" || origin.kind === "board") &&
           (origin.organizationId !== request.control.organizationId ||
             origin.repositoryId !== request.control.repositoryId ||
             (request.control.operation === "start" &&
               origin.workflowId !== request.control.workflow.workflowId)))
       )
         return result(null, "conflict", "The workflow origin or target does not match this job.");
+      if (origin.kind === "board" && !vm)
+        return result(null, "unavailable", "Board stages run only on workflow VMs.");
       if (!["start", "status"].includes(request.control.operation) && !requestedBy)
         return result(null, "conflict", "A human requester is required for this control.");
       // Keep legacy requesters separate from the original execution identity.
@@ -2529,6 +2543,8 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => new WorkflowRunnerError({ message: error.message })));
       if (request.control.operation === "start") {
         if (run) return result(run);
+        if (origin.kind === "board" && !request.control.routes)
+          return result(null, "invalid_configuration", "A board stage needs its routes.");
         const workflow = request.control.workflow;
         const target = workflow.definition.target;
         const offered = request.control.runtime;
@@ -2559,22 +2575,22 @@ export const make = Effect.gen(function* () {
           runtime.projectId !== request.control.projectId
         )
           return result(null, "unavailable", "Invalid workflow target binding.");
-        const issueKey = vm && origin.kind === "automation" ? request.control.issueKey : undefined;
+        const issueKey = vm && origin.kind !== "manual" ? request.control.issueKey : undefined;
         const subjectIssue = vm && workflowCommitSubjectStartIssue(workflow.definition, issueKey);
         if (subjectIssue) return result(null, "invalid_configuration", subjectIssue);
         if (yield* store.isExecuting())
           return result(null, "busy", "Another workflow is executing on this environment.");
         if (!vm)
           yield* (
-            origin.kind === "automation"
-              ? access.requireWorkflowProject({
-                  ...request.control,
-                  repositoryCanonicalKey: request.repositoryCanonicalKey,
-                })
-              : access.requireProject(
+            origin.kind === "manual"
+              ? access.requireProject(
                   { user: { userId: origin.userId, displayName: null, imageUrl: null } },
                   request.control.projectId,
                 )
+              : access.requireWorkflowProject({
+                  ...request.control,
+                  repositoryCanonicalKey: request.repositoryCanonicalKey,
+                })
           ).pipe(Effect.mapError((error) => new WorkflowRunnerError({ message: error.message })));
         const project = yield* query
           .getProjectShellById(request.control.projectId)
@@ -2745,6 +2761,7 @@ export const make = Effect.gen(function* () {
           repositoryCanonicalKey: request.repositoryCanonicalKey,
           instruction: request.instruction,
           ...(issueKey ? { issueKey } : {}),
+          ...(origin.kind === "board" ? { routes: request.control.routes } : {}),
           runtime,
           workflow: {
             ...workflow,
@@ -3131,6 +3148,7 @@ export const make = Effect.gen(function* () {
                     generation: sequence.generation,
                     checkpoint: checkpoint.result,
                     head: run.preparedHead,
+                    ...personRouteEntry(run, step!.id, checkpoint.details),
                   },
                 ],
               },

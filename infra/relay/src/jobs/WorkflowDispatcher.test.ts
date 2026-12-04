@@ -104,7 +104,7 @@ const initial: WorkflowJobRecord = {
   },
 };
 const accepted: WorkflowControlResult = {
-  protocol: 9,
+  protocol: 10,
   outcome: "accepted",
   detail: null,
   progress: {
@@ -117,7 +117,7 @@ const accepted: WorkflowControlResult = {
   },
 };
 const missing: WorkflowControlResult = {
-  protocol: 9,
+  protocol: 10,
   outcome: "missing",
   detail: null,
   progress: null,
@@ -383,7 +383,7 @@ const harness = Effect.gen(function* () {
                 accepted: true,
                 workflowResult: {
                   ...accepted,
-                  protocol: 9 as const,
+                  protocol: 10 as const,
                   actions: ["push" as const, "open_pull_request" as const],
                 },
               };
@@ -392,7 +392,7 @@ const harness = Effect.gen(function* () {
               accepted: false,
               workflowResult: {
                 ...((yield* Ref.get(reply)) ?? missing),
-                protocol: 9 as const,
+                protocol: 10 as const,
                 actions: ["push" as const, "open_pull_request" as const],
               },
             };
@@ -1081,11 +1081,11 @@ it.effect(
     }),
 );
 
-it.effect("pins protocol 9 with the offer and rejects downgrade completion or approval", () =>
+it.effect("pins protocol 10 with the offer and rejects downgrade completion or approval", () =>
   Effect.gen(function* () {
     const h = yield* harness;
     yield* h.refresh;
-    assert.strictEqual((yield* Ref.get(h.row)).record.requiredProtocol, 9);
+    assert.strictEqual((yield* Ref.get(h.row)).record.requiredProtocol, 10);
     const progress = { ...accepted.progress!, status: "done" as const, revision: 20 };
     yield* Ref.set(h.reply, { ...accepted, progress });
     yield* Ref.set(h.mode, "protocol2");
@@ -1283,6 +1283,30 @@ it.effect("rechecks saved checkpoint roles before delivering after reconnect", (
   }),
 );
 
+it.effect("ignores board cancel authority on a job that is not a board job", () =>
+  Effect.gen(function* () {
+    const h = yield* harness;
+    yield* h.refresh;
+    yield* Ref.set(h.role, "developer");
+    yield* Ref.update(h.row, (row) => ({
+      ...row,
+      status: "cancelling" as const,
+      record: { ...row.record, status: "cancelling" as const },
+      pendingControl: {
+        userId: "responder",
+        response: { operation: "cancel" as const },
+        authority: "board" as const,
+      },
+    }));
+    const withdrawn = yield* h.refresh;
+    assert.include(withdrawn!.detail!, "no longer has permission");
+    assert.lengthOf(
+      (yield* Ref.get(h.controls)).filter((control) => control.operation === "cancel"),
+      0,
+    );
+  }),
+);
+
 it.effect("leaves Review open when the reviewer selects a skill on an older environment", () =>
   Effect.gen(function* () {
     const h = yield* harness;
@@ -1413,7 +1437,7 @@ it.effect("a saved Pause holds an accepted capacity waiter before any advancing 
 );
 
 it.effect(
-  "requires publishing capabilities before offering and retains protocol 9 across downgrade",
+  "requires publishing capabilities before offering and retains protocol 10 across downgrade",
   () =>
     Effect.gen(function* () {
       const h = yield* harness;
@@ -1439,7 +1463,7 @@ it.effect(
       assert.equal((yield* Ref.get(h.offers)).length, 0);
       yield* Ref.set(h.mode, "publishing");
       assert.equal((yield* h.refresh)?.status, "running");
-      assert.equal((yield* Ref.get(h.row)).record.requiredProtocol, 9);
+      assert.equal((yield* Ref.get(h.row)).record.requiredProtocol, 10);
       assert.equal((yield* Ref.get(h.offers)).length, 1);
       yield* Ref.set(h.reply, {
         ...accepted,
@@ -1449,7 +1473,7 @@ it.effect(
       yield* Ref.set(h.mode, "online");
       const held = yield* h.refresh;
       assert.equal(held?.status, "running");
-      assert.equal(held?.requiredProtocol, 9);
+      assert.equal(held?.requiredProtocol, 10);
       assert.include(held!.detail!, "Update this environment");
     }),
 );

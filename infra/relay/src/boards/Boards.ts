@@ -6,7 +6,7 @@ import {
   type WorkflowVmModelCatalog,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
-import { openCards } from "./BoardCards.ts";
+import { openCards } from "./BoardCardReads.ts";
 import { boardVmDefinitionIssue } from "./BoardSave.ts";
 import {
   type BoardScope,

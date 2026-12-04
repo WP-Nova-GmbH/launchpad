@@ -23,6 +23,8 @@ import {
   WorkflowResponseSummary,
   WorkflowManualControl,
   WorkflowManualPause,
+  WorkflowStageRoutes,
+  WorkflowStepProgress,
   type WorkflowRecoveryManifest,
 } from "@t3tools/contracts/workflows";
 import {
@@ -67,6 +69,8 @@ export const WorkflowSequence = Schema.Struct({
       head: Schema.NullOr(Schema.String),
       /** A Conversation step the agent ended because it had no questions. */
       endedByAgent: Schema.optional(Schema.Struct({ reason: Schema.String })),
+      route: WorkflowStepProgress.fields.route,
+      handoffNote: WorkflowStepProgress.fields.handoffNote,
     }),
   ),
   responses: Schema.Array(WorkflowResponseSummary),
@@ -154,6 +158,7 @@ export const WorkflowRun = Schema.Struct({
   repositoryCanonicalKey: Schema.String,
   instruction: Schema.String,
   issueKey: Schema.optional(WorkflowIssueSnapshot.fields.identifier),
+  routes: Schema.optional(WorkflowStageRoutes),
   workflow: RepositoryWorkflow,
   runtime: WorkflowRunRuntime,
   progress: WorkflowJobProgress,

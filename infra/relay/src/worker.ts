@@ -102,6 +102,7 @@ import { workflowsApi } from "./http/WorkflowsApi.ts";
 import { boardsApi } from "./http/BoardsApi.ts";
 import { deliverPendingWorkflowJobs } from "./jobs/WorkflowDispatcher.ts";
 import { deliverLinearIssueStatuses } from "./workflowEvents/IssueStatus.ts";
+import * as StageRuns from "./boards/StageRuns.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as RelayDb from "./db.ts";
@@ -615,6 +616,8 @@ export const ApiLive = Api.make(
       deliverPendingWorkflowJobs().pipe(
         Effect.ignoreCause({ log: true }),
         Effect.andThen(deliverLinearIssueStatuses()),
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(StageRuns.sweep()),
         Effect.ignoreCause({ log: true }),
         Effect.provide(runtimeLayer),
       ),

@@ -2043,20 +2043,20 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
         };
       }
     }
+    const workflowOrigin =
+      origin?.kind === "automation" || origin?.kind === "board" ? origin : undefined;
     if (
       (origin === undefined && proof.sub.startsWith("workflow:")) ||
       (origin !== undefined && !proof.workflowControl) ||
-      (origin?.kind === "automation" &&
-        ((!workflowVm && principal?.kind !== "machine") ||
+      (workflowOrigin &&
+        ((!workflowVm && (workflowOrigin.kind === "board" || principal?.kind !== "machine")) ||
           proof.sub !== `workflow:${proof.jobId}` ||
-          origin.organizationId !== proof.workflowControl?.organizationId ||
-          origin.repositoryId !== proof.workflowControl?.repositoryId ||
+          workflowOrigin.organizationId !== proof.workflowControl?.organizationId ||
+          workflowOrigin.repositoryId !== proof.workflowControl?.repositoryId ||
           (proof.workflowControl.operation === "start" &&
-            origin.workflowId !== proof.workflowControl.workflow.workflowId))) ||
+            workflowOrigin.workflowId !== proof.workflowControl.workflow.workflowId))) ||
       (origin?.kind === "manual" && proof.sub !== (proof.requestedBy ?? origin.userId)) ||
-      (origin?.kind !== "automation" &&
-        proof.requestedBy !== undefined &&
-        proof.requestedBy !== proof.sub)
+      (!workflowOrigin && proof.requestedBy !== undefined && proof.requestedBy !== proof.sub)
     )
       return yield* new EnvironmentHttpUnauthorizedError({
         message: "Invalid workflow origin or requester.",
@@ -2104,7 +2104,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
           : yield* dependencies.workflowRunner
               .handle({
                 jobId: proof.jobId,
-                ...(origin?.kind === "automation" ? {} : { userId: proof.sub }),
+                ...(workflowOrigin ? {} : { userId: proof.sub }),
                 ...(origin === undefined ? {} : { origin }),
                 ...(proof.requestedBy === undefined ? {} : { requestedBy: proof.requestedBy }),
                 repositoryCanonicalKey: proof.repositoryCanonicalKey,

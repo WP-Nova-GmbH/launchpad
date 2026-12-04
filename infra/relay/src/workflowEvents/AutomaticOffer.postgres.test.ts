@@ -91,7 +91,7 @@ const dispatcher = Effect.fnUntraced(function* (jobId: string, store: Workflows[
             return {
               accepted: false,
               workflowResult: {
-                protocol: 9 as const,
+                protocol: 10 as const,
                 outcome: "busy" as const,
                 detail: null,
                 progress: null,
@@ -100,7 +100,7 @@ const dispatcher = Effect.fnUntraced(function* (jobId: string, store: Workflows[
           return {
             accepted: true,
             workflowResult: {
-              protocol: 9 as const,
+              protocol: 10 as const,
               outcome: "accepted" as const,
               detail: null,
               progress: {
@@ -116,7 +116,7 @@ const dispatcher = Effect.fnUntraced(function* (jobId: string, store: Workflows[
         return {
           accepted: false,
           workflowResult: {
-            protocol: 9 as const,
+            protocol: 10 as const,
             outcome:
               input.workflowControl?.operation === "cancel"
                 ? ("cancelled" as const)
@@ -624,7 +624,7 @@ describe("automatic offers (PostgreSQL)", () => {
                 return {
                   accepted: true,
                   workflowResult: {
-                    protocol: 9 as const,
+                    protocol: 10 as const,
                     outcome: "accepted" as const,
                     detail: null,
                     progress: {
@@ -640,7 +640,7 @@ describe("automatic offers (PostgreSQL)", () => {
               return {
                 accepted: false,
                 workflowResult: {
-                  protocol: 9 as const,
+                  protocol: 10 as const,
                   outcome: "missing" as const,
                   detail: null,
                   progress: null,

@@ -67,6 +67,7 @@ import {
   WorkflowVmFollowUpPublishingResponse,
 } from "./workflows.ts";
 import {
+  BoardCard,
   BoardCardDetail,
   BoardCardId,
   BoardSnapshot,
@@ -74,6 +75,8 @@ import {
   ClosedCardPage,
   ClosedCardPageQuery,
   CreateBoard,
+  MoveBoardCard,
+  RunBoardStageAgain,
   SaveBoard,
 } from "./boards.ts";
 import {
@@ -4675,6 +4678,20 @@ const RelayBoardsGroup = HttpApiGroup.make("boards")
       headers: RelayBearerRequestHeaders,
       params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
       success: BoardCardDetail,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("moveCard", "/v1/repositories/:repositoryId/board/cards/:cardId/move", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      payload: MoveBoardCard,
+      success: BoardCard,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("runAgain", "/v1/repositories/:repositoryId/board/cards/:cardId/run", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      payload: RunBoardStageAgain,
+      success: BoardCard,
       error: WorkflowErrors,
     }),
     HttpApiEndpoint.get("pageClosedCards", "/v1/repositories/:repositoryId/board/cards", {

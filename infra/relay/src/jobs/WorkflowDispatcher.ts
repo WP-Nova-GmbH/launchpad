@@ -54,6 +54,7 @@ import { Organizations } from "../tenancy/Organizations.ts";
 import { GithubApp } from "../tenancy/GithubApp.ts";
 import { Repositories } from "../tenancy/Repositories.ts";
 import {
+  boardAuthorizesCancel,
   Workflows,
   WorkflowPersistenceError,
   type WorkflowJobRecord,
@@ -77,6 +78,20 @@ const isWorkflowInvalidError = Schema.is(WorkflowInvalidError);
 const isWorkflowQueued = Schema.is(WorkflowQueued);
 
 const publishingRunnerUpdate = "Update the workflow VM runner before publishing.";
+const boardRunnerUpdate = "Update the workflow VM runner before running board stages.";
+
+function vmStartControl(
+  job: RepositoryWorkflowJob,
+  origin: WorkflowOrigin,
+  control: WorkflowControl,
+): WorkflowControl {
+  if (control.operation !== "start") return control;
+  if (origin.kind === "board" && job.board)
+    return { ...control, issueKey: job.board.issueKey, routes: job.board.routes };
+  if (origin.kind === "automation" && job.issueSnapshot)
+    return { ...control, issueKey: job.issueSnapshot.identifier };
+  return control;
+}
 
 function supportsVmPublishing(result: WorkflowControlResult) {
   return (result.vmPublishingProtocol ?? 0) >= WORKFLOW_VM_PUBLISHING_PROTOCOL;
@@ -123,6 +138,7 @@ const canDeliverControl = Effect.fnUntraced(function* (
   userId: string,
   allowRepositoryMember: boolean,
 ) {
+  if (boardAuthorizesCancel(row)) return true;
   const membership = yield* (yield* Organizations).getMembershipForUser({ userId });
   if (membership?.organization.organizationId !== row.organizationId) return false;
   const scope = { membership, repositoryId: row.repositoryId };
@@ -488,13 +504,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           repositoryCanonicalKey: canonicalKey,
           baseBranch: vm?.snapshot.branch ?? "HEAD",
           instruction: job.instruction,
-          workflowControl:
-            vm &&
-            origin.kind === "automation" &&
-            workflowControl.operation === "start" &&
-            job.issueSnapshot
-              ? { ...workflowControl, issueKey: job.issueSnapshot.identifier }
-              : workflowControl,
+          workflowControl: vm ? vmStartControl(job, origin, workflowControl) : workflowControl,
           ...(vm ? { workflowVmBinding: vm.binding } : {}),
         })
         .pipe(
@@ -745,6 +755,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     let knownStart: WorkflowControlResult | undefined;
     if (
       (origin.kind === "automation" ||
+        origin.kind === "board" ||
         vmPublishing ||
         usesOrganizationSkills ||
         usesConversationSteps) &&
@@ -752,11 +763,14 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     ) {
       const { workflowResult: capability } = yield* dispatch({ ...binding, operation: "status" });
       const missingCapability =
-        usesOrganizationSkills && !capability?.organizationSkillPrompts
-          ? "Update this environment before running workflows with organization skills."
-          : usesConversationSteps && !capability?.conversationSteps
-            ? "Update this environment before running workflows with Conversation steps."
-            : null;
+        origin.kind === "board" &&
+        (capability?.protocol ?? 0) < (job.requiredProtocol ?? WORKFLOW_PROTOCOL)
+          ? boardRunnerUpdate
+          : usesOrganizationSkills && !capability?.organizationSkillPrompts
+            ? "Update this environment before running workflows with organization skills."
+            : usesConversationSteps && !capability?.conversationSteps
+              ? "Update this environment before running workflows with Conversation steps."
+              : null;
       if (missingCapability) {
         const detail = missingCapability;
         if (
@@ -827,7 +841,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         job = row.record;
       }
     }
-    if (control.operation === "start" && origin.kind === "manual" && !knownStart) {
+    if (control.operation === "start" && origin.kind !== "automation" && !knownStart) {
       row = yield* update(row!, { ...job, startAttempted: true }, row!.pendingControl, false);
       job = row.record;
     }

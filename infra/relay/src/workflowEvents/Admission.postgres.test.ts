@@ -218,7 +218,7 @@ describe("verified event admission (PostgreSQL)", () => {
           for (const j of jobs) {
             expect(j.submitterUserId).toBeNull();
             expect(j.record).toMatchObject({
-              requiredProtocol: 9,
+              requiredProtocol: 10,
               status: "queued",
               workflow: null,
               progress: null,
