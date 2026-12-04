@@ -1,5 +1,6 @@
 import { ThreadId } from "@t3tools/contracts";
 import { RelayClientPrincipal, type RelayThreadDeletionRequest } from "@t3tools/contracts/relay";
+import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import { RelayDb } from "../db.ts";
 import { makeThreadDeletionStore, type ThreadDeletion } from "../threads/ThreadDeletionStore.ts";
@@ -34,14 +35,15 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
         yield* sql`SELECT thread_id FROM relay_thread_placements WHERE thread_id=${threadId} FOR UPDATE`;
         const prior = yield* store.get(threadId);
         if (prior) {
-          if (prior.requesterUserId !== userId) return yield* tenancyNotFound("thread_not_found");
-          if (
-            prior.operationId !== input.operationId ||
-            prior.generation !== input.expectedGeneration
-          )
-            return yield* tenancyConflict("thread_placement_changed");
+          if (prior.requesterUserId !== userId && prior.ownerUserId !== userId)
+            return yield* tenancyNotFound("thread_not_found");
           return serialize(prior);
         }
+        const operationId =
+          input.operationId ??
+          (yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(
+            Effect.catch(() => relayInternalErrorResponse("internal_error")),
+          ));
         if (hint?.jobId) {
           const jobId = hint.jobId;
           return yield* withSavedWorkflowThread(
@@ -52,7 +54,7 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
                 return serialize(
                   yield* store.begin({
                     threadId,
-                    operationId: input.operationId,
+                    operationId,
                     ownerUserId: null,
                     requesterUserId: userId,
                     generation: input.expectedGeneration,
@@ -71,7 +73,7 @@ export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_d
           store
             .begin({
               threadId,
-              operationId: input.operationId,
+              operationId,
               ownerUserId: userId,
               generation: input.expectedGeneration,
               hostId: settings.hostId,

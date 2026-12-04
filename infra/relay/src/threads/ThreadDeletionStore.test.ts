@@ -527,6 +527,52 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
       );
+      it.effect("a repeated delete returns the existing deletion without a client operation", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const { operationId: _, ...withoutOperation } = f.payload;
+            const first = yield* f.authorized(
+              permanentlyDeleteThread(f.threadId, withoutOperation),
+            );
+            expect(first.operationId).not.toBe(f.payload.operationId);
+            expect(first.operationId).toMatch(/^[0-9a-f-]{36}$/u);
+            expect(yield* f.authorized(permanentlyDeleteThread(f.threadId, f.payload))).toEqual(
+              first,
+            );
+            const staleGeneration = { ...withoutOperation, expectedGeneration: 7 };
+            expect(
+              yield* f.authorized(permanentlyDeleteThread(f.threadId, staleGeneration)),
+            ).toEqual(first);
+            expect(
+              yield* Effect.flip(
+                f.authorized(permanentlyDeleteThread(f.threadId, f.payload), "other-user"),
+              ),
+            ).toMatchObject({ _tag: "RelayTenancyNotFoundError", reason: "thread_not_found" });
+          }),
+        ),
+      );
+      it.effect("the owner gets a deletion the relay started on its own", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const started = yield* f.deletions.begin({
+              ...f.deletionInput,
+              operationId: NodeCrypto.randomUUID(),
+            });
+            expect(yield* f.authorized(permanentlyDeleteThread(f.threadId, f.payload))).toEqual({
+              threadId: f.threadId,
+              operationId: started.operationId,
+              generation: started.generation,
+              phase: "stopping",
+              errorCode: null,
+            });
+            expect((yield* f.authorized(getThreadDeletion(f.threadId))).operationId).toBe(
+              started.operationId,
+            );
+          }),
+        ),
+      );
       it.effect(
         "uses durable native terminal failure identity without inventing a completed backup or re-reading its alias",
         () =>

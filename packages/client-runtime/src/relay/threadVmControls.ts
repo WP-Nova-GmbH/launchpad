@@ -2173,18 +2173,16 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
             });
             if (receipt.threadId === input.threadId)
               invalidateThreadDownloads(registry, session, input.threadId);
+            if (registry.get(managedRelaySessionAtom) === session)
+              registry.set(deletionAtom(key), {
+                accountId: session.accountId,
+                operationId: receipt.operationId,
+              });
             return receipt;
           }
         }
       });
-      if (registry.get(managedRelaySessionAtom) === session) {
-        if (value.type === "delete")
-          registry.set(deletionAtom(key), {
-            accountId: session.accountId,
-            operationId: value.payload.operationId,
-          });
-        registry.refresh(queryAtom(key));
-      }
+      if (registry.get(managedRelaySessionAtom) === session) registry.refresh(queryAtom(key));
       if (registry.get(managedRelaySessionAtom) !== session)
         return yield* new OrchestrationDispatchCommandError({
           message:

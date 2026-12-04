@@ -2409,7 +2409,7 @@ export const RelayThreadVmResetResponse = Schema.Union([
 export type RelayThreadVmResetResponse = typeof RelayThreadVmResetResponse.Type;
 
 export const RelayThreadDeletionRequest = Schema.Struct({
-  operationId: Schema.String.check(Schema.isUUID()),
+  operationId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
   expectedGeneration: Schema.Int.check(Schema.isGreaterThan(0)),
   confirmWorkspaceLoss: Schema.Literal(true),
 });
