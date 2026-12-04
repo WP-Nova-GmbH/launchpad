@@ -159,7 +159,8 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           yield* sql`UPDATE relay_thread_vm_allocations SET template_id = ${input.templateId}
             WHERE allocation_id = ${input.allocationId}`;
         yield* capacity.beginExecution(row.operationId);
-        yield* sql`UPDATE relay_thread_vm_provisions SET phase = 'creating',error_code=NULL WHERE allocation_id = ${input.allocationId}`;
+        yield* sql`UPDATE relay_thread_vm_provisions SET phase = 'creating',error_code=NULL,
+          create_started_at=clock_timestamp() WHERE allocation_id = ${input.allocationId}`;
         return {
           ...row,
           templateId: input.templateId,
@@ -351,6 +352,43 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
             resourceKind: row.resourceKind,
           });
           yield* sql`UPDATE relay_thread_vm_provisions SET phase = 'cancelled', claim_id = NULL, claim_until = NULL, error_code = NULL WHERE allocation_id = ${input.allocationId}`;
+        }),
+      );
+    },
+  );
+  const createCannotLandAnymore = sql`create_started_at <= clock_timestamp() - interval '15 minutes'`;
+  const createWindowClosed = Effect.fn("relay.thread_vm_provision.create_window_closed")(function* (
+    allocationId: string,
+  ) {
+    const rows = yield* sql`SELECT 1 FROM relay_thread_vm_provisions
+        WHERE allocation_id=${allocationId} AND phase='creating' AND ${createCannotLandAnymore}`;
+    return rows.length > 0;
+  });
+  const cancelAbsentCreate = Effect.fn("relay.thread_vm_provision.cancel_absent_create")(
+    function* (input: { allocationId: string; claimId: string }) {
+      return yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const row = yield* locked(input);
+          const closed = yield* createWindowClosed(input.allocationId);
+          if (
+            !closed ||
+            row.phase !== "creating" ||
+            row.computeRef !== null ||
+            row.allocationState !== "deleting"
+          )
+            return yield* conflict("Only a cancelled create past its window can be proven absent");
+          const released = yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
+            WHERE operation_id=${row.operationId} AND allocation_id=${input.allocationId}
+              AND kind='create' AND state='started' AND compute_ref IS NULL RETURNING operation_id`;
+          if (!released.length)
+            return yield* conflict("Creation capacity changed before the absent create settled");
+          yield* allocations.confirmDeleted({
+            allocationId: input.allocationId,
+            computeRef: null,
+            resourceKind: row.resourceKind,
+          });
+          yield* sql`UPDATE relay_thread_vm_provisions SET phase='cancelled',claim_id=NULL,claim_until=NULL,
+            revision=revision+1,error_code=NULL WHERE allocation_id=${input.allocationId}`;
         }),
       );
     },
@@ -745,6 +783,8 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
     defer,
     markCreateUnconfirmed,
     cancelUnstarted,
+    createWindowClosed,
+    cancelAbsentCreate,
     rejectUnstarted,
     rejectCreate,
     claimStartup,

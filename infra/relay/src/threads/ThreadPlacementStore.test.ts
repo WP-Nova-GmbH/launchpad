@@ -84,6 +84,7 @@ import { reconcileThreadVmProvisioning } from "./ThreadVmRuntime.ts";
 import { Template, Sandbox, TemplateError } from "e2b";
 import { vi } from "vite-plus/test";
 import { makeThreadVmCapacityStore } from "./ThreadVmCapacityStore.ts";
+import { threadVmQuotaUsage } from "./ThreadVmQuota.ts";
 import * as Crypto from "effect/Crypto";
 import { makeThreadVmEnrollmentWorker } from "./ThreadVmEnrollmentWorker.ts";
 import { enrollThreadVm } from "../http/ThreadVmEnrollmentApi.ts";
@@ -2466,6 +2467,103 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           });
           yield* f.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()+interval '1 day' WHERE allocation_id=${f.allocationId}`;
         }
+      }),
+    );
+
+    const uncertainCreate = Effect.gen(function* () {
+      const f = yield* provisionFixture;
+      yield* makeThreadVmCapacityStore(f.sql).admitNext(f.hostId);
+      yield* f.provisions.claim("creator", f.hostId);
+      yield* f.provisions.beginCreate({
+        allocationId: f.allocationId,
+        claimId: "creator",
+        templateId: "template:immutable-build",
+      });
+      yield* f.provisions.defer({
+        allocationId: f.allocationId,
+        claimId: "creator",
+        errorCode: "create_uncertain",
+      });
+      const closeCreateWindow = f.sql`UPDATE relay_thread_vm_provisions
+        SET create_started_at=clock_timestamp()-interval '16 minutes' WHERE allocation_id=${f.allocationId}`;
+      const park = f.sql`UPDATE relay_thread_vm_provisions SET retry_at=clock_timestamp()+interval '1 day'
+        WHERE allocation_id=${f.allocationId}`;
+      return { ...f, closeCreateWindow, park };
+    });
+
+    it.effect("frees a cancelled VM slot once E2B still lists no VM after the create window", () =>
+      Effect.gen(function* () {
+        const f = yield* uncertainCreate;
+        yield* f.allocations.requestDeletion(f.allocationId);
+        yield* f.eligible;
+        yield* f.worker().runOne();
+        expect(yield* f.provisions.get(f.allocationId)).toMatchObject({
+          phase: "creating",
+          allocationState: "deleting",
+        });
+        expect(yield* threadVmQuotaUsage(f.sql, f.ownerUserId)).toBe(1);
+        yield* f.closeCreateWindow;
+        yield* f.eligible;
+        yield* f.worker().runOne();
+        expect(f.creates()).toBe(0);
+        expect(yield* f.provisions.get(f.allocationId)).toMatchObject({
+          phase: "cancelled",
+          allocationState: "deleted",
+          errorCode: null,
+        });
+        expect((yield* makeThreadVmCapacityStore(f.sql).get(f.operationId))?.state).toBe(
+          "released",
+        );
+        expect(yield* threadVmQuotaUsage(f.sql, f.ownerUserId)).toBe(0);
+      }),
+    );
+
+    it.effect("keeps an uncertain create that is still wanted, listed, or could still land", () =>
+      Effect.gen(function* () {
+        const wanted = yield* uncertainCreate;
+        yield* wanted.closeCreateWindow;
+        yield* wanted.eligible;
+        yield* wanted.worker().runOne();
+        expect(yield* wanted.provisions.get(wanted.allocationId)).toMatchObject({
+          phase: "creating",
+          allocationState: "creating",
+          errorCode: "create_uncertain",
+        });
+
+        const landing = yield* uncertainCreate;
+        yield* landing.allocations.requestDeletion(landing.allocationId);
+        yield* landing.eligible;
+        yield* landing
+          .worker({
+            ...landing.compute,
+            findOperation: () => landing.closeCreateWindow.pipe(Effect.orDie, Effect.as([])),
+          })
+          .runOne();
+        expect(yield* landing.provisions.get(landing.allocationId)).toMatchObject({
+          phase: "creating",
+          allocationState: "deleting",
+          errorCode: "create_uncertain",
+        });
+
+        const listed = yield* uncertainCreate;
+        yield* listed.compute.create({
+          allocationId: listed.allocationId,
+          operationId: listed.operationId,
+          threadId: listed.threadId,
+          generation: 2,
+          environment: {},
+        });
+        yield* listed.allocations.requestDeletion(listed.allocationId);
+        yield* listed.closeCreateWindow;
+        yield* listed.eligible;
+        yield* listed.worker().runOne();
+        expect(yield* listed.provisions.get(listed.allocationId)).toMatchObject({
+          phase: "created",
+          allocationState: "deleting",
+          computeRef: `vm-${listed.allocationId}`,
+        });
+        yield* wanted.park;
+        yield* landing.park;
       }),
     );
 

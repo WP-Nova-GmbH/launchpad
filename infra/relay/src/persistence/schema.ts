@@ -1970,6 +1970,7 @@ export const relayThreadVmProvisions = pgTable(
     claimId: varchar("claim_id", { length: 64 }),
     claimUntil: timestamp("claim_until", { withTimezone: true }),
     retryAt: timestamp("retry_at", { withTimezone: true }).notNull().defaultNow(),
+    createStartedAt: timestamp("create_started_at", { withTimezone: true }),
     revision: bigint("revision", { mode: "number" }).notNull().default(0),
     errorCode: varchar("error_code", { length: 48 }),
   },

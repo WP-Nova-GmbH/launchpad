@@ -341,7 +341,13 @@ export function makeThreadVmProvisionWorker(
         yield* finish({ sandboxId: row.computeRef });
         return;
       }
+      const absenceIsFinal =
+        row.allocationState === "deleting" && (yield* store.createWindowClosed(row.allocationId));
       const matches = yield* compute.findOperation(row.operationId);
+      if (matches.length === 0 && absenceIsFinal) {
+        yield* store.cancelAbsentCreate(claim);
+        return;
+      }
       const found = matches[0];
       if (
         matches.length !== 1 ||
