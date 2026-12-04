@@ -79,9 +79,10 @@ Forking a work item's thread, or resetting it to start clean, are wanted and def
 
 ## Consequences
 
-- **Closing the card ends continuation.** The card's VM is deleted after confirmed cleanup when
-  the card closes, and a long-lived card drifts from the base branch like any branch. Its
-  conversations and saved results stay readable after the VM is gone.
+- **Continuation lasts while the card is open.** The card's VM is deleted after confirmed cleanup
+  when the card closes, and a long-lived card drifts from the base branch like any branch. Its
+  conversations and saved results stay readable after the VM is gone. A reopened card rebuilds its
+  VM and continues the same work item.
 - **Automation connections are reusable, with explicit repository authorization.** Connect an
   external workspace or site once for automation, then allow selected repositories to use it.
   This avoids repeated setup for repositories sharing an issue tracker without silently sharing

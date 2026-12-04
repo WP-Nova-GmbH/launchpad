@@ -62,15 +62,20 @@ after 30 days.
 
 ## Workflow execution identity
 
-A workflow's saved origin identifies its original human submitter or automation handoff;
-human checkpoint and control requesters remain separate. Legacy manual proofs recover the
-starter from an accepted run, since their signed subject can be a different reviewer.
-Automation requires protocol 8 and the enrolled organization's exact current repository/project
-binding. It never inherits the Linear connection owner's account or grants general session access.
-Removing a binding blocks new work while durable cancellation and owned cleanup remain possible.
-The workflow reader barrier protects saved origins and message attribution from older executors.
-See [dispatch verification](../../apps/server/src/cloud/http.ts) and
-[repository access](../../apps/server/src/auth/RepositoryAccess.ts).
+A workflow's saved origin identifies the board card visit that started it, or for a classic job
+its human submitter or automation handoff; human checkpoint and control requesters remain
+separate. The server accepts a board-origin job only with the relay's signed card VM binding. The
+binding must match the dispatch's job, organization, repository and project, and the receiving
+VM's environment, thread, allocation, generation and operation. The VM's installed or restored
+workflow state must belong to the same card. One card VM runs every stage's job, so the binding is
+checked against the card rather than the job that created the VM, and the proof's subject is the
+card's thread instead of `workflow:<jobId>`. The relay issues a binding only for a running,
+enrolled VM whose card matches the job's origin. A board job never inherits the Linear connection
+owner's account or grants general session access. The workflow reader barrier protects saved
+origins and message attribution from older executors. See
+[dispatch verification](../../apps/server/src/cloud/http.ts),
+[card bindings](../../apps/server/src/jobs/workflowCard.ts) and the relay's
+[VM binding](../../infra/relay/src/jobs/WorkflowVmBinding.ts).
 
 ## The environment is the filesystem boundary
 

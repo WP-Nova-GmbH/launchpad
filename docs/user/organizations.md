@@ -225,8 +225,8 @@ canceled, archived, moved to another team, or loses an intake label. **Closed ca
 Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
 waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails
 or is cancelled, when the agent gives no usable route, or after being sent back too many times.
-Move it or choose **Run again**. The trail on each card shows its recent moves: indigo for an
-agent, amber for a person, and red for a stop.
+Move it or choose **Run this stage again**. Each card shows its recent moves and whether an agent
+or a person made them.
 
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
 to see its stage history, handoff notes, branch and pull request, and to continue its
@@ -347,7 +347,8 @@ repository already has something at an env file's path or where one of its folde
 such as a committed `.env` or a symlink, the run keeps the repository's version, skips that env
 file and shows a warning. Values are not added to the environment of the setup script or the agent's
 commands, so a setup script that needs one should read the file. To rotate a credential, update
-the env file and start a fresh run.
+the env file. Cards that reach their first stage with steps afterwards use the new value; cards
+already under way keep the files they started with.
 
 Anyone who can move the repository's cards or continue their conversations can have the agent
 read these files, including their secrets.

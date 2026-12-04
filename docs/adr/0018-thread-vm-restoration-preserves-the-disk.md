@@ -63,12 +63,15 @@ recovery separately from the run's Review or Input status. Reading saved results
 independent of VM power.
 The first workflow restore rollout covers unfinished runs at Review and Input checkpoints.
 
-After a workflow releases ownership and confirms cleanup, an already-running VM stays warm for
-follow-up work; a paused or saved VM is not woken solely to provide that window.
-Allow at least ten idle minutes from that release before reclaiming it for queued demand; new
-work resets idleness and active or uncertain work remains protected. Otherwise the normal idle
-timeout applies, with the follow-up window as a minimum. An old Review wait cannot make a newly
-finished VM immediately eligible for pausing.
+A board card's VM has no follow-up window: it pauses as soon as no next stage is coming, and the
+card's own pause, restore and rebuild keep its workspace until the card closes
+([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)). The window remains only for
+classic VM jobs still finishing from before boards. After such a job releases ownership and
+confirms cleanup, an already-running VM stays warm for follow-up work; a paused or saved VM is not
+woken solely to provide that window. Allow at least ten idle minutes from that release before
+reclaiming it for queued demand; new work resets idleness and active or uncertain work remains
+protected. Otherwise the normal idle timeout applies, with the follow-up window as a minimum. An
+old Review wait cannot make a newly finished VM immediately eligible for pausing.
 
 Explicitly deleting the thread instead stops its work and removes its dedicated VM and saved
 disks without that retention period or a final recovery save. Its confirmation must explain

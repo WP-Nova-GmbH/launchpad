@@ -106,17 +106,21 @@ as long as the card stays open, and a long-lived card drifts from the base branc
 Each repository with VM workflows gets a generated board: a Todo holding stage as the landing
 stage, one stage per existing VM workflow with that workflow's steps in catalog order, each routing
 by default to the next, and a Done holding stage. Machine workflows are not carried over. Intake
-starts off until a maintainer reviews it. Jobs already running finish under the definition they
-started with, and earlier runs stay readable from the board's settings. The board replaces the old
-views outright; both are not offered side by side.
+starts off until a maintainer reviews it.
+
+Classic VM jobs admitted before the cutover finish normally under the definition they started
+with. Classic Machine jobs still queued or running are ended once by the relay, with a detail
+telling people to run the work from the repository's board. Every new job is a board job on its
+card's VM. Earlier runs stay readable to anyone with repository access from the board itself,
+next to its closed cards. The board replaces the old views outright; both are not offered side by side.
 
 ## Consequences
 
 - The passages this replaces were rewritten when the board shipped: execution targets and
   Machine-targeted jobs in [ADR-0005](./0005-relay-owns-jobs-environments-own-threads.md),
   publishing bound to a job in ADR-0009, per-workflow triggers, per-event jobs and
-  executor-pinned continuation in ADR-0011, and trigger configuration and milestone status
-  updates in ADR-0022.
+  executor-pinned continuation in ADR-0011, the follow-up window in ADR-0018, and trigger
+  configuration and milestone status updates in ADR-0022.
 - The relay owns boards, cards, routes and handoff notes, as it owns jobs; environments still own
   everything inside a thread.
 - Workflow agents need a structured route choice and handoff note in their final message, parsed
