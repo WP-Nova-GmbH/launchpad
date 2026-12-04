@@ -144,6 +144,30 @@ describe.skipIf(!databaseUrl)("saving board intake (PostgreSQL)", () => {
     ),
   );
 
+  it.effect("lets an editor turn intake off after its Linear grant is withdrawn", () =>
+    withIntake(
+      Effect.gen(function* () {
+        const revision = yield* setup;
+        const api = linear(backfillPage);
+        const save = (expectedRevision: number, settings = intake) =>
+          asUser("maintainer")(
+            saveBoardIntake("repo", { expectedRevision, intake: settings }),
+          ).pipe(Effect.provide(api.layer));
+        yield* save(revision);
+        const sql = (yield* RelayDb).$client;
+        yield* sql`UPDATE relay_workflow_repository_grants SET revoked=true`;
+        expect((yield* Effect.flip(save(revision + 1)))._tag).toBe("WorkflowInvalidError");
+        const off = yield* save(revision + 1, { ...intake, enabled: false });
+        expect(off.board?.intake).toMatchObject({
+          enabled: false,
+          workspaceId: "workspace",
+          effectiveAfter: null,
+        });
+        expect((yield* Effect.flip(save(revision + 2)))._tag).toBe("WorkflowInvalidError");
+      }),
+    ),
+  );
+
   it.effect("keeps intake on when adding cards for waiting issues fails", () =>
     withIntake(
       Effect.gen(function* () {

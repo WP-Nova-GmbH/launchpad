@@ -43,14 +43,20 @@ const store = Effect.fnUntraced(function* (
   scope: BoardScope,
   userId: string,
   request: SaveBoardIntake,
-  connection: Store.Connection,
+  connection: Store.Connection | null,
+  workspaceId: string,
 ) {
   const timestamp = yield* now;
   return yield* inTransaction((sql) =>
     Effect.gen(function* () {
-      const current = yield* Store.authority(scope.repositoryId, request.intake.grantId, userId);
-      if (current.connection.authorization_epoch !== connection.authorization_epoch)
-        return yield* Store.fail("conflict", "The Linear source changed while saving. Try again.");
+      if (connection) {
+        const current = yield* Store.authority(scope.repositoryId, request.intake.grantId, userId);
+        if (current.connection.authorization_epoch !== connection.authorization_epoch)
+          return yield* Store.fail(
+            "conflict",
+            "The Linear source changed while saving. Try again.",
+          );
+      }
       const board = yield* loadBoard(sql, scope.repositoryId, "update");
       if (!board || board.organizationId !== scope.organizationId)
         return yield* new WorkflowConflictError({
@@ -64,7 +70,7 @@ const store = Effect.fnUntraced(function* (
       const turnedOn = intake.enabled && board.intake?.enabled !== true;
       const record: BoardIntakeRecord = {
         ...intake,
-        workspaceId: connection.workspace_id,
+        workspaceId,
         effectiveAfter: !intake.enabled
           ? null
           : turnedOn
@@ -128,11 +134,22 @@ export const saveIntake = Effect.fn("BoardIntakeSave.save")(function* (
 ) {
   const sql = (yield* RelayDb).$client;
   const saved = yield* Effect.gen(function* () {
+    const stored = request.intake.enabled
+      ? null
+      : (yield* loadBoard(sql, scope.repositoryId))?.intake;
+    if (stored?.grantId === request.intake.grantId)
+      return {
+        connection: null,
+        ...(yield* store(scope, userId, request, null, stored.workspaceId)),
+      };
     const { connection } = yield* sql.withTransaction(
       Store.authority(scope.repositoryId, request.intake.grantId, userId),
     );
     yield* validate(connection, request.intake);
-    return { connection, ...(yield* store(scope, userId, request, connection)) };
+    return {
+      connection,
+      ...(yield* store(scope, userId, request, connection, connection.workspace_id)),
+    };
   }).pipe(
     Effect.catchTag("WorkflowSourceError", (error) => Effect.fail(sourceRefusal(error))),
     Effect.catchTag(["SqlError", "SecretBoxError"], (error) =>
@@ -146,6 +163,6 @@ export const saveIntake = Effect.fn("BoardIntakeSave.save")(function* (
       ),
     ),
   );
-  if (saved.turnedOn) yield* backfill(scope, saved.connection, saved.record);
+  if (saved.turnedOn && saved.connection) yield* backfill(scope, saved.connection, saved.record);
   return yield* Boards.snapshot(scope.repositoryId);
 });
