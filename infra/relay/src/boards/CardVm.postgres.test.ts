@@ -120,6 +120,31 @@ describe.skipIf(!databaseUrl)("one VM per card (PostgreSQL)", () => {
     );
   });
 
+  it.effect("ends the next stage when the VM refuses its start and lets the VM pause", () => {
+    const run = cardRun();
+    const refusal = "The workflow configuration is not supported by this runner.";
+    return withVmChain(
+      Effect.gen(function* () {
+        yield* setupFlow;
+        const { card, jobId: first } = yield* firstStage("7", "implement");
+        yield* finishJob(run, first, "review");
+        run.guest.refusesStart = refusal;
+        const second = yield* nextStage();
+        yield* refreshWorkflowJob(second);
+        yield* refreshWorkflowJob(second);
+        expect(yield* jobState(second)).toMatchObject({ status: "failed", detail: refusal });
+        expect(yield* placementOf(cardThreadId(card.cardId))).toEqual({
+          jobId: first,
+          allocations: 1,
+        });
+        yield* StageRuns.sweep();
+        yield* idleVm(first);
+        expect(yield* pauseDue()).toBe(first);
+      }),
+      run.dispatch,
+    );
+  });
+
   it.effect("pauses the VM as soon as the card waits in a holding stage", () => {
     const run = cardRun();
     return withVmChain(

@@ -17,9 +17,11 @@ import {
 } from "../threads/ThreadArtifactObjects.ts";
 import { makeThreadDeletionStore } from "../threads/ThreadDeletionStore.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
+import { makeThreadVmProvisionStore } from "../threads/ThreadVmProvisionStore.ts";
 import { admitClosedCardDeletions } from "./CardVmClose.ts";
 import { recordCardResult } from "./CardVmRecord.ts";
 import { cardThreadId } from "./CardVmSql.ts";
+import { cancelBoardJob } from "./StageJobs.ts";
 import * as StageRuns from "./StageRuns.ts";
 import { openCard, readCard } from "./test-board.ts";
 import { agentStep, move, routeTo } from "./test-settle.ts";
@@ -39,14 +41,25 @@ const busyReply = {
   workflowResult: { protocol: 10, outcome: "busy", detail: null, progress: null },
 } as const;
 
+const invalidReply = (detail: string) =>
+  ({
+    accepted: false,
+    workflowResult: { protocol: 10, outcome: "invalid_configuration", detail, progress: null },
+  }) as const;
+
 export const cardRun = () => {
   const reports = new Map<string, Report>();
   const starts: Array<CardStart> = [];
-  const guest = { busy: false };
+  const guest: { busy: boolean; refusesStart: string | null } = {
+    busy: false,
+    refusesStart: null,
+  };
   const dispatch = ((input) =>
     Effect.sync(() => {
       const control = input.workflowControl!;
       if (control.operation === "start" && guest.busy) return busyReply;
+      if (control.operation === "start" && guest.refusesStart)
+        return invalidReply(guest.refusesStart);
       if (control.operation === "start") starts.push({ control, binding: input.workflowVmBinding });
       const threadId = ThreadId.make(
         input.workflowVmBinding?.threadId ?? `workflow:${input.jobId}`,
@@ -161,16 +174,48 @@ export const loseVm = Effect.fnUntraced(function* (allocationId: string) {
   yield* sql`UPDATE relay_thread_vm_capacity SET state='released' WHERE allocation_id=${allocationId}`;
 });
 
-export const saveDisk = Effect.fnUntraced(function* (threadId: string, jobId: string) {
+export const saveBackup = Effect.fnUntraced(function* (jobId: string) {
   const sql = (yield* RelayDb).$client;
   const backup = `${jobId}-backup`;
   yield* sql`INSERT INTO relay_thread_vm_backups
       (operation_id,allocation_id,generation,compute_ref,snapshot_name,snapshot_id,phase,source_receipt)
     VALUES (${backup},${jobId},1,${`sandbox-${jobId}`},${`launchpad-pause-${backup}`},'snapshot',
       'verified',${sql.json({ workflowCheckpoint: { jobId } })})`;
+  return backup;
+});
+
+export const saveDisk = Effect.fnUntraced(function* (threadId: string, jobId: string) {
+  const sql = (yield* RelayDb).$client;
+  const backup = yield* saveBackup(jobId);
   yield* sql`INSERT INTO relay_thread_vm_saved_disks
       (operation_id,thread_id,backup_operation_id,generation,host_id,phase)
     VALUES (${`${jobId}-disk`},${threadId},${backup},1,'host','available')`;
+});
+
+export const cancelStageJob = Effect.fnUntraced(function* (jobId: string) {
+  const sql = (yield* RelayDb).$client;
+  yield* sql.withTransaction(
+    cancelBoardJob(sql, jobId, { userId: "maintainer", detail: "The card moved on." }),
+  );
+  return yield* refreshWorkflowJob(jobId);
+});
+
+export const rejectVmCreate = Effect.fnUntraced(function* (threadId: string, allocationId: string) {
+  const provisions = makeThreadVmProvisionStore((yield* RelayDb).$client);
+  const claim = yield* provisions.claim("create-claim", "host", true);
+  if (claim?.allocationId !== allocationId) throw new Error("The rebuilt VM waits to be created.");
+  yield* provisions.beginCreate({
+    allocationId,
+    claimId: "create-claim",
+    templateId: claim.templateId,
+  });
+  yield* provisions.rejectCreate({
+    allocationId,
+    operationId: allocationId,
+    generation: 1,
+    threadId,
+    resourceKind: "organization_workflow",
+  });
 });
 
 export const waitingAllocations = Effect.fnUntraced(function* () {
@@ -261,6 +306,8 @@ export const deleteClosedCardVm = Effect.fnUntraced(function* (threadId: string)
     WHERE thread_id=${threadId}`;
   yield* sql`UPDATE relay_thread_vm_capacity c SET state='released' FROM relay_thread_vm_allocations a
     WHERE a.allocation_id=c.allocation_id AND a.thread_id=${threadId}`;
+  yield* sql`UPDATE relay_thread_vm_backups x SET phase='retired' FROM relay_thread_vm_allocations a
+    WHERE a.allocation_id=x.allocation_id AND a.thread_id=${threadId}`;
   const store = makeThreadDeletionStore(sql);
   const claim = (yield* store.claim("host"))!;
   yield* store.clean(claim);

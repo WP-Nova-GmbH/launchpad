@@ -9,6 +9,7 @@ import { readCardVm } from "./CardVmRecord.ts";
 import { cardThreadId, readCardRebuildInput } from "./CardVmSql.ts";
 import { setupBoard } from "./test-board.ts";
 import {
+  cancelStageJob,
   cardRun,
   deleteClosedCardVm,
   finishJob,
@@ -18,6 +19,8 @@ import {
   moveCardTo,
   nextStage,
   placementOf,
+  rejectVmCreate,
+  saveBackup,
   savedObjects,
   savePatch,
   setupOf,
@@ -53,6 +56,15 @@ const lostAfterFirstStage = Effect.fnUntraced(function* (
   yield* finishJob(run, first, "review");
   yield* loseVm(first);
   return { cardId: card.cardId, first, resultId, second: yield* nextStage() };
+});
+
+const rebuildsAgain = Effect.fnUntraced(function* (cardId: string) {
+  const threadId = cardThreadId(cardId);
+  yield* moveCardTo(cardId, "implement");
+  const third = yield* nextStage();
+  expect(yield* jobState(third)).toMatchObject({ status: "preparing", threadId });
+  expect(yield* placementOf(threadId)).toEqual({ jobId: third, allocations: 1 });
+  expect((yield* setupOf(third))?.revision).toBe(base);
 });
 
 describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
@@ -138,6 +150,59 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
         expect(yield* setupOf(second)).toMatchObject({ revision: base });
         expect(yield* rebuildInput(card.cardId, second)).toEqual([{ resultId, patch }]);
         expect(yield* placementOf(threadId)).toEqual({ jobId: second, allocations: 1 });
+      }).pipe(Effect.provide(savedObjects(objects))),
+      run.dispatch,
+    );
+  });
+
+  it.effect("lets a later stage rebuild after the rebuilding stage is cancelled", () => {
+    const run = cardRun();
+    const objects = new Map<string, Uint8Array>();
+    return withVmChain(
+      Effect.gen(function* () {
+        const { cardId, second } = yield* lostAfterFirstStage(run, objects, null);
+        yield* cancelStageJob(second);
+        expect((yield* jobState(second))?.status).toBe("cancelled");
+        yield* rebuildsAgain(cardId);
+      }).pipe(Effect.provide(savedObjects(objects))),
+      run.dispatch,
+    );
+  });
+
+  it.effect("lets a later stage rebuild after the rebuilt VM could not be created", () => {
+    const run = cardRun();
+    const objects = new Map<string, Uint8Array>();
+    return withVmChain(
+      Effect.gen(function* () {
+        const { cardId, second } = yield* lostAfterFirstStage(run, objects, null);
+        yield* rejectVmCreate(cardThreadId(cardId), second);
+        yield* refreshWorkflowJob(second);
+        expect(yield* jobState(second)).toMatchObject({
+          status: "failed",
+          detail:
+            "VM creation was rejected. Check the compute host configuration and start a new run.",
+        });
+        yield* rebuildsAgain(cardId);
+      }).pipe(Effect.provide(savedObjects(objects))),
+      run.dispatch,
+    );
+  });
+
+  it.effect("deletes a closed card's saved VM after its rebuild was cancelled", () => {
+    const run = cardRun();
+    const objects = new Map<string, Uint8Array>();
+    return withVmChain(
+      Effect.gen(function* () {
+        const sql = (yield* RelayDb).$client;
+        const { cardId, first, second } = yield* lostAfterFirstStage(run, objects, null);
+        const threadId = cardThreadId(cardId);
+        yield* saveBackup(first);
+        yield* cancelStageJob(second);
+        yield* BoardCards.closeCard(cardId);
+        yield* deleteClosedCardVm(threadId);
+        expect(
+          yield* sql`SELECT phase FROM relay_thread_deletions WHERE thread_id=${threadId}`,
+        ).toEqual([{ phase: "completed" }]);
       }).pipe(Effect.provide(savedObjects(objects))),
       run.dispatch,
     );

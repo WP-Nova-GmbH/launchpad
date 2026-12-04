@@ -3,6 +3,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import { makeThreadDeletionStore } from "../threads/ThreadDeletionStore.ts";
 import { CARD_VM_WAKE_ACTOR } from "../threads/WorkflowVmFollowUpState.ts";
+import { releaseClosedCardRebuilds } from "./CardVmSql.ts";
 
 type ClosedCardVm = {
   readonly threadId: string;
@@ -17,6 +18,7 @@ export const admitClosedCardDeletions = Effect.fnUntraced(function* (
   sql: PgClient,
   hostId: string,
 ) {
+  yield* releaseClosedCardRebuilds(sql);
   const candidates = yield* sql<ClosedCardVm>`SELECT t.thread_id AS "threadId",
     t.workflow_job_id AS "jobId",t.organization_id AS "organizationId",
     t.repository_id AS "repositoryId",t.generation,

@@ -51,7 +51,7 @@ const detachUnstartedJob = Effect.fnUntraced(function* (
   const updatedAt = DateTime.formatIso(yield* DateTime.now);
   return yield* sql.withTransaction(
     Effect.gen(function* () {
-      if (!(yield* store.canSettleVmCancellation(row)))
+      if (job.vmCancellationConfirmed !== true && !(yield* store.canSettleVmCancellation(row)))
         return yield* settle(row, expectedLease, {
           ...job,
           status: "preparing",
@@ -65,9 +65,9 @@ const detachUnstartedJob = Effect.fnUntraced(function* (
       if (!detached) return job;
       return yield* settle(row, expectedLease, {
         ...job,
-        status: "cancelled",
+        status: job.vmStartRejection ? "failed" : "cancelled",
         queueReason: null,
-        detail: "Cancelled before workflow execution.",
+        detail: job.vmStartRejection ?? "Cancelled before workflow execution.",
         updatedAt,
       });
     }),
@@ -121,7 +121,7 @@ export const advanceAttachedCardJob = Effect.fnUntraced(function* (
   if (
     job.status === "cancelling" &&
     job.startAttempted === false &&
-    operation === "cancel" &&
+    (operation === "cancel" || job.vmCancellationConfirmed === true) &&
     state.previousJobId
   )
     return yield* detachUnstartedJob(row, expectedLease, cardId, state.previousJobId);

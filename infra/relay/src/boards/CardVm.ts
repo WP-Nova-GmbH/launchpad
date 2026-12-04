@@ -17,7 +17,7 @@ import { attachToCardVm } from "./CardVmAttach.ts";
 import { advanceAttachedCardJob } from "./CardVmAttached.ts";
 import { reserveCardRebuild } from "./CardVmRebuild.ts";
 import { releaseCardAttach } from "./CardVmRecord.ts";
-import { cardThreadId } from "./CardVmSql.ts";
+import { cardThreadId, endedCardRebuild } from "./CardVmSql.ts";
 
 class CardVmWaiting extends Schema.TaggedError<CardVmWaiting>()("CardVmWaiting", {}) {}
 
@@ -26,6 +26,7 @@ const restoreFailedDetail = "The card's saved workflow VM could not be restored.
 type AttachState = {
   readonly placementJobId: string | null;
   readonly placementOperationId: string | null;
+  readonly rebuildEnded: boolean;
   readonly generation: number | null;
   readonly previousReleased: boolean;
   readonly previousSettled: boolean;
@@ -46,6 +47,7 @@ export const cardIsOpen = Effect.fnUntraced(function* (sql: PgClient, cardId: st
 const readAttachState = Effect.fnUntraced(function* (sql: PgClient, cardId: string, jobId: string) {
   const [row] = yield* sql<AttachState>`SELECT t.workflow_job_id AS "placementJobId",
     t.operation_id AS "placementOperationId",t.generation,
+    COALESCE(${endedCardRebuild(sql)},false) AS "rebuildEnded",
     COALESCE(j.status IN ('done','failed','cancelled') AND j.pending_control IS NULL
       AND j.record#>>'{progress,executionReleased}'='true'
       AND COALESCE(j.record#>'{progress,resultSaving}','null'::jsonb)='null'::jsonb,false) AS "previousReleased",
@@ -77,7 +79,8 @@ const attachStep = (state: AttachState, jobId: string) => {
   if (state.deletionPhase !== null)
     return state.deletionPhase === "completed" ? ("gone" as const) : ("wait" as const);
   if (state.placementJobId === null) return "gone" as const;
-  if (state.heldByOtherJob || state.placementOperationId) return "wait" as const;
+  if (state.heldByOtherJob || (state.placementOperationId && !state.rebuildEnded))
+    return "wait" as const;
   if (!state.allocationId && !state.savedDiskOperationId) return "gone" as const;
   if (!state.previousReleased) return "wait" as const;
   if (state.allocationState === "running") return "attach" as const;
