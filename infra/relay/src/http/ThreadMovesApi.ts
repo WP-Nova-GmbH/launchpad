@@ -30,7 +30,11 @@ import {
 } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadMoveProgressStore } from "../threads/ThreadMoveProgressStore.ts";
 import { logThreadMoveMilestone, tapThreadMoveMilestone } from "../threads/ThreadMoveMilestone.ts";
-import { canVmFetchThreadRepository } from "../threads/ThreadRepositoryGithubAccess.ts";
+import {
+  proveThinWorkspaceAccess,
+  sameGithubScope,
+  threadRepositoryGithubScope,
+} from "../threads/ThreadRepositoryGithubAccess.ts";
 import { authorizeThreadEnvironment, withEnvironmentThread } from "./ThreadEnvironmentApi.ts";
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
@@ -494,6 +498,11 @@ export const selectPortableThreadMoveEncoding = Effect.fn("relay.api.thread_move
   function* (input: Participant) {
     const sql = (yield* RelayDb).$client;
     const store = makeThreadPlacementStore(sql);
+    const principal = yield* RelayEnvironmentPrincipal;
+    const localSource = !principal.threadVm;
+    const githubAccess = localSource
+      ? yield* proveThinWorkspaceAccess(sql, { ...input, environmentId: principal.environmentId })
+      : undefined;
     const selected = yield* withThreadMoveParticipant(input, "source", true, (move, placement) =>
       Effect.gen(function* () {
         if (move.transferEncodingPolicy != null) return move;
@@ -523,14 +532,13 @@ export const selectPortableThreadMoveEncoding = Effect.fn("relay.api.thread_move
           AND (${move.destinationEnvironmentId}=${`pending-vm:${move.operationId}`} OR b.environment_id=${move.destinationEnvironmentId})
         FOR SHARE OF a,b,c,e`;
         if (!valid.length) return yield* tenancyNotFound("thread_not_found");
-        const principal = yield* RelayEnvironmentPrincipal;
-        const localSource = !principal.threadVm;
+        const thin =
+          githubAccess !== undefined &&
+          sameGithubScope(githubAccess, yield* threadRepositoryGithubScope(sql, move.threadId));
         return yield* store.selectEncoding({
           ...move,
           ...(localSource ? { allowGitBackedWorkspace: true as const } : {}),
-          ...(localSource && (yield* canVmFetchThreadRepository(sql, move.threadId))
-            ? { allowThinWorkspace: true as const }
-            : {}),
+          ...(thin ? { allowThinWorkspace: true as const } : {}),
           destinationThreadTransferFormats: normalizeThreadTransferFormats(valid[0]!.formats),
         });
       }),

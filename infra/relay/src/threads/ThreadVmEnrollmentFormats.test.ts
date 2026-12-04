@@ -19,6 +19,7 @@ import { RelaySecretBox } from "../auth/SecretBox.ts";
 import { RelayDb } from "../db.ts";
 import { EnvironmentConnector } from "../environments/EnvironmentConnector.ts";
 import { selectPortableThreadMoveEncoding } from "../http/ThreadMovesApi.ts";
+import { GithubApp, GithubRequestFailed } from "../tenancy/GithubApp.ts";
 import { ThreadArtifactObjectStorage } from "./ThreadArtifactObjects.ts";
 import { makeThreadPlacementStore } from "./ThreadPlacementStore.ts";
 import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
@@ -131,9 +132,35 @@ const noObjects = ThreadArtifactObjectStorage.of({
   verify: () => Effect.die("Selection must not verify artifacts"),
   remove: () => Effect.die("Selection must not delete artifacts"),
 });
+const githubApp = (grantsRead: boolean, minted: Array<unknown>) =>
+  GithubApp.of({
+    gitMetadata: Effect.succeed({ status: "unconfigured" }),
+    installUrl: Effect.succeed(null),
+    getInstallation: () => Effect.die("Selection must not read installations"),
+    listRepositories: () => Effect.die("Selection must not list repositories"),
+    listInstallations: Effect.die("Selection must not list installations"),
+    describe: () => Effect.die("Selection must not read the app"),
+    mintInstallationToken: () => Effect.die("Selection must not mint installation-wide tokens"),
+    resolveRepositoryBranch: () => Effect.die("Selection must not read branches"),
+    observeWorkflowPublication: () => Effect.die("Selection must not observe publications"),
+    mintRepositoryToken: (scope) =>
+      Effect.suspend(() => {
+        minted.push(scope);
+        return grantsRead
+          ? Effect.succeed({ token: "read-token", expiresAt: "2099-01-01T00:00:00Z" })
+          : Effect.fail(
+              new GithubRequestFailed({
+                operation: "mint-token",
+                status: 422,
+                cause: "The installation cannot access this repository",
+              }),
+            );
+      }),
+  });
 const selectionFixture = Effect.fnUntraced(function* (
   formats?: readonly ThreadTransferFormat[],
   sourceFormats: readonly ThreadTransferFormat[] = THREAD_TRANSFER_SUPPORTED_FORMATS,
+  github?: ReturnType<typeof githubApp>,
 ) {
   const f = yield* fixture(formats);
   yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at)
@@ -163,18 +190,20 @@ const selectionFixture = Effect.fnUntraced(function* (
   yield* f.sql`INSERT INTO relay_thread_vm_move_destinations(operation_id,allocation_id)
     VALUES(${f.input.operationId},${f.input.allocationId})`;
   const db = yield* PgDrizzle.makeWithDefaults();
-  const select = selectPortableThreadMoveEncoding({
-    threadId: f.threadId,
-    operationId: f.input.operationId,
-    environmentId: f.sourceEnvironmentId,
-    generation: 1,
-  }).pipe(
-    Effect.provideService(RelayDb, db),
-    Effect.provideService(RelayEnvironmentPrincipal, principal),
-    Effect.provideService(EnvironmentConnector, noNetwork),
-    Effect.provideService(ThreadArtifactObjectStorage, noObjects),
-  );
-  return { ...f, placements, select, db };
+  const selectAs = (caller: typeof principal) =>
+    selectPortableThreadMoveEncoding({
+      threadId: f.threadId,
+      operationId: f.input.operationId,
+      environmentId: f.sourceEnvironmentId,
+      generation: 1,
+    }).pipe(
+      Effect.provideService(RelayDb, db),
+      Effect.provideService(RelayEnvironmentPrincipal, caller),
+      Effect.provideService(EnvironmentConnector, noNetwork),
+      Effect.provideService(ThreadArtifactObjectStorage, noObjects),
+      (selection) => (github ? Effect.provideService(selection, GithubApp, github) : selection),
+    );
+  return { ...f, placements, principal, select: selectAs(principal), selectAs, db };
 });
 
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
@@ -252,23 +281,29 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
       );
       it.effect(
-        "selects the thin workspace only when the VM can fetch the repository from GitHub",
+        "selects the thin workspace only when GitHub grants read access to the thread's repository",
         () =>
           Effect.gen(function* () {
-            for (const [owner, expected] of [
-              ["Acme", "workspace-git-thin-v4-8MiB"],
-              ["someone-else", "workspace-git-v3-8MiB"],
-              [null, "workspace-git-v3-8MiB"],
+            for (const [owner, github, expected] of [
+              ["Acme", "grants", "workspace-git-thin-v4-8MiB"],
+              ["Acme", "refuses", "workspace-git-v3-8MiB"],
+              ["Acme", "unconfigured", "workspace-git-v3-8MiB"],
+              ["someone-else", "grants", "workspace-git-v3-8MiB"],
+              [null, "grants", "workspace-git-v3-8MiB"],
             ] as const) {
+              const minted: Array<unknown> = [];
               const f = yield* selectionFixture(
                 THREAD_TRANSFER_THIN_FORMATS,
                 THREAD_TRANSFER_THIN_FORMATS,
+                github === "unconfigured" ? undefined : githubApp(github === "grants", minted),
               );
+              const canonicalKey = `github.com/acme/${f.threadId}`,
+                installationId = NodeCrypto.randomUUID();
               yield* f.sql`INSERT INTO relay_repository_aliases(canonical_key,repository_id,organization_id,created_at)
-                VALUES(${`github.com/acme/${f.threadId}`},${f.repositoryId},${f.organizationId},'now')`;
+                VALUES(${canonicalKey},${f.repositoryId},${f.organizationId},'now')`;
               if (owner !== null)
                 yield* f.sql`INSERT INTO relay_github_installations(organization_id,installation_id,account_login,account_type,connected_by_user_id,created_at,updated_at)
-                  VALUES(${f.organizationId},${NodeCrypto.randomUUID()},${owner},'Organization',${f.ownerUserId},'now','now')`;
+                  VALUES(${f.organizationId},${installationId},${owner},'Organization',${f.ownerUserId},'now','now')`;
               const context = yield* Effect.context<Crypto.Crypto | RelaySecretBox>();
               const worker = makeThreadVmEnrollmentWorker(
                 f.sql,
@@ -282,7 +317,18 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 f.hostId,
               );
               expect(yield* worker.runOne().pipe(Effect.provideService(RelayDb, f.db))).toBe(true);
+              const foreign = { ...f.principal, environmentId: `foreign-${f.threadId}` };
+              expect((yield* Effect.flip(f.selectAs(foreign)))._tag).toBe(
+                "RelayTenancyNotFoundError",
+              );
+              expect(minted).toEqual([]);
               expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+              expect((yield* f.select).transferEncodingPolicy).toBe(expected);
+              expect(minted).toEqual(
+                owner === "Acme" && github !== "unconfigured"
+                  ? [{ canonicalKey, installationId, access: "read" }]
+                  : [],
+              );
             }
           }),
       );
