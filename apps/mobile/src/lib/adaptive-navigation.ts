@@ -42,6 +42,17 @@ export function workflowJobsDestination(repositoryId: string, jobId?: string) {
   } as const;
 }
 
+export function needsYouDestination() {
+  return { screen: "SettingsContent", params: { screen: "SettingsNeedsYou" } } as const;
+}
+
+export function boardCardDestination(repositoryId: string, cardId: string) {
+  return {
+    screen: "SettingsContent",
+    params: { screen: "SettingsBoardCard", params: { repositoryId, cardId } },
+  } as const;
+}
+
 export function isBaseThreadRoute(pathname: string): boolean {
   return BASE_THREAD_ROUTE_PATTERN.test(pathname);
 }

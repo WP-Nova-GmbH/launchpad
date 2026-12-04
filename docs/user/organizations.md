@@ -414,6 +414,10 @@ preselected and the agent's choice is labelled. Cards that need you or have stop
 sidebar under **Workflow Runs**, in place of their stage jobs. Open a card to see its stage history
 and handoff notes.
 
+On mobile, **Settings → Needs you** lists the same cards by repository and stage, and the home
+screen's **Workflow Runs** shows them too. Open a card to run its stage again, move it, or open its
+job to answer a Review or Input.
+
 ## Machines
 
 Machines are existing computers an admin connects to the organization. Every member can see

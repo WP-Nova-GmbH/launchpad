@@ -99,6 +99,11 @@ function ConfiguredSettingsRouteScreen() {
               label="Workflow jobs"
               target="SettingsWorkflowJobs"
             />
+            <SettingsRow
+              icon="exclamationmark.circle"
+              label="Needs you"
+              target="SettingsNeedsYou"
+            />
           </SettingsSection>
         ) : null}
       </ScrollView>

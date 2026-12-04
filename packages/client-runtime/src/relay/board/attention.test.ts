@@ -1,0 +1,70 @@
+import type { BoardAttentionCard } from "@t3tools/contracts/boards";
+import { describe, expect, it } from "vite-plus/test";
+import { attentionReason, groupAttentionCards } from "./attention.ts";
+
+const repositories = { web: "Web app", api: "API" } as const;
+const stages = { todo: 0, implement: 1, review: 2 } as const;
+
+const attentionCard = (
+  cardId: string,
+  repositoryId: keyof typeof repositories,
+  stageId: keyof typeof stages,
+  since: string,
+): BoardAttentionCard => ({
+  cardId,
+  repositoryId,
+  repositoryName: repositories[repositoryId],
+  issueIdentifier: `ENG-${cardId}`,
+  title: `Issue ${cardId}`,
+  stageId,
+  stageName: stageId.charAt(0).toUpperCase() + stageId.slice(1),
+  stagePosition: stages[stageId],
+  stopReason: null,
+  jobStatus: "awaiting_review",
+  since,
+});
+
+describe("cards that need a person", () => {
+  it("groups by repository name, then stage position, with arrivals oldest first", () => {
+    const groups = groupAttentionCards([
+      attentionCard("1", "web", "review", "2026-12-04T10:05:00.000Z"),
+      attentionCard("2", "web", "todo", "2026-12-04T10:01:00.000Z"),
+      attentionCard("3", "api", "implement", "2026-12-04T10:02:00.000Z"),
+      attentionCard("4", "web", "review", "2026-12-04T09:00:00+00:00"),
+      attentionCard("5", "web", "implement", "2026-12-04T10:03:00.000Z"),
+      attentionCard("6", "web", "review", "2026-12-04T10:04:00.000Z"),
+    ]);
+    expect(
+      groups.map(({ repositoryName, stages }) => [
+        repositoryName,
+        stages.map(({ stageName, cards }) => [stageName, cards.map(({ cardId }) => cardId)]),
+      ]),
+    ).toEqual([
+      ["API", [["Implement", ["3"]]]],
+      [
+        "Web app",
+        [
+          ["Todo", ["2"]],
+          ["Implement", ["5"]],
+          ["Review", ["4", "6", "1"]],
+        ],
+      ],
+    ]);
+    expect(groupAttentionCards([])).toEqual([]);
+  });
+
+  it("names a stop's reason over the job, and what the job waits for otherwise", () => {
+    const reason = (
+      stopReason: BoardAttentionCard["stopReason"],
+      jobStatus: BoardAttentionCard["jobStatus"],
+    ) => attentionReason({ stopReason, jobStatus });
+    expect(reason("job_failed", "failed")).toBe("Failed");
+    expect(reason("job_cancelled", null)).toBe("Cancelled");
+    expect(reason("route_invalid", "done")).toBe("Invalid route");
+    expect(reason("needs_attention", "awaiting_review")).toBe("Needs attention");
+    expect(reason(null, "awaiting_review")).toBe("Review waiting");
+    expect(reason(null, "awaiting_input")).toBe("Input waiting");
+    expect(reason(null, "preparing")).toBe("Needs attention");
+    expect(reason(null, null)).toBe("Needs attention");
+  });
+});

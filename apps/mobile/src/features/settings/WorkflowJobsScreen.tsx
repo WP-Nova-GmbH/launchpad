@@ -112,6 +112,7 @@ import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsRow } from "./components/SettingsRow";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { setReviewSelectedSectionId } from "../review/reviewState";
+import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
 
 type Client = ManagedRelayTenancy.ManagedRelayTenancyClient["Service"];
 const NO_REPOSITORY_MATCHES_MESSAGE = "No repositories match your search.";
@@ -397,6 +398,12 @@ function WorkflowJobsContent(props: Props) {
       return result.value;
     },
     [userId],
+  );
+  const reviewRoute = useReviewRoute(
+    call,
+    repositoryId,
+    selectedJob,
+    !!checkpoint && checkpoint.kind !== "input",
   );
   const perform = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -801,6 +808,7 @@ function WorkflowJobsContent(props: Props) {
                         operation,
                         checkpointId: checkpoint!.checkpointId,
                         expectedRevision: selectedJob.progress!.revision,
+                        ...(reviewRoute?.selected ? { routeStageId: reviewRoute.selected } : {}),
                       } as const)
                     : operation === "retry_action"
                       ? {
@@ -1461,28 +1469,33 @@ function WorkflowJobsContent(props: Props) {
               (canConfigure &&
                 selectedJob.status === "finishing" &&
                 selectedJob.progress?.retryableApproval)) ? (
-              <SettingsActionRow
-                icon="checkmark.circle"
-                label={
-                  approvalPending
-                    ? "Approval pending"
-                    : manualState.responsePending
-                      ? "Response pending"
-                      : selectedJob.progress?.retryableApproval
-                        ? selectedJob.status === "finishing"
-                          ? "Retry completion"
-                          : "Retry approval"
-                        : "Approve result"
-                }
-                disabled={
-                  busy ||
-                  reviewChanged ||
-                  checkingReturnedReview ||
-                  manualState.checkpointBlocked ||
-                  approvalPending
-                }
-                onPress={() => respond("approve")}
-              />
+              <>
+                {reviewRoute ? (
+                  <ReviewRouteChoice route={reviewRoute} disabled={busy || approvalPending} />
+                ) : null}
+                <SettingsActionRow
+                  icon="checkmark.circle"
+                  label={
+                    approvalPending
+                      ? "Approval pending"
+                      : manualState.responsePending
+                        ? "Response pending"
+                        : selectedJob.progress?.retryableApproval
+                          ? selectedJob.status === "finishing"
+                            ? "Retry completion"
+                            : "Retry approval"
+                          : "Approve result"
+                  }
+                  disabled={
+                    busy ||
+                    reviewChanged ||
+                    checkingReturnedReview ||
+                    manualState.checkpointBlocked ||
+                    approvalPending
+                  }
+                  onPress={() => respond("approve")}
+                />
+              </>
             ) : null}
             {canWrite && needsReview && !composingFeedback ? (
               <SettingsActionRow
