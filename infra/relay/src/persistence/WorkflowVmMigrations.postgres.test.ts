@@ -221,7 +221,9 @@ const records = (sql: PgClient.PgClient, omitNativeAllocationColumns = false) =>
               ? "-'workflow_policy_revision'-'max_running_workflow_vms'"
               : name === "relay_workflow_jobs"
                 ? "-'summary'"
-                : "";
+                : name === "relay_repository_workflows"
+                  ? "-'board_stage_id'"
+                  : "";
       const rows = yield* sql.unsafe<{ row: Record<string, unknown> }>(
         `SELECT to_jsonb(t)${omitted}${omitNativeAllocationColumns && name === "relay_thread_vm_allocations" ? "-'runtime_protocol'-'sealed_traffic_access_token'" : ""} AS row FROM "${name}" t ORDER BY to_jsonb(t)::text`,
       );
@@ -434,6 +436,7 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                     routing_generation: 2,
                     effective_after: null,
                     target_capability: null,
+                    board_stage_id: null,
                     record: {
                       ...record,
                       revision: 2,
