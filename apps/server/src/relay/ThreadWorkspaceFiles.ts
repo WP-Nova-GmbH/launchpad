@@ -376,6 +376,51 @@ export const listPrivateVmEnvironmentFiles = Effect.fn("listPrivateVmEnvironment
   return { files, checkoutKey };
 });
 
+const selectedEnvironmentFileChanged = (entry: string) =>
+  new ThreadWorkspaceTransferError({
+    message: `Selected .env file ${quoteWorkspacePath(entry)} was deleted or changed since you chose it. Restore it and retry, or cancel the move.`,
+    requiresRetry: true,
+  });
+
+export const copySelectedEnvironmentFiles = Effect.fn("copySelectedEnvironmentFiles")(function* (
+  root: string,
+  artifact: string,
+  environmentFiles: ReadonlyArray<string>,
+  checkoutKey: string | undefined,
+) {
+  const fs = yield* workspaceFileSystem;
+  const path = yield* Path.Path;
+  if (!isEnvironmentSelection(environmentFiles))
+    return yield* workspaceFailure("The .env file selection is invalid.");
+  const ignoreConfig = yield* privateVmIgnoreConfig(root);
+  if (checkoutKey !== undefined) {
+    const offered = yield* discoverPrivateVmEnvironmentFiles(
+      root,
+      ignoreConfig,
+      staleEnvironmentChoices,
+    );
+    if (checkoutKeyHalf(offered.checkoutKey) !== checkoutKeyHalf(checkoutKey))
+      return yield* staleEnvironmentChoices();
+  }
+  const ignored = yield* checkIgnored(root, environmentFiles, ignoreConfig);
+  yield* fs.makeDirectory(path.join(artifact, "objects"), { recursive: true, mode: 0o700 });
+  const files: Array<Extract<WorkspaceFile, { kind: "file" }>> = [];
+  for (const entry of environmentFiles) {
+    if (!ignored.has(entry) || (yield* validEnvironmentFile(root, entry)) !== entry)
+      return yield* selectedEnvironmentFileChanged(entry);
+    const source = path.join(root, entry);
+    const stat = yield* lstat(source);
+    const candidate = path.join(artifact, "environment-candidate");
+    yield* fs.copyFile(source, candidate);
+    const digest = yield* workspaceFileHash(candidate);
+    const target = path.join(artifact, "objects", digest.sha256);
+    yield* fs.rename(candidate, target);
+    yield* fs.chmod(target, 0o600);
+    files.push({ kind: "file", path: entry, ...digest, executable: (stat.mode & 0o111n) !== 0n });
+  }
+  return files;
+});
+
 const pathIncludes = (entry: string, root: string) =>
   entry === root || entry.startsWith(`${root}/`);
 
@@ -537,10 +582,7 @@ export const scanWorkspaceFiles = Effect.fn("scanWorkspaceFiles")(function* (
             pathIncludes(foldPath(entry), foldPath(checkout)),
           )
         )
-          return yield* new ThreadWorkspaceTransferError({
-            message: `Selected .env file ${quoteWorkspacePath(entry)} was deleted or changed since you chose it. Restore it and retry, or cancel the move.`,
-            requiresRetry: true,
-          });
+          return yield* selectedEnvironmentFileChanged(entry);
       }
     }
     const { stdout } = yield* workspaceGit(root, [

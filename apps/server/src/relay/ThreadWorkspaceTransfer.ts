@@ -1,5 +1,4 @@
 import * as NodeUtil from "node:util";
-import * as Encoding from "effect/Encoding";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -9,6 +8,18 @@ import {
 } from "@t3tools/contracts";
 import { syncThreadArtifactPath } from "./ThreadArtifactDurability.ts";
 import { workspaceGit as git, workspaceGitText as gitText } from "./ThreadWorkspaceGit.ts";
+import {
+  checkpointPrefix,
+  findRepositoryRemote,
+  headRef,
+  indexRef,
+  openWorkspaceBuilder,
+  resolveWorkspaceArtifactRoot,
+  writeIndexCommit,
+  writeWorkspaceBundle,
+  writeWorkspaceManifest,
+  type WorkspaceRef,
+} from "./ThreadWorkspaceArchive.ts";
 import { workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
   copyWorkspaceFiles,
@@ -28,14 +39,8 @@ import {
 } from "./ThreadWorkspaceTransferError.ts";
 
 import { ThreadWorkspaceManifest, type WorkspaceFile } from "@t3tools/contracts/threadTransfer";
-import { normalizeGitRemoteUrl } from "@t3tools/shared/git";
 export { ThreadWorkspaceManifest } from "@t3tools/contracts/threadTransfer";
 const decodeManifest = Schema.decodeUnknownEffect(ThreadWorkspaceManifest);
-const encodeManifest = Schema.encodeEffect(Schema.fromJsonString(ThreadWorkspaceManifest));
-const checkpointPrefix = (threadId: string) =>
-  `refs/t3/checkpoints/${Encoding.encodeBase64Url(threadId)}/turn/`;
-const headRef = "refs/t3/transfer/head";
-const indexRef = "refs/t3/transfer/index";
 const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
 
 const readIndexBlobs = Effect.fnUntraced(function* (cwd: string, indexTree: string) {
@@ -216,17 +221,6 @@ const checkCheckpointEnvironmentFiles = Effect.fnUntraced(function* (
     });
 });
 
-const findRepositoryRemote = Effect.fnUntraced(function* (root: string, canonicalKey: string) {
-  const urls = yield* git(root, ["config", "--get-regexp", "^remote\\..*\\.url$"], {
-    allowFailure: true,
-  });
-  for (const line of urls.code === 0 ? urls.stdout.split("\n") : []) {
-    const [, remote, url] = /^remote\.(.+)\.url (.+)$/u.exec(line.trim()) ?? [];
-    if (remote && url && normalizeGitRemoteUrl(url) === canonicalKey.toLowerCase()) return remote;
-  }
-  return undefined;
-});
-
 const findRemoteBase = Effect.fnUntraced(function* (root: string, remote: string, head: string) {
   for (const branch of ["HEAD", "main", "master"]) {
     const tip = yield* git(
@@ -258,19 +252,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
   const root = yield* fs.realPath(input.workspaceRoot);
-  const requestedArtifactRoot = path.resolve(input.artifactRoot);
-  let ancestor = requestedArtifactRoot;
-  while (!(yield* fs.exists(ancestor))) ancestor = path.dirname(ancestor);
-  const resolvedArtifactRoot = path.resolve(
-    yield* fs.realPath(ancestor),
-    path.relative(ancestor, requestedArtifactRoot),
-  );
-  if (resolvedArtifactRoot === root || resolvedArtifactRoot.startsWith(`${root}${path.sep}`))
-    return yield* workspaceFailure("Workspace artifacts must be stored outside the checkout.");
-  yield* fs.makeDirectory(requestedArtifactRoot, { recursive: true, mode: 0o700 });
-  const artifactRoot = yield* fs.realPath(requestedArtifactRoot);
-  if (artifactRoot === root || artifactRoot.startsWith(`${root}${path.sep}`))
-    return yield* workspaceFailure("Workspace artifacts must be stored outside the checkout.");
+  const artifactRoot = yield* resolveWorkspaceArtifactRoot(root, input.artifactRoot);
   const state = yield* readSourceState(root, input.threadId);
   const scan = yield* scanWorkspaceFiles(
     root,
@@ -313,65 +295,35 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   yield* fs.makeDirectory(artifactRoot, { recursive: true, mode: 0o700 });
   const directory = yield* fs.makeTempDirectory({ directory: artifactRoot, prefix: "workspace-" });
   return yield* Effect.gen(function* () {
-    const temporaryGit = path.join(directory, "git-build");
-    yield* git(directory, [
-      "init",
-      "--bare",
-      `--object-format=${state.objectFormat}`,
-      temporaryGit,
-    ]);
-    const sourceObjects = yield* fs.realPath(
-      path.resolve(root, yield* gitText(root, ["rev-parse", "--git-path", "objects"])),
+    const { temporaryGit, indexPath, indexEnv } = yield* openWorkspaceBuilder(
+      root,
+      directory,
+      state.objectFormat,
     );
-    // The alternate exists only in the temporary builder. The final bundle is self-contained.
-    yield* fs.writeFileString(
-      path.join(temporaryGit, "objects", "info", "alternates"),
-      `${sourceObjects}\n`,
-      { mode: 0o600 },
-    );
-    const indexPath = path.join(directory, "index");
     yield* fs.copyFile(state.indexPath, indexPath);
-    const indexEnv = {
-      GIT_INDEX_FILE: indexPath,
-      GIT_OBJECT_DIRECTORY: path.join(temporaryGit, "objects"),
-    };
     yield* git(
       root,
       ["update-index", "--no-split-index", "--no-fsmonitor", "--no-untracked-cache"],
       { env: indexEnv },
     );
     const indexTree = yield* gitText(root, ["write-tree"], indexEnv);
-    const indexCommit = (yield* git(temporaryGit, ["commit-tree", indexTree, "-p", state.head], {
-      stdin: "Portable workspace index\n",
-      env: {
-        GIT_AUTHOR_NAME: "Launchpad",
-        GIT_AUTHOR_EMAIL: "workspace@localhost",
-        GIT_AUTHOR_DATE: "2000-01-01T00:00:00Z",
-        GIT_COMMITTER_NAME: "Launchpad",
-        GIT_COMMITTER_EMAIL: "workspace@localhost",
-        GIT_COMMITTER_DATE: "2000-01-01T00:00:00Z",
-      },
-    })).stdout.trim();
-    const refs = [
-      { ref: headRef, commit: state.head },
-      { ref: indexRef, commit: indexCommit },
-      ...state.checkpoints,
-    ];
-    for (const ref of refs) yield* git(temporaryGit, ["update-ref", ref.ref, ref.commit]);
-    const bundlePath = path.join(directory, "repository.bundle");
+    const indexCommit = yield* writeIndexCommit(temporaryGit, indexTree, state.head);
     const baseRemote =
       input.baseRepository === undefined
         ? undefined
         : yield* findRepositoryRemote(root, input.baseRepository);
     const baseCommit =
       baseRemote === undefined ? undefined : yield* findRemoteBase(root, baseRemote, state.head);
-    yield* git(temporaryGit, [
-      "bundle",
-      "create",
-      bundlePath,
-      ...refs.map((ref) => ref.ref),
-      ...(baseCommit === undefined ? [] : [`^${baseCommit}`]),
-    ]);
+    const bundlePath = yield* writeWorkspaceBundle(
+      temporaryGit,
+      directory,
+      [
+        { ref: headRef, commit: state.head },
+        { ref: indexRef, commit: indexCommit },
+        ...state.checkpoints.map(({ ref, commit }) => ({ ref, commit })),
+      ],
+      baseCommit,
+    );
     const blobs =
       input.gitBackedFiles && scan.gitObjectIds.size > 0
         ? yield* readIndexBlobs(temporaryGit, indexTree).pipe(Effect.orElseSucceed(() => null))
@@ -427,13 +379,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       ...(input.environmentFiles?.length ? { environmentFiles: input.environmentFiles } : {}),
       ...(baseCommit ? { baseCommit } : {}),
     };
-    yield* fs.chmod(indexPath, 0o600);
-    yield* fs.chmod(bundlePath, 0o600);
-    yield* fs.writeFileString(
-      path.join(directory, "manifest.json"),
-      yield* encodeManifest(manifest),
-      { mode: 0o600, flag: "wx" },
-    );
+    yield* writeWorkspaceManifest(directory, manifest);
     return { directory, manifest };
   }).pipe(Effect.onError(() => fs.remove(directory, { recursive: true }).pipe(Effect.ignore)));
 });
@@ -468,7 +414,6 @@ const excludeImportedEnvironmentFiles = Effect.fnUntraced(function* (
   yield* syncThreadArtifactPath(info);
 });
 
-type WorkspaceRef = { readonly ref: string; readonly commit: string };
 export type FetchWorkspaceBase<E, R> = (
   checkout: string,
   commit: string,
