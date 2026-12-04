@@ -34,9 +34,10 @@ export const inSnapshot = <A, E, R>(body: (sql: PgClient) => Effect.Effect<A, E 
     sql`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`.pipe(Effect.andThen(body(sql))),
   );
 
-type BoardRow = Omit<Board, "stages" | "intake"> & {
+type BoardRow = Omit<Board, "stages" | "intake" | "leftOutWorkflows"> & {
   readonly intake: BoardIntakeRecord | null;
   readonly needsGrant: boolean;
+  readonly leftOutWorkflows: Board["leftOutWorkflows"] | null;
 };
 
 export const loadBoard = Effect.fnUntraced(function* (
@@ -49,18 +50,20 @@ export const loadBoard = Effect.fnUntraced(function* (
       repository_id AS "repositoryId", revision, base_branch AS "baseBranch",
       landing_stage_id AS "landingStageId", copied_from_repository_id AS "copiedFromRepositoryId",
       created_at AS "createdAt", updated_at AS "updatedAt", intake,
+      left_out_workflows AS "leftOutWorkflows",
       NOT EXISTS (SELECT 1 FROM relay_workflow_repository_grants g
         WHERE g.grant_id=b.intake->>'grantId' AND g.repository_id=b.repository_id
           AND NOT g.revoked) AS "needsGrant"
     FROM relay_boards b WHERE repository_id=${repositoryId}
     ${lock === "update" ? sql`FOR UPDATE OF b` : lock === "share" ? sql`FOR SHARE OF b` : sql``}`;
   if (!row) return null;
-  const { intake, needsGrant, ...board } = row;
+  const { intake, needsGrant, leftOutWorkflows, ...board } = row;
   const stages = yield* sql<{ stageId: string; record: BoardStageRecord }>`
     SELECT stage_id AS "stageId", record FROM relay_board_stages
     WHERE board_id=${row.boardId} AND removed_at IS NULL ORDER BY position`;
   return {
     ...board,
+    ...(leftOutWorkflows ? { leftOutWorkflows } : {}),
     intake: intake === null ? null : { ...intake, needsGrant },
     stages: stages.map(({ stageId, record }) => ({ stageId, ...record })),
   } satisfies Board;

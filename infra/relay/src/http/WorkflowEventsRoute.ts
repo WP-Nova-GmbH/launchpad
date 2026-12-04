@@ -56,8 +56,6 @@ export const receiveWorkflowEvent = Effect.gen(function* () {
   const event = yield* normalize(value, config.applicationId);
   const result = yield* admit(event);
   if (result.cards && event.kind === "issue") yield* wakeWorkflows();
-  else if (result.jobs && event.kind === "issue")
-    yield* wakeWorkflows({ occurrenceId: `linear:${event.eventKey}` });
   return HttpServerResponse.empty({ status: 200 });
 }).pipe(Effect.catch((e) => Effect.succeed(HttpServerResponse.text(e.code, { status: e.status }))));
 export const workflowEventsRoute = HttpRouter.add("POST", WEBHOOK_PATH, receiveWorkflowEvent);

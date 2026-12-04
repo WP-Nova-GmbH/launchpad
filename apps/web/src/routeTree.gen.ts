@@ -36,13 +36,9 @@ import { Route as SettingsAppearanceRouteImport } from './routes/settings.appear
 import { Route as ProjectsProjectKeyRouteImport } from './routes/projects.$projectKey'
 import { Route as ChatPullRequestsRouteImport } from './routes/_chat.pull-requests'
 import { Route as WorkflowsRepositoryIdIndexRouteImport } from './routes/workflows.$repositoryId.index'
-import { Route as WorkflowsRepositoryIdNewRouteImport } from './routes/workflows.$repositoryId.new'
-import { Route as WorkflowsRepositoryIdBoardRouteImport } from './routes/workflows.$repositoryId.board'
 import { Route as ChatDraftDraftIdRouteImport } from './routes/_chat.draft.$draftId'
 import { Route as ChatEnvironmentIdThreadIdRouteImport } from './routes/_chat.$environmentId.$threadId'
 import { Route as WorkflowsRepositoryIdJobsJobIdRouteImport } from './routes/workflows.$repositoryId.jobs.$jobId'
-import { Route as WorkflowsRepositoryIdWorkflowIdRunRouteImport } from './routes/workflows.$repositoryId.$workflowId.run'
-import { Route as WorkflowsRepositoryIdWorkflowIdEditRouteImport } from './routes/workflows.$repositoryId.$workflowId.edit'
 
 const WorkflowsRoute = WorkflowsRouteImport.update({
   id: '/workflows',
@@ -180,18 +176,6 @@ const WorkflowsRepositoryIdIndexRoute =
     path: '/$repositoryId/',
     getParentRoute: () => WorkflowsRoute,
   } as any)
-const WorkflowsRepositoryIdNewRoute =
-  WorkflowsRepositoryIdNewRouteImport.update({
-    id: '/$repositoryId/new',
-    path: '/$repositoryId/new',
-    getParentRoute: () => WorkflowsRoute,
-  } as any)
-const WorkflowsRepositoryIdBoardRoute =
-  WorkflowsRepositoryIdBoardRouteImport.update({
-    id: '/$repositoryId/board',
-    path: '/$repositoryId/board',
-    getParentRoute: () => WorkflowsRoute,
-  } as any)
 const ChatDraftDraftIdRoute = ChatDraftDraftIdRouteImport.update({
   id: '/draft/$draftId',
   path: '/draft/$draftId',
@@ -207,18 +191,6 @@ const WorkflowsRepositoryIdJobsJobIdRoute =
   WorkflowsRepositoryIdJobsJobIdRouteImport.update({
     id: '/$repositoryId/jobs/$jobId',
     path: '/$repositoryId/jobs/$jobId',
-    getParentRoute: () => WorkflowsRoute,
-  } as any)
-const WorkflowsRepositoryIdWorkflowIdRunRoute =
-  WorkflowsRepositoryIdWorkflowIdRunRouteImport.update({
-    id: '/$repositoryId/$workflowId/run',
-    path: '/$repositoryId/$workflowId/run',
-    getParentRoute: () => WorkflowsRoute,
-  } as any)
-const WorkflowsRepositoryIdWorkflowIdEditRoute =
-  WorkflowsRepositoryIdWorkflowIdEditRouteImport.update({
-    id: '/$repositoryId/$workflowId/edit',
-    path: '/$repositoryId/$workflowId/edit',
     getParentRoute: () => WorkflowsRoute,
   } as any)
 
@@ -250,11 +222,7 @@ export interface FileRoutesByFullPath {
   '/workflows/': typeof WorkflowsIndexRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
   '/draft/$draftId': typeof ChatDraftDraftIdRoute
-  '/workflows/$repositoryId/board': typeof WorkflowsRepositoryIdBoardRoute
-  '/workflows/$repositoryId/new': typeof WorkflowsRepositoryIdNewRoute
   '/workflows/$repositoryId/': typeof WorkflowsRepositoryIdIndexRoute
-  '/workflows/$repositoryId/$workflowId/edit': typeof WorkflowsRepositoryIdWorkflowIdEditRoute
-  '/workflows/$repositoryId/$workflowId/run': typeof WorkflowsRepositoryIdWorkflowIdRunRoute
   '/workflows/$repositoryId/jobs/$jobId': typeof WorkflowsRepositoryIdJobsJobIdRoute
 }
 export interface FileRoutesByTo {
@@ -284,11 +252,7 @@ export interface FileRoutesByTo {
   '/workflows': typeof WorkflowsIndexRoute
   '/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
   '/draft/$draftId': typeof ChatDraftDraftIdRoute
-  '/workflows/$repositoryId/board': typeof WorkflowsRepositoryIdBoardRoute
-  '/workflows/$repositoryId/new': typeof WorkflowsRepositoryIdNewRoute
   '/workflows/$repositoryId': typeof WorkflowsRepositoryIdIndexRoute
-  '/workflows/$repositoryId/$workflowId/edit': typeof WorkflowsRepositoryIdWorkflowIdEditRoute
-  '/workflows/$repositoryId/$workflowId/run': typeof WorkflowsRepositoryIdWorkflowIdRunRoute
   '/workflows/$repositoryId/jobs/$jobId': typeof WorkflowsRepositoryIdJobsJobIdRoute
 }
 export interface FileRoutesById {
@@ -321,11 +285,7 @@ export interface FileRoutesById {
   '/workflows/': typeof WorkflowsIndexRoute
   '/_chat/$environmentId/$threadId': typeof ChatEnvironmentIdThreadIdRoute
   '/_chat/draft/$draftId': typeof ChatDraftDraftIdRoute
-  '/workflows/$repositoryId/board': typeof WorkflowsRepositoryIdBoardRoute
-  '/workflows/$repositoryId/new': typeof WorkflowsRepositoryIdNewRoute
   '/workflows/$repositoryId/': typeof WorkflowsRepositoryIdIndexRoute
-  '/workflows/$repositoryId/$workflowId/edit': typeof WorkflowsRepositoryIdWorkflowIdEditRoute
-  '/workflows/$repositoryId/$workflowId/run': typeof WorkflowsRepositoryIdWorkflowIdRunRoute
   '/workflows/$repositoryId/jobs/$jobId': typeof WorkflowsRepositoryIdJobsJobIdRoute
 }
 export interface FileRouteTypes {
@@ -358,11 +318,7 @@ export interface FileRouteTypes {
     | '/workflows/'
     | '/$environmentId/$threadId'
     | '/draft/$draftId'
-    | '/workflows/$repositoryId/board'
-    | '/workflows/$repositoryId/new'
     | '/workflows/$repositoryId/'
-    | '/workflows/$repositoryId/$workflowId/edit'
-    | '/workflows/$repositoryId/$workflowId/run'
     | '/workflows/$repositoryId/jobs/$jobId'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -392,11 +348,7 @@ export interface FileRouteTypes {
     | '/workflows'
     | '/$environmentId/$threadId'
     | '/draft/$draftId'
-    | '/workflows/$repositoryId/board'
-    | '/workflows/$repositoryId/new'
     | '/workflows/$repositoryId'
-    | '/workflows/$repositoryId/$workflowId/edit'
-    | '/workflows/$repositoryId/$workflowId/run'
     | '/workflows/$repositoryId/jobs/$jobId'
   id:
     | '__root__'
@@ -428,11 +380,7 @@ export interface FileRouteTypes {
     | '/workflows/'
     | '/_chat/$environmentId/$threadId'
     | '/_chat/draft/$draftId'
-    | '/workflows/$repositoryId/board'
-    | '/workflows/$repositoryId/new'
     | '/workflows/$repositoryId/'
-    | '/workflows/$repositoryId/$workflowId/edit'
-    | '/workflows/$repositoryId/$workflowId/run'
     | '/workflows/$repositoryId/jobs/$jobId'
   fileRoutesById: FileRoutesById
 }
@@ -638,20 +586,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof WorkflowsRepositoryIdIndexRouteImport
       parentRoute: typeof WorkflowsRoute
     }
-    '/workflows/$repositoryId/new': {
-      id: '/workflows/$repositoryId/new'
-      path: '/$repositoryId/new'
-      fullPath: '/workflows/$repositoryId/new'
-      preLoaderRoute: typeof WorkflowsRepositoryIdNewRouteImport
-      parentRoute: typeof WorkflowsRoute
-    }
-    '/workflows/$repositoryId/board': {
-      id: '/workflows/$repositoryId/board'
-      path: '/$repositoryId/board'
-      fullPath: '/workflows/$repositoryId/board'
-      preLoaderRoute: typeof WorkflowsRepositoryIdBoardRouteImport
-      parentRoute: typeof WorkflowsRoute
-    }
     '/_chat/draft/$draftId': {
       id: '/_chat/draft/$draftId'
       path: '/draft/$draftId'
@@ -671,20 +605,6 @@ declare module '@tanstack/react-router' {
       path: '/$repositoryId/jobs/$jobId'
       fullPath: '/workflows/$repositoryId/jobs/$jobId'
       preLoaderRoute: typeof WorkflowsRepositoryIdJobsJobIdRouteImport
-      parentRoute: typeof WorkflowsRoute
-    }
-    '/workflows/$repositoryId/$workflowId/run': {
-      id: '/workflows/$repositoryId/$workflowId/run'
-      path: '/$repositoryId/$workflowId/run'
-      fullPath: '/workflows/$repositoryId/$workflowId/run'
-      preLoaderRoute: typeof WorkflowsRepositoryIdWorkflowIdRunRouteImport
-      parentRoute: typeof WorkflowsRoute
-    }
-    '/workflows/$repositoryId/$workflowId/edit': {
-      id: '/workflows/$repositoryId/$workflowId/edit'
-      path: '/$repositoryId/$workflowId/edit'
-      fullPath: '/workflows/$repositoryId/$workflowId/edit'
-      preLoaderRoute: typeof WorkflowsRepositoryIdWorkflowIdEditRouteImport
       parentRoute: typeof WorkflowsRoute
     }
   }
@@ -748,23 +668,13 @@ const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
 
 interface WorkflowsRouteChildren {
   WorkflowsIndexRoute: typeof WorkflowsIndexRoute
-  WorkflowsRepositoryIdBoardRoute: typeof WorkflowsRepositoryIdBoardRoute
-  WorkflowsRepositoryIdNewRoute: typeof WorkflowsRepositoryIdNewRoute
   WorkflowsRepositoryIdIndexRoute: typeof WorkflowsRepositoryIdIndexRoute
-  WorkflowsRepositoryIdWorkflowIdEditRoute: typeof WorkflowsRepositoryIdWorkflowIdEditRoute
-  WorkflowsRepositoryIdWorkflowIdRunRoute: typeof WorkflowsRepositoryIdWorkflowIdRunRoute
   WorkflowsRepositoryIdJobsJobIdRoute: typeof WorkflowsRepositoryIdJobsJobIdRoute
 }
 
 const WorkflowsRouteChildren: WorkflowsRouteChildren = {
   WorkflowsIndexRoute: WorkflowsIndexRoute,
-  WorkflowsRepositoryIdBoardRoute: WorkflowsRepositoryIdBoardRoute,
-  WorkflowsRepositoryIdNewRoute: WorkflowsRepositoryIdNewRoute,
   WorkflowsRepositoryIdIndexRoute: WorkflowsRepositoryIdIndexRoute,
-  WorkflowsRepositoryIdWorkflowIdEditRoute:
-    WorkflowsRepositoryIdWorkflowIdEditRoute,
-  WorkflowsRepositoryIdWorkflowIdRunRoute:
-    WorkflowsRepositoryIdWorkflowIdRunRoute,
   WorkflowsRepositoryIdJobsJobIdRoute: WorkflowsRepositoryIdJobsJobIdRoute,
 }
 

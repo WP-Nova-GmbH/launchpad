@@ -311,7 +311,7 @@ const SettingsContentStack = createNativeStackNavigator({
     SettingsWorkflowJobs: createNativeStackScreen({
       screen: WorkflowJobsScreen,
       linking: "workflow-jobs",
-      options: { title: "Workflow jobs" },
+      options: { title: "Workflow job" },
     }),
     SettingsNeedsYou: createNativeStackScreen({
       screen: NeedsYouScreen,

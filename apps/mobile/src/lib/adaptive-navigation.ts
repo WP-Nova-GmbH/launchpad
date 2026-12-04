@@ -31,14 +31,10 @@ export function isWorkspaceVisible(
     .some((route) => route.name === "ThreadSettings");
 }
 
-/** Omitting the job opens its repository's run list in the current settings pane. */
-export function workflowJobsDestination(repositoryId: string, jobId?: string) {
+export function workflowJobsDestination(repositoryId: string, jobId: string) {
   return {
     screen: "SettingsContent",
-    params: {
-      screen: "SettingsWorkflowJobs",
-      params: jobId ? { repositoryId, jobId } : { repositoryId },
-    },
+    params: { screen: "SettingsWorkflowJobs", params: { repositoryId, jobId } },
   } as const;
 }
 

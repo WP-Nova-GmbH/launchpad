@@ -3,7 +3,7 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, ProjectId } from "./baseSchemas.ts";
 import {
   WorkflowDefinition,
-  WorkflowCatalog,
+  RepositoryWorkflowJob,
   WorkflowControl,
   WorkflowAgentMessageQuery,
   WorkflowInvalidError,
@@ -21,7 +21,6 @@ import {
   workflowZones,
   type WorkflowStep,
 } from "./workflows.ts";
-const decodeCatalog = Schema.decodeUnknownSync(WorkflowCatalog);
 const decodeProgress = Schema.decodeUnknownSync(WorkflowStepProgress);
 const isDefinition = Schema.is(WorkflowDefinition);
 const isResponse = Schema.is(RespondToWorkflowJob);
@@ -304,17 +303,60 @@ it("distinguishes older and newer Agent message cursors at the relay boundary", 
   }
 });
 
-it("decodes older workflow catalog responses without inventing automation capability", () => {
-  const old = decodeCatalog({ workflows: [] });
-  expect(old.automationSupported).toBeUndefined();
-  expect(old.automationSummaries).toBeUndefined();
-  expect(
-    decodeCatalog({
-      workflows: [],
-      automationSupported: true,
-      automationSummaries: [],
-    }).automationSupported,
-  ).toBe(true);
+it("still reads Machine and automation job records written before boards", () => {
+  const decode = Schema.decodeUnknownSync(RepositoryWorkflowJob);
+  const machine = { kind: "machine", environmentId: "env", projectId: "project" };
+  const job = decode({
+    jobId: "job",
+    repositoryId: "repo",
+    workflowId: "flow",
+    origin: {
+      kind: "automation",
+      organizationId: "org",
+      repositoryId: "repo",
+      workflowId: "flow",
+      source: {
+        provider: "linear",
+        applicationId: "app",
+        workspaceId: "workspace",
+        connectionId: "connection",
+        grantId: "grant",
+      },
+      occurrenceId: "linear:event",
+    },
+    runtime: machine,
+    instruction: "ENG-1: Fix it",
+    status: "done",
+    detail: null,
+    workflow: {
+      workflowId: "flow",
+      organizationId: "org",
+      repositoryId: "repo",
+      revision: 2,
+      archived: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      automation: { enabled: true, trigger: null },
+      definition: { ...definition([agent]), target: machine },
+    },
+    progress: {
+      revision: 3,
+      status: "done",
+      threadId: "thread",
+      detail: null,
+      checkpoint: null,
+      linearStatus: { phase: "ready_for_review", revision: 2 },
+    },
+    linearStatusWarning: "Couldn't update the issue status in Linear.",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  expect(job.origin?.kind).toBe("automation");
+  expect(job.runtime).toEqual(machine);
+  expect(job.workflow?.definition.target).toEqual(machine);
+  expect(job.workflow).not.toHaveProperty("automation");
+  expect(job.progress).not.toHaveProperty("linearStatus");
+  expect(job).not.toHaveProperty("linearStatusWarning");
 });
 
 describe("board stage contracts", () => {

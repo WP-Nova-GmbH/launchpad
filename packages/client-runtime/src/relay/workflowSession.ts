@@ -1,30 +1,14 @@
 import type {
   ActiveWorkflowRun,
-  RepositoryWorkflow,
   WorkflowSavedResult,
-  WorkflowAutomation,
   RepositoryWorkflowJob,
-  WorkflowDefinition,
-  WorkflowJobPage,
   RepositoryWorkflowJobSummary,
-  VmWorkflowStartFailure,
-  WorkflowVmTarget,
 } from "@t3tools/contracts/workflows";
 import type { EnvironmentId, ThreadId, OrchestrationGetTurnDiffResult } from "@t3tools/contracts";
 import { sameOrganizationSkills } from "@t3tools/contracts";
-import {
-  WorkflowDefinition as WorkflowDefinitionSchema,
-  WorkflowAutomation as WorkflowAutomationSchema,
-  WorkflowStep as WorkflowStepSchema,
-  isTerminalWorkflowJob,
-  runningWorkflowVmAgent,
-  workflowCommitSubjectError,
-  workflowDefinitionError,
-  workflowPublishingPrerequisites,
-} from "@t3tools/contracts/workflows";
+import { isTerminalWorkflowJob, runningWorkflowVmAgent } from "@t3tools/contracts/workflows";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
-import * as Exit from "effect/Exit";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import {
   clearAcknowledgedWorkflowDraft,
@@ -43,10 +27,7 @@ import {
   type WorkflowResultCheckpoint,
   type WorkflowResultOrigin,
 } from "./workflowResult.ts";
-import {
-  isCompleteWorkflowReviewDiff,
-  type CheckpointDiffResult,
-} from "../state/checkpointDiff.ts";
+import { isCompleteWorkflowReviewDiff } from "../state/checkpointDiff.ts";
 
 export interface WorkflowScope {
   readonly accountId: string;
@@ -54,80 +35,8 @@ export interface WorkflowScope {
   readonly repositoryId: RelayRepositoryId;
 }
 
-export interface WorkflowEditorDraft {
-  readonly workflowId: string;
-  readonly definition: WorkflowDefinition;
-  readonly automation?: WorkflowAutomation;
-  /** False when an older relay omitted the saved rule; a display default is not Save intent. */
-  readonly automationResolved?: boolean;
-  readonly triggerSetup?: boolean;
-  readonly baseline: RepositoryWorkflow | null;
-  readonly selectedStepId: string;
-  readonly targetConfirmed: boolean;
-  /** Editor-only VM choice while Machine is selected. Retained until the draft is reset or VM is selected again. */
-  readonly lastVmTarget?: typeof WorkflowVmTarget.Type;
-  /** Editor-only checkout and confirmation to restore when switching back to Machine. */
-  readonly lastMachineTarget?: {
-    readonly target: Extract<WorkflowDefinition["target"], { kind: "machine" }>;
-    readonly confirmed: boolean;
-  };
-  /** Branch name retained while the draft uses the repository default. */
-  readonly lastVmBaseBranch?: string | undefined;
-  readonly saveRecovery?: "retryable" | "conflict" | "check-failed" | undefined;
-  readonly operation: {
-    readonly requestId: string;
-    readonly state: "pending" | "uncertain";
-    readonly definition: WorkflowDefinition;
-    readonly automation?: WorkflowAutomation;
-    /** Absent only on a retained operation captured before wire intent was tracked. */
-    readonly includesAutomation?: boolean;
-    readonly archived: boolean;
-    readonly expectedRevision: number;
-    /** Edits to discard only when an archive of the saved version is confirmed. */
-    readonly archiveDraft?: {
-      readonly definition: WorkflowDefinition;
-      readonly automation: WorkflowAutomation;
-    };
-  } | null;
-  readonly error: string | null;
-}
-
-export interface WorkflowRunDraft {
-  readonly instruction: string;
-  readonly workflowName?: string;
-  readonly operation: {
-    readonly requestId: string;
-    readonly state: "pending" | "uncertain";
-    readonly instruction: string;
-    /** VM requests replay the captured payload. Machine submissions retain their existing retry flow. */
-    readonly targetKind?: "vm";
-    readonly expectedRevision?: number;
-    readonly receiptError?: string | undefined;
-  } | null;
-  readonly earlierUnconfirmedRuns?:
-    | ReadonlyArray<NonNullable<WorkflowRunDraft["operation"]>>
-    | undefined;
-  /** Submission context retained while leaving and reopening the Run view. */
-  readonly recovery?:
-    | {
-        readonly kind: "retry";
-        readonly previous: NonNullable<WorkflowRunDraft["operation"]>;
-        readonly replayOnly: boolean;
-      }
-    | { readonly kind: "additional"; readonly previous: NonNullable<WorkflowRunDraft["operation"]> }
-    | { readonly kind: "additional-rejected" }
-    | undefined;
-  readonly startedJobId: string | null;
-  readonly error: string | null;
-  readonly runRevisionConflict?: number | undefined;
-  readonly vmStartFailure?: VmWorkflowStartFailure | undefined;
-  /** Saved revision checked by the relay when it rejected this start. */
-  readonly vmStartFailureRevision?: number | undefined;
-}
-
 interface WorkflowSessionSubmission extends WorkflowDraftSubmission {
   readonly requestEpoch?: number;
-  readonly acceptedPending?: true;
   readonly acceptedPendingResponseId?: string;
   readonly pendingResponseUnconfirmed?: true | undefined;
 }
@@ -141,9 +50,6 @@ export interface WorkflowResponseContext {
 
 export interface WorkflowDraftState {
   readonly accountId: string | null;
-  readonly editors: Record<string, WorkflowEditorDraft>;
-  readonly newWorkflowIds: Record<string, string>;
-  readonly runs: Record<string, WorkflowRunDraft>;
   readonly responses: Record<string, Record<string, string>>;
   readonly responseContexts?: Record<string, Record<string, WorkflowResponseContext>>;
   readonly manual: Record<string, WorkflowManualSubmission>;
@@ -167,17 +73,6 @@ interface WorkflowReviewVisit {
 
 export interface WorkflowJobRead {
   readonly job: RepositoryWorkflowJob | null;
-  readonly machineReviewVisits?: Readonly<
-    Record<
-      string,
-      {
-        readonly id: string;
-        readonly sourceEntryKey: string | undefined;
-        readonly checkpoint: WorkflowResultCheckpoint;
-        readonly inspected: boolean;
-      }
-    >
-  >;
   readonly highestRevision: number;
   readonly epoch: number;
   readonly acceptedReadEpoch: number;
@@ -194,9 +89,6 @@ export interface WorkflowReadState {
 
 const emptyDrafts = (accountId: string | null): WorkflowDraftState => ({
   accountId,
-  editors: {},
-  newWorkflowIds: {},
-  runs: {},
   responses: {},
   manual: {},
   submitted: {},
@@ -209,12 +101,6 @@ export const workflowJobReadAtom = Atom.make<WorkflowReadState>({
   activeKey: null,
   jobs: {},
 }).pipe(Atom.keepAlive);
-export const emptyWorkflowRun: WorkflowRunDraft = {
-  instruction: "",
-  operation: null,
-  startedJobId: null,
-  error: null,
-};
 export const emptyWorkflowJobRead: WorkflowJobRead = {
   job: null,
   highestRevision: -1,
@@ -262,9 +148,6 @@ export function clearWorkflowScope(registry: AtomRegistry.AtomRegistry, scope: W
     Object.fromEntries(Object.entries(entries).filter(([key]) => !key.startsWith(prefix)));
   updateWorkflowDrafts(registry, scope.accountId, (state) => ({
     ...state,
-    editors: remove(state.editors),
-    newWorkflowIds: remove(state.newWorkflowIds),
-    runs: remove(state.runs),
     responses: remove(state.responses),
     ...(state.responseContexts ? { responseContexts: remove(state.responseContexts) } : {}),
     manual: remove(state.manual),
@@ -434,160 +317,17 @@ export function workflowReviewApprovalState(
     : "inspect";
 }
 
-/** The new route and the saved route share one editor from its first allocation. */
-export function startNewWorkflowDraft(
-  registry: AtomRegistry.AtomRegistry,
-  scope: WorkflowScope,
-  create: () => WorkflowEditorDraft | null,
-  fresh = false,
-) {
-  let id: string | null = null;
-  const slot = workflowSessionKey(scope, "new");
-  updateWorkflowDrafts(registry, scope.accountId, (state) => {
-    const previousId = state.newWorkflowIds[slot];
-    const previous = previousId ? state.editors[workflowSessionKey(scope, previousId)] : undefined;
-    if (previous && (!fresh || !previous.baseline)) {
-      id = previous.workflowId;
-      return state;
-    }
-    const draft = create();
-    const slots = { ...state.newWorkflowIds };
-    if (!draft) {
-      if (!fresh || !previousId) return state;
-      if (fresh) delete slots[slot];
-      return { ...state, newWorkflowIds: slots };
-    }
-    id = draft.workflowId;
-    return {
-      ...state,
-      newWorkflowIds: { ...slots, [slot]: id },
-      editors: { ...state.editors, [workflowSessionKey(scope, id)]: draft },
-    };
-  });
-  return id;
-}
-
-/** Compare the retained draft before installing a replacement approved by the caller. */
-export function replaceNewWorkflowDraft(
-  registry: AtomRegistry.AtomRegistry,
-  scope: WorkflowScope,
-  expected: WorkflowEditorDraft | undefined,
-  draft: WorkflowEditorDraft,
-) {
-  let installed = false;
-  updateWorkflowDrafts(registry, scope.accountId, (state) => {
-    const slot = workflowSessionKey(scope, "new");
-    const previousId = state.newWorkflowIds[slot];
-    const previous = previousId ? state.editors[workflowSessionKey(scope, previousId)] : undefined;
-    if (previous !== expected || previous?.operation || draft.baseline || draft.operation)
-      return state;
-    const editors = { ...state.editors };
-    if (previous && !previous.baseline)
-      delete editors[workflowSessionKey(scope, previous.workflowId)];
-    editors[workflowSessionKey(scope, draft.workflowId)] = draft;
-    installed = true;
-    return {
-      ...state,
-      editors,
-      newWorkflowIds: { ...state.newWorkflowIds, [slot]: draft.workflowId },
-    };
-  });
-  return installed;
-}
-
-export function workflowEditorDirty(draft: WorkflowEditorDraft) {
-  return (
-    !draft.baseline ||
-    !sameWorkflowDefinition(draft.definition, draft.baseline.definition) ||
-    !sameWorkflowAutomation(workflowDraftAutomation(draft), draft.baseline.automation)
-  );
-}
-
-export const normalizeWorkflowAutomation = (
-  value?: WorkflowAutomation | null,
-): WorkflowAutomation => ({
-  enabled: value?.enabled ?? false,
-  trigger: value?.trigger
-    ? { ...value.trigger, labelIds: [...new Set(value.trigger.labelIds)].sort() }
-    : null,
-  ...(value?.statusUpdates ? { statusUpdates: value.statusUpdates } : {}),
-});
-export const workflowDraftAutomationResolved = (
-  draft: Pick<WorkflowEditorDraft, "automationResolved" | "baseline">,
-) => draft.automationResolved ?? (!draft.baseline || draft.baseline.automation !== undefined);
-
-export const workflowDraftAutomation = (
-  draft: Pick<WorkflowEditorDraft, "automation" | "baseline">,
-) => normalizeWorkflowAutomation(draft.automation ?? draft.baseline?.automation);
-const equivalentAutomation = Schema.toEquivalence(WorkflowAutomationSchema);
-export const sameWorkflowAutomation = (
-  a?: WorkflowAutomation | null,
-  b?: WorkflowAutomation | null,
-) => equivalentAutomation(normalizeWorkflowAutomation(a), normalizeWorkflowAutomation(b));
-
-/** Explicit departure detaches a pending Save without cancelling its captured request. */
-export function discardWorkflowEditor(
-  registry: AtomRegistry.AtomRegistry,
-  scope: WorkflowScope,
-  id: string,
-) {
-  updateWorkflowDrafts(registry, scope.accountId, (state) => {
-    const editors = { ...state.editors };
-    const newWorkflowIds = { ...state.newWorkflowIds };
-    delete editors[workflowSessionKey(scope, id)];
-    const slot = workflowSessionKey(scope, "new");
-    if (newWorkflowIds[slot] === id) delete newWorkflowIds[slot];
-    return { ...state, editors, newWorkflowIds };
-  });
-}
-
-export const workflowCatalogRevisionAtom = Atom.make(0).pipe(Atom.keepAlive);
-export const sameWorkflowDefinition = Schema.toEquivalence(WorkflowDefinitionSchema);
-const decodeWorkflowDefinition = Schema.decodeExit(WorkflowDefinitionSchema);
-const decodeWorkflowStep = Schema.decodeExit(WorkflowStepSchema);
-
-function workflowCloseSaveKind(
-  draft: WorkflowEditorDraft,
-  operation: NonNullable<WorkflowEditorDraft["operation"]>,
-) {
-  return operation.archived && draft.baseline?.archived === false
-    ? "archive"
-    : !operation.archived && draft.baseline?.archived === true
-      ? "restore"
-      : "save";
-}
-
-function workflowSaveKnownFailure(draft: WorkflowEditorDraft) {
-  return (
-    draft.operation?.state === "uncertain" &&
-    (draft.saveRecovery === "conflict" || draft.saveRecovery === "retryable")
-  );
-}
-
-function workflowEditorHasCloseWork(draft: WorkflowEditorDraft) {
-  const operation = draft.operation;
-  return (
-    workflowEditorDirty(draft) ||
-    (!!operation &&
-      (!workflowSaveKnownFailure(draft) || workflowCloseSaveKind(draft, operation) === "save"))
-  );
-}
-
 export function hasUnsavedWorkflowWork(state: WorkflowDraftState, reads?: WorkflowReadState) {
   const jobs = state.accountId && state.accountId === reads?.accountId ? reads.jobs : {};
-  return (
-    Object.values(state.editors).some(workflowEditorHasCloseWork) ||
-    Object.values(state.runs).some((draft) => !!draft.instruction || !!draft.operation) ||
-    Object.entries(state.responses).some(([jobKey, drafts]) =>
-      Object.entries(drafts).some(
-        ([checkpointId, text]) =>
-          !!text.trim() &&
-          !durablyQueuedWorkflowResponse(
-            matchingWorkflowSubmission(state, jobKey, checkpointId, text),
-            jobs[jobKey]?.job,
-          ),
-      ),
-    )
+  return Object.entries(state.responses).some(([jobKey, drafts]) =>
+    Object.entries(drafts).some(
+      ([checkpointId, text]) =>
+        !!text.trim() &&
+        !durablyQueuedWorkflowResponse(
+          matchingWorkflowSubmission(state, jobKey, checkpointId, text),
+          jobs[jobKey]?.job,
+        ),
+    ),
   );
 }
 
@@ -632,7 +372,6 @@ function durablyQueuedWorkflowResponse(
   submission: WorkflowSessionSubmission | undefined,
   job: RepositoryWorkflowJob | null | undefined,
 ) {
-  // Legacy Machine acknowledgements do not identify whose exact response is still queued.
   return (
     !!submission?.acceptedPendingResponseId &&
     (job ? !workflowQueueReceiptWithdrawn(submission, job) : !submission.pendingResponseUnconfirmed)
@@ -640,8 +379,6 @@ function durablyQueuedWorkflowResponse(
 }
 
 export interface WorkflowCloseSummary {
-  readonly edits: ReadonlyArray<{ key: string; name: string | null }>;
-  readonly runDrafts: ReadonlyArray<{ key: string; workflowName: string | null }>;
   readonly responses: ReadonlyArray<{
     jobKey: string;
     checkpointId: string;
@@ -650,14 +387,6 @@ export interface WorkflowCloseSummary {
     kind: "input" | "review" | null;
     deliveryUnconfirmed: boolean;
   }>;
-  readonly requests: ReadonlyArray<{
-    key: string;
-    requestId: string;
-    workflowName: string | null;
-    kind: "save" | "archive" | "restore" | "run";
-    state: "pending" | "uncertain";
-    runPosition?: { number: number; total: number };
-  }>;
 }
 
 /** Summarize what closing the window could discard without exposing draft content. */
@@ -665,69 +394,8 @@ export function summarizeWorkflowClose(
   state: WorkflowDraftState,
   reads: WorkflowReadState,
 ): WorkflowCloseSummary {
-  const edits: Array<WorkflowCloseSummary["edits"][number]> = [];
-  const runDrafts: Array<WorkflowCloseSummary["runDrafts"][number]> = [];
   const responses: Array<WorkflowCloseSummary["responses"][number]> = [];
-  const requests: Array<WorkflowCloseSummary["requests"][number]> = [];
   const jobs = state.accountId && state.accountId === reads.accountId ? reads.jobs : {};
-
-  for (const [key, draft] of Object.entries(state.editors)) {
-    const name = draft.definition.name.trim() || draft.baseline?.definition.name.trim() || null;
-    const operation = draft.operation;
-    if (operation && !workflowSaveKnownFailure(draft)) {
-      const kind = workflowCloseSaveKind(draft, operation);
-      requests.push({
-        key,
-        requestId: operation.requestId,
-        workflowName: operation.definition.name.trim() || name,
-        kind,
-        state: operation.state,
-      });
-      const savedAutomation = operation.includesAutomation
-        ? operation.automation
-        : draft.baseline?.automation;
-      const unsentEdits =
-        kind === "archive"
-          ? workflowEditorDirty(draft)
-          : !sameWorkflowDefinition(draft.definition, operation.definition) ||
-            !sameWorkflowAutomation(workflowDraftAutomation(draft), savedAutomation);
-      if (unsentEdits) edits.push({ key, name });
-    } else if (workflowEditorHasCloseWork(draft)) {
-      edits.push({ key, name });
-    }
-  }
-
-  for (const [key, draft] of Object.entries(state.runs)) {
-    if (!draft.instruction && !draft.operation) continue;
-    const workflowName =
-      draft.workflowName?.trim() ||
-      state.editors[key]?.definition.name.trim() ||
-      state.editors[key]?.baseline?.definition.name.trim() ||
-      null;
-    const operation = draft.operation;
-    if (operation) {
-      const earlier =
-        draft.earlierUnconfirmedRuns ??
-        (draft.recovery?.kind === "additional" ? [draft.recovery.previous] : []);
-      const attempts = new Map(earlier.map((run) => [run.requestId, run]));
-      attempts.delete(operation.requestId);
-      attempts.set(operation.requestId, operation);
-      let index = 0;
-      for (const run of attempts.values()) {
-        index += 1;
-        requests.push({
-          key,
-          requestId: run.requestId,
-          workflowName,
-          kind: "run",
-          state: run.state,
-          ...(attempts.size > 1 ? { runPosition: { number: index, total: attempts.size } } : {}),
-        });
-      }
-    }
-    if (draft.instruction && draft.instruction !== operation?.instruction)
-      runDrafts.push({ key, workflowName });
-  }
 
   for (const [jobKey, drafts] of Object.entries(state.responses)) {
     const job = jobs[jobKey]?.job;
@@ -764,69 +432,7 @@ export function summarizeWorkflowClose(
       });
     }
   }
-  return { edits, runDrafts, responses, requests };
-}
-
-/** Validate unmounted steps too; the selected inspector's DOM is not the definition. */
-export function workflowDraftIssue(definition: WorkflowDefinition) {
-  if (Exit.isSuccess(decodeWorkflowDefinition(definition))) return null;
-  if (!definition.name.trim())
-    return { message: "Give this workflow a name.", stepId: null, field: "name" };
-  if (
-    definition.target.kind === "vm" &&
-    definition.target.baseBranch !== null &&
-    !definition.target.baseBranch.trim()
-  )
-    return { message: "Enter a branch name.", stepId: null, field: "baseBranch" };
-  for (const step of definition.steps) {
-    if (Exit.isSuccess(decodeWorkflowStep(step))) continue;
-    if (step.kind === "action" && step.action === "push" && step.commitSubject !== undefined) {
-      const message = workflowCommitSubjectError(step.commitSubject);
-      if (message) return { message, stepId: step.id, field: "commitSubject" };
-    }
-    const field =
-      !step.title.trim() || step.title.length > 120
-        ? "title"
-        : step.kind === "agent"
-          ? "instruction"
-          : step.kind === "input"
-            ? "question"
-            : "rework";
-    return {
-      message: `Check ${step.title || "this step"}: a name and valid required text are needed.`,
-      stepId: step.id,
-      field,
-    };
-  }
-  const structural = workflowDefinitionError(definition.steps);
-  if (structural) {
-    const step = definition.steps.find((step, index) => {
-      if (step.kind === "action") {
-        const { agent, push } = workflowPublishingPrerequisites(definition.steps, index);
-        return !agent || (step.action === "open_pull_request" && !push);
-      }
-      return (
-        step.kind === "review" &&
-        !definition.steps
-          .slice(0, index)
-          .some(
-            (earlier) =>
-              earlier.kind === "agent" && (!step.reworkStepId || earlier.id === step.reworkStepId),
-          )
-      );
-    });
-    return {
-      message: structural,
-      stepId: step?.id ?? null,
-      field: step?.kind === "action" ? "title" : "rework",
-      ...(step?.kind === "action" ? { publishing: true } : {}),
-    };
-  }
-  return {
-    message: "Check the workflow name, execution target and the limit of 32 steps.",
-    stepId: null,
-    field: "name",
-  };
+  return { responses };
 }
 
 export function workflowStepState(job: RepositoryWorkflowJob | null | undefined, stepId: string) {
@@ -1061,11 +667,9 @@ export function settleWorkflowJobRequest(
         : undefined;
       const submission = pendingId ? submissions?.[pendingId] : undefined;
       const receipt =
-        settledJob?.runtime?.kind === "vm"
-          ? settledJob.pendingResponseId && {
-              acceptedPendingResponseId: settledJob.pendingResponseId,
-            }
-          : { acceptedPending: true as const };
+        settledJob?.runtime?.kind === "vm" && settledJob.pendingResponseId
+          ? { acceptedPendingResponseId: settledJob.pendingResponseId }
+          : undefined;
       // Only the reply to this send can attribute the queued response to this viewer.
       let settledSubmissions =
         receipt &&
@@ -1079,23 +683,18 @@ export function settleWorkflowJobRequest(
         const unconfirmed =
           accessLost ||
           (settledJob !== undefined && workflowQueueReceiptWithdrawn(recorded, settledJob));
-        const exactReceipt = recorded.acceptedPendingResponseId !== undefined;
-        const changed = exactReceipt
-          ? unconfirmed !== !!recorded.pendingResponseUnconfirmed
-          : unconfirmed && recorded.acceptedPending;
-        if (!changed) continue;
+        if (
+          recorded.acceptedPendingResponseId === undefined ||
+          unconfirmed === !!recorded.pendingResponseUnconfirmed
+        )
+          continue;
         if (!settledSubmissions || settledSubmissions === submissions)
           settledSubmissions = Object.assign({}, settledSubmissions);
-        if (exactReceipt) {
-          // A withdrawn cancellation can restore this exact queue identity.
-          settledSubmissions[checkpointId] = {
-            ...recorded,
-            pendingResponseUnconfirmed: unconfirmed || undefined,
-          };
-        } else {
-          const { acceptedPending: _queued, ...withoutReceipt } = recorded;
-          settledSubmissions[checkpointId] = withoutReceipt;
-        }
+        // A withdrawn cancellation can restore this exact queue identity.
+        settledSubmissions[checkpointId] = {
+          ...recorded,
+          pendingResponseUnconfirmed: unconfirmed || undefined,
+        };
       }
       if (responses === previousResponses && settledSubmissions === submissions) return drafts;
       let responseContexts = drafts.responseContexts;
@@ -1142,79 +741,6 @@ export function activateWorkflowJobView(
     ]),
   );
   registry.set(workflowJobReadAtom, { ...state, activeKey: key, jobs });
-}
-
-/** Identify the exact Machine diff opened from this Run history entry. */
-export function beginMachineWorkflowReview(
-  registry: AtomRegistry.AtomRegistry,
-  scope: WorkflowScope,
-  jobId: string,
-  id: string,
-  sourceEntryKey: string | undefined,
-  checkpoint: WorkflowResultCheckpoint,
-) {
-  const state = registry.get(workflowJobReadAtom);
-  const key = workflowSessionKey(scope, jobId);
-  const read = state.jobs[key];
-  if (state.accountId !== scope.accountId || read?.job?.runtime?.kind !== "machine") return;
-  registry.set(workflowJobReadAtom, {
-    ...state,
-    jobs: {
-      ...state.jobs,
-      [key]: {
-        ...read,
-        machineReviewVisits: {
-          ...read.machineReviewVisits,
-          [id]: { id, sourceEntryKey, checkpoint, inspected: false },
-        },
-      },
-    },
-  });
-}
-
-/** Record the visible, complete diff for the Machine visit carried by the route. */
-export function recordMachineWorkflowReviewDiff(
-  registry: AtomRegistry.AtomRegistry,
-  origin: WorkflowResultOrigin,
-  visitId: string,
-  diff: CheckpointDiffResult,
-) {
-  const state = registry.get(workflowJobReadAtom);
-  const key = workflowSessionKey(origin, origin.jobId);
-  const read = state.jobs[key] ?? emptyWorkflowJobRead;
-  const visit = read.machineReviewVisits?.[visitId];
-  const checkpoint = origin.reviewCheckpoint;
-  if (
-    state.accountId !== origin.accountId ||
-    origin.reviewVisitId !== undefined ||
-    read.job?.runtime?.kind === "vm" ||
-    (read.job?.progress && read.job.progress.threadId !== origin.threadId) ||
-    !checkpoint ||
-    (visit && (visit.inspected || !sameWorkflowResultCheckpoint(visit.checkpoint, checkpoint))) ||
-    diff.threadId !== origin.threadId ||
-    !isCompleteWorkflowReviewDiff(diff, checkpoint.turnId) ||
-    diff.toTurnCount !== checkpoint.checkpointTurnCount ||
-    diff.fromTurnCount !== diff.toTurnCount - 1
-  )
-    return;
-  registry.set(workflowJobReadAtom, {
-    ...state,
-    jobs: {
-      ...state.jobs,
-      [key]: {
-        ...read,
-        machineReviewVisits: {
-          ...read.machineReviewVisits,
-          [visitId]: {
-            id: visitId,
-            sourceEntryKey: visit?.sourceEntryKey,
-            checkpoint,
-            inspected: true,
-          },
-        },
-      },
-    },
-  });
 }
 
 /** Keep labels for local responses even after the full job snapshot is released. */
@@ -1282,87 +808,6 @@ export function invalidateWorkflowJobRead(
     sequence: state.sequence + 1,
     jobs: { ...state.jobs, [key]: { ...previous, epoch: state.sequence + 1, reading: false } },
   });
-}
-
-/** Refresh the loaded window so automatic updates do not discard paginated runs. */
-export async function readWorkflowJobPages(
-  readPage: (cursor: string | null) => Promise<WorkflowJobPage>,
-  {
-    cursor = null,
-    minimumCount = 0,
-    isCurrent = () => true,
-    continueWhile,
-  }: {
-    cursor?: string | null;
-    minimumCount?: number;
-    isCurrent?: () => boolean;
-    continueWhile?: (lastJob: RepositoryWorkflowJobSummary) => boolean;
-  } = {},
-): Promise<WorkflowJobPage> {
-  const seenCursors = new Set([cursor]);
-  let page = await readPage(cursor);
-  const jobs = [...page.jobs];
-  while (page.nextCursor && !seenCursors.has(page.nextCursor) && isCurrent()) {
-    const lastJob = page.jobs.at(-1);
-    if (!lastJob || (jobs.length >= minimumCount && !continueWhile?.(lastJob))) break;
-    seenCursors.add(page.nextCursor);
-    page = await readPage(page.nextCursor);
-    jobs.push(...page.jobs);
-  }
-  return { jobs, nextCursor: seenCursors.has(page.nextCursor) ? null : page.nextCursor };
-}
-
-/** A list request owns exactly one scope/view and cursor. Refresh replaces all loaded pages. */
-export interface WorkflowJobPageRequest {
-  readonly key: string;
-  readonly cursor: string | null;
-}
-export interface WorkflowJobPageRead {
-  readonly key: string;
-  readonly jobs: ReadonlyArray<RepositoryWorkflowJobSummary> | null;
-  readonly nextCursor: string | null;
-  readonly request: WorkflowJobPageRequest | null;
-  readonly error: string | null;
-}
-export const emptyWorkflowJobPageRead: WorkflowJobPageRead = {
-  key: "",
-  jobs: null,
-  nextCursor: null,
-  request: null,
-  error: null,
-};
-export function beginWorkflowJobPage(
-  read: WorkflowJobPageRead,
-  request: WorkflowJobPageRequest,
-): WorkflowJobPageRead {
-  return {
-    ...(read.key === request.key ? read : emptyWorkflowJobPageRead),
-    key: request.key,
-    request,
-    error: null,
-  };
-}
-export function settleWorkflowJobPage(
-  read: WorkflowJobPageRead,
-  request: WorkflowJobPageRequest,
-  result: WorkflowJobPage | string,
-  accessLost = false,
-): WorkflowJobPageRead {
-  if (read.request !== request) return read;
-  if (typeof result === "string")
-    return {
-      ...(accessLost ? { ...emptyWorkflowJobPageRead, key: read.key } : read),
-      request: null,
-      error: result,
-    };
-  const rows = request.cursor === null ? result.jobs : [...(read.jobs ?? []), ...result.jobs];
-  return {
-    ...read,
-    jobs: [...new Map(rows.map((job) => [job.jobId, job])).values()],
-    nextCursor: result.nextCursor,
-    request: null,
-    error: null,
-  };
 }
 
 /** A definite access rejection must not keep run data visible as offline data. */

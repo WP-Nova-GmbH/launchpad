@@ -42,9 +42,9 @@ function useVmModels(call: BoardCall, repositoryId: WorkflowScope["repositoryId"
   const [models, setModels] = useState<WorkflowVmModelCatalog | null>(null);
   useEffect(() => {
     let current = true;
-    call((client, token) => client.readWorkflowCatalog({ clerkToken: token, repositoryId })).then(
+    call((client, token) => client.readVmModels({ clerkToken: token, repositoryId })).then(
       (catalog) => {
-        if (current) setModels(catalog.vmAuthoring?.models ?? null);
+        if (current) setModels(catalog);
       },
       () => undefined,
     );

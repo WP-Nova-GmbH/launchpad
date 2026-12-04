@@ -14,7 +14,6 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
-  ProviderDriverKind,
   ProviderInstanceId,
   ThreadId,
   TurnId,
@@ -30,7 +29,6 @@ import {
 } from "@t3tools/contracts/workflows";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Ref from "effect/Ref";
@@ -47,7 +45,6 @@ import { make as makeCheckpointDiffQuery } from "../checkpointing/CheckpointDiff
 import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { WorkflowVmAttempts } from "../relay/WorkflowVmAttempts.ts";
-import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import {
   OrganizationSkillDelivery,
   OrganizationSkillDeliveryError,
@@ -55,7 +52,6 @@ import {
 import { decodeWorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 const decodeRecovery = Schema.decodeUnknownEffect(Schema.fromJsonString(Store.WorkflowRunRecovery));
 import {
-  make,
   type WorkflowRequest,
   type RepositoryWorkflowRunnerShape,
 } from "./RepositoryWorkflowRunner.ts";
@@ -75,56 +71,9 @@ import {
   persistence,
   harness,
   test,
-  workflowAccess,
+  admitMachineRun,
 } from "./RepositoryWorkflowRunner.test-fixture.ts";
 import { capacityFixture, prepareVmWorkflow } from "./RepositoryWorkflowRunner.vm-fixture.ts";
-
-it.effect.each(["cancel", "repository change"] as const)(
-  "serves controls during a Machine fetch and rechecks admission after %s",
-  (change) =>
-    test(
-      Effect.gen(function* () {
-        const h = yield* harness;
-        const git = yield* GitVcsDriver.pipe(Effect.provide(h.mocks));
-        const fetching = yield* Deferred.make<void>();
-        const finishFetch = yield* Deferred.make<void>();
-        const fetchCount = yield* Ref.make(0);
-        const runner = yield* make.pipe(
-          Effect.provideService(GitVcsDriver, {
-            ...git,
-            fetchRemote: (input) =>
-              Effect.gen(function* () {
-                if ((yield* Ref.updateAndGet(fetchCount, (count) => count + 1)) === 2) {
-                  yield* Deferred.succeed(fetching, undefined);
-                  yield* Deferred.await(finishFetch);
-                }
-                yield* git.fetchRemote(input);
-              }),
-          }),
-          Effect.provide(h.mocks),
-        );
-        assert.equal((yield* runner.handle(request())).outcome, "accepted");
-        yield* h.awaitPrompt;
-        yield* h.completeCurrent;
-        assert.equal((yield* runner.handle(control("status"))).progress?.status, "awaiting_review");
-
-        const start = yield* runner.handle(request("job-2")).pipe(Effect.forkScoped);
-        yield* Deferred.await(fetching);
-        assert.equal((yield* runner.handle(control("status"))).progress?.status, "awaiting_review");
-        if (change === "cancel") {
-          assert.equal((yield* runner.handle(control("cancel", "job-2"))).outcome, "cancelled");
-        } else {
-          yield* Ref.set(h.repositoryKey, "github.com/acme/different-repo");
-        }
-        yield* Deferred.succeed(finishFetch, undefined);
-        const result = yield* Fiber.join(start);
-        assert.equal(result.outcome, change === "cancel" ? "cancelled" : "unavailable");
-        const store = yield* Store.WorkflowRunStore;
-        assert.isNull(yield* store.get("job-2"));
-        assert.lengthOf(yield* h.starts, 1);
-      }),
-    ),
-);
 
 const recoverDelivery = Effect.fn(function* (h: Effect.Success<typeof harness>) {
   yield* h.complete;
@@ -168,13 +117,16 @@ const recoverDelivery = Effect.fn(function* (h: Effect.Success<typeof harness>) 
   yield* Ref.set(h.currentThread, current);
 });
 
-it.effect("rejects a VM workflow before reserving or starting machine work", () =>
+it.effect("refuses new jobs without a workflow VM before reserving or starting work", () =>
   test(
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
       const start = request();
-      const result = yield* runner.handle({
+      const machine = yield* runner.handle(start);
+      assert.equal(machine.outcome, "unavailable");
+      assert.equal(machine.detail, "New workflow jobs run only on workflow VMs.");
+      const vmTarget = yield* runner.handle({
         ...start,
         control: {
           ...start.control,
@@ -185,8 +137,9 @@ it.effect("rejects a VM workflow before reserving or starting machine work", () 
           },
         },
       });
-      assert.equal(result.outcome, "unavailable");
+      assert.equal(vmTarget.outcome, "unavailable");
       assert.isNull(yield* (yield* Store.WorkflowRunStore).get(start.jobId));
+      assert.isFalse(yield* (yield* Store.WorkflowRunStore).isExecuting());
       assert.lengthOf(yield* h.starts, 0);
     }),
   ),
@@ -280,7 +233,7 @@ it.effect("retries a confirmed stop failure once and ignores old failure evidenc
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.complete;
       yield* Ref.update(h.currentThread, (current) => ({
         ...current!,
@@ -340,7 +293,7 @@ it.effect(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* runner.handle(control("cancel"));
         yield* Scope.close(scope, Exit.void);
         const recovered = yield* h.newRunner;
@@ -369,7 +322,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* recoverDelivery(h);
         assert.isNotNull((yield* Ref.get(h.currentThread))!.promptQueue!.handoff);
         assert.strictEqual((yield* runner.handle(control("cancel"))).progress?.status, "cancelled");
@@ -390,7 +343,7 @@ for (const boundary of ["before_dismiss", "after_dismiss"] as const) {
         const h = yield* harness;
         const scope = yield* Scope.make();
         const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* recoverDelivery(h);
         yield* Ref.set(h.dismissalMode, boundary);
         yield* runner.handle(control("cancel")).pipe(Effect.flip);
@@ -423,7 +376,7 @@ it.effect("rechecks a changed queue revision before dismissing recovered deliver
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* recoverDelivery(h);
       yield* Ref.set(h.dismissalMode, "change_revision");
       const pending = (yield* runner.handle(control("cancel"))).progress!;
@@ -447,7 +400,7 @@ it.effect("requires explicit retry after dismissal rejection at the same queue r
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* recoverDelivery(h);
       yield* Ref.set(h.dismissalMode, "reject_dismiss");
       const rejected = (yield* runner.handle(control("cancel"))).progress!;
@@ -482,7 +435,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* recoverDelivery(h);
         yield* Ref.update(h.currentThread, (current) => ({
           ...current!,
@@ -534,7 +487,7 @@ it.effect("atomically chooses acceptance or a cancellation fence and preserves a
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       const store = yield* Store.WorkflowRunStore;
       const accepted = (yield* store.get("job-1"))!;
       const [acceptance, cancellation] = yield* Effect.all(
@@ -612,7 +565,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         const current = (yield* Ref.get(h.currentThread))!;
         yield* Ref.set(h.currentThread, { ...current, worktreePath: "/jobs/job-1" });
         yield* h.emit(approvalRequested(current.id, "approval-1", "command_execution_approval"));
@@ -628,41 +581,6 @@ it.effect(
     ),
 );
 
-it.effect("accepts a job once, bounds bursts, and freezes its definition", () =>
-  test(
-    Effect.gen(function* () {
-      const h = yield* harness;
-      const runner = yield* h.newRunner;
-      const first = yield* runner.handle(request());
-      assert.strictEqual(first.progress?.status, "preparing");
-      const changed = {
-        ...request(),
-        control: {
-          ...request().control,
-          operation: "start" as const,
-          workflow: {
-            ...workflow,
-            revision: 2,
-            definition: { ...workflow.definition, name: "Edited after offer" },
-          },
-        },
-      };
-      yield* runner.handle(changed);
-      const burst = yield* Effect.forEach(
-        ["job-2", "job-3", "job-4"],
-        (id) => runner.handle(request(id)),
-        { concurrency: "unbounded" },
-      );
-      assert.isTrue(burst.every((result) => result.outcome === "busy"));
-      assert.strictEqual((yield* h.starts).length, 1);
-      assert.strictEqual(
-        (yield* (yield* Store.WorkflowRunStore).get("job-1"))?.workflow.definition.name,
-        workflow.definition.name,
-      );
-    }),
-  ),
-);
-
 it.effect.each(["launchpad", "launchpad-job", "t3-job"] as const)(
   "recovers accepted work on the %s branch without another prompt",
   (prefix) =>
@@ -671,7 +589,7 @@ it.effect.each(["launchpad", "launchpad-job", "t3-job"] as const)(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const first = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* first.handle(request());
+        yield* admitMachineRun(h, first);
         assert.equal((yield* h.starts)[0]?.bootstrap?.prepareWorktree?.branch, "launchpad/job-1");
         yield* Scope.close(scope, Exit.void);
         if (prefix !== "launchpad") {
@@ -736,7 +654,7 @@ it.effect.each([
         const h = yield* harness;
         const scope = yield* Scope.make();
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         let current = (yield* Ref.get(h.currentThread))!;
         const history: OrchestrationEvent[] = [];
         const apply = Effect.fnUntraced(function* (
@@ -1016,7 +934,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         let review = (yield* runner.handle(control("status"))).progress!;
         const stale = {
@@ -1053,7 +971,7 @@ it.effect("keeps cancellation pending until setup and provider stop are acknowle
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       assert.strictEqual((yield* runner.handle(control("cancel"))).progress?.status, "cancelling");
       yield* Ref.update(h.currentThread, (value) => ({
         ...value!,
@@ -1089,7 +1007,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* Ref.update(h.currentThread, (value) => ({
           ...value!,
           worktreePath: "/jobs/job-1",
@@ -1145,7 +1063,7 @@ for (const boundary of ["before_retry", "after_retry"] as const) {
         const h = yield* harness;
         const scope = yield* Scope.make();
         const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.failPreparation;
         const paused = (yield* runner.handle(control("status"))).progress!;
         yield* Ref.set(h.retryMode, boundary);
@@ -1182,7 +1100,7 @@ it.effect("uses a fresh retry identity after durable rejection", () =>
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.failPreparation;
       const paused = (yield* runner.handle(control("status"))).progress!;
       yield* Ref.set(h.retryMode, "reject_retry");
@@ -1210,7 +1128,7 @@ it.effect("fences redelivered retry after the accepted preparation fails again",
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.failPreparation;
       const paused = (yield* runner.handle(control("status"))).progress!;
       const response = retryRequest(paused.revision);
@@ -1244,7 +1162,7 @@ it.effect("cancels an undispatched retry before reconciliation can deliver it", 
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.failPreparation;
       const paused = (yield* runner.handle(control("status"))).progress!;
       yield* Ref.set(h.retryMode, "before_retry");
@@ -1259,7 +1177,7 @@ it.effect("cancels an undispatched retry before reconciliation can deliver it", 
           .length,
         0,
       );
-      assert.strictEqual((yield* runner.handle(request("job-2"))).outcome, "accepted");
+      assert.strictEqual((yield* admitMachineRun(h, runner, request("job-2"))).outcome, "accepted");
     }),
   ),
 );
@@ -1269,7 +1187,7 @@ it.effect("keeps cancellation reserved until an accepted retry acknowledges setu
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.failPreparation;
       const paused = (yield* runner.handle(control("status"))).progress!;
       yield* Ref.set(h.retryMode, "after_retry");
@@ -1313,7 +1231,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         assert.strictEqual(
           (yield* runner.handle(control("status"))).progress?.status,
@@ -1349,7 +1267,10 @@ it.effect(
           "cancelling",
         );
         assert.isFalse(yield* store.isExecuting());
-        assert.strictEqual((yield* runner.handle(request("job-2"))).outcome, "accepted");
+        assert.strictEqual(
+          (yield* admitMachineRun(h, runner, request("job-2"))).outcome,
+          "accepted",
+        );
       }),
     ),
 );
@@ -1359,7 +1280,7 @@ it.effect("recovers a persisted cancellation intent before its stop command was 
     Effect.gen(function* () {
       const h = yield* harness;
       const first = yield* h.newRunner;
-      yield* first.handle(request());
+      yield* admitMachineRun(h, first);
       const store = yield* Store.WorkflowRunStore;
       const saved = (yield* store.get("job-1"))!;
       yield* store.save({ ...saved, progress: { ...saved.progress, status: "cancelling" } });
@@ -1380,7 +1301,7 @@ it.effect("cancels a reserved job before its thread was created without dispatch
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       const store = yield* Store.WorkflowRunStore;
       const saved = (yield* store.get("job-1"))!;
       yield* store.save({ ...saved, promptDispatched: false });
@@ -1400,7 +1321,7 @@ it.effect("persists one execution reservation per environment and frees it at re
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       const store = yield* Store.WorkflowRunStore;
       const first = (yield* store.get("job-1"))!;
       const another = {
@@ -1432,35 +1353,12 @@ it.effect("persists one execution reservation per environment and frees it at re
   ),
 );
 
-it.effect(
-  "refuses unsupported/disabled providers and a checkout whose repository changed before acceptance",
-  () =>
-    test(
-      Effect.gen(function* () {
-        const h = yield* harness;
-        const runner = yield* h.newRunner;
-        const provider = (yield* Ref.get(h.providers))[0]!;
-        for (const driver of ["cursor", "grok", "opencode", "antigravity"]) {
-          yield* Ref.set(h.providers, [{ ...provider, driver: ProviderDriverKind.make(driver) }]);
-          assert.strictEqual((yield* runner.handle(request())).outcome, "unavailable");
-        }
-        yield* Ref.set(h.providers, [{ ...provider, enabled: false }]);
-        assert.strictEqual((yield* runner.handle(request())).outcome, "unavailable");
-        yield* Ref.set(h.providers, [provider]);
-        yield* Ref.set(h.repositoryKey, "github.com/acme/different-repo");
-        assert.strictEqual((yield* runner.handle(request())).outcome, "unavailable");
-        assert.isNull(yield* (yield* Store.WorkflowRunStore).get("job-1"));
-        assert.strictEqual((yield* h.starts).length, 0);
-      }),
-    ),
-);
-
 it.effect("keeps individual approval responses available while refusing session-wide trust", () =>
   test(
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       const store = yield* Store.WorkflowRunStore;
       const approval: OrchestrationCommand = {
         type: "thread.approval.respond",
@@ -2081,7 +1979,6 @@ it.effect.each([true, false])(
         const prompts = yield* h.starts;
         assert.lengthOf(prompts, 1);
         assert.deepEqual(prompts[0]?.bootstrap, { runSetupScript: true });
-        assert.equal(yield* Ref.get(h.fetches), 0);
         yield* Ref.update(h.currentThread, (current) => ({
           ...completed(current!),
           worktreePath: null,
@@ -2181,7 +2078,7 @@ it.effect.each(["approve", "changed", "cancel"] as const)(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         yield* withBackground(h);
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -2252,7 +2149,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         yield* withBackground(h, true);
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -2283,7 +2180,7 @@ it.effect.each(["status", "restart"] as const)(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const first = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* first.handle(request());
+        yield* admitMachineRun(h, first);
         yield* h.complete;
         let current = (yield* Ref.get(h.currentThread))!;
         current = {
@@ -2383,7 +2280,7 @@ it.effect.each(["pending", "confirmed"] as const)(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const first = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* first.handle(request());
+        yield* admitMachineRun(h, first);
         yield* h.complete;
         yield* withBackground(h);
         const review = (yield* first.handle(control("status"))).progress!;
@@ -2429,7 +2326,7 @@ it.effect.each(["projection", "final-write", "race", "replacement"] as const)(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         yield* withBackground(h);
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -2506,7 +2403,7 @@ it.effect(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         yield* withBackground(h);
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -2689,7 +2586,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(multiRequest());
+        yield* admitMachineRun(h, runner, multiRequest());
         const input = (yield* runner.handle(control("status"))).progress!;
         yield* runner.handle(checkpointResponse(input, "input", "goal"));
         yield* h.completeCurrent;
@@ -2729,7 +2626,7 @@ it.effect.each(["restart", "cancel", "changed", "timeout"] as const)(
         yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
         const start = request();
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...start,
           control: {
             ...start.control,
@@ -2866,7 +2763,7 @@ it.effect(
             { ...review, reworkStepId: agent.id },
           ],
         };
-        const missing = (yield* runner.handle({
+        const missing = (yield* admitMachineRun(h, runner, {
           ...start,
           control: { ...start.control, workflow: { ...workflow, definition } },
         })).progress!;
@@ -2921,7 +2818,7 @@ it.effect(
         const h = yield* harness;
         const scope = yield* Scope.make();
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         assert.strictEqual(input.status, "awaiting_input");
         assert.isFalse(input.hasThread);
         assert.lengthOf(yield* h.starts, 0);
@@ -2979,7 +2876,7 @@ it.effect("serializes competing Input responses and acknowledges an identical re
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const input = (yield* runner.handle(multiRequest())).progress!;
+      const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
       const first = checkpointResponse(input, "input", "first answer");
       const second = { ...checkpointResponse(input, "input", "second answer"), userId: "teammate" };
       const replies = yield* Effect.all([runner.handle(first), runner.handle(second)], {
@@ -3002,7 +2899,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         const store = yield* Store.WorkflowRunStore;
         const run = (yield* store.get("job-1"))!;
         yield* store.save({
@@ -3038,7 +2935,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...request(),
           control: {
             ...request().control,
@@ -3074,7 +2971,7 @@ it.effect("wakes accepted continuations when capacity returns without replaying 
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const input = (yield* runner.handle(multiRequest())).progress!;
+      const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
       const store = yield* Store.WorkflowRunStore;
       const run = (yield* store.get("job-1"))!;
       yield* store.save({
@@ -3108,7 +3005,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         yield* runner.handle(checkpointResponse(input, "input", "goal"));
         yield* h.completeCurrent;
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -3133,7 +3030,7 @@ it.effect.each(["timeout", "files", "branch"] as const)(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...request(),
           control: {
             ...request().control,
@@ -3202,7 +3099,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...request(),
           control: {
             ...request().control,
@@ -3247,7 +3144,7 @@ it.effect.each(["before", "after"] as const)(
         const h = yield* harness;
         const scope = yield* Scope.make();
         const runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         yield* runner.handle(checkpointResponse(input, "input", "goal"));
         yield* h.completeCurrent;
         const review = (yield* runner.handle(control("status"))).progress!;
@@ -3282,7 +3179,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         const review = (yield* runner.handle(control("status"))).progress!;
         const store = yield* Store.WorkflowRunStore;
@@ -3301,65 +3198,6 @@ it.effect(
     ),
 );
 
-it.effect.each(["driver", "account", "model", "instance-model-rule"] as const)(
-  "rejects incompatible workflow providers before acceptance and Git: %s",
-  (kind) =>
-    test(
-      Effect.gen(function* () {
-        const h = yield* harness;
-        const first = (yield* Ref.get(h.providers))[0]!;
-        const nextId = ProviderInstanceId.make("second-provider");
-        const next = {
-          ...first,
-          instanceId: nextId,
-          driver: ProviderDriverKind.make(kind === "driver" ? "claudeAgent" : "codex"),
-          continuation: {
-            groupKey:
-              kind === "account" || kind === "driver"
-                ? "different-home"
-                : first.continuation!.groupKey,
-          },
-          ...(kind === "instance-model-rule" ? { requiresNewThreadForModelChange: true } : {}),
-        };
-        yield* Ref.set(h.providers, [
-          { ...first, ...(kind === "model" ? { requiresNewThreadForModelChange: true } : {}) },
-          next,
-        ]);
-        const runner = yield* h.newRunner;
-        const reply = yield* runner.handle({
-          ...request(),
-          control: {
-            ...request().control,
-            operation: "start",
-            workflow: {
-              ...workflow,
-              definition: {
-                ...workflow.definition,
-                steps: [
-                  ...workflow.definition.steps,
-                  {
-                    id: "next",
-                    kind: "agent",
-                    title: "Next",
-                    instruction: "Continue",
-                    modelSelection: {
-                      instanceId: kind === "model" ? MODEL.instanceId : nextId,
-                      model: kind === "model" ? "different-model" : MODEL.model,
-                    },
-                  },
-                ],
-              },
-            },
-          },
-        });
-        assert.strictEqual(reply.outcome, "unavailable");
-        assert.include(reply.detail!, "Next");
-        assert.isNull(yield* (yield* Store.WorkflowRunStore).get("job-1"));
-        assert.strictEqual(yield* Ref.get(h.fetches), 0);
-        assert.lengthOf(yield* h.starts, 0);
-      }),
-    ),
-);
 it.effect(
   "freezes inherited defaults and allows compatible instance/model changes and rework",
   () =>
@@ -3384,7 +3222,7 @@ it.effect(
           },
         };
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle({
+        const input = (yield* admitMachineRun(h, runner, {
           ...request(),
           control: { ...request().control, operation: "start", workflow: configured },
         })).progress!;
@@ -3414,7 +3252,7 @@ it.effect.each(["first-agent", "next-agent", "rework", "restart", "legacy"] as c
         const h = yield* harness;
         const scope = yield* Scope.make();
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         let pending = input;
         if (kind !== "first-agent") {
           yield* runner.handle(checkpointResponse(input, "input", "goal"));
@@ -3484,7 +3322,7 @@ it.effect(
         const h = yield* harness;
         yield* Ref.set(h.promptOutage, "reject");
         const runner = yield* h.newRunner;
-        const reply = (yield* runner.handle(request())).progress!;
+        const reply = (yield* admitMachineRun(h, runner)).progress!;
         assert.strictEqual(reply.status, "paused");
         assert.include(reply.detail!, "durable enqueue rejection");
         assert.isFalse(reply.retryablePreparation);
@@ -3502,8 +3340,8 @@ it.effect.each(["success", "failed", "waiter-cancelled"] as const)(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle(multiRequest())).progress!;
-        yield* runner.handle(request("executing"));
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
+        yield* admitMachineRun(h, runner, request("executing"));
         assert.strictEqual((yield* h.awaitPrompt).threadId, "workflow:executing:agent");
         const waiting = (yield* runner.handle(
           checkpointResponse(input, "input", "continue when free"),
@@ -3594,7 +3432,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(request());
+        yield* admitMachineRun(h, runner);
         yield* h.complete;
         const review = (yield* runner.handle(control("status"))).progress!;
         const store = yield* Store.WorkflowRunStore;
@@ -3641,7 +3479,7 @@ it.effect("retains capacity when stopped projection lacks provider proof", () =>
     const h = yield* harness;
     yield* Ref.set(h.providerProof, false);
     const runner = yield* h.newRunner;
-    yield* runner.handle(request());
+    yield* admitMachineRun(h, runner);
     yield* h.awaitPrompt;
     yield* Ref.update(h.currentThread, (current) => ({
       ...current!,
@@ -3688,7 +3526,7 @@ it.effect("manual Pause preserves Input and Review checkpoints, previews and res
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const input = (yield* runner.handle(multiRequest())).progress!;
+      const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
       const paused = (yield* runner.handle(manualRequest(input, "pause"))).progress!;
       assert.strictEqual(paused.status, "paused");
       assert.strictEqual(paused.underlyingStatus, "awaiting_input");
@@ -3734,7 +3572,7 @@ it.effect(
         const h = yield* harness;
         const scope = yield* Scope.make();
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
-        const started = (yield* runner.handle({
+        const started = (yield* admitMachineRun(h, runner, {
           ...request(),
           control: {
             ...request().control,
@@ -3785,7 +3623,7 @@ it.effect("manual Pause at the last Agent blocks final completion and setup clea
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const started = (yield* runner.handle({
+      const started = (yield* admitMachineRun(h, runner, {
         ...request(),
         control: {
           ...request().control,
@@ -3824,7 +3662,7 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle(multiRequest())).progress!;
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
         const pause = manualRequest(input, "pause", "stable-pause");
         const paused = (yield* runner.handle(pause)).progress!;
         const replay = (yield* runner.handle(pause)).progress!;
@@ -3848,7 +3686,7 @@ it.effect("Resume removes only the manual hold and does not retry failed prepara
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const started = (yield* runner.handle(request())).progress!;
+      const started = (yield* admitMachineRun(h, runner)).progress!;
       yield* runner.handle(manualRequest(started, "pause"));
       yield* h.failPreparation;
       const failed = (yield* runner.handle(control("status"))).progress!;
@@ -3875,7 +3713,7 @@ it.effect("manual Pause survives unknown delivery and Resume never redelivers it
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const started = (yield* runner.handle(request())).progress!;
+      const started = (yield* admitMachineRun(h, runner)).progress!;
       yield* runner.handle(manualRequest(started, "pause"));
       let current = (yield* Ref.get(h.currentThread))!;
       current = {
@@ -3954,7 +3792,7 @@ it.effect("manual Pause rejects unaccepted and legacy jobs without changing thei
         })).outcome,
         "conflict",
       );
-      const started = (yield* runner.handle(request())).progress!;
+      const started = (yield* admitMachineRun(h, runner)).progress!;
       const store = yield* Store.WorkflowRunStore;
       const run = (yield* store.get("job-1"))!;
       yield* store.save({ ...run, sequence: undefined });
@@ -3978,8 +3816,8 @@ it.effect.each(["event", "restart", "lost-enqueue-reply"] as const)(
         let runner = yield* h.newRunner.pipe(Effect.provideService(Scope.Scope, scope));
         if (mode === "lost-enqueue-reply") {
           yield* Ref.set(h.promptOutage, "after");
-          yield* runner.handle(request()).pipe(Effect.flip);
-        } else yield* runner.handle(request());
+          yield* admitMachineRun(h, runner).pipe(Effect.flip);
+        } else yield* admitMachineRun(h, runner);
         const store = yield* Store.WorkflowRunStore;
         const saved = (yield* store.get("job-1"))!;
         yield* runner.handle(manualRequest(saved.progress, "pause"));
@@ -4031,8 +3869,8 @@ it.effect(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        const input = (yield* runner.handle(multiRequest())).progress!;
-        yield* runner.handle(request("other-job"));
+        const input = (yield* admitMachineRun(h, runner, multiRequest())).progress!;
+        yield* admitMachineRun(h, runner, request("other-job"));
         const waiting = (yield* runner.handle(
           checkpointResponse(input, "input", "wait for the slot"),
         )).progress!;
@@ -4094,7 +3932,7 @@ it.effect("publishing runs outside the control mutex and keeps Pause at the acti
           },
         },
       };
-      assert.equal((yield* runner.handle(start)).protocol, 10);
+      assert.equal((yield* admitMachineRun(h, runner, start)).protocol, 10);
       yield* h.complete;
       const review = (yield* runner.handle(control("status"))).progress!;
       yield* runner.handle(approve(review));
@@ -4185,7 +4023,7 @@ it.effect(
         });
         const runner = yield* h.newRunner.pipe(Effect.provideService(WorkflowActions, service));
         const original = request();
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...original,
           control: {
             ...original.control,
@@ -4246,7 +4084,7 @@ const seedPublishingRecovery = Effect.fn(function* (
   successor = false,
 ) {
   const bootstrap = yield* h.newRunner;
-  yield* bootstrap.handle(request());
+  yield* admitMachineRun(h, bootstrap);
   yield* h.complete;
   yield* bootstrap.handle(control("status"));
   const store = yield* Store.WorkflowRunStore;
@@ -4729,93 +4567,12 @@ const automated = <T extends WorkflowRequest>(input: T) => {
   const { userId: _userId, ...rest } = input;
   return { ...rest, origin: automationOrigin };
 };
-const linearStatusAutomation = {
-  enabled: true,
-  trigger: {
-    provider: "linear",
-    event: "entered_status",
-    connectionId: automationOrigin.source.connectionId,
-    grantId: automationOrigin.source.grantId,
-    teamId: "team",
-    labelIds: [],
-    stateId: "todo",
-  },
-  statusUpdates: { inProgressStateId: "started", readyForReviewStateId: "reviewing" },
-} satisfies NonNullable<RepositoryWorkflow["automation"]>;
-
-it.effect("reports Linear progress only when the Agent is admitted and Review is ready", () =>
-  test(
-    Effect.gen(function* () {
-      const h = yield* harness;
-      const scope = yield* Scope.make();
-      const { access } = yield* workflowAccess(h);
-      const runner = yield* h.newRunner.pipe(
-        Effect.provideService(RepositoryAccess, access),
-        Effect.provideService(Scope.Scope, scope),
-      );
-      const start = request();
-      const status = automated(control("status"));
-      const launched = yield* runner.handle(
-        automated({
-          ...start,
-          control: {
-            ...start.control,
-            workflow: { ...workflow, automation: linearStatusAutomation },
-          },
-        }),
-      );
-      assert.equal(launched.outcome, "accepted");
-      assert.isUndefined(launched.progress?.linearStatus);
-      yield* h.awaitPrompt;
-      const admitCurrent = Effect.gen(function* () {
-        const messageId = (yield* h.starts).at(-1)!.message.messageId;
-        yield* Ref.update(h.currentThread, (current) => ({
-          ...current!,
-          promptQueue: {
-            ...current!.promptQueue!,
-            admissions: completed(current!, messageId).promptQueue!.admissions,
-          },
-        }));
-        return (yield* runner.handle(status)).progress!;
-      });
-      assert.isUndefined((yield* runner.handle(status)).progress?.linearStatus);
-      const working = yield* admitCurrent;
-      assert.equal(working.linearStatus?.phase, "in_progress");
-      yield* h.completeCurrent;
-      const review = (yield* runner.handle(status)).progress!;
-      assert.equal(review.linearStatus?.phase, "ready_for_review");
-      assert.isAbove(review.linearStatus!.revision, working.linearStatus!.revision);
-
-      const waitingForRework = yield* runner.handle({
-        ...automated(checkpointResponse(review, "request_changes", "Revise this result")),
-        requestedBy: "bob",
-      });
-      assert.equal(waitingForRework.outcome, "accepted");
-      assert.deepEqual(waitingForRework.progress?.linearStatus, review.linearStatus);
-      yield* h.awaitPrompt;
-      const reworking = yield* admitCurrent;
-      assert.equal(reworking.linearStatus?.phase, "in_progress");
-      assert.isAbove(reworking.linearStatus!.revision, review.linearStatus!.revision);
-      yield* h.completeCurrent;
-      const newReview = (yield* runner.handle(status)).progress!;
-      assert.equal(newReview.linearStatus?.phase, "ready_for_review");
-      assert.isAbove(newReview.linearStatus!.revision, reworking.linearStatus!.revision);
-      yield* Scope.close(scope, Exit.void);
-      const restarted = yield* h.newRunner.pipe(Effect.provideService(RepositoryAccess, access));
-      assert.deepEqual(
-        (yield* restarted.handle(status)).progress?.linearStatus,
-        newReview.linearStatus,
-      );
-    }),
-  ),
-);
-
 it.effect("keeps a manual starter when legacy proofs come from another reviewer", () =>
   test(
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(request());
+      yield* admitMachineRun(h, runner);
       yield* h.complete;
       const review = (yield* runner.handle({ ...control("status"), userId: "bob" })).progress!;
       yield* runner.handle({
@@ -4860,7 +4617,7 @@ it.effect(
           Effect.provideService(Scope.Scope, scoped),
         );
         const start = automated(request());
-        assert.equal((yield* runner.handle(start)).protocol, 10);
+        assert.equal((yield* admitMachineRun(h, runner, start)).protocol, 10);
         assert.equal((yield* runner.handle(start)).protocol, 10);
         assert.lengthOf(yield* h.starts, 1);
         const first = (yield* h.starts)[0]!;
@@ -5007,7 +4764,7 @@ it.effect("releases capacity after automation completion despite repository acce
       const runner = yield* h.newRunner.pipe(
         Effect.provideService(RepositoryAccess, access.service),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* Ref.set(access.allowed, false);
       yield* h.complete;
       const review = (yield* runner.handle(automated(control("status")))).progress!;
@@ -5020,7 +4777,7 @@ it.effect("releases capacity after automation completion despite repository acce
         (yield* runner.handle(automated(control("status")))).progress?.revision,
         revision,
       );
-      assert.equal((yield* runner.handle(request("other-job"))).outcome, "accepted");
+      assert.equal((yield* admitMachineRun(h, runner, request("other-job"))).outcome, "accepted");
       assert.lengthOf(yield* h.starts, 2);
     }),
   ),
@@ -5041,7 +4798,7 @@ it.effect.each([false, true])(
         const check = (response: WorkflowControlResult) =>
           assert.equal(decodeWorkflowResult(response).protocol, 10);
         check(yield* runner.handle(control("status")));
-        check(yield* runner.handle(request()));
+        check(yield* admitMachineRun(h, runner));
         yield* h.complete;
         const review = yield* runner.handle({ ...control("status"), userId: "bob" });
         check(review);
@@ -5126,7 +4883,7 @@ it.effect.each(["status", "event", "restart"] as const)(
           Effect.provideService(Scope.Scope, scope),
         );
         const original = automated(request());
-        yield* runner.handle({
+        yield* admitMachineRun(h, runner, {
           ...original,
           control: {
             ...original.control,
@@ -5181,7 +4938,7 @@ it.effect("access loss retains incomplete prompt ownership and actionable failur
       const runner = yield* h.newRunner.pipe(
         Effect.provideService(RepositoryAccess, access.service),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* Ref.set(access.allowed, false);
       yield* runner.handle(automated(control("status")));
       const store = yield* Store.WorkflowRunStore;
@@ -5215,7 +4972,7 @@ it.effect("settles recorded approval cleanup after repository access removal", (
       const runner = yield* h.newRunner.pipe(
         Effect.provideService(RepositoryAccess, access.service),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* h.complete;
       yield* withBackground(h);
       const review = (yield* runner.handle(automated(control("status")))).progress!;
@@ -5264,7 +5021,7 @@ it.effect("completed publishing releases capacity while access blocks its succes
         Effect.provideService(WorkflowActions, actions),
       );
       const original = automated(request());
-      yield* runner.handle({
+      yield* admitMachineRun(h, runner, {
         ...original,
         control: {
           ...original.control,
@@ -5379,7 +5136,6 @@ it.effect(
               runtime: { kind: "vm", threadId: binding.threadId },
               workflow: {
                 ...workflow,
-                automation: linearStatusAutomation,
                 definition: {
                   ...workflow.definition,
                   target: { kind: "vm", baseBranch: null },
@@ -5418,7 +5174,6 @@ it.effect(
           });
           const saving = yield* runner.handle(status);
           assert.equal(saving.progress?.resultSaving?.state, "saving");
-          assert.equal(saving.progress?.linearStatus?.phase, "in_progress");
           assert.lengthOf(yield* h.starts, n);
           const queued = yield* store.getSaveResult(binding.jobId, point.turnId);
           assert.isNotNull(queued);
@@ -5427,7 +5182,6 @@ it.effect(
           }>`SELECT record_json AS "recordJson" FROM workflow_result_outbox WHERE publication_id=${queued!.publicationId}`;
           const recovery = yield* decodeRecovery(intent!.recordJson);
           assert.equal(recovery.run.jobId, binding.jobId);
-          assert.deepEqual(recovery.run.progress.linearStatus, saving.progress?.linearStatus);
           assert.equal(recovery.frozenConfiguration.jobId, binding.jobId);
           assert.equal(recovery.workflowIgnoreRulesBase64, "");
           assert.deepEqual(
@@ -5444,7 +5198,6 @@ it.effect(
           } else {
             assert.equal(next.progress?.status, "awaiting_review");
             assert.equal(next.progress?.checkpoint?.stepId, reviewStep.id);
-            assert.equal(next.progress?.linearStatus?.phase, "ready_for_review");
           }
         }
         const cancelled = yield* runner.handle({

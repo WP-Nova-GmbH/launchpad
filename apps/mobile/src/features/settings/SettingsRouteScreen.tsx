@@ -95,11 +95,6 @@ function ConfiguredSettingsRouteScreen() {
         {isSignedIn ? (
           <SettingsSection title="Workflows">
             <SettingsRow
-              icon="arrow.triangle.branch"
-              label="Workflow jobs"
-              target="SettingsWorkflowJobs"
-            />
-            <SettingsRow
               icon="exclamationmark.circle"
               label="Needs you"
               target="SettingsNeedsYou"

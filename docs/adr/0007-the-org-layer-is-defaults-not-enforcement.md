@@ -16,12 +16,11 @@ who is allowed to change a thing, not from marking parts of it immutable.
   can be edited back, immediately and by design.
 - **Executors.** Org config is authoritative, but as _sole authorship_ rather than enforcement:
   there is no competing editor on the machine, so nothing has to be locked.
-- **Workflows.** Each repository owns its workflow definitions, gates included. Copying a
-  workflow creates an independent definition; later edits to the source do not update the
-  copy. This avoids inheritance and override reconciliation when repositories need different
-  steps or review points. Copies retain steps and settings but clear event trigger configuration
-  and start with automatic triggering disabled, so a destination does not unexpectedly react
-  to the source repository's events.
+- **Workflows.** Each repository owns its board and the workflow definitions of its stages,
+  gates included. Copying a board creates independent definitions; later edits to the source do
+  not update the copy. This avoids inheritance and override reconciliation when repositories
+  need different steps or review points. Copies retain stages, steps and routes but start with
+  intake off, so a destination does not unexpectedly react to the source repository's issues.
 - **Provider credentials.** The exception that proves the rule — those are genuinely enforced,
   and only because enforcement lives outside this system entirely, in Infisical
   ([ADR-0003](./0003-provider-credentials-are-fetched-by-executors-not-pushed.md)).

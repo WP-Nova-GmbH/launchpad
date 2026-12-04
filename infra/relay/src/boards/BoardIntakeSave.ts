@@ -21,29 +21,22 @@ import { searchIntakeIssues } from "./LinearIssues.ts";
 
 type Intake = SaveBoardIntake["intake"];
 
-const trigger = (connection: Store.Connection, intake: Intake, stateId: string, labels: boolean) =>
-  ({
-    provider: "linear",
-    connectionId: connection.connection_id,
-    grantId: intake.grantId,
-    teamId: intake.teamId,
-    labelIds: labels ? intake.labelIds : [],
-    event: "entered_status",
-    stateId,
-  }) as const;
+const selection = (intake: Intake, stateId: string, labels: boolean) => ({
+  grantId: intake.grantId,
+  teamId: intake.teamId,
+  labelIds: labels ? intake.labelIds : [],
+  stateId,
+});
 
 const validate = Effect.fnUntraced(function* (connection: Store.Connection, intake: Intake) {
-  yield* Sources.validateTrigger(connection, trigger(connection, intake, intake.stateId, true));
+  yield* Sources.validateTrigger(connection, selection(intake, intake.stateId, true));
   if (intake.inProgressStateId === null) return;
   if (!connection.can_update_issue_status || !connection.viewer_id)
     return yield* Store.fail(
       "forbidden",
       "An organization admin must enable Linear issue status updates before intake can move issues to In Progress.",
     );
-  yield* Sources.validateTrigger(
-    connection,
-    trigger(connection, intake, intake.inProgressStateId, false),
-  );
+  yield* Sources.validateTrigger(connection, selection(intake, intake.inProgressStateId, false));
 });
 
 const store = Effect.fnUntraced(function* (

@@ -423,8 +423,9 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                   )!.row;
                   const [disabled] =
                     yield* sql`SELECT * FROM relay_repository_workflows WHERE workflow_id='linear-cutover-flow'`;
-                  const record = previous.record as { automation: Record<string, unknown> };
-                  expect(disabled).toEqual({
+                  const raw = disabled!.record as { automation: { enabled: boolean } };
+                  expect(raw.automation.enabled).toBe(false);
+                  expect({ ...disabled, record: normalizeStoredWorkflow(raw) }).toEqual({
                     ...previous,
                     revision: 2,
                     automation_enabled: false,
@@ -437,11 +438,7 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                     effective_after: null,
                     target_capability: null,
                     board_stage_id: null,
-                    record: {
-                      ...record,
-                      revision: 2,
-                      automation: { ...record.automation, enabled: false },
-                    },
+                    record: { ...(previous.record as object), revision: 2 },
                   });
                   continue;
                 }

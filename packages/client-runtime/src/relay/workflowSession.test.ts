@@ -16,27 +16,16 @@ import {
   invalidateWorkflowJobRead,
   workflowJobReadAtom,
   workflowDraftAtom,
-  sameWorkflowAutomation,
-  workflowEditorDirty,
   hasUnsavedWorkflowWork,
-  discardWorkflowEditor,
   workflowSessionKey,
   setWorkflowSessionAccount,
   updateWorkflowDrafts,
   clearWorkflowScope,
-  workflowDraftIssue,
   workflowActivityTimeLabel,
   workflowAgentActivityView,
   workflowStepState,
-  startNewWorkflowDraft,
   workflowJobAccessLost,
-  emptyWorkflowJobPageRead,
-  beginWorkflowJobPage,
-  settleWorkflowJobPage,
-  readWorkflowJobPages,
   beginWorkflowReview,
-  beginMachineWorkflowReview,
-  recordMachineWorkflowReviewDiff,
   bindWorkflowReviewPlacement,
   recordWorkflowReviewDiff,
   recordSavedWorkflowReviewDiff,
@@ -146,288 +135,6 @@ it("keeps live activity on the executing VM Agent and uses the event time across
 });
 
 describe("workflow window close details", () => {
-  it("keeps unsaved work separate from the contents of pending or unconfirmed requests", () => {
-    const registry = setup();
-    const baseline = {
-      workflowId: "workflow",
-      repositoryId: scope.repositoryId,
-      organizationId: scope.organizationId,
-      archived: false,
-      revision: 1,
-      definition,
-      createdAt: "2026-10-13T00:00:00Z",
-      updatedAt: "2026-10-13T00:00:00Z",
-    };
-    const editor = {
-      workflowId: baseline.workflowId,
-      definition,
-      baseline,
-      selectedStepId: "",
-      targetConfirmed: true,
-      operation: null,
-      error: null,
-    };
-    const captured = { ...definition, name: "Captured Save" };
-    const save = {
-      requestId: "save",
-      definition: captured,
-      archived: false,
-      expectedRevision: baseline.revision,
-    };
-    const pendingSave = workflowSessionKey(scope, "pending-save");
-    const uncertainSave = workflowSessionKey(scope, "uncertain-save");
-    const failedSave = workflowSessionKey(scope, "failed-save");
-    const archive = workflowSessionKey(scope, "archive");
-    const restore = workflowSessionKey(scope, "restore");
-    const pendingRun = workflowSessionKey(scope, "pending-run");
-    const uncertainRun = workflowSessionKey(scope, "uncertain-run");
-    const retryRun = workflowSessionKey(scope, "retry-run");
-    const repeatedRun = workflowSessionKey(scope, "repeated-run");
-    const localRun = workflowSessionKey(scope, "local-run");
-    const run = { startedJobId: null, error: null };
-    const originalRun = {
-      requestId: "original-run",
-      state: "uncertain" as const,
-      instruction: "previous captured instruction",
-      targetKind: "vm" as const,
-    };
-    updateWorkflowDrafts(registry, scope.accountId, (state) => ({
-      ...state,
-      editors: {
-        [workflowSessionKey(scope, "clean")]: editor,
-        [pendingSave]: {
-          ...editor,
-          definition: captured,
-          operation: { ...save, state: "pending" },
-        },
-        [uncertainSave]: {
-          ...editor,
-          definition: { ...definition, name: "Later edit" },
-          operation: { ...save, state: "uncertain" },
-        },
-        [failedSave]: {
-          ...editor,
-          definition: captured,
-          operation: { ...save, state: "uncertain" },
-          saveRecovery: "retryable",
-        },
-        [archive]: {
-          ...editor,
-          operation: {
-            ...save,
-            requestId: "archive",
-            definition,
-            state: "pending",
-            archived: true,
-          },
-        },
-        [restore]: {
-          ...editor,
-          baseline: { ...baseline, archived: true },
-          operation: { ...save, requestId: "restore", definition, state: "uncertain" },
-        },
-      },
-      runs: {
-        [pendingRun]: {
-          ...run,
-          workflowName: "Weekly publish",
-          instruction: "same captured instruction",
-          recovery: { kind: "additional", previous: originalRun },
-          operation: {
-            requestId: "pending-run",
-            state: "pending",
-            instruction: "same captured instruction",
-          },
-        },
-        [uncertainRun]: {
-          ...run,
-          instruction: "private unsent edit",
-          operation: {
-            requestId: "uncertain-run",
-            state: "uncertain",
-            instruction: "private submitted instruction",
-          },
-        },
-        [retryRun]: {
-          ...run,
-          instruction: originalRun.instruction,
-          operation: { ...originalRun, state: "pending" },
-          recovery: { kind: "retry", previous: originalRun, replayOnly: true },
-        },
-        [repeatedRun]: {
-          ...run,
-          instruction: "current instructions",
-          operation: {
-            ...originalRun,
-            requestId: "latest",
-            instruction: "current instructions",
-          },
-          earlierUnconfirmedRuns: [
-            originalRun,
-            originalRun,
-            { ...originalRun, requestId: "second" },
-            { ...originalRun, requestId: "latest" },
-          ],
-        },
-        [localRun]: { ...run, instruction: "private local instruction", operation: null },
-      },
-    }));
-
-    expect(
-      summarizeWorkflowClose(registry.get(workflowDraftAtom), registry.get(workflowJobReadAtom)),
-    ).toEqual({
-      edits: [
-        { key: uncertainSave, name: "Later edit" },
-        { key: failedSave, name: "Captured Save" },
-      ],
-      runDrafts: [
-        { key: uncertainRun, workflowName: null },
-        { key: localRun, workflowName: null },
-      ],
-      requests: [
-        {
-          key: pendingSave,
-          requestId: "save",
-          workflowName: "Captured Save",
-          kind: "save",
-          state: "pending",
-        },
-        {
-          key: uncertainSave,
-          requestId: "save",
-          workflowName: "Captured Save",
-          kind: "save",
-          state: "uncertain",
-        },
-        {
-          key: archive,
-          requestId: "archive",
-          workflowName: "Implementation",
-          kind: "archive",
-          state: "pending",
-        },
-        {
-          key: restore,
-          requestId: "restore",
-          workflowName: "Implementation",
-          kind: "restore",
-          state: "uncertain",
-        },
-        {
-          key: pendingRun,
-          requestId: "original-run",
-          workflowName: "Weekly publish",
-          kind: "run",
-          state: "uncertain",
-          runPosition: { number: 1, total: 2 },
-        },
-        {
-          key: pendingRun,
-          requestId: "pending-run",
-          workflowName: "Weekly publish",
-          kind: "run",
-          state: "pending",
-          runPosition: { number: 2, total: 2 },
-        },
-        {
-          key: uncertainRun,
-          requestId: "uncertain-run",
-          workflowName: null,
-          kind: "run",
-          state: "uncertain",
-        },
-        {
-          key: retryRun,
-          requestId: "original-run",
-          workflowName: null,
-          kind: "run",
-          state: "pending",
-        },
-        {
-          key: repeatedRun,
-          requestId: "original-run",
-          workflowName: null,
-          kind: "run",
-          state: "uncertain",
-          runPosition: { number: 1, total: 3 },
-        },
-        {
-          key: repeatedRun,
-          requestId: "second",
-          workflowName: null,
-          kind: "run",
-          state: "uncertain",
-          runPosition: { number: 2, total: 3 },
-        },
-        {
-          key: repeatedRun,
-          requestId: "latest",
-          workflowName: null,
-          kind: "run",
-          state: "uncertain",
-          runPosition: { number: 3, total: 3 },
-        },
-      ],
-      responses: [],
-    });
-  });
-
-  it.each([false, true])(
-    "does not guard a known failed archive or restore with no local edits (was archived: %s)",
-    (archived) => {
-      const registry = setup();
-      const workflowId = "workflow";
-      const key = workflowSessionKey(scope, workflowId);
-      const baseline = {
-        workflowId,
-        repositoryId: scope.repositoryId,
-        organizationId: scope.organizationId,
-        definition,
-        archived,
-        revision: 1,
-        createdAt: "2026-10-13T00:00:00Z",
-        updatedAt: "2026-10-13T00:00:00Z",
-      };
-      const editor = {
-        workflowId,
-        definition,
-        baseline,
-        selectedStepId: "",
-        targetConfirmed: true,
-        operation: {
-          requestId: "change",
-          state: "uncertain" as const,
-          definition,
-          archived: !archived,
-          expectedRevision: baseline.revision,
-        },
-        saveRecovery: "conflict" as const,
-        error: null,
-      };
-      const update = (nextDefinition: WorkflowDefinition) =>
-        updateWorkflowDrafts(registry, scope.accountId, (drafts) => ({
-          ...drafts,
-          editors: { [key]: { ...editor, definition: nextDefinition } },
-        }));
-      const state = () => registry.get(workflowDraftAtom);
-      const reads = () => registry.get(workflowJobReadAtom);
-      update(definition);
-      expect(hasUnsavedWorkflowWork(state(), reads())).toBe(false);
-      expect(summarizeWorkflowClose(state(), reads())).toEqual({
-        edits: [],
-        runDrafts: [],
-        responses: [],
-        requests: [],
-      });
-
-      update({ ...definition, name: "Retained edit" });
-      expect(hasUnsavedWorkflowWork(state(), reads())).toBe(true);
-      expect(summarizeWorkflowClose(state(), reads()).edits).toEqual([
-        { key, name: "Retained edit" },
-      ]);
-    },
-  );
-
   it("identifies retained checkpoint drafts without revealing their text or using another account's context", () => {
     const registry = setup();
     const jobKey = workflowSessionKey(scope, "job");
@@ -586,22 +293,19 @@ describe("workflow window close details", () => {
   });
 
   it.each([
-    ["machine", "same operation"],
-    ["machine", "cancelling"],
-    ["machine", "cancelled"],
-    ["vm", "cancelling"],
-    ["vm", "restored after cancellation"],
-    ["vm", "cancelled"],
-    ["vm", "access lost"],
-    ["vm", "queue withdrawn"],
-    ["vm", "replacement"],
-    ["vm", "hidden replacement"],
-    ["vm", "advanced to another author's response"],
-    ["vm", "advanced to changed response"],
-    ["vm", "truncated history"],
-    ["vm", "evicted history"],
-    ["vm", "applied"],
-  ] as const)("protects exact response content when a %s receipt is %s", (kind, event) => {
+    "cancelling",
+    "restored after cancellation",
+    "cancelled",
+    "access lost",
+    "queue withdrawn",
+    "replacement",
+    "hidden replacement",
+    "advanced to another author's response",
+    "advanced to changed response",
+    "truncated history",
+    "evicted history",
+    "applied",
+  ] as const)("protects exact response content when a VM receipt is %s", (event) => {
     const registry = setup();
     const current = job();
     const draftText =
@@ -631,10 +335,10 @@ describe("workflow window close details", () => {
     const accepted = {
       ...current,
       status: "awaiting_review",
-      runtime: kind === "vm" ? { kind, threadId: ThreadId.make("thread") } : current.runtime,
+      runtime: { kind: "vm", threadId: ThreadId.make("thread") },
       responsePending: true,
       pendingResponseOperation: "request_changes",
-      ...(kind === "vm" ? { pendingResponseId: "queued" } : {}),
+      pendingResponseId: "queued",
       progress: {
         ...current.progress!,
         status: "awaiting_review",
@@ -647,18 +351,11 @@ describe("workflow window close details", () => {
       },
     } satisfies RepositoryWorkflowJob;
     expect(settleWorkflowJobRequest(registry, request, accepted)).toBe(true);
-    if (kind === "machine")
-      expect(
-        state().submitted[workflowSessionKey(scope, current.jobId)]?.[checkpointId]
-          ?.acceptedPending,
-      ).toBe(true);
-    expect(hasUnsavedWorkflowWork(state(), reads())).toBe(kind === "machine");
-    expect(summarizeWorkflowClose(state(), reads()).responses).toHaveLength(
-      kind === "machine" ? 1 : 0,
-    );
+    expect(hasUnsavedWorkflowWork(state(), reads())).toBe(false);
+    expect(summarizeWorkflowClose(state(), reads()).responses).toHaveLength(0);
 
     activateWorkflowJobView(registry, scope, "another-job");
-    expect(hasUnsavedWorkflowWork(state(), reads())).toBe(kind === "machine");
+    expect(hasUnsavedWorkflowWork(state(), reads())).toBe(false);
     activateWorkflowJobView(registry, scope, current.jobId);
     const {
       pendingResponseId: _identity,
@@ -732,22 +429,20 @@ describe("workflow window close details", () => {
       ).toBe(true);
     } else {
       const result =
-        event === "same operation"
-          ? accepted
-          : event === "cancelling" || event === "restored after cancellation"
-            ? { ...withoutReceipt, status: "cancelling" as const }
-            : event === "cancelled"
-              ? {
-                  ...withoutReceipt,
-                  status: "cancelled" as const,
-                  progress: null,
-                  responsePending: false,
-                }
-              : event === "replacement"
-                ? { ...accepted, pendingResponseId: "different-response" }
-                : event === "hidden replacement"
-                  ? { ...withoutReceipt, pendingResponseOperation: "request_changes" as const }
-                  : { ...withoutReceipt, responsePending: false };
+        event === "cancelling" || event === "restored after cancellation"
+          ? { ...withoutReceipt, status: "cancelling" as const }
+          : event === "cancelled"
+            ? {
+                ...withoutReceipt,
+                status: "cancelled" as const,
+                progress: null,
+                responsePending: false,
+              }
+            : event === "replacement"
+              ? { ...accepted, pendingResponseId: "different-response" }
+              : event === "hidden replacement"
+                ? { ...withoutReceipt, pendingResponseOperation: "request_changes" as const }
+                : { ...withoutReceipt, responsePending: false };
       expect(settleWorkflowJobRequest(registry, next, result)).toBe(true);
     }
 
@@ -857,100 +552,6 @@ describe("workflow session and request ownership", () => {
     expect(registry.get(workflowDraftAtom).reviews[key]).toBeUndefined();
   });
 
-  it("keeps exact Machine review inspection scoped to the visit and history entry", () => {
-    const registry = setup();
-    const initial = job();
-    const checkpoint = { checkpointId: "review", turnId: "turn-2", checkpointTurnCount: 2 };
-    const current = {
-      ...initial,
-      status: "awaiting_review",
-      progress: {
-        ...initial.progress!,
-        status: "awaiting_review",
-        checkpoint: { ...checkpoint, checkpointRef: "ref" },
-      },
-    } satisfies RepositoryWorkflowJob;
-    const threadId = current.progress.threadId;
-    const origin = { ...scope, jobId: current.jobId, threadId, reviewCheckpoint: checkpoint };
-    const exact = {
-      threadId,
-      targetTurnId: TurnId.make(checkpoint.turnId),
-      fromTurnCount: 1,
-      toTurnCount: 2,
-      diff: "",
-      completeWorkflowReview: true as const,
-    };
-    const { completeWorkflowReview: _complete, ...partial } = exact;
-    const previousRead = beginWorkflowJobRequest(registry, scope, current.jobId)!;
-    expect(settleWorkflowJobRequest(registry, previousRead, current)).toBe(true);
-    const read = () =>
-      registry.get(workflowJobReadAtom).jobs[workflowSessionKey(scope, current.jobId)];
-    beginMachineWorkflowReview(registry, scope, current.jobId, "old", "old-entry", checkpoint);
-    beginMachineWorkflowReview(registry, scope, current.jobId, "active", "entry", checkpoint);
-    expect(read()?.machineReviewVisits?.active).toEqual({
-      id: "active",
-      sourceEntryKey: "entry",
-      checkpoint,
-      inspected: false,
-    });
-
-    for (const [label, candidate, visitId, diff] of [
-      ["another account", { ...origin, accountId: "other" }, "active", exact],
-      ["VM review visit", { ...origin, reviewVisitId: "vm-visit" }, "active", exact],
-      [
-        "another checkpoint",
-        { ...origin, reviewCheckpoint: { ...checkpoint, checkpointId: "older" } },
-        "active",
-        exact,
-      ],
-      ["another thread", origin, "active", { ...exact, threadId: ThreadId.make("other") }],
-      ["another turn", origin, "active", { ...exact, targetTurnId: TurnId.make("other") }],
-      ["wrong start of range", origin, "active", { ...exact, fromTurnCount: 0 }],
-      ["wrong end of range", origin, "active", { ...exact, toTurnCount: 3 }],
-      ["incomplete diff", origin, "active", { ...partial, diff: "Partial patch" }],
-    ] as const) {
-      recordMachineWorkflowReviewDiff(registry, candidate, visitId, diff);
-      expect(read()?.machineReviewVisits?.active?.inspected, label).toBe(false);
-    }
-
-    recordMachineWorkflowReviewDiff(registry, origin, "old", exact);
-    expect(read()?.machineReviewVisits?.old).toMatchObject({
-      sourceEntryKey: "old-entry",
-      inspected: true,
-    });
-    expect(read()?.machineReviewVisits?.active?.inspected).toBe(false);
-
-    recordMachineWorkflowReviewDiff(registry, origin, "active", exact);
-    expect(read()?.machineReviewVisits?.active?.inspected).toBe(true);
-    expect(read()?.acceptedReadEpoch).toBe(previousRead.epoch);
-
-    activateWorkflowJobView(registry, scope, "another-job");
-    expect(read()?.job).toBeNull();
-    expect(read()?.machineReviewVisits?.active?.inspected).toBe(true);
-    activateWorkflowJobView(registry, scope, current.jobId);
-    const returned = beginWorkflowJobRequest(registry, scope, current.jobId)!;
-    expect(settleWorkflowJobRequest(registry, returned, current)).toBe(true);
-    expect(read()?.acceptedReadEpoch).toBe(returned.epoch);
-    expect(read()?.machineReviewVisits?.active).toMatchObject({
-      sourceEntryKey: "entry",
-      inspected: true,
-    });
-
-    const reloaded = setup();
-    const reloadedRead = () =>
-      reloaded.get(workflowJobReadAtom).jobs[workflowSessionKey(scope, current.jobId)];
-    recordMachineWorkflowReviewDiff(reloaded, { ...origin, accountId: "other" }, "active", exact);
-    recordMachineWorkflowReviewDiff(reloaded, origin, "active", partial);
-    recordMachineWorkflowReviewDiff(reloaded, origin, "active", { ...exact, fromTurnCount: 0 });
-    expect(reloaded.get(workflowJobReadAtom).jobs).toEqual({});
-    recordMachineWorkflowReviewDiff(reloaded, origin, "active", exact);
-    expect(reloadedRead()).toMatchObject({
-      job: null,
-      acceptedReadEpoch: 0,
-      machineReviewVisits: { active: { checkpoint, inspected: true } },
-    });
-  });
-
   it("accepts only the current complete saved Agent result and requires a fresh job read", () => {
     const registry = setup();
     const checkpoint = {
@@ -1019,93 +620,6 @@ describe("workflow session and request ownership", () => {
     expect(state()).toBe("inspect");
   });
 
-  it("resumes one new workflow slot without allocating another editor", () => {
-    const registry = setup();
-    let allocations = 0;
-    const create = () => ({
-      workflowId: `draft-${++allocations}`,
-      definition,
-      baseline: null,
-      selectedStepId: "agent",
-      targetConfirmed: true,
-      operation: null,
-      error: null,
-    });
-    const id = startNewWorkflowDraft(registry, scope, create)!;
-    expect(startNewWorkflowDraft(registry, scope, create, true)).toBe(id);
-    expect(allocations).toBe(1);
-    expect(registry.get(workflowDraftAtom).newWorkflowIds[workflowSessionKey(scope, "new")]).toBe(
-      id,
-    );
-    expect(Object.keys(registry.get(workflowDraftAtom).editors)).toEqual([
-      workflowSessionKey(scope, id),
-    ]);
-  });
-  it("preserves pending edits to a saved workflow when allocating another new workflow", () => {
-    const registry = setup();
-    let allocations = 0;
-    const create = () => ({
-      workflowId: `draft-${++allocations}`,
-      definition,
-      baseline: null,
-      selectedStepId: "agent",
-      targetConfirmed: true,
-      operation: null,
-      error: null,
-    });
-    const id = startNewWorkflowDraft(registry, scope, create)!;
-    const key = workflowSessionKey(scope, id);
-    updateWorkflowDrafts(registry, scope.accountId, (state) => ({
-      ...state,
-      editors: {
-        ...state.editors,
-        [key]: {
-          ...state.editors[key]!,
-          baseline: {
-            workflowId: id,
-            organizationId: scope.organizationId,
-            repositoryId: scope.repositoryId,
-            revision: 1,
-            definition,
-            archived: false,
-            createdAt: "now",
-            updatedAt: "now",
-          },
-          definition: { ...definition, name: "Later edit" },
-          operation: {
-            requestId: "save",
-            state: "pending",
-            definition,
-            archived: false,
-            expectedRevision: 1,
-          },
-        },
-      },
-    }));
-    const previous = registry.get(workflowDraftAtom).editors[key];
-    expect(startNewWorkflowDraft(registry, scope, create, true)).not.toBe(id);
-    expect(registry.get(workflowDraftAtom).editors[key]).toBe(previous);
-  });
-  it("clears new workflow slots with account and repository boundaries", () => {
-    const registry = setup();
-    const create = () => ({
-      workflowId: "draft",
-      definition,
-      baseline: null,
-      selectedStepId: "agent",
-      targetConfirmed: true,
-      operation: null,
-      error: null,
-    });
-    startNewWorkflowDraft(registry, scope, create);
-    clearWorkflowScope(registry, scope);
-    expect(registry.get(workflowDraftAtom).newWorkflowIds).toEqual({});
-    expect(registry.get(workflowDraftAtom).editors).toEqual({});
-    startNewWorkflowDraft(registry, scope, create);
-    setWorkflowSessionAccount(registry, null);
-    expect(registry.get(workflowDraftAtom).newWorkflowIds).toEqual({});
-    expect(startNewWorkflowDraft(registry, scope, create)).toBeNull();
-  });
   it("releases inactive frozen snapshots while retaining their revision fence", () => {
     const registry = setup();
     const key = workflowSessionKey(scope, "job");
@@ -1303,178 +817,19 @@ describe("workflow session and request ownership", () => {
   });
 });
 
-describe("whole workflow validation and presentation", () => {
-  it("focuses an invalid VM Push commit subject when saving", () => {
-    expect(
-      workflowDraftIssue({
-        ...definition,
-        target: { kind: "vm", baseBranch: null },
-        steps: [
-          ...definition.steps,
-          {
-            id: "push",
-            kind: "action",
-            title: "Push branch",
-            action: "push",
-            commitSubject: "fix({{unknown}}): update",
-          },
-        ],
-      }),
-    ).toMatchObject({ stepId: "push", field: "commitSubject" });
-  });
-
-  it("finds an invalid Agent regardless of which inspector is mounted", () => {
-    const steps = definition.steps.map((step) =>
-      step.kind === "agent" ? { ...step, instruction: "  " } : step,
-    );
-    expect(workflowDraftIssue({ ...definition, steps })).toMatchObject({
-      stepId: "agent",
-      field: "instruction",
-    });
-  });
-  it("finds missing Input questions and excessive text", () => {
-    expect(
-      workflowDraftIssue({
-        ...definition,
-        steps: [
-          ...definition.steps,
-          { id: "input", kind: "input", title: "Question", role: "member", question: "" },
-        ],
-      }),
-    ).toMatchObject({ stepId: "input", field: "question" });
-    expect(
-      workflowDraftIssue({
-        ...definition,
-        steps: [{ ...definition.steps[0]!, title: "a".repeat(121) }],
-      }),
-    ).toMatchObject({ stepId: "agent", field: "title" });
-  });
-  it("points Save validation to Open PR when the latest Agent has no Push branch", () => {
-    const agent = definition.steps[0]!;
-    const push = { id: "push", kind: "action", title: "Push branch", action: "push" } as const;
-    const laterAgent = { ...agent, id: "later-agent" };
-    const openPr = {
-      id: "open-pr",
-      kind: "action",
-      title: "Open PR",
-      action: "open_pull_request",
-    } as const;
-    expect(workflowDraftIssue({ ...definition, steps: [agent, push, laterAgent, openPr] })).toEqual(
-      {
-        message: "Open PR needs a Push branch step after the latest Agent.",
-        stepId: openPr.id,
-        field: "title",
-        publishing: true,
-      },
-    );
-    expect(
-      workflowDraftIssue({ ...definition, steps: [agent, laterAgent, push, openPr] }),
-    ).toBeNull();
-  });
-
-  it("enforces the schema limit and leaves an invalid rework target visible", () => {
-    expect(
-      workflowDraftIssue({
-        ...definition,
-        steps: Array.from({ length: 33 }, (_, i) => ({ ...definition.steps[0]!, id: String(i) })),
-      }),
-    ).not.toBeNull();
-    expect(
-      workflowDraftIssue({
-        ...definition,
-        steps: [
-          { ...definition.steps[1]!, reworkStepId: "missing", kind: "review", role: "maintainer" },
-          definition.steps[0]!,
-        ],
-      }),
-    ).toMatchObject({ stepId: "review", field: "rework" });
-    expect(workflowDraftIssue(definition)).toBeNull();
-  });
-  it("does not infer completion from the position of a reworked step", () => {
-    const current = {
-      ...job(),
-      progress: {
-        ...job().progress!,
-        stepId: "review",
-        steps: [{ stepId: "agent", generation: 1, status: "pending" as const }],
-      },
-    };
-    expect(workflowStepState(current, "agent")).toBe("pending");
-  });
+it("does not infer completion from the position of a reworked step", () => {
+  const current = {
+    ...job(),
+    progress: {
+      ...job().progress!,
+      stepId: "review",
+      steps: [{ stepId: "agent", generation: 1, status: "pending" as const }],
+    },
+  };
+  expect(workflowStepState(current, "agent")).toBe("pending");
 });
 
-describe("workflow page response ownership", () => {
-  const row = (jobId: string) => ({ ...job(), jobId });
-
-  it("keeps the next cursor once an ordinary refresh fills the loaded window", async () => {
-    const page = await readWorkflowJobPages(
-      async (cursor) => {
-        if (cursor === null) return { jobs: [row("a")], nextCursor: "second" };
-        if (cursor === "second") return { jobs: [row("b")], nextCursor: "third" };
-        throw new Error("Read past the loaded window");
-      },
-      { minimumCount: 2 },
-    );
-    expect(page.jobs.map(({ jobId }) => jobId)).toEqual(["a", "b"]);
-    expect(page.nextCursor).toBe("third");
-  });
-
-  it("stops continued restoration if the relay repeats a cursor", async () => {
-    let readSecondPage = false;
-    const page = await readWorkflowJobPages(
-      async (cursor) => {
-        if (cursor === null) return { jobs: [row("a")], nextCursor: "second" };
-        if (readSecondPage) throw new Error("Requested the same cursor twice");
-        readSecondPage = true;
-        return { jobs: [row("b")], nextCursor: "second" };
-      },
-      { continueWhile: () => true },
-    );
-    expect(page.jobs.map(({ jobId }) => jobId)).toEqual(["a", "b"]);
-    expect(page.nextCursor).toBeNull();
-  });
-
-  it("rejects old view/scope responses and refresh replaces every loaded page", () => {
-    const first = { key: "account:org:repo:active", cursor: null };
-    let read = beginWorkflowJobPage(emptyWorkflowJobPageRead, first);
-    read = settleWorkflowJobPage(read, first, { jobs: [row("a")], nextCursor: "next" });
-    const next = { key: first.key, cursor: "next" };
-    read = beginWorkflowJobPage(read, next);
-    read = settleWorkflowJobPage(read, next, { jobs: [row("a"), row("b")], nextCursor: null });
-    expect(read.jobs?.map((j) => j.jobId)).toEqual(["a", "b"]);
-    const refresh = { key: first.key, cursor: null };
-    read = beginWorkflowJobPage(read, refresh);
-    read = settleWorkflowJobPage(read, refresh, { jobs: [row("c")], nextCursor: "new-next" });
-    expect(read.jobs?.map((j) => j.jobId)).toEqual(["c"]);
-    const other = { key: "other-account:org:repo:history", cursor: null };
-    read = beginWorkflowJobPage(read, other);
-    expect(read.jobs).toBeNull();
-    expect(settleWorkflowJobPage(read, next, { jobs: [row("late")], nextCursor: null })).toBe(read);
-    read = settleWorkflowJobPage(read, other, "Offline");
-    expect(read.error).toBe("Offline");
-    expect(read.jobs).toBeNull();
-  });
-  it("retains loaded rows and retry cursor after an append fails", () => {
-    const first = { key: "repo:active", cursor: null };
-    let read = settleWorkflowJobPage(beginWorkflowJobPage(emptyWorkflowJobPageRead, first), first, {
-      jobs: [row("a")],
-      nextCursor: "next",
-    });
-    const next = { key: first.key, cursor: "next" };
-    read = settleWorkflowJobPage(beginWorkflowJobPage(read, next), next, "Offline");
-    expect(read.jobs?.map((j) => j.jobId)).toEqual(["a"]);
-    expect(read.nextCursor).toBe("next");
-  });
-});
-
-it("clears list rows and cursors after a definite repository access rejection", () => {
-  const request = { key: "repo:active", cursor: null };
-  let read = settleWorkflowJobPage(
-    beginWorkflowJobPage(emptyWorkflowJobPageRead, request),
-    request,
-    { jobs: [job()], nextCursor: "next" },
-  );
-  const refresh = { key: request.key, cursor: null };
+it("recognizes a definite repository access rejection", () => {
   const cause = {
     cause: new RelayTenancyForbiddenError({
       code: "tenancy_forbidden",
@@ -1484,75 +839,4 @@ it("clears list rows and cursors after a definite repository access rejection", 
   };
   expect(workflowJobAccessLost(cause)).toBe(true);
   expect(workflowJobAccessLost(new Error("Offline"))).toBe(false);
-  read = settleWorkflowJobPage(
-    beginWorkflowJobPage(read, refresh),
-    refresh,
-    "Access removed",
-    workflowJobAccessLost(cause),
-  );
-  expect(read.jobs).toBeNull();
-  expect(read.nextCursor).toBeNull();
-});
-
-const triggerRule = {
-  provider: "linear",
-  connectionId: "connection",
-  grantId: "grant",
-  teamId: "team",
-  event: "issue_created",
-  labelIds: ["a", "b"],
-} as const;
-it("treats automation edits as dirty, compares labels as a set and discards only that editor", () => {
-  expect(sameWorkflowAutomation(undefined, { enabled: false, trigger: null })).toBe(true);
-  const automation = { enabled: true, trigger: triggerRule };
-  expect(
-    sameWorkflowAutomation(automation, {
-      ...automation,
-      trigger: { ...triggerRule, labelIds: ["b", "a", "a"] },
-    }),
-  ).toBe(true);
-  const baseline = {
-    workflowId: "flow",
-    organizationId: scope.organizationId,
-    repositoryId: scope.repositoryId,
-    definition,
-    automation,
-    revision: 1,
-    archived: false,
-    createdAt: "2026",
-    updatedAt: "2026",
-  };
-  const draft = {
-    workflowId: "flow",
-    definition,
-    automation,
-    baseline,
-    selectedStepId: "",
-    targetConfirmed: true,
-    operation: null,
-    error: null,
-  };
-  expect(workflowEditorDirty(draft)).toBe(false);
-  expect(workflowEditorDirty({ ...draft, automation: { ...automation, enabled: false } })).toBe(
-    true,
-  );
-  expect(
-    workflowEditorDirty({
-      ...draft,
-      automation: {
-        ...automation,
-        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
-      },
-    }),
-  ).toBe(true);
-  const registry = setup();
-  startNewWorkflowDraft(registry, scope, () => ({ ...draft, baseline: null }));
-  updateWorkflowDrafts(registry, scope.accountId, (state) => ({
-    ...state,
-    responses: { response: { input: "Keep this" } },
-  }));
-  discardWorkflowEditor(registry, scope, "flow");
-  expect(registry.get(workflowDraftAtom).editors).toEqual({});
-  expect(registry.get(workflowDraftAtom).newWorkflowIds).toEqual({});
-  expect(registry.get(workflowDraftAtom).responses).toEqual({ response: { input: "Keep this" } });
 });

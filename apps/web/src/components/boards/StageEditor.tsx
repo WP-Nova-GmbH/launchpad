@@ -141,11 +141,8 @@ export function StageEditor({
             selectedId={selected.id}
             models={models}
             vmModels={vmModels}
-            targetConfirmed
-            machineCheckoutAvailable={false}
             disabled={disabled}
             close={() => setSelectedStepId(null)}
-            openWorkflowSettings={() => undefined}
             insertPushBranch={() => insert("push", stage.steps.indexOf(selected))}
             registerField={() => undefined}
             change={setSteps}

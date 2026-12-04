@@ -3,15 +3,11 @@ import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
 import * as Redacted from "effect/Redacted";
 import { HttpServerRequest } from "effect/unstable/http";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import type { RepositoryWorkflow, WorkflowTrigger } from "@t3tools/contracts/workflows";
 import { RelayConfiguration } from "../Config.ts";
 import { RelayDb } from "../db.ts";
 import { receiveWorkflowEvent } from "../http/WorkflowEventsRoute.ts";
 import { config, createConnection } from "../workflowSources/test-fixture.ts";
 import * as Store from "../workflowSources/Store.ts";
-import * as Workflows from "../jobs/Workflows.ts";
-import * as Routing from "./Routing.ts";
 export const webhookConfig = {
   ...config,
   linearWorkflowWebhook: {
@@ -27,33 +23,6 @@ export const configured = <A, E, R>(program: Effect.Effect<A, E, R>) =>
     Effect.provideService(RelayConfiguration, webhookConfig),
     Effect.provide(NodeCrypto.layer),
   );
-export const trigger: WorkflowTrigger = {
-  provider: "linear",
-  connectionId: "connection",
-  grantId: "grant",
-  teamId: "team",
-  labelIds: [],
-  event: "issue_created",
-};
-export const definition: RepositoryWorkflow["definition"] & {
-  target: Extract<RepositoryWorkflow["definition"]["target"], { kind: "machine" }>;
-} = {
-  name: "Implement",
-  target: {
-    kind: "machine",
-    environmentId: EnvironmentId.make("environment"),
-    projectId: ProjectId.make("project"),
-  },
-  steps: [
-    {
-      kind: "agent",
-      id: "agent",
-      title: "Agent",
-      instruction: "Implement the issue.",
-      modelSelection: null,
-    },
-  ],
-};
 export const clock = DateTime.now.pipe(Effect.map((d) => d.epochMilliseconds));
 // Synthetic fixtures based on the official generated IssueWebhookPayload/EntityWebhookPayload,
 // not captures of a live subscription: https://github.com/linear/linear/blob/9dd2ed80f93ae596f4f7fa21aa7cf80895c58514/packages/sdk/src/_generated_documents.ts
@@ -131,45 +100,6 @@ export const seed = Effect.gen(function* () {
   yield* sql`UPDATE relay_workflow_connections SET activated_at=${past},authorization_started_at=${past},delivery_evidence=${sql.json({ generation: "coverage-1", epoch: 1, teams: { team: { created: true, entered: true } } })}`;
   yield* sql`UPDATE relay_workflow_repository_grants SET created_at=${past}`;
   yield* sql`INSERT INTO relay_repository_aliases(canonical_key,repository_id,organization_id,created_at) VALUES ('github.com/example/repository','repo','org',${past})`;
-  yield* sql`INSERT INTO relay_machines(machine_id,organization_id,role,label,compute_kind,seed_hash,seed_expires_at,environment_id,environment_public_key,created_by_user_id,enrolled_at,created_at,updated_at) VALUES ('machine','org','agent_executor','Executor','docker','seed','2027','environment','public','owner',${past},${past},${past})`;
-  yield* sql`INSERT INTO relay_organization_project_catalogs VALUES ('environment','org','machine',1,${past},${past})`;
-  yield* sql`INSERT INTO relay_organization_projects VALUES ('environment','project','org','machine','Repository','github.com/example/repository',${past},${past},${past})`;
-});
-export const save = Effect.fn(function* (
-  id = "flow",
-  selected = trigger,
-  enabled = true,
-  name = "Implement",
-) {
-  const store = yield* Workflows.make;
-  const previous = yield* store.get(id);
-  const c = (yield* Store.connection(selected.connectionId))!;
-  const proof = {
-    epoch: c.authorization_epoch,
-    connectionId: c.connection_id,
-    generation: "coverage-1",
-    triggerKey: Routing.triggerKey(Routing.automation({ enabled, trigger: selected }).trigger),
-    targetKey: Routing.targetKey(definition),
-    canonicalKey: "github.com/example/repository",
-  };
-  return yield* store.save(
-    "org",
-    "repo",
-    {
-      workflowId: id,
-      expectedRevision: previous?.revision ?? 0,
-      definition: { ...definition, name },
-      archived: false,
-      automation: { enabled, trigger: selected },
-    },
-    { userId: "maintainer", proof },
-  );
-});
-export const enableBeforeEvent = Effect.fn(function* (id = "flow", selected = trigger) {
-  const saved = yield* save(id, selected);
-  const sql = (yield* RelayDb).$client;
-  yield* sql`UPDATE relay_repository_workflows SET effective_after=${Store.iso((yield* clock) - 5000)} WHERE workflow_id=${id}`;
-  return saved;
 });
 export const counts = Effect.gen(function* () {
   const sql = (yield* RelayDb).$client;

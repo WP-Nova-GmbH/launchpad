@@ -17,7 +17,6 @@ import {
   MessageSquareIcon,
   MessagesSquareIcon,
   PlusIcon,
-  Settings2Icon,
   UserRoundCheckIcon,
   XIcon,
 } from "lucide-react";
@@ -60,18 +59,12 @@ function PublishingStepSettings({
   definition,
   index,
   step,
-  targetConfirmed,
-  machineCheckoutAvailable,
-  openWorkflowSettings,
   insertPushBranch,
   registerField,
 }: {
   definition: WorkflowDefinition;
   index: number;
   step: Extract<WorkflowStep, { kind: "action" }>;
-  targetConfirmed: boolean;
-  machineCheckoutAvailable: boolean;
-  openWorkflowSettings: () => void;
   insertPushBranch: () => void;
   registerField: (field: string, node: HTMLElement | null) => void;
 }) {
@@ -81,7 +74,7 @@ function PublishingStepSettings({
     description: string,
     repair?: {
       label: string;
-      icon: typeof Settings2Icon;
+      icon: typeof PlusIcon;
       onClick: () => void;
       disabled?: boolean;
     },
@@ -124,21 +117,6 @@ function PublishingStepSettings({
 
   const target = definition.target;
   const vm = target.kind === "vm";
-  const checkoutUnavailable = !vm && !machineCheckoutAvailable;
-  if (!targetConfirmed || checkoutUnavailable) {
-    return warning(
-      targetConfirmed ? "Machine checkout unavailable" : "Execution target required",
-      targetConfirmed
-        ? "Choose an available Machine checkout to publish."
-        : "Choose an execution target to publish.",
-      {
-        label: "Open workflow settings",
-        icon: Settings2Icon,
-        onClick: openWorkflowSettings,
-      },
-    );
-  }
-
   const { agent, push } = workflowPublishingPrerequisites(definition.steps, index);
   if (!agent)
     return warning("Agent step required", "Add or move an Agent step before this publishing step.");
@@ -223,11 +201,8 @@ export function WorkflowStepEditor({
   change,
   models,
   vmModels,
-  targetConfirmed,
-  machineCheckoutAvailable,
   disabled,
   close,
-  openWorkflowSettings,
   insertPushBranch,
   registerField,
 }: {
@@ -239,11 +214,8 @@ export function WorkflowStepEditor({
   change: (steps: ReadonlyArray<WorkflowStep>) => void;
   models: ReturnType<typeof workflowModelState>;
   vmModels?: WorkflowVmModelCatalog | null | undefined;
-  targetConfirmed: boolean;
-  machineCheckoutAvailable: boolean;
   disabled: boolean;
   close: () => void;
-  openWorkflowSettings: () => void;
   insertPushBranch: () => void;
   registerField: (field: string, node: HTMLElement | null) => void;
 }) {
@@ -519,7 +491,7 @@ export function WorkflowStepEditor({
                 models={models}
                 vm={vm}
                 vmModels={vmModels}
-                targetConfirmed={targetConfirmed}
+                targetConfirmed
                 disabled={disabled}
                 onChange={(modelSelection) => patch({ ...step, modelSelection })}
                 registerControl={(node) => registerField("model", node)}
@@ -529,9 +501,6 @@ export function WorkflowStepEditor({
                 definition={definition}
                 index={index}
                 step={step}
-                targetConfirmed={targetConfirmed}
-                machineCheckoutAvailable={machineCheckoutAvailable}
-                openWorkflowSettings={openWorkflowSettings}
                 insertPushBranch={insertPushBranch}
                 registerField={registerField}
               />

@@ -7,6 +7,7 @@ import { Schema, Effect, Layer, Redacted, FileSystem } from "effect";
 import {
   WorkflowInvalidError,
   RepositoryWorkflowJobSummary,
+  type RepositoryWorkflow,
   type WorkflowJobPage,
 } from "@t3tools/contracts/workflows";
 import { RelayDb } from "../db.ts";
@@ -129,10 +130,14 @@ describe.skipIf(!url)("workflow run pages (PostgreSQL)", () => {
               for (let n = 0; n < 122; n++)
                 yield* store.createJob(job(`run-${String(n).padStart(3, "0")}`));
               yield* store.createJob(job("foreign", "awaiting_review", "other-repo"));
-              const savedWorkflow = yield* store.save("org", "repo", {
+              const savedWorkflow: RepositoryWorkflow = {
                 workflowId: "workflow",
-                expectedRevision: 0,
+                organizationId: "org",
+                repositoryId: "repo",
+                revision: 1,
                 archived: true,
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
                 definition: {
                   name: "Archived workflow",
                   target: {
@@ -150,7 +155,7 @@ describe.skipIf(!url)("workflow run pages (PostgreSQL)", () => {
                     },
                   ],
                 },
-              });
+              };
               const attention = yield* store.pageJobs("repo", { view: "attention" });
               expect(attention.jobs.map((j) => j.jobId)).toEqual([waiting.jobId]);
               expect(attention.jobs[0]!.instruction).toHaveLength(500);

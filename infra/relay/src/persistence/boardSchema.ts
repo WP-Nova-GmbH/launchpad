@@ -1,6 +1,7 @@
 import type {
   BoardIntake,
   BoardIssue,
+  BoardLeftOutWorkflow,
   BoardStage,
   CardStop,
   VisitEntry,
@@ -33,6 +34,7 @@ export const relayBoards = pgTable(
     landingStageId: varchar("landing_stage_id", { length: 64 }).notNull(),
     copiedFromRepositoryId: varchar("copied_from_repository_id", { length: 64 }),
     intake: jsonb("intake").$type<BoardIntakeRecord>(),
+    leftOutWorkflows: jsonb("left_out_workflows").$type<ReadonlyArray<BoardLeftOutWorkflow>>(),
     createdAt: text("created_at").notNull(),
     updatedAt: text("updated_at").notNull(),
   },

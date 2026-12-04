@@ -102,12 +102,12 @@ at signup unless they were invited into an existing one. An organization owns
 
 A member's standing in an [organization](#organization): `member` or `admin`. Organization-wide.
 Admins manage members, the [credential pool](#credential-pool), [executors](#executor), and org
-quotas; they can administer the organization's repository workflows. Repositories own those workflows.
+quotas; they can administer the organization's repository boards. Repositories own those boards.
 
 ### Repository role
 
 A member's standing on one [repository](#repository): `maintainer` or `developer`. Maintainers
-configure the repository and its workflows; developers work in it. Having no repository
+configure the repository and its board; developers work in it. Having no repository
 role means having no access to that repository.
 
 Both roles, organization membership, and invitations live in the [relay](#relay)'s own database.
@@ -233,8 +233,8 @@ subprocesses authenticate with. Not a [provider credential](#provider-credential
 ### Workflow
 
 A named, ordered set of [steps](#step) describing how work gets carried out and reviewed,
-owned by a [repository](#repository). Copying a workflow creates an independent definition;
-later changes to its source do not propagate to the copy ([ADR-0007][adr7]).
+owned by one stage of a [repository](#repository)'s board. Copying a board creates independent
+definitions; later changes to its source do not propagate to the copy ([ADR-0007][adr7]).
 
 ### Step
 
@@ -244,9 +244,10 @@ Agents never perform `action` operations — the [job runner](#job-runner) does 
 
 ### Job
 
-One run of a [workflow](#workflow) against a [repository](#repository). The [relay](#relay) owns
-its coarse state — `queued → dispatched → running → awaiting_review → paused → done / failed` —
-and nothing finer ([ADR-0005][adr5]).
+One run of a stage's [workflow](#workflow) for one card of a [repository](#repository)'s board.
+The [relay](#relay) owns its coarse state —
+`queued → dispatched → running → awaiting_review → paused → done / failed` — and nothing finer
+([ADR-0005][adr5]).
 
 ### Job runner
 
@@ -264,18 +265,19 @@ this codebase is a provider-runtime concept internal to a [session](#session).
 
 ### Trigger
 
-What starts a [job](#job) on a [work item](#work-item): a person acting in the app, an external
-state change such as an issue entering a watched column, or a follow-up request on work already
-done.
+What starts work: a Linear issue matching a board's intake, which creates a card; a card entering
+a stage with steps, routed there by an agent or moved by a person, which starts a [job](#job); or a
+follow-up on the card's work ([ADR-0011][adr11]). The rule that turns issues into cards is the
+board's intake; workflows have no triggers of their own.
 
 ### Integration
 
 A connection to an external service. Personal Jira and Linear connections carry one user's OAuth
 permissions and grant read access to individual prompts. An **automation connection** is an
-organization-managed authorization to use an external workspace or site as a workflow event
-source. Organization admins manage its connection, reconnection and disconnection; repository
-use requires their explicit permission, after which repository maintainers configure workflow
-triggers. Organization membership alone grants neither kind of access.
+organization-managed authorization to use an external workspace or site as the source of board
+intake. Organization admins manage its connection, reconnection and disconnection; repository
+use requires their explicit permission, after which repository maintainers configure their
+board's intake. Organization membership alone grants neither kind of access.
 [Provider accounts](#provider-account) have a separate organization-sharing model.
 
 ### Mirror
@@ -315,7 +317,7 @@ through it before approving. Runs on the organization's own compute via a
 
 ### Machine role
 
-What a relay-provisioned machine is for: an **agent executor** (runs [jobs](#job)) or a **review
+What a relay-provisioned machine is for: an **agent executor** (runs threads) or a **review
 host** (runs [review apps](#review-app)). One provisioning path, one enrollment story, two roles.
 
 ### Supervisor model
@@ -392,6 +394,7 @@ a thread; the session is what churns underneath.
 [adr8]: ../adr/0008-job-approvals-are-resolved-by-a-supervisor-model.md
 [adr9]: ../adr/0009-workflow-steps-have-kinds-and-agents-never-push.md
 [adr10]: ../adr/0010-review-apps-run-on-org-compute.md
+[adr11]: ../adr/0011-work-items-are-durable-and-follow-ups-continue.md
 [adr12]: ../adr/0012-executors-mirror-their-event-log-to-the-relay.md
 [adr13]: ../adr/0013-personal-threads-mirror-to-a-user-scoped-store.md
 [adr14]: ../adr/0014-managed-projects-publish-a-redacted-organization-catalog.md

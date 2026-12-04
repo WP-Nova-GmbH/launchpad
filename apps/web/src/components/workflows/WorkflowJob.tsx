@@ -87,7 +87,6 @@ import {
   workflowSessionKey,
   updateWorkflowDrafts,
   activateWorkflowJobView,
-  beginMachineWorkflowReview,
   beginWorkflowJobRequest,
   recordWorkflowResponse,
   setWorkflowResponseDraft,
@@ -110,11 +109,8 @@ import {
   type WorkflowAgentMessageQuery,
   type WorkflowControl,
 } from "@t3tools/contracts/workflows";
-import { TurnId } from "@t3tools/contracts";
 import { parseChangeRequestUrl } from "@t3tools/shared/changeRequestUrl";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { useDiffPanelStore } from "../../diffPanelStore";
-import { useRightPanelStore } from "../../rightPanelStore";
 import { cn, randomUUID } from "../../lib/utils";
 import {
   AlertDialog,
@@ -140,7 +136,6 @@ import {
   workflowConversationResponse,
   type WorkflowConversationChoice,
 } from "./workflowConversation";
-import { workflowRunsBackLocation, workflowRunsReturnForJob } from "./workflowRunsNavigation";
 import {
   WORKFLOW_REVIEW_ANCHOR,
   useWorkflowClient,
@@ -151,31 +146,10 @@ import {
 
 type Operation = Exclude<WorkflowControl["operation"], "start" | "status">;
 type SavedReviewRender = { key: string; visitId: string };
-type WorkflowResultDestination =
-  | { kind: "conversation" }
-  | { kind: "diff"; checkpoint: WorkflowResultCheckpoint; review: boolean };
-type WorkflowResultOpening = { destination: WorkflowResultDestination } & (
-  | { status: "opening" }
-  | { status: "failed"; detail: string }
-);
-
-interface MachineReviewSourceEntry {
-  readonly __TSR_key?: string;
-  readonly key?: string;
-  readonly workflowMachineReviewSource?: {
-    readonly runKey: string;
-    readonly id: string;
-    readonly checkpoint: WorkflowResultCheckpoint;
-  };
-}
-
-function currentMachineReviewSourceEntry(entryKey: string | undefined) {
-  if (!entryKey) return undefined;
-  const state = globalThis.window?.history?.state as MachineReviewSourceEntry | null | undefined;
-  return (state?.__TSR_key ?? state?.key) === entryKey ? state : undefined;
-}
+type WorkflowResultOpening = { status: "opening" } | { status: "failed"; detail: string };
 
 const checkingCheckpointAccess = "Checking who can respond…";
+const resultOpeningLabel = "Opening conversation…";
 const unconfirmedCheckpointAccess =
   "Response access couldn’t be confirmed. Refresh the run to try again.";
 
@@ -390,11 +364,18 @@ function CancelledVmPublication({
   );
 }
 
+function workflowJobBack(job: RepositoryWorkflowJob | null) {
+  if (!job) return { label: "Back to board", search: {} };
+  if (job.origin?.kind === "board")
+    return { label: "Back to card", search: { cardId: job.origin.cardId } };
+  if (job.originSummary?.kind === "board") return { label: "Back to board", search: {} };
+  return { label: "Back to earlier runs", search: { view: "earlier" as const } };
+}
+
 export function WorkflowJob({
   scope: { accountId, organizationId, repositoryId },
   jobId,
   repositoryName,
-  projects,
   canConfigure,
   organizationAdmin,
   refreshCatalog,
@@ -402,7 +383,7 @@ export function WorkflowJob({
   scope: WorkflowScope;
   jobId: string;
   repositoryName?: string;
-  projects: ReadonlyArray<RelayOrganizationProject>;
+  projects?: ReadonlyArray<RelayOrganizationProject>;
   canConfigure: boolean;
   organizationAdmin: boolean;
   refreshCatalog: () => void;
@@ -411,11 +392,6 @@ export function WorkflowJob({
   const navigate = useNavigate();
   const { history } = useRouter();
   const returningToReview = useLocation({ select: ({ hash }) => hash === WORKFLOW_REVIEW_ANCHOR });
-  const returnCheckpoint = useLocation({
-    select: ({ state }) => state?.workflowReviewReturn,
-  });
-  const returnVisitId = useLocation({ select: ({ state }) => state.workflowMachineReviewVisitId });
-  const runsReturn = useLocation({ select: ({ state }) => state.workflowRunsReturn });
   const runEntryKey = useLocation({ select: ({ state }) => state.__TSR_key ?? state.key });
   const isRunEntryCurrent = useCallback(() => {
     const { state } = history.location;
@@ -423,7 +399,7 @@ export function WorkflowJob({
   }, [history, runEntryKey]);
   const openResult = useAtomCommand(openPortableThreadChat, { reportFailure: false });
   const [resultLookup, setResultLookup] = useState<WorkflowResultOpening | null>(null);
-  const openingResult = resultLookup?.status === "opening" ? resultLookup.destination.kind : null;
+  const openingResult = resultLookup?.status === "opening";
   const resultError = resultLookup?.status === "failed" ? resultLookup : null;
   const retryResultButton = useRef<HTMLButtonElement>(null);
   const resultActions = useRef<HTMLDivElement>(null);
@@ -437,30 +413,8 @@ export function WorkflowJob({
   const reads = useWorkflowJobReads();
   const drafts = useWorkflowDrafts();
   const key = workflowSessionKey(scope, jobId);
-  const reviewReturn = useMemo(() => {
-    const state = appAtomRegistry.get(workflowJobReadAtom);
-    // Capture on entry. Opening a diff must not make this view its own return.
-    const historyVisit = runEntryKey
-      ? Object.values(state.jobs[key]?.machineReviewVisits ?? {}).findLast(
-          (visit) => visit.sourceEntryKey === runEntryKey,
-        )
-      : undefined;
-    const source = currentMachineReviewSourceEntry(runEntryKey)?.workflowMachineReviewSource;
-    const visit = historyVisit ?? (source?.runKey === key ? source : undefined);
-    const checkpoint = visit?.checkpoint ?? returnCheckpoint;
-    return checkpoint
-      ? { checkpoint, visitId: visit?.id ?? returnVisitId, after: state.sequence }
-      : null;
-  }, [key, runEntryKey, returnCheckpoint, returnVisitId]);
   const runHeading = useRef<HTMLHeadingElement>(null);
-  const conversationButton = useRunActionFocus(
-    key,
-    resultError?.destination.kind === "conversation" ? retryResultButton : runHeading,
-  );
-  const inspectResultButton = useRunActionFocus(
-    key,
-    resultError?.destination.kind === "diff" ? retryResultButton : runHeading,
-  );
+  const conversationButton = useRunActionFocus(key, resultError ? retryResultButton : runHeading);
   const resumeButton = useRunActionFocus(key);
   const reviewSection = useRef<HTMLElement>(null);
   const retryReviewCheckButton = useRunActionFocus(key, reviewSection);
@@ -503,15 +457,12 @@ export function WorkflowJob({
   if (unavailableWorkspaceKey !== null && (!workspaceUnavailable || !canContinueInVm)) {
     setUnavailableWorkspaceKey(null);
   }
-  const resultEnvironmentId =
-    selectedJob?.runtime?.kind === "machine" ? selectedJob.runtime.environmentId : undefined;
   const progress = selectedJob?.progress;
   const projectedThreadId = progress?.hasThread === false ? undefined : progress?.threadId;
-  const liveVmThreadId = workflowVmConversationThreadId(selectedJob);
-  const resultThreadId = liveVmThreadId ?? (resultEnvironmentId ? projectedThreadId : undefined);
+  const resultThreadId = workflowVmConversationThreadId(selectedJob);
   const agentActivity = workflowAgentActivityView(selectedJob);
   const activityProgress = agentActivity ? progress : undefined;
-  const liveVmConversation = liveVmThreadId !== undefined;
+  const liveVmConversation = resultThreadId !== undefined;
   const liveVmProgress = liveVmConversation ? progress : undefined;
   // Each Conversation round is its own Agent turn, so paging starts again with it.
   const messageAttemptKey = JSON.stringify([
@@ -532,11 +483,10 @@ export function WorkflowJob({
   const hiddenLiveConversation = useRef<string | null>(null);
   const resultCanOpen = resultThreadId !== undefined;
   const resultScope =
-    resultCanOpen && !(liveVmConversation && read.error)
+    resultCanOpen && !read.error
       ? JSON.stringify([
           key,
           runEntryKey,
-          resultEnvironmentId,
           resultThreadId,
           liveVmProgress?.stepId,
           liveVmProgress?.generation,
@@ -544,7 +494,7 @@ export function WorkflowJob({
           liveVmProgress?.round,
         ])
       : null;
-  const resultRequest = useRef<{ scope: string; review: boolean } | null>(null);
+  const resultRequest = useRef<{ scope: string } | null>(null);
   useLayoutEffect(() => {
     if (!resultScope) return;
     const clear = () => {
@@ -552,7 +502,6 @@ export function WorkflowJob({
       setResultLookup(null);
       restoreOpeningFocus.current = false;
     };
-    if (!liveVmConversation) return clear;
     const onVisibilityChange = () => {
       if (document.visibilityState === "hidden" && resultRequest.current?.scope === resultScope)
         clear();
@@ -562,7 +511,7 @@ export function WorkflowJob({
       document.removeEventListener("visibilitychange", onVisibilityChange);
       clear();
     };
-  }, [resultScope, liveVmConversation]);
+  }, [resultScope]);
   useLayoutEffect(() => {
     if (!openingResult || !restoreOpeningFocus.current) return;
     restoreOpeningFocus.current = false;
@@ -705,61 +654,23 @@ export function WorkflowJob({
   if (checkpointAccessCheck && !currentCheckpointAccessCheck) setCheckpointAccessCheck(null);
   const runLoaded = selectedJob !== null;
   const showingReview = waiting && !input;
-  const returnReadAccepted = !reviewReturn || read.acceptedReadEpoch > reviewReturn.after;
-  const returnReadPending =
-    reviewReturn &&
-    !returnReadAccepted &&
-    (read.epoch <= reviewReturn.after || read.reading || read.mutation);
-  const reviewAtReturn = reviewReturn ? workflowResultCheckpoint(checkpoint) : undefined;
-  const matchesReviewOnReturn =
-    !reviewReturn ||
-    (returnReadAccepted &&
-      reviewAtReturn &&
-      sameWorkflowResultCheckpoint(reviewAtReturn, reviewReturn.checkpoint));
-  const returnedMachineReview = reviewReturn?.visitId
-    ? read.machineReviewVisits?.[reviewReturn.visitId]
-    : undefined;
-  const reviewInspectedOnReturn =
-    !reviewReturn ||
-    (returnedMachineReview?.inspected &&
-      sameWorkflowResultCheckpoint(returnedMachineReview.checkpoint, reviewReturn.checkpoint));
-  const returnCheckpointChanged =
-    showingReview && !!reviewReturn && returnReadAccepted && !matchesReviewOnReturn;
-  const canApproveReturnedReview = matchesReviewOnReturn && reviewInspectedOnReturn;
-  const reviewNeedsInspection =
-    reviewApproval === "inspect" ||
-    (showingReview && returnReadAccepted && !canApproveReturnedReview);
-  const checkingReturnedReview =
-    reviewApproval === "checking" || (showingReview && !returnReadAccepted);
+  const reviewNeedsInspection = reviewApproval === "inspect";
+  const checkingReview = reviewApproval === "checking";
   useLayoutEffect(() => {
     if (!returningToReview) {
       handledReviewReturn.current = null;
       return;
     }
     const handled = handledReviewReturn.current;
-    if (
-      !runLoaded ||
-      returnReadPending ||
-      (handled?.key === key && handled.entryKey === runEntryKey)
-    )
-      return;
-    const target =
-      showingReview && matchesReviewOnReturn ? reviewSection.current : runHeading.current;
+    if (!runLoaded || (handled?.key === key && handled.entryKey === runEntryKey)) return;
+    const target = showingReview ? reviewSection.current : runHeading.current;
     if (!target) return;
     handledReviewReturn.current = { key, entryKey: runEntryKey };
     const { activeElement, body } = target.ownerDocument;
     if (activeElement !== body && activeElement !== target) return;
     target.scrollIntoView({ block: "start" });
     target.focus({ preventScroll: true });
-  }, [
-    key,
-    runEntryKey,
-    returningToReview,
-    runLoaded,
-    returnReadPending,
-    showingReview,
-    matchesReviewOnReturn,
-  ]);
+  }, [key, runEntryKey, returningToReview, runLoaded, showingReview]);
   useLayoutEffect(() => {
     const intent = feedbackFocus.current;
     if (!intent) return;
@@ -830,13 +741,7 @@ export function WorkflowJob({
   useEffect(() => {
     if (read.mutation) return;
     void refresh();
-    if (
-      terminal &&
-      saving?.state !== "saving" &&
-      !selectedJob?.resultSaveRetryPending &&
-      !selectedJob?.linearStatusUpdatePending
-    )
-      return;
+    if (terminal && saving?.state !== "saving" && !selectedJob?.resultSaveRetryPending) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") void refresh();
     }, 5000);
@@ -857,7 +762,6 @@ export function WorkflowJob({
     terminal,
     saving?.state,
     selectedJob?.resultSaveRetryPending,
-    selectedJob?.linearStatusUpdatePending,
     read.mutation,
     scope,
     jobId,
@@ -903,12 +807,6 @@ export function WorkflowJob({
         (!viewerControls.canApprove ||
           (finishing && !completionRetryable) ||
           currentRead.job !== selectedJob ||
-          (showingReview &&
-            (!canApproveReturnedReview ||
-              resultRequest.current?.review ||
-              (reviewReturn?.visitId &&
-                currentRead.machineReviewVisits?.[reviewReturn.visitId] !==
-                  returnedMachineReview))) ||
           (vmReview &&
             !matchesSavedReviewRender(
               currentSavedReviewRender.current,
@@ -1054,21 +952,10 @@ export function WorkflowJob({
       settleWorkflowJobRequest(appAtomRegistry, request, workflowError(cause));
     }
   };
-  const inspect = async (destination: WorkflowResultDestination) => {
-    if (
-      !resultScope ||
-      !isRunEntryCurrent() ||
-      (destination.kind === "diff" && !resultEnvironmentId) ||
-      !resultThreadId ||
-      resultRequest.current ||
-      (destination.kind === "diff" && checkingReturnedReview)
-    )
-      return;
+  const openConversation = async () => {
+    if (!resultScope || !isRunEntryCurrent() || !resultThreadId || resultRequest.current) return;
     const session = appAtomRegistry.get(managedRelaySessionAtom);
-    const request = {
-      scope: resultScope,
-      review: destination.kind === "diff" && destination.review,
-    };
+    const request = { scope: resultScope };
     resultRequest.current = request;
     const owns = () => {
       const state = appAtomRegistry.get(workflowJobReadAtom);
@@ -1080,17 +967,14 @@ export function WorkflowJob({
         appAtomRegistry.get(managedRelaySessionAtom) === session &&
         current?.progress?.threadId === resultThreadId &&
         current.progress.hasThread !== false &&
-        (resultEnvironmentId
-          ? current.runtime?.kind === "machine" &&
-            current.runtime.environmentId === resultEnvironmentId
-          : state.activeKey === key &&
-            currentRead?.error === null &&
-            document.visibilityState !== "hidden" &&
-            current.progress.stepId === liveVmProgress?.stepId &&
-            current.progress.generation === liveVmProgress?.generation &&
-            current.progress.agentRetryAttempt === liveVmProgress?.agentRetryAttempt &&
-            current.progress.round === liveVmProgress?.round &&
-            workflowVmConversationThreadId(current) === resultThreadId)
+        state.activeKey === key &&
+        currentRead?.error === null &&
+        document.visibilityState !== "hidden" &&
+        current.progress.stepId === liveVmProgress?.stepId &&
+        current.progress.generation === liveVmProgress?.generation &&
+        current.progress.agentRetryAttempt === liveVmProgress?.agentRetryAttempt &&
+        current.progress.round === liveVmProgress?.round &&
+        workflowVmConversationThreadId(current) === resultThreadId
       );
     };
     if (!owns()) {
@@ -1099,71 +983,25 @@ export function WorkflowJob({
     }
     const retry = retryResultButton.current;
     restoreOpeningFocus.current = !!retry && retry.ownerDocument.activeElement === retry;
-    setResultLookup({ status: "opening", destination });
+    setResultLookup({ status: "opening" });
     let failure: string | undefined;
     try {
       const result = await openResult({
         threadId: resultThreadId,
         title: selectedJob?.workflow?.definition.name ?? "Workflow result",
-        workflowResult: resultEnvironmentId
-          ? { ...scope, originalEnvironmentId: resultEnvironmentId }
-          : { ...scope, jobId },
+        workflowResult: { ...scope, jobId },
       });
       if (!owns()) return;
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const { environmentId, threadId, workflowVmGeneration } = result.value;
-      if (liveVmConversation && (threadId !== resultThreadId || workflowVmGeneration === undefined))
+      if (threadId !== resultThreadId || workflowVmGeneration === undefined)
         throw new Error("The Agent conversation changed. Refresh the run and try again.");
-      const params = { environmentId, threadId };
-      const machineReviewVisitId =
-        destination.kind === "diff" && destination.review ? randomUUID() : undefined;
-      if (destination.kind === "diff") {
-        if (machineReviewVisitId) {
-          beginMachineWorkflowReview(
-            appAtomRegistry,
-            scope,
-            jobId,
-            machineReviewVisitId,
-            runEntryKey,
-            destination.checkpoint,
-          );
-          const sourceEntry = currentMachineReviewSourceEntry(runEntryKey);
-          // Keep the router's entry key and index. Inspection evidence stays in memory.
-          if (sourceEntry)
-            window.history.replaceState(
-              {
-                ...sourceEntry,
-                workflowMachineReviewSource: {
-                  runKey: key,
-                  id: machineReviewVisitId,
-                  checkpoint: destination.checkpoint,
-                },
-              } satisfies MachineReviewSourceEntry,
-              "",
-            );
-        }
-        useDiffPanelStore.getState().selectTurn(params, TurnId.make(destination.checkpoint.turnId));
-        useRightPanelStore.getState().open(params, "diff");
-      }
       await navigate({
         to: "/$environmentId/$threadId",
-        params,
+        params: { environmentId, threadId },
         state: (previous) => ({
           ...previous,
-          workflowMachineReviewSource: undefined,
-          workflowMachineReviewVisitId: machineReviewVisitId,
-          workflowRunsReturn: workflowRunsReturnForJob(scope, jobId, runsReturn),
-          workflowOrigin: {
-            ...scope,
-            jobId,
-            threadId: params.threadId,
-            ...(workflowVmGeneration !== undefined ? { workflowVmResultReader: true } : {}),
-            ...(destination.kind === "diff"
-              ? destination.review
-                ? { reviewCheckpoint: destination.checkpoint }
-                : { savedDiffCheckpoint: destination.checkpoint }
-              : {}),
-          },
+          workflowOrigin: { ...scope, jobId, threadId, workflowVmResultReader: true },
         }),
       });
     } catch (cause) {
@@ -1171,9 +1009,7 @@ export function WorkflowJob({
     } finally {
       if (resultRequest.current === request) {
         resultRequest.current = null;
-        setResultLookup(
-          failure === undefined ? null : { status: "failed", destination, detail: failure },
-        );
+        setResultLookup(failure === undefined ? null : { status: "failed", detail: failure });
       }
     }
   };
@@ -1186,7 +1022,7 @@ export function WorkflowJob({
       ...(organizationSkills?.length ? { organizationSkills } : {}),
     });
   };
-  const backToRuns = () => navigate(workflowRunsBackLocation(scope, jobId, runsReturn));
+  const back = workflowJobBack(selectedJob);
   const refreshRun = () => {
     refreshCatalog();
     void refresh(
@@ -1198,9 +1034,15 @@ export function WorkflowJob({
   };
   const runNavigation = (
     <nav className="flex items-center justify-between gap-2" aria-label="Run navigation">
-      <Button type="button" variant="ghost" size="sm" onClick={backToRuns}>
+      <Button
+        variant="ghost"
+        size="sm"
+        render={
+          <Link to="/workflows/$repositoryId" params={{ repositoryId }} search={back.search} />
+        }
+      >
         <ArrowLeftIcon aria-hidden />
-        Back to runs
+        {back.label}
       </Button>
       <Tooltip>
         <TooltipTrigger
@@ -1241,11 +1083,7 @@ export function WorkflowJob({
         )}
       </div>
     );
-  const machine = selectedJob.runtime?.kind === "machine" ? selectedJob.runtime : null;
-  const target = projects.find(
-    (project) =>
-      project.environmentId === machine?.environmentId && project.projectId === machine?.projectId,
-  );
+  const machineRun = selectedJob.runtime?.kind === "machine";
   const failed = selectedJob.status === "failed";
   const cancelledVm = selectedJob.status === "cancelled" && selectedJob.runtime?.kind === "vm";
   const publicationOutcome = cancelledVm ? selectedJob.publicationOutcome : undefined;
@@ -1307,10 +1145,7 @@ export function WorkflowJob({
     selectedJob.pendingResponseId !== undefined &&
     selectedJob.pendingResponseId === ownSend?.acceptedPendingResponseId;
   const submittedResponse =
-    checkpointResponsePending &&
-    ownSend &&
-    (sendingCheckpoint ||
-      (selectedJob.runtime?.kind === "vm" ? matchesPendingResponse : ownSend.acceptedPending))
+    checkpointResponsePending && ownSend && (sendingCheckpoint || matchesPendingResponse)
       ? ownSend.text
       : null;
   const responseReceipt =
@@ -1344,12 +1179,10 @@ export function WorkflowJob({
     !checkpointResponsePending &&
     !approvalPending &&
     (!vmReview || reviewingCurrentResult);
-  const showReviewCheck = showReviewReturnStatus && checkingReturnedReview;
-  const reviewReadAfter = Math.max(reviewReturn?.after ?? -1, reviewVisit?.readAfterEpoch ?? -1);
+  const showReviewCheck = showReviewReturnStatus && checkingReview;
+  const reviewReadAfter = reviewVisit?.readAfterEpoch ?? -1;
   const reviewCheckFailed =
     showReviewCheck && !read.reading && !busy && (!!read.error || read.epoch > reviewReadAfter);
-  const showReviewInspection =
-    showReviewReturnStatus && approval && !!machine && reviewNeedsInspection && !showReviewCheck;
   const oldDrafts = Object.entries(responseDrafts)
     .filter(([id, text]) => {
       if (!text.trim()) return false;
@@ -1482,7 +1315,7 @@ export function WorkflowJob({
               manualState.responsePending ||
               (!hasResultSave &&
                 (reviewNeedsInspection ||
-                  checkingReturnedReview ||
+                  checkingReview ||
                   waitingForSavedReviewRender ||
                   manualState.checkpointBlocked))
             }
@@ -1537,8 +1370,8 @@ export function WorkflowJob({
     : selectedJob.origin?.kind === "automation" || runIssue
       ? "Linear"
       : "Automatic";
-  const targetLabel = machine
-    ? (target?.machineLabel ?? "Machine")
+  const targetLabel = machineRun
+    ? "Machine"
     : vmRun
       ? "Workflow VM"
       : terminal
@@ -1583,22 +1416,15 @@ export function WorkflowJob({
     selectedJob.progress?.status === "preparing"
       ? preparationSteps?.find(({ id }) => id === selectedJob.progress?.stepId)
       : undefined;
-  const preparingWorkspace =
-    machine &&
-    selectedJob.progress?.generation === 0 &&
-    preparingStep?.kind === "agent" &&
-    preparingStep === preparationSteps?.find(({ kind }) => kind === "agent");
   const preparationTitle = preparationRetryRequested
     ? "Retry requested"
     : sendingPreparationRetry
       ? "Requesting retry…"
       : preparationFailed
         ? "Couldn’t prepare the workspace"
-        : preparingWorkspace
-          ? "Preparing the workspace"
-          : preparingStep
-            ? `Preparing “${preparingStep.title}”`
-            : "Preparing run";
+        : preparingStep
+          ? `Preparing “${preparingStep.title}”`
+          : "Preparing run";
   const preparationAnnouncement = paused
     ? [statusLabel, preparationTitle, recovery?.title].filter(Boolean).join(". ")
     : preparationTitle;
@@ -1635,13 +1461,6 @@ export function WorkflowJob({
             : (checkpointStep?.title ??
               (StatusIcon ? null : workflowStatusLabel(manualState.status ?? selectedJob.status)));
   const conversationInTask = running && !checkpoint && !(liveVmConversation && recoveryInTask);
-  const inspectReviewInTask =
-    needsReview &&
-    !!machine &&
-    !manualHold &&
-    !confirmationPending &&
-    !checkpointResponsePending &&
-    !composingFeedback;
   const checkpointPanel = composingFeedback || checkpointResponsePending;
   const TaskIcon = checkpointPanel ? (input ? InputIcon : ClipboardCheckIcon) : StatusIcon;
   const resumeAction =
@@ -1657,55 +1476,10 @@ export function WorkflowJob({
         Resume workflow
       </Button>
     ) : null;
-  const diffCheckpoint = workflowResultCheckpoint(checkpoint);
-  const resultOpeningLabel =
-    openingResult === "diff" ? "Opening saved diff…" : "Opening conversation…";
-  const failedDestination = resultError?.destination;
-  const failedDiff = failedDestination?.kind === "diff";
-  const earlierDiff =
-    failedDestination?.kind === "diff" &&
-    diffCheckpoint !== undefined &&
-    !sameWorkflowResultCheckpoint(failedDestination.checkpoint, diffCheckpoint);
-  const inspectDiffAction =
-    resultEnvironmentId &&
-    resultThreadId &&
-    (openingResult === "diff" ||
-      (!composingFeedback && diffCheckpoint && (!failedDiff || earlierDiff))) ? (
-      <Button
-        ref={inspectResultButton}
-        variant={
-          (waiting && !input && !checkpointResponsePending) || (completed && !pullRequestUrl)
-            ? "default"
-            : "outline"
-        }
-        aria-busy={openingResult === "diff" || undefined}
-        aria-disabled={openingResult === "diff" || undefined}
-        disabled={openingResult === "conversation" || (!openingResult && checkingReturnedReview)}
-        onClick={() => {
-          if (diffCheckpoint)
-            void inspect({ kind: "diff", checkpoint: diffCheckpoint, review: showingReview });
-        }}
-      >
-        {openingResult === "diff" ? (
-          <Spinner aria-hidden />
-        ) : completed ? (
-          <FileDiffIcon aria-hidden />
-        ) : null}
-        {openingResult === "diff"
-          ? resultOpeningLabel
-          : completed
-            ? "Inspect result"
-            : showReviewInspection && returnCheckpointChanged
-              ? "Inspect updated diff"
-              : "Inspect saved diff"}
-      </Button>
-    ) : null;
   const conversationActions =
     resultCanOpen && (!composingFeedback || openingResult) ? (
       <div ref={resultActions} className="flex min-w-0 flex-wrap gap-2 empty:hidden">
-        {!showReviewInspection ? inspectDiffAction : null}
-        {openingResult === "conversation" ||
-        (!composingFeedback && failedDestination?.kind !== "conversation") ? (
+        {openingResult || (!composingFeedback && !resultError) ? (
           <Button
             ref={conversationButton}
             variant={
@@ -1716,18 +1490,18 @@ export function WorkflowJob({
                   ? "outline"
                   : "ghost"
             }
-            aria-busy={openingResult === "conversation" || undefined}
-            aria-disabled={openingResult === "conversation" || undefined}
-            disabled={openingResult === "diff" || !resultScope}
-            onClick={() => void inspect({ kind: "conversation" })}
+            aria-busy={openingResult || undefined}
+            aria-disabled={openingResult || undefined}
+            disabled={!resultScope}
+            onClick={() => void openConversation()}
           >
-            {openingResult === "conversation" ? (
+            {openingResult ? (
               <Spinner aria-hidden />
             ) : completed ? (
               <MessageSquareIcon aria-hidden />
             ) : null}
-            {openingResult === "conversation" ? resultOpeningLabel : "Open conversation"}
-            {openingResult !== "conversation" && (conversationInTask || failed) ? (
+            {openingResult ? resultOpeningLabel : "Open conversation"}
+            {!openingResult && (conversationInTask || failed) ? (
               <ArrowUpRightIcon aria-hidden />
             ) : null}
           </Button>
@@ -2006,19 +1780,10 @@ export function WorkflowJob({
         {viewChanges ??
           (approval ? (
             <Button
-              variant={
-                waiting &&
-                selectedJob.runtime?.kind !== "vm" &&
-                checkpoint?.kind !== "input" &&
-                selectedJob.progress?.hasThread !== false
-                  ? "outline"
-                  : "default"
-              }
               disabled={
                 busy ||
                 reviewNeedsInspection ||
-                checkingReturnedReview ||
-                (!!machine && openingResult === "diff") ||
+                checkingReview ||
                 waitingForSavedReviewRender ||
                 manualState.checkpointBlocked ||
                 approvalPending
@@ -2219,15 +1984,13 @@ export function WorkflowJob({
     >
       <p className="wrap-anywhere">
         {preparationRetryRequested
-          ? target
-            ? `Waiting for ${target.machineLabel} to confirm the retry.`
-            : "Waiting for the environment to confirm the retry."
+          ? "Waiting for the environment to confirm the retry."
           : sendingPreparationRetry
             ? "Sending the preparation retry request."
             : preparationFailed
               ? (preparationFailureDetail ?? "Workspace setup failed.")
               : (detail ??
-                (preparingStep && !preparingWorkspace
+                (preparingStep
                   ? "Waiting for the execution environment to start this step."
                   : "Waiting for the execution environment to get the run ready."))}
       </p>
@@ -2385,7 +2148,6 @@ export function WorkflowJob({
         </div>
       )}
       {checkpointResponse}
-      {inspectReviewInTask ? conversationActions : null}
     </div>
   );
   return (
@@ -2537,11 +2299,6 @@ export function WorkflowJob({
             {read.error} Showing the last acknowledged state.
           </WorkflowAlert>
         ) : null}
-        {selectedJob.linearStatusWarning ? (
-          <WorkflowAlert title="Linear status update needs attention" variant="warning">
-            {selectedJob.linearStatusWarning}
-          </WorkflowAlert>
-        ) : null}
         <div className={layout["workflow-run-grid"]}>
           <aside aria-label="Run details" className={layout["workflow-run-rail"]}>
             <WorkflowProgress
@@ -2567,10 +2324,10 @@ export function WorkflowJob({
                   <dd className="mt-0.5 font-medium">{triggerLabel}</dd>
                 </div>
                 <div>
-                  <dt className="text-xs text-muted-foreground">{target ? "Machine" : "Target"}</dt>
+                  <dt className="text-xs text-muted-foreground">Target</dt>
                   <dd className="mt-0.5">
                     <span className="flex items-start gap-1.5 font-medium">
-                      {machine ? (
+                      {machineRun ? (
                         <MonitorIcon
                           aria-hidden
                           className="mt-1 size-3.5 shrink-0 text-muted-foreground"
@@ -2583,15 +2340,6 @@ export function WorkflowJob({
                       ) : null}
                       <span>{targetLabel}</span>
                     </span>
-                    {target ? (
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        Checkout <span className="font-medium text-foreground">{target.title}</span>
-                      </span>
-                    ) : machine ? (
-                      <span className="mt-0.5 block text-xs text-muted-foreground">
-                        Checkout details unavailable
-                      </span>
-                    ) : null}
                   </dd>
                 </div>
                 <div>
@@ -2706,7 +2454,6 @@ export function WorkflowJob({
               ) : null}
               {!recoveryInTask ? recoveryCard : null}
               {!conversationInTask &&
-              !inspectReviewInTask &&
               !failed &&
               !publishingFailure &&
               (!completed || pullRequestUrl)
@@ -2720,23 +2467,16 @@ export function WorkflowJob({
               ) : null}
               {resultError ? (
                 <WorkflowAlert
-                  title={
-                    earlierDiff
-                      ? "Couldn’t open the earlier saved diff"
-                      : failedDiff
-                        ? "Couldn’t open the saved diff"
-                        : "Couldn’t open the conversation"
-                  }
+                  title="Couldn’t open the conversation"
                   actions={
                     <Button
                       ref={retryResultButton}
                       variant="outline"
                       size="sm"
-                      disabled={failedDiff && checkingReturnedReview}
-                      onClick={() => void inspect(resultError.destination)}
+                      onClick={() => void openConversation()}
                     >
                       <RotateCwIcon aria-hidden />
-                      {failedDiff ? "Retry saved diff" : "Retry conversation"}
+                      Retry conversation
                     </Button>
                   }
                 >
@@ -2771,18 +2511,6 @@ export function WorkflowJob({
                       : "Checking whether the result you inspected is still current."}
                   </WorkflowAlert>
                 )
-              ) : showReviewInspection ? (
-                <WorkflowAlert
-                  title={
-                    returnCheckpointChanged ? "Review changed" : "Current diff needs inspection"
-                  }
-                  variant="warning"
-                  actions={inspectDiffAction}
-                >
-                  {returnCheckpointChanged
-                    ? "Open the current diff before approving."
-                    : "Let the saved diff load before returning to approve."}
-                </WorkflowAlert>
               ) : null}
               {vmReview && showingReview ? null : reviewActions}
             </section>

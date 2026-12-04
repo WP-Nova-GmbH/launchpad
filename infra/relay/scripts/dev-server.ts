@@ -37,11 +37,12 @@ import { threadCommandsApi } from "../src/http/ThreadCommandsApi.ts";
 import { threadHistoryApi } from "../src/http/ThreadHistoryApi.ts";
 import { threadVmPolicyApi } from "../src/http/ThreadVmPolicyApi.ts";
 
-import * as AutomaticOffers from "../src/workflowEvents/AutomaticOffer.ts";
+import * as AutomaticVmStarts from "../src/workflowEvents/AutomaticVmStart.ts";
 import * as WorkflowWake from "../src/jobs/WorkflowWake.ts";
 import * as LinearIssues from "../src/boards/LinearIssues.ts";
 import * as StageRuns from "../src/boards/StageRuns.ts";
 import { deliverCardStatusWrites } from "../src/boards/CardStatusWrites.ts";
+import { generateBoards } from "../src/boards/GenerateBoards.ts";
 import { workflowEventsRoute } from "../src/http/WorkflowEventsRoute.ts";
 import { repositoryAccessServerApi } from "../src/http/RepositoryAccessApi.ts";
 import * as RepositoryPolicies from "../src/tenancy/RepositoryPolicies.ts";
@@ -129,7 +130,6 @@ import { workflowsApi } from "../src/http/WorkflowsApi.ts";
 import { boardsApi } from "../src/http/BoardsApi.ts";
 import { workflowVmPreparationLayer } from "../src/jobs/WorkflowVmPreparation.ts";
 import { deliverPendingWorkflowJobs } from "../src/jobs/WorkflowDispatcher.ts";
-import { deliverLinearIssueStatuses } from "../src/workflowEvents/IssueStatus.ts";
 import * as AgentActivityPublisher from "../src/agentActivity/AgentActivityPublisher.ts";
 import * as AgentActivityRows from "../src/agentActivity/AgentActivityRows.ts";
 import * as ApnsClient from "../src/agentActivity/ApnsClient.ts";
@@ -384,7 +384,7 @@ const managedEndpointClientsLayer =
 const runtimeLayerBase = WorkflowWake.layer
   .pipe(Layer.provideMerge(workflowVmPreparationLayer))
   .pipe(
-    Layer.provideMerge(AutomaticOffers.layer),
+    Layer.provideMerge(AutomaticVmStarts.layer),
     Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
     Layer.provideMerge(MobileRegistrations.layer),
   )
@@ -730,18 +730,18 @@ const main = Effect.gen(function* () {
         ),
       ),
       Layer.effectDiscard(
-        deliverLinearIssueStatuses().pipe(
+        StageRuns.sweep().pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(deliverCardStatusWrites()),
           Effect.ignoreCause({ log: true }),
           Effect.repeat(Schedule.spaced("10 seconds")),
           Effect.forkScoped,
         ),
       ),
       Layer.effectDiscard(
-        StageRuns.sweep().pipe(
+        generateBoards().pipe(
           Effect.ignoreCause({ log: true }),
-          Effect.andThen(deliverCardStatusWrites()),
-          Effect.ignoreCause({ log: true }),
-          Effect.repeat(Schedule.spaced("10 seconds")),
+          Effect.repeat(Schedule.spaced("1 minute")),
           Effect.forkScoped,
         ),
       ),

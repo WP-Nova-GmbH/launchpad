@@ -131,15 +131,14 @@ function settingsContentRouter(routeNames: ReadonlyArray<string>) {
   };
 }
 
-it("can reopen the same sidebar run after Back to jobs without stacking duplicate details", () => {
+it("opens another job in place of the current one without stacking duplicate details", () => {
   const router = settingsContentRouter(["Settings", "SettingsWorkflowJobs"]);
-  const open = (repositoryId: string, jobId?: string) =>
+  const open = (repositoryId: string, jobId: string) =>
     router.open(workflowJobsDestination(repositoryId, jobId));
   const first = open("repo-a", "run-a");
   const second = open("repo-b", "run-b");
   expect(second?.key).toBe(first?.key);
   expect(second?.params).toEqual({ repositoryId: "repo-b", jobId: "run-b" });
-  expect(open("repo-b")?.params).toEqual({ repositoryId: "repo-b" });
   expect(open("repo-b", "run-b")).toEqual(second);
   expect(router.routes()).toHaveLength(2);
 });

@@ -2,17 +2,10 @@ import { describe, expect, it } from "@effect/vitest";
 import type { Board, BoardStage } from "@t3tools/contracts/boards";
 import type { RepositoryWorkflow, WorkflowStep } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import { EnvironmentConnector } from "../environments/EnvironmentConnector.ts";
-import { Machines } from "../machines/Machines.ts";
-import { OrganizationProjectCatalog } from "../projects/OrganizationProjectCatalog.ts";
 import { RelayDb } from "../db.ts";
-import * as Workflows from "../jobs/Workflows.ts";
-import { runRepositoryWorkflow, saveRepositoryWorkflow } from "../http/WorkflowsApi.ts";
-import { summaries } from "../workflowEvents/Summaries.ts";
 import * as Boards from "./Boards.ts";
 import * as BoardSave from "./BoardSave.ts";
-import { asUser, databaseUrl, withDatabase } from "./test-fixture.ts";
+import { databaseUrl, withDatabase } from "./test-fixture.ts";
 
 const agent: WorkflowStep = {
   id: "work",
@@ -109,86 +102,6 @@ describe.skipIf(!databaseUrl)("board stage workflows (PostgreSQL)", () => {
           record: { archived: true },
         });
         expect(yield* stageRecord("implement")).toHaveLength(1);
-      }),
-    ),
-  );
-
-  it.effect("keeps private records out of the workflow catalog", () =>
-    withDatabase(
-      Effect.gen(function* () {
-        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }, null));
-        yield* save([
-          {
-            stageId: "implement",
-            name: "Implement",
-            description: "",
-            steps: [agent],
-            routes: [todo.stageId],
-            defaultRoute: todo.stageId,
-          },
-        ]);
-        const workflows = yield* Workflows.make;
-        const [stage] = yield* stageRecord("implement");
-        expect(stage).toBeDefined();
-        expect(yield* workflows.list("repo")).toEqual([]);
-        expect(yield* summaries("repo")).toEqual([]);
-        expect(yield* workflows.ownedByBoard(stage?.record.workflowId ?? "")).toBe(true);
-        expect(yield* workflows.ownedByBoard("plain")).toBe(false);
-      }),
-    ),
-  );
-
-  it.effect("refuses to save or run a stage's workflow outside the board", () =>
-    withDatabase(
-      Effect.gen(function* () {
-        const { todo, save } = saver(yield* Boards.create(scope, { kind: "empty" }, null));
-        yield* save([
-          {
-            stageId: "implement",
-            name: "Implement",
-            description: "",
-            steps: [agent],
-            routes: [todo.stageId],
-            defaultRoute: todo.stageId,
-          },
-        ]);
-        const [stage] = yield* stageRecord("implement");
-        if (!stage) throw new Error("The stage has a private workflow.");
-        const { workflowId, revision, definition } = stage.record;
-        const refusal = {
-          _tag: "WorkflowInvalidError",
-          message: "This workflow belongs to a board stage. Change it on the board.",
-        };
-        const unused = Layer.mergeAll(
-          Layer.mock(EnvironmentConnector)({}),
-          Layer.mock(Machines)({}),
-          Layer.mock(OrganizationProjectCatalog)({}),
-        );
-        const refused = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
-          Effect.flip(
-            asUser("maintainer")(attempt.pipe(Effect.provide([Workflows.layer, unused]))),
-          );
-        expect(
-          yield* refused(
-            saveRepositoryWorkflow("repo", {
-              workflowId,
-              expectedRevision: revision,
-              definition,
-              archived: false,
-            }),
-          ),
-        ).toMatchObject(refusal);
-        expect(
-          yield* refused(
-            runRepositoryWorkflow("repo", {
-              workflowId,
-              expectedTargetKind: "vm",
-              instruction: "Run it anyway",
-              requestId: "request",
-            }),
-          ),
-        ).toMatchObject(refusal);
-        expect((yield* stageRecord("implement"))[0]).toEqual(stage);
       }),
     ),
   );

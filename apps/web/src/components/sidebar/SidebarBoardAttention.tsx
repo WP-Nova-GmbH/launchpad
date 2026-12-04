@@ -27,7 +27,7 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
     <li>
       <Link
         id={id}
-        to="/workflows/$repositoryId/board"
+        to="/workflows/$repositoryId"
         params={{ repositoryId: card.repositoryId }}
         search={{ cardId: card.cardId }}
         className="flex min-w-0 items-start gap-2 rounded-md px-2.5 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"

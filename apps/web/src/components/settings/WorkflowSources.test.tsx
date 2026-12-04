@@ -1,10 +1,7 @@
-import * as Schema from "effect/Schema";
-import type { WorkflowAutomation } from "@t3tools/contracts/workflows";
-import { WorkflowTriggerInspector } from "../workflows/WorkflowTriggerInspector";
+import { MetadataPicker } from "../boards/MetadataPicker";
 import {
   act,
   createElement,
-  useState,
   type ComponentType,
   type PropsWithChildren,
   type ReactElement,
@@ -25,7 +22,6 @@ import {
   type WorkflowSourceOwner,
   type BeginWorkflowSource,
 } from "@t3tools/contracts/relay";
-const decodeAutomation = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
 const fixture = vi.hoisted(() => ({
   account: "owner",
   navigate: vi.fn(),
@@ -1717,241 +1713,6 @@ for (const changed of ["account", "organization", "admin role"] as const)
       });
     }),
   );
-
-it.effect(
-  "resolves saved selections beyond the current page and clears only incompatible team criteria",
-  () =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        fixture.repo = {
-          ...fixture.repo,
-          eligible: [],
-          sources: [
-            {
-              source,
-              grant: {
-                grantId: "grant",
-                connectionId: "connection",
-                organizationId: "org",
-                repositoryId: "repo",
-                generation: 1,
-                revoked: false,
-              },
-            },
-          ],
-        };
-        const initial: WorkflowAutomation = {
-          enabled: false,
-          trigger: {
-            provider: "linear",
-            connectionId: "connection",
-            grantId: "grant",
-            teamId: "saved-team",
-            event: "entered_status",
-            stateId: "saved-status",
-            labelIds: ["global", "team-label"],
-          },
-        };
-        function Editor() {
-          const [automation, setAutomation] = useState(initial);
-          return (
-            <>
-              <WorkflowTriggerInspector
-                scope={{
-                  accountId: "owner",
-                  organizationId: "org",
-                  repositoryId: RelayRepositoryId.make("repo"),
-                }}
-                automation={automation}
-                supported
-                disabled={false}
-                onChange={setAutomation}
-                onClose={() => {}}
-                onSave={() => {}}
-                onChooseMachine={() => {}}
-              />
-              <output>{JSON.stringify(automation)}</output>
-            </>
-          );
-        }
-        await act(() => {
-          renderer = create(<Editor />);
-        });
-        await drain();
-        expect(words()).toContain("Saved team");
-        expect(words()).toContain("Saved status");
-        expect(words()).toContain("Global label");
-        expect(words()).toContain("Team label");
-        const team = renderer.root
-          .findAllByProps({ "data-picker": true })
-          .find((node) => node.props.value === "saved-team")!;
-        await act(() => team.props.onValueChange("new-team"));
-        await drain();
-        const state = renderer.root.findByType("output").children.join("");
-        expect(decodeAutomation(state)).toMatchObject({
-          trigger: { teamId: "new-team", stateId: "", labelIds: ["global"] },
-        });
-        expect(words()).not.toContain("Team label");
-      });
-    }),
-);
-it.effect("keeps selected IDs and shows an error when selection metadata is unavailable", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.failSelection = true;
-      fixture.repo = {
-        ...fixture.repo,
-        eligible: [],
-        sources: [
-          {
-            source,
-            grant: {
-              grantId: "grant",
-              connectionId: "connection",
-              organizationId: "org",
-              repositoryId: "repo",
-              generation: 1,
-              revoked: false,
-            },
-          },
-        ],
-      };
-      const automation: WorkflowAutomation = {
-        enabled: false,
-        trigger: {
-          provider: "linear",
-          connectionId: "connection",
-          grantId: "grant",
-          teamId: "saved-team",
-          event: "entered_status",
-          stateId: "saved-status",
-          labelIds: ["global"],
-        },
-      };
-      const change = vi.fn();
-      await act(() => {
-        renderer = create(
-          <WorkflowTriggerInspector
-            scope={{
-              accountId: "owner",
-              organizationId: "org",
-              repositoryId: RelayRepositoryId.make("repo"),
-            }}
-            automation={automation}
-            supported
-            disabled={false}
-            onChange={change}
-            onClose={() => {}}
-            onSave={() => {}}
-            onChooseMachine={() => {}}
-          />,
-        );
-      });
-      await drain();
-      expect(words()).toContain("Saved selections are retained");
-      const criteria = renderer.root
-        .findAllByProps({ "data-picker": true })
-        .map((picker) => picker.props.value);
-      expect(criteria).toEqual(expect.arrayContaining(["saved-team", "saved-status"]));
-      expect(textContent(renderer.root)).not.toContain("saved-team");
-      expect(textContent(renderer.root)).not.toContain("saved-status");
-      expect(change).not.toHaveBeenCalled();
-    });
-  }),
-);
-
-const triggerScope = {
-  accountId: "owner",
-  organizationId: "org",
-  repositoryId: RelayRepositoryId.make("repo"),
-};
-const triggerInitial: WorkflowAutomation = {
-  enabled: false,
-  trigger: {
-    provider: "linear",
-    connectionId: "connection",
-    grantId: "grant",
-    teamId: "saved-team",
-    event: "entered_status",
-    stateId: "saved-status",
-    labelIds: ["global", "team-label"],
-  },
-};
-const saveTrigger = vi.fn<(automation: WorkflowAutomation) => void>();
-function TriggerEditor({
-  initial = triggerInitial,
-  vmTarget = false,
-  vmAutomationAvailable = false,
-}: {
-  initial?: WorkflowAutomation;
-  vmTarget?: boolean;
-  vmAutomationAvailable?: boolean;
-}) {
-  const [automation, setAutomation] = useState(initial);
-  return (
-    <>
-      <WorkflowTriggerInspector
-        scope={triggerScope}
-        automation={automation}
-        savedAutomation={initial}
-        supported
-        resolved
-        disabled={false}
-        vmTarget={vmTarget}
-        vmAutomationAvailable={vmAutomationAvailable}
-        onChange={setAutomation}
-        onClose={() => {}}
-        onChooseMachine={() => {}}
-        onSave={() => saveTrigger(automation)}
-      />
-      <output>{JSON.stringify(automation)}</output>
-    </>
-  );
-}
-async function mountTrigger(
-  initial = triggerInitial,
-  vmTarget = false,
-  vmAutomationAvailable = false,
-  linearSource = source,
-) {
-  fixture.repo = {
-    ...fixture.repo,
-    eligible: [],
-    sources: [
-      {
-        source: linearSource,
-        grant: {
-          grantId: "grant",
-          connectionId: "connection",
-          organizationId: "org",
-          repositoryId: "repo",
-          generation: 1,
-          revoked: false,
-        },
-      },
-    ],
-  };
-  await act(() => {
-    renderer = create(
-      <TriggerEditor
-        initial={initial}
-        vmTarget={vmTarget}
-        vmAutomationAvailable={vmAutomationAvailable}
-      />,
-    );
-  });
-  await drain();
-}
-const enableControl = () =>
-  renderer.root.findByProps({ role: "switch", "aria-label": "Enable automatic runs" });
-const openTriggerActions = () => act(() => button("Trigger actions").props.onClick());
-const teamPicker = () =>
-  renderer.root
-    .findAllByProps({ "data-picker": true })
-    .find((node) => node.props.value === "saved-team");
-
 it.effect("requests write access on the existing workspace only when an admin asks for it", () =>
   Effect.gen(function* () {
     yield* serveRequests;
@@ -1975,247 +1736,51 @@ it.effect("requests write access on the existing workspace only when an admin as
   }),
 );
 
-it.effect("saves two distinct team statuses and resets the mapping when the team changes", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.metadataReply = (kind) =>
-        Response.json({
-          items:
-            kind === "states"
-              ? [
-                  { id: "working", name: "In Progress" },
-                  { id: "review", name: "Ready for Review" },
-                ]
-              : [{ id: "new-team", name: "Another team" }],
-          nextCursor: null,
-        });
-      await mountTrigger(triggerInitial, false, false, {
-        ...source,
-        canUpdateIssueStatus: true,
-      });
-      const toggle = renderer.root.findByProps({
-        role: "switch",
-        "aria-label": "Update Linear issue status",
-      });
-      expect(toggle.props.checked).toBe(false);
-      await act(() => toggle.props.onClick());
-      await drain();
-      expect(button("Save workflow").props.disabled).toBe(true);
-      const destination = (index: number) =>
-        renderer.root.findAllByProps({ "data-picker": true }).slice(-2)[index]!;
-      await act(() => destination(0).props.onValueChange("working"));
-      await act(() => destination(1).props.onValueChange("working"));
-      await drain();
-      expect(words()).toContain("Choose two different statuses.");
-      expect(button("Save workflow").props.disabled).toBe(true);
-      await act(() => destination(1).props.onValueChange("review"));
-      await drain();
-      expect(button("Save workflow").props.disabled).toBe(false);
-      await click("Save workflow");
-      expect(saveTrigger).toHaveBeenLastCalledWith({
-        ...triggerInitial,
-        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
-      });
-      await act(() => teamPicker()!.props.onValueChange("new-team"));
-      await drain();
-      expect(toggle.props.checked).toBe(false);
-      expect(
-        decodeAutomation(renderer.root.findByType("output").children.join("")),
-      ).not.toHaveProperty("statusUpdates");
-    });
-  }),
-);
-
-it.effect("can turn off automatic runs after losing Linear status write access", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      const saved = {
-        ...triggerInitial,
-        enabled: true,
-        statusUpdates: { inProgressStateId: "working", readyForReviewStateId: "review" },
-      };
-      await mountTrigger(saved);
-      expect(button("Save workflow").props.disabled).toBe(true);
-
-      await act(() => enableControl().props.onClick());
-      await drain();
-      expect(button("Save workflow").props.disabled).toBe(false);
-      await click("Save workflow");
-      expect(saveTrigger).toHaveBeenLastCalledWith({ ...saved, enabled: false });
-    });
-  }),
-);
-
-it.effect("directs a maintainer without a grant to an organization admin", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.repo = { ...fixture.repo, canAllow: false, eligible: [] };
-      await act(() => {
-        renderer = create(<TriggerEditor initial={{ enabled: false, trigger: null }} />);
-      });
-      await drain();
-      expect(words()).toContain(
-        "Ask an organization admin to allow this repository to use Linear.",
-      );
-      expect(button("Connect Linear")).toBeUndefined();
-      expect(button("Allow this repository")).toBeUndefined();
-      expect(words()).not.toContain("Engineering workspace");
-    });
-  }),
-);
-
-it.effect("lets a maintainer refresh a new workspace grant without losing the trigger draft", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.repo = { ...fixture.repo, canAllow: false, eligible: [] };
-      await act(() => {
-        renderer = create(<TriggerEditor />);
-      });
-      await drain();
-      const refresh = () => button("Refresh workspace access");
-      await openTriggerActions();
-      expect(refresh().props.disabled).toBe(false);
-      expect(words()).not.toContain("Engineering workspace");
-
-      let markStarted!: () => void;
-      let releaseRead!: () => void;
-      const started = new Promise<void>((resolve) => (markStarted = resolve));
-      const blocked = new Promise<void>((resolve) => (releaseRead = resolve));
-      fixture.fetch.mockImplementationOnce(async () => {
-        markStarted();
-        await blocked;
-        return Response.json(fixture.repo);
-      });
-      await act(() => refresh().props.onClick());
-      await started;
-      try {
-        await openTriggerActions();
-        expect(refresh().props.disabled).toBe(true);
-        expect(words()).toContain("Checking workspace access");
-        fixture.repo = {
-          ...fixture.repo,
-          sources: [
-            {
-              source,
-              grant: {
-                grantId: "new-grant",
-                connectionId: "connection",
-                organizationId: "org",
-                repositoryId: "repo",
-                generation: 2,
-                revoked: false,
-              },
-            },
-          ],
-        };
-      } finally {
-        releaseRead();
-        await drain();
-      }
-      expect(refresh().props.disabled).toBe(false);
-      expect(words()).toContain("Engineering workspace");
-      expect(button("Connect Linear")).toBeUndefined();
-      expect(button("Allow this repository")).toBeUndefined();
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toEqual(
-        triggerInitial,
-      );
-    });
-  }),
-);
-
-it.effect("refreshes repository access when returning from Linear setup", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.repo = { ...fixture.repo, eligible: [] };
-      await act(() => {
-        renderer = create(<TriggerEditor initial={{ enabled: false, trigger: null }} />);
-      });
-      await drain();
-      await click("Connect Linear");
-      const unavailable = { ...source, health: { code: "unavailable" as const, retryAt: null } };
-      fixture.owner = { ...fixture.owner, connections: [unavailable] };
-      fixture.repo = {
-        ...fixture.repo,
-        eligible: [{ source: unavailable, previousGrantId: null }],
-      };
-      await click("Continue to repository access");
-      expect(button("Allow repository").props.disabled).toBe(false);
-      await click("Manage Linear connection");
-      expect(button("Check connection").props.disabled).toBe(false);
-      expect(fixture.allowCount).toBe(0);
-    });
-  }),
-);
-
-it.effect("drops a late admin snapshot while the access sheet and trigger draft stay open", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      await mountTrigger();
-      const refreshOnFocus = vi
-        .mocked(window.addEventListener)
-        .mock.calls.find(([type]) => type === "focus")?.[1];
-      if (typeof refreshOnFocus !== "function") throw new Error("Missing source focus listener");
-      await act(() =>
-        renderer.root
-          .findAllByType("button")
-          .find((node) => node.props["aria-label"] === "Remove label Global label")!
-          .props.onClick(),
-      );
-      await drain();
-      await click("Manage access");
-      expect(button("Manage Linear connection")).toBeDefined();
-
-      let markStarted!: () => void;
-      let releaseOldRead!: () => void;
-      const started = new Promise<void>((resolve) => (markStarted = resolve));
-      const blocked = new Promise<void>((resolve) => (releaseOldRead = resolve));
-      const oldAdmin = {
-        ...fixture.repo,
-        sources: [],
-        eligible: [{ source, previousGrantId: "grant" }],
-      };
-      fixture.fetch.mockImplementationOnce(async () => {
-        markStarted();
-        await blocked;
-        return Response.json(oldAdmin);
-      });
-      await act(() => button("Refresh sources").props.onClick());
-      await started;
-      const oldReadReceipt = fixture.deliveries.splice(0);
-      try {
-        expect(button("Withdraw access")).toBeDefined();
-        fixture.repo = {
-          ...fixture.repo,
-          canAllow: false,
-          sources: fixture.repo.sources.map((entry) => ({
-            ...entry,
-            grant: { ...entry.grant, grantId: "new-grant", generation: 2 },
-          })),
-        };
-        await act(() => refreshOnFocus(new Event("focus")));
-        await drain();
-        expect(button("Manage Linear connection")).toBeUndefined();
-        expect(button("Withdraw access").props.disabled).toBe(false);
-      } finally {
-        releaseOldRead();
-        fixture.deliveries.push(...oldReadReceipt);
-        await drain();
-      }
-      expect(button("Allow repository")).toBeUndefined();
-      expect(button("Manage Linear connection")).toBeUndefined();
-      expect(button("Withdraw access").props.disabled).toBe(false);
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toMatchObject({
-        trigger: { labelIds: ["team-label"], teamId: "saved-team", grantId: "grant" },
-      });
-    });
-  }),
-);
+const pickerScope = {
+  accountId: "owner",
+  organizationId: "org",
+  repositoryId: RelayRepositoryId.make("repo"),
+};
+const refreshSource = vi.fn(async () => {});
+async function mountTeamPicker() {
+  fixture.repo = {
+    ...fixture.repo,
+    eligible: [],
+    sources: [
+      {
+        source,
+        grant: {
+          grantId: "grant",
+          connectionId: "connection",
+          organizationId: "org",
+          repositoryId: "repo",
+          generation: 1,
+          revoked: false,
+        },
+      },
+    ],
+  };
+  await act(() => {
+    renderer = create(
+      <MetadataPicker
+        scope={pickerScope}
+        grantId="grant"
+        kind="teams"
+        label="Team"
+        value="saved-team"
+        onChoose={() => {}}
+        checkingAccess={false}
+        refreshSource={refreshSource}
+        onReconnectRequired={() => {}}
+      />,
+    );
+  });
+  await drain();
+}
+const teamPicker = () =>
+  renderer.root
+    .findAllByProps({ "data-picker": true })
+    .find((node) => node.props.value === "saved-team");
 
 it.effect("keeps picker results and query while retrying the same metadata page", () =>
   Effect.gen(function* () {
@@ -2242,7 +1807,7 @@ it.effect("keeps picker results and query while retrying the same metadata page"
         });
       };
 
-      await mountTrigger();
+      await mountTeamPicker();
       const expectRetainedPicker = () => {
         expect(teamPicker()?.props["data-options"]).toEqual(["Saved team", "Platform"]);
         expect(teamPicker()?.props.inputValue).toBe("plat");
@@ -2298,290 +1863,17 @@ it.effect("reloads from the first page when a cursor is rejected without losing 
           : Response.json({ items: [{ id: "new", name: "New Platform" }], nextCursor: null });
       };
 
-      await mountTrigger();
+      await mountTeamPicker();
       await act(() => teamPicker()!.props.onInputValueChange("plat", { reason: "input-change" }));
-      const connectionReads = fixture.readCount;
+      refreshSource.mockClear();
       await click("Load more teams");
       expect(button("Retry loading teams")).toBeUndefined();
       await click("Reload teams");
 
-      expect(fixture.readCount).toBeGreaterThan(connectionReads);
+      expect(refreshSource).toHaveBeenCalledOnce();
       expect(reads).toEqual([undefined, "old-page", undefined]);
       expect(teamPicker()?.props["data-options"]).toEqual(["Saved team", "New Platform"]);
       expect(teamPicker()?.props.inputValue).toBe("plat");
-    });
-  }),
-);
-
-it.effect("rechecks the source when the first metadata page conflicts with reauthorization", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.metadataReply = (kind) => {
-        if (kind !== "teams") return Response.json({ items: [], nextCursor: null });
-        return fixture.repo.sources[0]?.source.authorizationEpoch === 1
-          ? Response.json(
-              {
-                _tag: "WorkflowSourceError",
-                code: "conflict",
-                message: "The source changed while loading metadata.",
-              },
-              { status: 400 },
-            )
-          : Response.json({ items: [{ id: "new", name: "New Platform" }], nextCursor: null });
-      };
-      await mountTrigger();
-      const connectionReads = fixture.readCount;
-      fixture.repo = {
-        ...fixture.repo,
-        sources: fixture.repo.sources.map((entry) => ({
-          ...entry,
-          source: { ...entry.source, authorizationEpoch: 2 },
-        })),
-      };
-
-      await click("Reload teams");
-
-      expect(fixture.readCount).toBe(connectionReads + 1);
-      expect(teamPicker()?.props["data-options"]).toEqual(["Saved team", "New Platform"]);
-      expect(button("Reload teams")).toBeUndefined();
-    });
-  }),
-);
-
-it.effect("rechecks Linear credentials after a rate limit", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      await mountTrigger();
-      fixture.repo = {
-        ...fixture.repo,
-        sources: fixture.repo.sources.map((entry) => ({
-          ...entry,
-          source: { ...entry.source, health: { code: "rate_limited", retryAt: null } },
-        })),
-      };
-
-      await openTriggerActions();
-      await click("Refresh workspace access");
-
-      expect(words()).toContain("Waiting for Linear rate limit");
-      expect(button("Check connection").props.disabled).toBe(false);
-      expect(button("Reconnect Linear")).toBeUndefined();
-
-      fixture.fetch.mockImplementationOnce(async (input, init) => {
-        const request = new Request(input, init);
-        expect(request.method).toBe("POST");
-        expect(new URL(request.url).pathname).toBe(
-          "/v1/repositories/repo/workflow-sources/refresh",
-        );
-        expect(await request.json()).toEqual({ grantId: "grant" });
-        fixture.repo = {
-          ...fixture.repo,
-          sources: fixture.repo.sources.map((entry) => ({ ...entry, source })),
-        };
-        return Response.json(fixture.repo);
-      });
-      await click("Check connection");
-
-      expect(button("Check connection")).toBeUndefined();
-      expect(teamPicker()).toBeDefined();
-    });
-  }),
-);
-
-it.effect(
-  "refreshes degraded Linear status without checking credentials when access is read only",
-  () =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger();
-        fixture.repo = {
-          ...fixture.repo,
-          canAllow: false,
-          canManage: false,
-          sources: fixture.repo.sources.map((entry) => ({
-            ...entry,
-            source: { ...entry.source, health: { code: "unavailable", retryAt: null } },
-          })),
-        };
-
-        await openTriggerActions();
-        await click("Refresh workspace access");
-
-        expect(button("Check connection")).toBeUndefined();
-        fixture.fetch.mockImplementationOnce(async (input, init) => {
-          const request = new Request(input, init);
-          expect(request.method).toBe("GET");
-          expect(new URL(request.url).pathname).toBe("/v1/repositories/repo/workflow-sources");
-          fixture.repo = {
-            ...fixture.repo,
-            sources: fixture.repo.sources.map((entry) => ({ ...entry, source })),
-          };
-          return Response.json(fixture.repo);
-        });
-        await click("Refresh status");
-
-        expect(button("Refresh status")).toBeUndefined();
-        expect(teamPicker()).toBeDefined();
-      });
-    }),
-);
-
-it.effect("rechecks the workspace and shows reconnect guidance after metadata loses access", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.metadataReply = (kind, cursor) => {
-        if (kind !== "teams") return Response.json({ items: [], nextCursor: null });
-        if (!cursor)
-          return Response.json({
-            items: [
-              {
-                id: "platform",
-                name:
-                  fixture.repo.sources[0]?.source.authorizationEpoch === 1
-                    ? "Old Platform"
-                    : "New Platform",
-              },
-            ],
-            nextCursor:
-              fixture.repo.sources[0]?.source.authorizationEpoch === 1 ? "next-page" : null,
-          });
-        return Response.json(
-          {
-            _tag: "WorkflowSourceError",
-            code: "reconnect_required",
-            message: "An organization admin must reconnect Linear.",
-          },
-          { status: 400 },
-        );
-      };
-      await mountTrigger();
-      expect(teamPicker()?.props["data-options"]).toContain("Old Platform");
-
-      const connectionReads = fixture.readCount;
-      await click("Load more teams");
-
-      expect(fixture.readCount).toBe(connectionReads + 1);
-      expect(button("Reconnect Linear")).toBeDefined();
-      expect(button("Retry loading teams")).toBeUndefined();
-      expect(teamPicker()).toBeUndefined();
-
-      fixture.repo = {
-        ...fixture.repo,
-        sources: fixture.repo.sources.map((entry) => ({
-          ...entry,
-          source: { ...entry.source, authorizationEpoch: 2 },
-        })),
-      };
-      await openTriggerActions();
-      await click("Refresh workspace access");
-      expect(button("Reconnect Linear")).toBeUndefined();
-      expect(teamPicker()?.props["data-options"]).toEqual(["Saved team", "New Platform"]);
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toEqual(
-        triggerInitial,
-      );
-    });
-  }),
-);
-
-it.effect(
-  "keeps known rule names while reconnecting and hides them when the grant is withdrawn",
-  () =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger();
-        fixture.repo = {
-          ...fixture.repo,
-          sources: fixture.repo.sources.map((entry) => ({
-            ...entry,
-            source: {
-              ...entry.source,
-              authorizationEpoch: 2,
-              status: "reconnect_required",
-              health: { code: "reconnect_required", retryAt: null },
-            },
-          })),
-        };
-
-        await openTriggerActions();
-        await click("Refresh workspace access");
-
-        const ruleValues = () => renderer.root.findAllByType("dd").map(textContent);
-        expect(button("Reconnect Linear")).toBeDefined();
-        expect(teamPicker()).toBeUndefined();
-        expect(ruleValues()).toEqual([
-          "Issue enters a status",
-          "Saved team",
-          "Saved status",
-          "Global label, Team label",
-        ]);
-
-        fixture.repo = { ...fixture.repo, sources: [] };
-        await openTriggerActions();
-        await click("Refresh workspace access");
-
-        expect(ruleValues()).toEqual([
-          "Issue enters a status",
-          "Selected team",
-          "Selected status",
-          "2 selected",
-        ]);
-      });
-    }),
-);
-
-it.effect("keeps loaded picker results and the filter during a same-source focus refresh", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.metadataReply = (kind, cursor) => {
-        if (kind !== "teams") return Response.json({ items: [], nextCursor: null });
-        return cursor
-          ? Response.json({ items: [{ id: "ops", name: "Platform Ops" }], nextCursor: null })
-          : Response.json({
-              items: [{ id: "platform", name: "Platform" }],
-              nextCursor: "next-page",
-            });
-      };
-      await mountTrigger();
-      await act(() => teamPicker()!.props.onInputValueChange("plat", { reason: "input-change" }));
-      await click("Load more teams");
-
-      const refreshOnFocus = vi
-        .mocked(window.addEventListener)
-        .mock.calls.find(([type]) => type === "focus")?.[1];
-      if (typeof refreshOnFocus !== "function") throw new Error("Missing source focus listener");
-      let markStarted!: () => void;
-      let releaseRead!: () => void;
-      const started = new Promise<void>((resolve) => (markStarted = resolve));
-      const blocked = new Promise<void>((resolve) => (releaseRead = resolve));
-      fixture.fetch.mockImplementationOnce(async () => {
-        markStarted();
-        await blocked;
-        return Response.json(fixture.repo);
-      });
-      await act(() => refreshOnFocus(new Event("focus")));
-      await started;
-      const expectRetainedPicker = () => {
-        expect(teamPicker()?.props.inputValue).toBe("plat");
-        expect(teamPicker()?.props["data-options"]).toEqual([
-          "Saved team",
-          "Platform",
-          "Platform Ops",
-        ]);
-      };
-      try {
-        expect(words()).toContain("Checking workspace access");
-        expectRetainedPicker();
-      } finally {
-        releaseRead();
-        await drain();
-      }
-      expectRetainedPicker();
     });
   }),
 );
@@ -2602,260 +1894,14 @@ it.effect("drops loaded picker results when the next metadata page rejects acces
               nextCursor: "next-page",
             });
       };
-      await mountTrigger();
+      await mountTeamPicker();
       expect(words()).toContain("Platform");
 
       await act(() => button("Load more teams").props.onClick());
       await drain();
 
       expect(words()).not.toContain("Platform");
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toMatchObject({
-        trigger: { teamId: "saved-team" },
-      });
+      expect(words()).toContain("Saved team");
     });
   }),
-);
-
-it.effect("discards pending metadata from before reconnect while preserving draft edits", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      let oldReadStarted!: () => void;
-      let releaseOldRead!: () => void;
-      const started = new Promise<void>((resolve) => (oldReadStarted = resolve));
-      const blocked = new Promise<void>((resolve) => (releaseOldRead = resolve));
-      fixture.metadataReply = async (kind, cursor) => {
-        if (kind !== "teams") return Response.json({ items: [], nextCursor: null });
-        if (cursor === "old-page") {
-          oldReadStarted();
-          await blocked;
-          return Response.json({
-            items: [{ id: "old-team", name: "Team from before reconnect" }],
-            nextCursor: null,
-          });
-        }
-        return fixture.repo.sources[0]?.source.authorizationEpoch === 1
-          ? Response.json({ items: [], nextCursor: "old-page" })
-          : Response.json({
-              items: [{ id: "fresh-team", name: "Team after reconnect" }],
-              nextCursor: null,
-            });
-      };
-      await mountTrigger();
-      await act(() =>
-        renderer.root
-          .findAllByType("button")
-          .find((node) => node.props["aria-label"] === "Remove label Global label")!
-          .props.onClick(),
-      );
-      await drain();
-
-      await act(() => button("Load more teams").props.onClick());
-      await started;
-      const oldReadReceipt = fixture.deliveries.splice(0);
-      try {
-        fixture.repo = {
-          ...fixture.repo,
-          sources: fixture.repo.sources.map((entry) => ({
-            ...entry,
-            source: { ...entry.source, authorizationEpoch: 2 },
-          })),
-        };
-        await openTriggerActions();
-        await act(() => button("Refresh workspace access").props.onClick());
-        await drain();
-        expect(words()).toContain("Team after reconnect");
-      } finally {
-        releaseOldRead();
-        fixture.deliveries.push(...oldReadReceipt);
-        await drain();
-      }
-      expect(words()).toContain("Team after reconnect");
-      expect(words()).not.toContain("Team from before reconnect");
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toMatchObject({
-        trigger: { labelIds: ["team-label"], teamId: "saved-team", grantId: "grant" },
-      });
-    });
-  }),
-);
-
-for (const enabled of [false, true])
-  it.effect(
-    `can save a valid rule off when automatic runs are unavailable (initially ${enabled ? "on" : "off"})`,
-    () =>
-      Effect.gen(function* () {
-        yield* serveRequests;
-        yield* Effect.promise(async () => {
-          fixture.automaticRunsAvailable = false;
-          await mountTrigger({ ...triggerInitial, enabled });
-          expect(words()).toContain("Automatic runs unavailable");
-          expect(words()).toContain("enable automatic Linear runs on this relay");
-          expect(enableControl().props.disabled).toBe(!enabled);
-          if (enabled) await act(() => enableControl().props.onClick());
-          expect(button("Save workflow").props.disabled).toBe(false);
-          await act(() => button("Save workflow").props.onClick());
-          expect(saveTrigger).toHaveBeenCalledWith({ ...triggerInitial, enabled: false });
-        });
-      }),
-  );
-
-it.effect("does not mistake a failed initial workspace check for removed repository access", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      fixture.failRead = true;
-      await mountTrigger();
-      expect(words()).toContain("Could not check the workspace");
-      expect(words()).not.toContain("Repository source access unavailable");
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toEqual(
-        triggerInitial,
-      );
-      expect(enableControl().props.disabled).toBe(true);
-    });
-  }),
-);
-
-it.effect("keeps metadata controls mounted when a selected label is removed", () =>
-  Effect.gen(function* () {
-    yield* serveRequests;
-    yield* Effect.promise(async () => {
-      await mountTrigger();
-      const reads = [...fixture.metadataReads];
-      await act(() =>
-        renderer.root
-          .findAllByType("button")
-          .find((node) => node.props["aria-label"] === "Remove label Global label")!
-          .props.onClick(),
-      );
-      await drain();
-      expect(fixture.metadataReads).toEqual(reads);
-      expect(decodeAutomation(renderer.root.findByType("output").children.join(""))).toMatchObject({
-        trigger: { labelIds: ["team-label"] },
-      });
-      expect(words()).toContain("all labels: Team label");
-    });
-  }),
-);
-
-it.effect.each([false, true])(
-  "checks a changed rule and keeps any pending enablement (pending: %s)",
-  (enablePending) =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger();
-        if (enablePending) {
-          await act(() => enableControl().props.onClick());
-          await drain();
-        }
-        const reads = [...fixture.metadataReads];
-        let enter!: () => void, release!: () => void;
-        const entered = new Promise<void>((resolve) => {
-          enter = resolve;
-        });
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        fixture.selectionReply = async (body) => {
-          enter();
-          await gate;
-          return Response.json({
-            authorizationEpoch: 1,
-            team: { id: body.teamId, name: "Saved team" },
-            state: null,
-            labels: [],
-            issues: [],
-            deliveryReady: true,
-          });
-        };
-        await act(() => {
-          renderer.root
-            .findAllByProps({ "data-picker": true })
-            .find((node) => node.props.value === "entered_status")!
-            .props.onValueChange("issue_created");
-        });
-        await act(async () => {
-          await entered;
-        });
-        try {
-          expect(enableControl().props.disabled).toBe(!enablePending);
-          expect(words()).toContain("Checking trigger settings");
-          if (enablePending) {
-            expect(enableControl().props.checked).toBe(true);
-            expect(words()).toContain("Turns on when saved");
-            expect(button("Save workflow").props.disabled).toBe(true);
-          }
-        } finally {
-          await act(async () => release());
-        }
-        await drain();
-        expect(enableControl().props.disabled).toBe(false);
-        expect(fixture.metadataReads).toEqual(reads);
-        expect(button("Save workflow").props.disabled).toBe(false);
-      });
-    }),
-);
-
-it.effect.each([false, true])(
-  "shows saved configuration alongside recovery when automatic VM runs are unavailable (saved on: %s)",
-  (enabled) =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger({ ...triggerInitial, enabled }, true);
-        expect(words()).toContain(enabled ? "Saved rule on" : "Saved rule off");
-        expect(words()).toContain("Automatic VM runs unavailable");
-        expect(words()).toContain("Choose a Machine target");
-        expect(renderer.root.findAllByProps({ "data-picker": true })).toHaveLength(0);
-        expect(fixture.metadataReads).toHaveLength(0);
-        expect(saveTrigger).not.toHaveBeenCalled();
-      });
-    }),
-);
-
-it.effect(
-  "enables a VM trigger before any webhook delivery is verified and discloses repository secrets",
-  () =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger(triggerInitial, true, true);
-        expect(words()).not.toContain("Event delivery not verified");
-        expect(words()).toContain(
-          "Automatic VM runs write this repository’s env files, including their secrets.",
-        );
-        expect(enableControl().props.disabled).toBe(false);
-        await act(() => enableControl().props.onClick());
-        await drain();
-        await click("Save workflow");
-        expect(saveTrigger).toHaveBeenCalledWith({ ...triggerInitial, enabled: true });
-      });
-    }),
-);
-
-it.effect(
-  "explicitly removes an incomplete off trigger before saving the workflow without it",
-  () =>
-    Effect.gen(function* () {
-      yield* serveRequests;
-      yield* Effect.promise(async () => {
-        await mountTrigger({
-          enabled: false,
-          trigger: {
-            provider: "linear",
-            connectionId: "connection",
-            grantId: "grant",
-            teamId: "",
-            event: "issue_created",
-            labelIds: [],
-          },
-        });
-        expect(button("Save workflow").props.disabled).toBe(true);
-        await openTriggerActions();
-        await act(() => button("Remove trigger").props.onClick());
-        expect(button("Save workflow").props.disabled).toBe(false);
-        await act(() => button("Save workflow").props.onClick());
-        expect(saveTrigger).toHaveBeenCalledWith({ enabled: false, trigger: null });
-      });
-    }),
 );

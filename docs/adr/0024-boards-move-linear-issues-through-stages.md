@@ -112,11 +112,11 @@ views outright; both are not offered side by side.
 
 ## Consequences
 
-- When the board ships, rewrite the passages this replaces: execution targets and Machine-targeted
-  jobs in [ADR-0005](./0005-relay-owns-jobs-environments-own-threads.md), publishing bound to a
-  job in ADR-0009, per-workflow triggers, per-event jobs and executor-pinned continuation in
-  ADR-0011, and trigger configuration and milestone status updates in ADR-0022. Until then they
-  describe the shipped behavior.
+- The passages this replaces were rewritten when the board shipped: execution targets and
+  Machine-targeted jobs in [ADR-0005](./0005-relay-owns-jobs-environments-own-threads.md),
+  publishing bound to a job in ADR-0009, per-workflow triggers, per-event jobs and
+  executor-pinned continuation in ADR-0011, and trigger configuration and milestone status
+  updates in ADR-0022.
 - The relay owns boards, cards, routes and handoff notes, as it owns jobs; environments still own
   everything inside a thread.
 - Workflow agents need a structured route choice and handoff note in their final message, parsed

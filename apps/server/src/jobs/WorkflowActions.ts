@@ -162,11 +162,6 @@ export const readWorkflowHead = Effect.fn("WorkflowCheckout.head")(function* (
 export class WorkflowActions extends Context.Reference<{
   readonly available: Effect.Effect<boolean>;
   readonly vmAvailable?: Effect.Effect<boolean>;
-  readonly canOpenPullRequest?: (input: {
-    readonly cwd: string;
-    readonly remoteName: string;
-    readonly remoteUrl: string;
-  }) => Effect.Effect<boolean>;
   readonly execute: (id: string, io: WorkflowActionIO) => Effect.Effect<void, WorkflowActionError>;
   readonly recover: (io: WorkflowActionIO) => Effect.Effect<boolean, WorkflowActionError>;
 }>("t3/jobs/WorkflowActions", {
@@ -1659,11 +1654,6 @@ export const make = Effect.gen(function* () {
     (effect) => effect.pipe(Effect.catchCause((cause) => Effect.fail(error(Cause.squash(cause))))),
   );
   return WorkflowActions.of({
-    canOpenPullRequest: (input) =>
-      prProvider(input).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      ),
     vmAvailable: Effect.gen(function* () {
       const reviewRepo = yield* WorkflowReviewGitDirectory;
       const commandLauncher = native.vmPublishing?.commandLauncher;

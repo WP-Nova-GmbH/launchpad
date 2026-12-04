@@ -20,7 +20,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
-import { MetadataPicker } from "../workflows/WorkflowTriggerInspector";
+import { MetadataPicker } from "./MetadataPicker";
 import type { BoardCall } from "./boardHooks";
 
 type IntakeForm = Omit<IntakeSettings, "grantId" | "teamId" | "stateId"> & {

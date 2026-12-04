@@ -29,7 +29,7 @@ const holdingStage = (stageId: string, name: string, description: string): Board
   defaultRoute: null,
 });
 
-const emptyDefinition = Effect.gen(function* () {
+export const emptyDefinition = Effect.gen(function* () {
   const todo = holdingStage(yield* newId, "Todo", "New issues from intake wait here.");
   const done = holdingStage(yield* newId, "Done", "Work that is finished.");
   return {

@@ -13,10 +13,11 @@ import {
   TurnId,
   type ThreadId,
   sameWorkflowOrigin,
+  EnvironmentId,
+  ProjectId,
 } from "@t3tools/contracts";
 import {
   RepositoryWorkflow,
-  WorkflowMachineTarget,
   WorkflowVmDispatchBinding,
   WorkflowJobProgress,
   WorkflowIssueSnapshot,
@@ -115,7 +116,11 @@ export const WorkflowActionRecord = Schema.Struct({
 });
 export type WorkflowActionRecord = typeof WorkflowActionRecord.Type;
 const WorkflowRunRuntime = Schema.Union([
-  WorkflowMachineTarget,
+  Schema.Struct({
+    kind: Schema.Literal("machine"),
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  }),
   Schema.Struct({ ...WorkflowVmDispatchBinding.fields, kind: Schema.Literal("vm") }),
 ]);
 export const WorkflowRun = Schema.Struct({

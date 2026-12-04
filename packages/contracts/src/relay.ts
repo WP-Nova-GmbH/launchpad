@@ -38,8 +38,6 @@ import {
   WorkflowVmCapabilities,
 } from "./threadVm.ts";
 import {
-  RepositoryWorkflow,
-  WorkflowCatalog,
   WorkflowAgentMessageQuery,
   RepositoryWorkflowJob,
   RepositoryWorkflowJobSummary,
@@ -47,14 +45,11 @@ import {
   WorkflowJobPage,
   ActiveWorkflowRunPageQuery,
   ActiveWorkflowRunPage,
-  SaveRepositoryWorkflow,
-  RunRepositoryWorkflow,
   RespondToWorkflowJob,
   WorkflowControl,
   WorkflowControlResult,
   WorkflowConflictError,
   WorkflowInvalidError,
-  WorkflowSubmissionPendingError,
   WorkflowVmDispatchBinding,
   WorkflowVmFollowUpPushResult,
   WorkflowRecoveryManifest,
@@ -65,6 +60,7 @@ import {
   WorkflowVmPublishingRestore,
   WorkflowVmFollowUpPublishingRequest,
   WorkflowVmFollowUpPublishingResponse,
+  WorkflowVmModelCatalog,
 } from "./workflows.ts";
 import {
   BoardAttentionList,
@@ -4741,17 +4737,10 @@ const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
       success: ActiveWorkflowRunPage,
       error: WorkflowErrors,
     }),
-    HttpApiEndpoint.get("list", "/v1/repositories/:repositoryId/workflows", {
+    HttpApiEndpoint.get("readVmModels", "/v1/repositories/:repositoryId/vm-models", {
       headers: RelayBearerRequestHeaders,
       params: RelayRepositoryParams,
-      success: WorkflowCatalog,
-      error: WorkflowErrors,
-    }),
-    HttpApiEndpoint.post("save", "/v1/repositories/:repositoryId/workflows", {
-      headers: RelayBearerRequestHeaders,
-      params: RelayRepositoryParams,
-      payload: SaveRepositoryWorkflow,
-      success: RepositoryWorkflow,
+      success: Schema.NullOr(WorkflowVmModelCatalog),
       error: WorkflowErrors,
     }),
     HttpApiEndpoint.get("listJobs", "/v1/repositories/:repositoryId/workflow-jobs", {
@@ -4766,13 +4755,6 @@ const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
       query: WorkflowJobPageQuery,
       success: WorkflowJobPage,
       error: WorkflowErrors,
-    }),
-    HttpApiEndpoint.post("run", "/v1/repositories/:repositoryId/workflow-jobs", {
-      headers: RelayBearerRequestHeaders,
-      params: RelayRepositoryParams,
-      payload: RunRepositoryWorkflow,
-      success: RepositoryWorkflowJob,
-      error: [...WorkflowErrors, WorkflowSubmissionPendingError],
     }),
     HttpApiEndpoint.get("getJob", "/v1/repositories/:repositoryId/workflow-jobs/:jobId", {
       headers: RelayBearerRequestHeaders,

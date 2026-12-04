@@ -22,8 +22,10 @@ import {
   type OrganizationRepositoryPolicy,
 } from "@t3tools/contracts";
 import { type RepositoryWorkflow, type WorkflowControl } from "@t3tools/contracts/workflows";
+import { LAUNCHPAD_JOB_BRANCH_PREFIX } from "@t3tools/shared/workflowStorage";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -49,7 +51,12 @@ import { OrchestrationCommandReceiptRepository } from "../persistence/Services/O
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import * as Store from "./WorkflowRunStore.ts";
-import { make, type WorkflowRequest } from "./RepositoryWorkflowRunner.ts";
+import {
+  make,
+  type RepositoryWorkflowRunnerShape,
+  type WorkflowRequest,
+} from "./RepositoryWorkflowRunner.ts";
+import { advanceWorkflow } from "./workflowSequence.ts";
 import { make as makeAccess } from "../auth/RepositoryAccess.ts";
 import { ServerSecretStore, SecretStorePersistError } from "../auth/ServerSecretStore.ts";
 import { CLOUD_MACHINE_IDENTITY, encodeCloudMachineIdentityJson } from "../cloud/config.ts";
@@ -246,7 +253,6 @@ export const harness = Effect.gen(function* () {
   const otherThreads = new Map<string, OrchestrationThread>();
   const prompts =
     yield* Queue.unbounded<Extract<OrchestrationCommand, { type: "thread.prompt.enqueue" }>>();
-  const fetches = yield* Ref.make(0);
   const runs = yield* Queue.unbounded<Store.WorkflowRun>();
   const cleanups = yield* Queue.unbounded<string>();
   const cleanupOutcomes = yield* Queue.unbounded<string | null>();
@@ -279,7 +285,6 @@ export const harness = Effect.gen(function* () {
   const captureStarted = yield* Queue.unbounded<void>();
   const captureCount = yield* Ref.make(0);
   const checkpointTrees = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
-  const remoteBase = yield* Ref.make("base-sha");
   const head = yield* Ref.make("base-sha");
   const branch = yield* Ref.make("launchpad/job-1");
   const project = yield* decodeProject({
@@ -594,12 +599,6 @@ export const harness = Effect.gen(function* () {
             stderrTruncated: false,
           };
         }),
-      fetchRemote: () => Ref.update(fetches, (count) => count + 1),
-      resolveDefaultBranchName: () => Effect.succeed("main"),
-      resolveRemoteTrackingCommit: () =>
-        Ref.get(remoteBase).pipe(
-          Effect.map((commitSha) => ({ commitSha, remoteRefName: "origin/main" })),
-        ),
     }),
     Layer.mock(CheckpointStore)({
       captureCheckpoint: () =>
@@ -654,7 +653,6 @@ export const harness = Effect.gen(function* () {
     otherThreads,
     projectState,
     awaitPrompt: Queue.take(prompts),
-    fetches,
     providers,
     repositoryKey,
     commands,
@@ -671,7 +669,6 @@ export const harness = Effect.gen(function* () {
     captureStarted,
     captureCount,
     checkpointTrees,
-    remoteBase,
     head,
     branch,
     retryMode,
@@ -706,6 +703,90 @@ export const harness = Effect.gen(function* () {
       Effect.map((all) => all.filter((command) => command.type === "thread.prompt.enqueue")),
     ),
   };
+});
+const machinePublication = {
+  actions: [],
+  publication: {
+    remoteName: "origin",
+    remoteUrl: "https://github.com/acme/repo.git",
+    publishedHead: null,
+    pullRequestUrl: null,
+  },
+};
+export const admitMachineRun = Effect.fnUntraced(function* (
+  h: Effect.Success<typeof harness>,
+  runner: RepositoryWorkflowRunnerShape,
+  input: WorkflowRequest = request(),
+) {
+  if (input.control.operation !== "start" || input.control.runtime.kind !== "machine")
+    return yield* Effect.die("Admit a Machine start.");
+  const { workflow, runtime, organizationId, repositoryId, projectId } = input.control;
+  const project = yield* Ref.get(h.projectState);
+  const steps = workflow.definition.steps.map((step) =>
+    step.kind === "agent"
+      ? {
+          ...step,
+          runtimeMode: "approval-required" as const,
+          modelSelection: step.modelSelection ?? project.defaultModelSelection ?? MODEL,
+        }
+      : step,
+  );
+  const modelSelection = steps.find((step) => step.kind === "agent")?.modelSelection ?? MODEL;
+  const provider = (yield* Ref.get(h.providers)).find(
+    (entry) => entry.instanceId === modelSelection.instanceId,
+  )!;
+  const publishing = steps.some((step) => step.kind === "action");
+  const origin = input.origin ?? { kind: "manual" as const, userId: input.userId! };
+  const status: WorkflowRequest = {
+    ...input,
+    control: { operation: "status", organizationId, repositoryId, projectId },
+  };
+  yield* runner.handle(status);
+  const now = DateTime.formatIso(yield* DateTime.now);
+  const accepted = yield* (yield* Store.WorkflowRunStore).tryAccept(
+    advanceWorkflow({
+      jobId: input.jobId,
+      jobBranchPrefix: LAUNCHPAD_JOB_BRANCH_PREFIX,
+      origin,
+      userId: origin.kind === "manual" ? origin.userId : null,
+      repositoryCanonicalKey: input.repositoryCanonicalKey,
+      instruction: input.instruction,
+      runtime,
+      workflow: { ...workflow, definition: { ...workflow.definition, steps } },
+      providerContinuation: {
+        driver: provider.driver,
+        continuationKey:
+          provider.continuation?.groupKey ?? `${provider.driver}:instance:${provider.instanceId}`,
+      },
+      ...(publishing ? machinePublication : {}),
+      sequence: {
+        cursor: 0,
+        generation: 0,
+        started: false,
+        stepStartedAt: now,
+        completed: [],
+        responses: [],
+        feedback: null,
+      },
+      modelSelection,
+      baseBranch: "main",
+      baseSha: "base-sha",
+      createdAt: now,
+      promptDispatched: false,
+      executionReserved: true,
+      worktreePath: null,
+      preparedHead: null,
+      approvedBy: null,
+      progress: {
+        revision: 0,
+        status: "preparing",
+        threadId: ThreadId.make(`workflow:${input.jobId}:agent`),
+        detail: null,
+        checkpoint: null,
+      },
+    }),
+  );
+  return yield* runner.handle(accepted ? status : input);
 });
 export const test = <A, E, R>(program: Effect.Effect<A, E, R>) =>
   program.pipe(Effect.provide(persistence), Effect.scoped);

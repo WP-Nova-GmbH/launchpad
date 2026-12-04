@@ -7,34 +7,24 @@ import {
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
 import { sameOrganizationSkills } from "@t3tools/contracts";
 import {
-  WorkflowDefinition,
   WorkflowConflictError,
   WorkflowInvalidError,
   WorkflowManualControl,
-  WorkflowSubmissionPendingError,
   RespondToWorkflowJob,
   isTerminalWorkflowJob,
   workflowApprovalCanRetry,
-  workflowCommitSubjectStartIssue,
   workflowIsFinishing,
   type RepositoryWorkflowJob,
-  type RunRepositoryWorkflow,
 } from "@t3tools/contracts/workflows";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Encoding from "effect/Encoding";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
-import { summaries as automationSummaries } from "../workflowEvents/Summaries.ts";
-import { isAutomationOffOnly, targetKey } from "../workflowEvents/Routing.ts";
-import { vmAutomationAvailable } from "../workflowEvents/VmAutomation.ts";
-import { prepare as prepareAutomationSave } from "../workflowEvents/Preparation.ts";
 import { wakeWorkflows } from "../jobs/WorkflowWake.ts";
 import { Workflows, WorkflowPersistenceError, type WorkflowJobRecord } from "../jobs/Workflows.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
-import { desiredLinearStatus } from "../workflowEvents/IssueStatus.ts";
 import { pageActiveWorkflowRuns } from "../jobs/ActiveWorkflowRuns.ts";
 import { readWorkflowAgentActivity } from "../jobs/WorkflowAgentActivity.ts";
 import {
@@ -42,15 +32,7 @@ import {
   lockWorkflowVmCheckpoint,
   pendingWorkflowVmCheckpoint,
 } from "../jobs/WorkflowVmCheckpoint.ts";
-import {
-  validateWorkflowTarget,
-  vmWorkflowDefinitionIssue,
-  vmWorkflowExecutionUnavailable,
-  workflowRunTargetChanged,
-} from "../jobs/WorkflowTarget.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
-import { GithubApp } from "../tenancy/GithubApp.ts";
-import { resolveWorkflowVmGitHub } from "../jobs/WorkflowVmGithub.ts";
 import { readWorkflowVmBinding, requireWorkflowVmViewer } from "../jobs/WorkflowVmBinding.ts";
 import { RelayDb } from "../db.ts";
 import { approvedRouteOf, recordBoardApproval, withoutApprovedRoute } from "../boards/StageJobs.ts";
@@ -116,24 +98,6 @@ const jobForClient = (row: WorkflowJobRecord): RepositoryWorkflowJob => {
       : {}),
   };
 };
-
-const withLinearStatusWarning = Effect.fnUntraced(function* (job: RepositoryWorkflowJob) {
-  if (job.origin?.kind !== "automation" || !job.workflow?.automation?.statusUpdates) return job;
-  const sql = (yield* RelayDb).$client;
-  const [sync] = yield* sql<{ warning: string | null; revision: number; overridden: boolean }>`
-    SELECT warning, settled_revision AS revision, COALESCE(record->>'overridden'='true',false) AS overridden
-    FROM relay_workflow_linear_status WHERE job_id=${job.jobId}`.pipe(
-    Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })),
-  );
-  const desired = desiredLinearStatus(job);
-  return {
-    ...job,
-    ...(sync?.warning ? { linearStatusWarning: sync.warning } : {}),
-    ...(desired && !sync?.overridden && desired.revision > (sync?.revision ?? -1)
-      ? { linearStatusUpdatePending: true }
-      : {}),
-  };
-});
 
 const mayCancelOwnVm = (row: WorkflowJobRecord, userId: string) => {
   const job = row.record;
@@ -225,7 +189,6 @@ export const authorizeWorkflowRepository = Effect.fn("WorkflowsApi.authorize")(f
   else yield* requireVisibleRepository({ membership, repositoryId });
   return membership;
 });
-const isInvalid = Schema.is(WorkflowInvalidError);
 const sameManualControl = Schema.toEquivalence(WorkflowManualControl);
 export const respondToWorkflowJob = Effect.fn("WorkflowsApi.respond")(function* (
   params: { readonly repositoryId: string; readonly jobId: string },
@@ -550,299 +513,17 @@ const workflowVmFollowUp = Effect.fnUntraced(function* (
     generation: result.binding.generation,
   };
 });
-const sameDefinition = Schema.toEquivalence(WorkflowDefinition);
 const vmModels = ThreadVmRuntimeConfiguration.pipe(
   Effect.map(({ settings }) => settings?.workflowModelCatalog ?? null),
 );
-const encodeVmSubmissionKey = Schema.encodeSync(
-  Schema.fromJsonString(
-    Schema.Struct({
-      purpose: Schema.Literal("workflow-vm-run"),
-      organizationId: Schema.String,
-      repositoryId: Schema.String,
-      submitterUserId: Schema.String,
-      requestId: Schema.String,
-    }),
-  ),
-);
-const refuseBoardStageWorkflow = Effect.fnUntraced(function* (workflowId: string) {
-  if (yield* (yield* Workflows).ownedByBoard(workflowId))
-    return yield* new WorkflowInvalidError({
-      message: "This workflow belongs to a board stage. Change it on the board.",
-    });
-});
-export const saveRepositoryWorkflow = Effect.fn("WorkflowsApi.save")(function* (
-  repositoryId: string,
-  payload: typeof import("@t3tools/contracts/workflows").SaveRepositoryWorkflow.Type,
-) {
-  const membership = yield* authorizeWorkflowRepository(repositoryId, true);
-  yield* refuseBoardStageWorkflow(payload.workflowId);
-  const store = yield* Workflows;
-  const previous = yield* store.get(payload.workflowId);
-  if (
-    payload.definition.target.kind === "vm" &&
-    ((previous && previous.repositoryId !== repositoryId) ||
-      (previous?.revision ?? 0) !== payload.expectedRevision)
-  ) {
-    return yield* new WorkflowConflictError({
-      message: "This workflow changed. Reload it before saving; your draft has been retained.",
-    });
-  }
-  const saveContext = yield* prepareAutomationSave(
-    membership.organization.organizationId,
-    repositoryId,
-    membership.userId,
-    payload,
-    previous,
-  ).pipe(
-    Effect.mapError((cause) =>
-      isInvalid(cause) ? cause : new WorkflowPersistenceError({ cause }),
-    ),
-  );
-  const automationOffOnly =
-    previous?.repositoryId === repositoryId && isAutomationOffOnly(payload, previous);
-  if (payload.definition.target.kind === "vm") {
-    const lifecycleOnly =
-      previous?.repositoryId === repositoryId &&
-      previous.archived !== payload.archived &&
-      sameDefinition(previous.definition, payload.definition);
-    if (!lifecycleOnly && !automationOffOnly && !("proof" in saveContext)) {
-      const issue = vmWorkflowDefinitionIssue(
-        payload.definition.target.baseBranch,
-        payload.definition.steps,
-        yield* vmModels,
-      );
-      if (issue) return yield* new WorkflowInvalidError({ message: issue });
-    }
-  } else if (
-    !automationOffOnly &&
-    !payload.archived &&
-    !payload.automation?.enabled &&
-    (!previous ||
-      previous.repositoryId !== repositoryId ||
-      previous.archived ||
-      targetKey(previous.definition) !== targetKey(payload.definition) ||
-      !previous.automation?.trigger)
-  )
-    yield* validateWorkflowTarget(
-      membership.organization.organizationId,
-      repositoryId,
-      payload.definition,
-    );
-  return yield* store.save(
-    membership.organization.organizationId,
-    repositoryId,
-    payload,
-    saveContext,
-  );
-});
-
-export const runRepositoryWorkflow = Effect.fn("WorkflowsApi.run")(function* (
-  repositoryId: string,
-  payload: typeof RunRepositoryWorkflow.Type,
-) {
-  const membership = yield* authorizeWorkflowRepository(repositoryId);
-  yield* refuseBoardStageWorkflow(payload.workflowId);
-  const store = yield* Workflows;
-  const organizationId = membership.organization.organizationId;
-  const scope = { organizationId, repositoryId, submitterUserId: membership.userId };
-  const vmRequest = payload.expectedTargetKind === "vm";
-  const crypto = yield* Crypto.Crypto;
-  let submission: Parameters<typeof store.getVmSubmission>[0] | undefined;
-  if (vmRequest && payload.requestId) {
-    const digest = yield* crypto
-      .digest(
-        "SHA-256",
-        new TextEncoder().encode(
-          encodeVmSubmissionKey({
-            purpose: "workflow-vm-run",
-            ...scope,
-            requestId: payload.requestId,
-          }),
-        ),
-      )
-      .pipe(Effect.catch(() => relayInternalErrorResponse("internal_error")));
-    submission = {
-      ...scope,
-      jobId: Encoding.encodeHex(digest),
-      workflowId: payload.workflowId,
-      instruction: payload.instruction,
-    };
-    const previous = yield* store.getVmSubmission(submission);
-    if (previous) return jobForClient(previous);
-    if (payload.replayOnly)
-      return yield* new WorkflowSubmissionPendingError({
-        message: "The previous submission is still unconfirmed. Check again to recover its run.",
-      });
-  } else if (payload.requestId || payload.replayOnly) {
-    return yield* new WorkflowInvalidError({
-      message: "A VM submission ID is required to check a run.",
-    });
-  }
-  const attempt = admitRepositoryWorkflow(scope, payload, submission?.jobId);
-  if (!submission) return yield* attempt;
-  const original = submission;
-  return yield* attempt.pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        // A concurrent submission may have committed while this preflight was in flight.
-        const accepted = yield* store.getVmSubmission(original);
-        return accepted ? jobForClient(accepted) : yield* Effect.fail(error);
-      }),
-    ),
-  );
-});
-
-const admitRepositoryWorkflow = Effect.fn("WorkflowsApi.admitManual")(function* (
-  scope: {
-    readonly organizationId: string;
-    readonly repositoryId: string;
-    readonly submitterUserId: string;
-  },
-  payload: typeof RunRepositoryWorkflow.Type,
-  vmJobId: string | undefined,
-) {
-  const { organizationId, repositoryId, submitterUserId } = scope;
-  const store = yield* Workflows;
-  const workflow = yield* store.get(payload.workflowId);
-  if (
-    !workflow ||
-    workflow.repositoryId !== repositoryId ||
-    workflow.organizationId !== organizationId
-  )
-    return yield* tenancyNotFound("repository_not_found");
-  if (payload.expectedRevision !== undefined && payload.expectedRevision !== workflow.revision)
-    return yield* new WorkflowConflictError({
-      message: "The saved workflow changed. Review it and try again.",
-      workflowRevision: workflow.revision,
-    });
-  if (workflow.archived)
-    return yield* new WorkflowInvalidError({ message: "Restore this workflow before running it." });
-  if (workflow.definition.target.kind !== payload.expectedTargetKind)
-    return yield* workflowRunTargetChanged();
-  let vm: NonNullable<Parameters<typeof store.createManualJob>[1]["vm"]> | undefined;
-  if (workflow.definition.target.kind === "vm") {
-    const subjectIssue = workflowCommitSubjectStartIssue(workflow.definition);
-    if (subjectIssue) return yield* new WorkflowInvalidError({ message: subjectIssue });
-    const { settings } = yield* ThreadVmRuntimeConfiguration;
-    if (settings?.workflowExecutionEnabled !== true) return yield* vmWorkflowExecutionUnavailable();
-    if (!vmJobId)
-      return yield* new WorkflowInvalidError({
-        message: "A VM submission ID is required to run this workflow.",
-      });
-    if (!settings.workflowModelCatalog)
-      return yield* new WorkflowInvalidError({
-        message: "Verify the workflow VM build and its Codex models before running.",
-      });
-    const issue = vmWorkflowDefinitionIssue(
-      workflow.definition.target.baseBranch,
-      workflow.definition.steps,
-      settings.workflowModelCatalog,
-    );
-    if (issue) return yield* new WorkflowInvalidError({ message: issue });
-    yield* store.checkWorkflowVmSubmissionAccess(scope);
-    yield* store.requireWorkflowVmLimit(organizationId);
-    const codex = yield* store.getWorkflowVmCodexConnection(organizationId);
-    if (codex?.status !== "connected")
-      return yield* new WorkflowInvalidError({
-        message: "Connect Codex for this organization before running a VM workflow.",
-      });
-    const githubApp = yield* Effect.serviceOption(GithubApp);
-    if (Option.isNone(githubApp))
-      return yield* new WorkflowInvalidError({
-        message:
-          "Ask your Launchpad operator to configure the GitHub App before running this VM workflow.",
-      });
-    const github = yield* resolveWorkflowVmGitHub({
-      organizationId,
-      repositoryId,
-      baseBranch: workflow.definition.target.baseBranch,
-      publishingSteps: workflow.definition.steps,
-    }).pipe(
-      Effect.provideService(GithubApp, githubApp.value),
-      Effect.mapError((error) => {
-        if (error._tag === "SqlError") return new WorkflowPersistenceError({ cause: error });
-        if (!error.vmStartFailure) return error;
-        return new WorkflowInvalidError({
-          message: error.message,
-          vmStartFailure: error.vmStartFailure,
-          vmStartFailureRevision: workflow.revision,
-        });
-      }),
-    );
-    vm = { codexConnectionId: codex.connectionId, github };
-  } else {
-    yield* validateWorkflowTarget(organizationId, repositoryId, workflow.definition);
-  }
-  const jobId =
-    vmJobId ??
-    (yield* (yield* Crypto.Crypto).randomUUIDv4.pipe(
-      Effect.catch(() => relayInternalErrorResponse("internal_error")),
-    ));
-  const now = DateTime.formatIso(yield* DateTime.now);
-  const job = {
-    origin: { kind: "manual" as const, userId: submitterUserId },
-    jobId,
-    repositoryId,
-    workflowId: workflow.workflowId,
-    runtime: null,
-    instruction: payload.instruction,
-    status: "queued" as const,
-    detail: vm ? "Waiting for a VM slot." : null,
-    ...(vm ? { queueReason: { code: "vm_waiting_capacity" as const, retryAt: null } } : {}),
-    workflow: null,
-    progress: null,
-    createdAt: now,
-    updatedAt: now,
-  };
-  const saved = yield* store.createManualJob(
-    {
-      jobId,
-      repositoryId,
-      organizationId,
-      submitterUserId,
-      repositoryCanonicalKey: vm?.github.canonicalKey ?? null,
-      status: "queued",
-      record: job,
-      revision: 0,
-      leaseUntil: null,
-      pendingControl: null,
-      createdAt: now,
-      checkedAt: now,
-    },
-    {
-      expectedRevision: workflow.revision,
-      expectedTargetKind: payload.expectedTargetKind,
-      hasReviewedRevision: payload.expectedRevision !== undefined,
-      ...(vm ? { vm } : {}),
-    },
-  );
-  if (vm) return jobForClient(saved);
-  return (yield* refreshWorkflowJobForClient(jobId)) ?? job;
-});
 
 export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handlers) =>
   handlers
-    .handle("list", ({ params }) =>
+    .handle("readVmModels", ({ params }) =>
       Effect.gen(function* () {
-        const membership = yield* authorizeWorkflowRepository(params.repositoryId);
-        return {
-          workflows: yield* (yield* Workflows).list(params.repositoryId),
-          automationSupported: true,
-          automationSummaries: yield* automationSummaries(params.repositoryId).pipe(
-            Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
-          ),
-          vmAuthoring: { models: yield* vmModels },
-          vmExecutionAvailable:
-            (yield* ThreadVmRuntimeConfiguration).settings?.workflowExecutionEnabled === true,
-          vmAutomationAvailable: yield* vmAutomationAvailable(
-            membership.organization.organizationId,
-          ),
-        };
+        yield* authorizeWorkflowRepository(params.repositoryId);
+        return yield* vmModels;
       }).pipe(errors),
-    )
-    .handle("save", ({ params, payload }) =>
-      saveRepositoryWorkflow(params.repositoryId, payload).pipe(errors),
     )
     .handle("listJobs", ({ params }) =>
       Effect.gen(function* () {
@@ -858,7 +539,6 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
             repositoryId: record.repositoryId,
             workflowId: record.workflowId,
             runtime: record.runtime,
-            targetKind: record.vmAdmission ? ("vm" as const) : (record.runtime?.kind ?? "machine"),
             instruction: record.instruction.slice(0, 280),
             status: record.status,
             detail: record.detail?.slice(0, 500) ?? null,
@@ -878,9 +558,7 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
       Effect.gen(function* () {
         yield* authorizeWorkflowRepository(params.repositoryId);
         const page = yield* (yield* Workflows).pageJobs(params.repositoryId, query);
-        const recovery = yield* vmRecoveries(
-          page.jobs.filter((job) => job.targetKind === "vm").map((job) => job.jobId),
-        );
+        const recovery = yield* vmRecoveries(page.jobs.map((job) => job.jobId));
         return {
           ...page,
           jobs: page.jobs.map((job) => {
@@ -900,9 +578,6 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
         };
       }).pipe(errors),
     )
-    .handle("run", ({ params, payload }) =>
-      runRepositoryWorkflow(params.repositoryId, payload).pipe(errors),
-    )
     .handle("getJob", ({ params, query }) =>
       Effect.gen(function* () {
         const membership = yield* authorizeWorkflowRepository(params.repositoryId);
@@ -914,14 +589,12 @@ export const workflowsApi = HttpApiBuilder.group(RelayApi, "workflows", (handler
         )
           return yield* tenancyNotFound("repository_not_found");
         const job = (yield* refreshWorkflowJobForClient(params.jobId)) ?? jobForClient(row);
-        if (!job.vmAdmission) return yield* withLinearStatusWarning(job);
+        if (!job.vmAdmission) return job;
         const latestMembership = yield* authorizeWorkflowRepository(params.repositoryId);
         const latestRow = (yield* (yield* Workflows).getJob(params.jobId)) ?? row;
         if (latestRow.organizationId !== latestMembership.organization.organizationId)
           return yield* tenancyNotFound("repository_not_found");
-        const selected = yield* withViewerControls(latestRow, latestMembership).pipe(
-          Effect.flatMap(withLinearStatusWarning),
-        );
+        const selected = yield* withViewerControls(latestRow, latestMembership);
         const activity = yield* readWorkflowAgentActivity(
           (yield* RelayDb).$client,
           latestRow,

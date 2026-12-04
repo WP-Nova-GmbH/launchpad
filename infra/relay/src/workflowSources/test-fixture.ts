@@ -120,6 +120,7 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               "20261204113409_board_intake",
               "20261204122849_card_vms",
               "20261204132945_card_rebuilds",
+              "20261204142206_board_left_out_workflows",
             ].map(
               (name) =>
                 new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)

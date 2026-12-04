@@ -2,7 +2,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { stableStringify } from "@t3tools/shared/relaySigning";
-import type { WorkflowTrigger } from "@t3tools/contracts/workflows";
 
 export const WEBHOOK_PATH = "/webhooks/workflow-sources/linear";
 export const MAX_BODY_BYTES = 1_048_576;
@@ -138,13 +137,6 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
 });
 export type NormalizedEvent = Effect.Success<ReturnType<typeof normalize>>;
 export type IssueEvent = Extract<NormalizedEvent, { kind: "issue" }>;
-export const matches = (trigger: WorkflowTrigger, event: IssueEvent) =>
-  event.eligible &&
-  trigger.teamId === event.facts.teamId &&
-  trigger.labelIds.every((id) => event.facts.labelIds.includes(id)) &&
-  (trigger.event === "issue_created"
-    ? event.action === "create"
-    : event.entered && trigger.stateId === event.facts.stateId);
 export const verify = (bytes: Uint8Array, signature: string | undefined, secret: string) =>
   Effect.tryPromise({
     try: async () => {

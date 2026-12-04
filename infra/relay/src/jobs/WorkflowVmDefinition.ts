@@ -37,7 +37,11 @@ export const readVmRunDefinition = Effect.fnUntraced(function* (
   catalog: ThreadVmRuntimeSettings["workflowModelCatalog"],
 ) {
   const definition = yield* (yield* Workflows).get(job.workflowId);
-  if (!definition || definition.archived || definition.definition.target.kind !== "vm")
+  if (
+    !definition ||
+    (definition.archived && job.origin?.kind === "board") ||
+    definition.definition.target.kind !== "vm"
+  )
     return { kind: "missing" } as const;
   const subjectIssue =
     !automatic && workflowCommitSubjectStartIssue(definition.definition, job.board?.issueKey);

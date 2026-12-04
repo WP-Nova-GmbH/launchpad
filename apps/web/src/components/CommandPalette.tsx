@@ -2372,18 +2372,17 @@ function OpenCommandPaletteDialog(props: {
       kind: "action",
       value: "action:workflows",
       title: "Open workflows",
-      searchTerms: ["workflow", "automation", "jobs", "human review"],
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/workflows" });
-      },
-    });
-  if (hasCloudPublicConfig())
-    actionItems.push({
-      kind: "action",
-      value: "action:board",
-      title: "Open board",
-      searchTerms: ["board", "kanban", "stages", "cards", "linear", "issues"],
+      searchTerms: [
+        "workflow",
+        "jobs",
+        "human review",
+        "board",
+        "kanban",
+        "stages",
+        "cards",
+        "linear",
+        "issues",
+      ],
       icon: <KanbanIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
         const repositoryId = currentBoardRepository(
@@ -2392,8 +2391,8 @@ function OpenCommandPaletteDialog(props: {
           contextualProjectRef,
         );
         await (repositoryId
-          ? navigate({ to: "/workflows/$repositoryId/board", params: { repositoryId } })
-          : navigate({ to: "/workflows", search: { open: "board" } }));
+          ? navigate({ to: "/workflows/$repositoryId", params: { repositoryId } })
+          : navigate({ to: "/workflows" }));
       },
     });
 

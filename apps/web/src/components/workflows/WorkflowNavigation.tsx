@@ -1,7 +1,7 @@
 import { isElectron } from "../../env";
-import { useEffect, useMemo, useState } from "react";
+import { useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
@@ -15,11 +15,6 @@ import {
   type ExecutionEnvironmentDescriptor,
   type ThreadWorkflowJob,
 } from "@t3tools/contracts";
-import {
-  isTerminalWorkflowJob,
-  workflowIsFinishing,
-  type RepositoryWorkflowJob,
-} from "@t3tools/contracts/workflows";
 import {
   workflowJobReadAtom,
   workflowSessionKey,
@@ -35,20 +30,16 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { workflowRunsReturnForJob } from "./workflowRunsNavigation";
-import { useWorkflowClient, workflowError, WORKFLOW_REVIEW_ANCHOR } from "./workflowState";
+import { workflowError, WORKFLOW_REVIEW_ANCHOR } from "./workflowState";
 import {
   sameWorkflowResultCheckpoint,
   workflowResultCheckpoint,
-  type WorkflowResultCheckpoint,
   type WorkflowResultOrigin,
 } from "@t3tools/client-runtime/relay/workflow-result";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
     workflowOrigin?: WorkflowResultOrigin | undefined;
-    workflowReviewReturn?: WorkflowResultCheckpoint | undefined;
-    workflowMachineReviewVisitId?: string | undefined;
   }
 }
 
@@ -119,79 +110,15 @@ export function WorkflowConversationHeader({
 }: {
   conversation: NonNullable<ReturnType<typeof useWorkflowConversation>>;
 }) {
-  const { origin, environmentId, title, repository, readOnly, followUp, status } = conversation;
-  const call = useWorkflowClient(origin);
-  const runsReturn = useLocation({ select: ({ state }) => state.workflowRunsReturn });
-  const returnContext = workflowRunsReturnForJob(origin, origin.jobId, runsReturn);
+  const { origin, environmentId, title, repository, readOnly, followUp, status, job } =
+    conversation;
   const review = origin.reviewCheckpoint;
-  const machineReviewVisitId = useLocation({
-    select: ({ state }) => state.workflowMachineReviewVisitId,
-  });
-  const vmReview =
-    !machineReviewVisitId &&
-    (origin.workflowVmResultReader === true || origin.reviewVisitId !== undefined);
-  const reviewReadSource = useMemo(
-    () =>
-      review &&
-      !vmReview &&
-      (status === undefined || status === "awaiting_review" || status === "paused")
-        ? { origin, call }
-        : null,
-    [review, vmReview, status, origin, call],
-  );
-  const [reviewRead, setReviewRead] = useState<{
-    source: NonNullable<typeof reviewReadSource>;
-    job: RepositoryWorkflowJob;
-  } | null>(null);
-  useEffect(() => {
-    if (!reviewReadSource) return;
-    const { origin, call } = reviewReadSource;
-    let disposed = false;
-    let reading = false;
-    // Reviews can advance without a thread status change, including between adjacent Review steps.
-    const refresh = async () => {
-      if (reading || document.visibilityState === "hidden") return;
-      reading = true;
-      try {
-        const job = await call((client, token) =>
-          client.getWorkflowJob({
-            clerkToken: token,
-            repositoryId: origin.repositoryId,
-            jobId: origin.jobId,
-          }),
-        );
-        if (!disposed) setReviewRead({ source: reviewReadSource, job });
-      } catch {
-        if (!disposed) setReviewRead(null);
-      } finally {
-        reading = false;
-      }
-    };
-    const refreshOnVisibility = () => void refresh();
-    void refresh();
-    const timer = window.setInterval(refreshOnVisibility, 5000);
-    document.addEventListener("visibilitychange", refreshOnVisibility);
-    return () => {
-      disposed = true;
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", refreshOnVisibility);
-    };
-  }, [reviewReadSource]);
-  const freshJob = reviewRead?.source === reviewReadSource ? reviewRead.job : null;
-  const job = freshJob ?? conversation.job;
+  const vmReview = origin.workflowVmResultReader === true || origin.reviewVisitId !== undefined;
   const checkpoint = job?.progress?.checkpoint;
   const current = workflowResultCheckpoint(checkpoint);
   const pinned = review ?? origin.savedDiffCheckpoint;
   const matchesCurrent = pinned && current && sameWorkflowResultCheckpoint(pinned, current);
-  const activeMachineReview =
-    freshJob?.runtime?.kind === "machine" &&
-    freshJob.progress?.threadId === origin.threadId &&
-    !isTerminalWorkflowJob(freshJob.status) &&
-    freshJob.status !== "cancelling" &&
-    !workflowIsFinishing(freshJob) &&
-    (!freshJob.progress.resultSaving || freshJob.progress.resultSaving.state === "saved") &&
-    (freshJob.progress.underlyingStatus ?? freshJob.progress.status) === "awaiting_review";
-  const returnToReview = !!review && (vmReview || (!!matchesCurrent && activeMachineReview));
+  const returnToReview = !!review && vmReview;
   const reviewTitle =
     returnToReview && checkpoint?.checkpointId === review?.checkpointId
       ? job?.workflow?.definition.steps.find((step) => step.id === checkpoint?.stepId)?.title
@@ -255,15 +182,6 @@ export function WorkflowConversationHeader({
               to="/workflows/$repositoryId/jobs/$jobId"
               params={{ repositoryId: origin.repositoryId, jobId: origin.jobId }}
               hash={returnToReview ? WORKFLOW_REVIEW_ANCHOR : ""}
-              state={{
-                ...(review && !vmReview
-                  ? {
-                      workflowReviewReturn: review,
-                      workflowMachineReviewVisitId: machineReviewVisitId,
-                    }
-                  : {}),
-                ...(returnContext ? { workflowRunsReturn: returnContext } : {}),
-              }}
               hashScrollIntoView={false}
             />
           }

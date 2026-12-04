@@ -1,11 +1,14 @@
 import { intakeNotice, type PolledStore } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import { BOARD_SNAPSHOT_CARD_LIMIT, type BoardSnapshot } from "@t3tools/contracts/boards";
+import {
+  BOARD_SNAPSHOT_CARD_LIMIT,
+  type Board,
+  type BoardSnapshot,
+} from "@t3tools/contracts/boards";
 import type { RelayOrganizationMember, RelayRepositorySummary } from "@t3tools/contracts/relay";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { ArrowLeftIcon, RefreshCwIcon } from "lucide-react";
-import { useEffect } from "react";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
@@ -20,6 +23,7 @@ import { CardDrawer } from "./CardDrawer";
 import { CardWorkspace } from "./CardWorkspace";
 import { ClosedCards } from "./ClosedCards";
 import { NoBoard } from "./CreateBoard";
+import { EarlierRuns } from "./EarlierRuns";
 import {
   useBoardCardStore,
   useBoardStore,
@@ -27,11 +31,24 @@ import {
   usePolled,
   type BoardCall,
 } from "./boardHooks";
-import { RepositoryTabs } from "./RepositoryTabs";
 import { useCardActions } from "./useCardActions";
 
-type BoardView = "board" | "closed" | "settings";
-type BoardSearch = { cardId?: string; view?: "closed" | "settings" };
+type BoardView = "board" | "closed" | "settings" | "earlier";
+type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
+
+function useBoardRoute(
+  repositoryId: WorkflowScope["repositoryId"],
+  canEdit: boolean,
+  ready: boolean,
+) {
+  const navigate = useNavigate();
+  const search = useSearch({ from: "/workflows/$repositoryId/" });
+  const view: BoardView =
+    search.view === "settings" && !canEdit && ready ? "board" : (search.view ?? "board");
+  const go = (next: BoardSearch) =>
+    void navigate({ to: "/workflows/$repositoryId", params: { repositoryId }, search: next });
+  return { cardId: search.cardId, view, go };
+}
 
 export function BoardPage({
   scope,
@@ -44,8 +61,6 @@ export function BoardPage({
   repositories: ReadonlyArray<RelayRepositorySummary>;
   organizationAdmin: boolean;
 }) {
-  const navigate = useNavigate();
-  const search = useSearch({ from: "/workflows/$repositoryId/board" });
   const call = useWorkflowClient(scope);
   const store = useBoardStore(scope, call);
   const state = usePolled(store);
@@ -53,14 +68,12 @@ export function BoardPage({
   const actions = useCardActions({ scope, call, store });
   const snapshot = state.value;
   const canEdit = snapshot?.canEdit === true && !!snapshot.board;
-  const view: BoardView =
-    search.view === "settings" && !canEdit && snapshot ? "board" : (search.view ?? "board");
-  const go = (next: BoardSearch) =>
-    void navigate({
-      to: "/workflows/$repositoryId/board",
-      params: { repositoryId: scope.repositoryId },
-      search: next,
-    });
+  const { cardId, view, go } = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
+  const [reloads, setReloads] = useState(0);
+  const refresh = () => {
+    setReloads((count) => count + 1);
+    void store.refresh();
+  };
   return (
     <>
       <BoardHeader
@@ -70,7 +83,7 @@ export function BoardPage({
         canEdit={canEdit}
         hasBoard={!!snapshot?.board}
         onView={(next) => go(next === "board" ? {} : { view: next })}
-        onRefresh={() => void store.refresh()}
+        onRefresh={refresh}
       />
       {state.error ? (
         <BoardLoadError
@@ -79,29 +92,32 @@ export function BoardPage({
           onRetry={() => void store.refresh()}
         />
       ) : null}
-      {snapshot ? (
+      {view === "earlier" ? (
+        <EarlierRuns key={reloads} scope={scope} call={call} />
+      ) : snapshot ? (
         <BoardContent
           scope={scope}
           call={call}
           store={store}
           snapshot={snapshot}
           view={view}
+          reloads={reloads}
           actions={actions}
           go={go}
         />
       ) : state.error ? null : (
         <Spinner />
       )}
-      {search.cardId ? (
+      {cardId ? (
         <CardDrawerContainer
-          key={search.cardId}
+          key={cardId}
           scope={scope}
           call={call}
           store={store}
-          cardId={search.cardId}
+          cardId={cardId}
           readOnly={view === "closed"}
           members={members}
-          pending={actions.pendingCardId === search.cardId}
+          pending={actions.pendingCardId === cardId}
           organizationAdmin={organizationAdmin}
           onClose={() => go(view === "board" ? {} : { view })}
           onMove={actions.requestMove}
@@ -145,6 +161,7 @@ function BoardContent({
   store,
   snapshot,
   view,
+  reloads,
   actions,
   go,
 }: {
@@ -152,7 +169,8 @@ function BoardContent({
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   snapshot: BoardSnapshot;
-  view: BoardView;
+  view: Exclude<BoardView, "earlier">;
+  reloads: number;
   actions: ReturnType<typeof useCardActions>;
   go: (search: BoardSearch) => void;
 }) {
@@ -163,6 +181,7 @@ function BoardContent({
   if (view === "closed")
     return (
       <ClosedCards
+        key={reloads}
         scope={scope}
         call={call}
         onOpen={(card) => go({ view: "closed", cardId: card.cardId })}
@@ -200,7 +219,6 @@ function BoardHeader({
   onRefresh: () => void;
 }) {
   const navigate = useNavigate();
-  const desktop = useMediaQuery("(min-width: 48rem)");
   return (
     <>
       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -218,18 +236,12 @@ function BoardHeader({
             repositories={repositories}
             inline
             onSelect={(repositoryId) =>
-              void navigate({ to: "/workflows/$repositoryId/board", params: { repositoryId } })
+              void navigate({ to: "/workflows/$repositoryId", params: { repositoryId } })
             }
           />
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b pb-2">
-        <RepositoryTabs
-          repositoryId={entry.repository.repositoryId}
-          current="board"
-          size={desktop ? "compact" : "default"}
-          dense={desktop}
-        />
         <BoardViewSwitch
           view={view}
           canEdit={canEdit}
@@ -255,26 +267,32 @@ function BoardViewSwitch({
   onView: (view: BoardView) => void;
   onRefresh: () => void;
 }) {
-  const views = [
-    ["board", "Cards"],
-    ["closed", "Closed cards"],
-    ...(canEdit ? ([["settings", "Settings"]] as const) : []),
-  ] as const;
+  const views: ReadonlyArray<readonly [BoardView, string]> = hasBoard
+    ? [
+        ["board", "Cards"],
+        ["closed", "Closed cards"],
+        ["earlier", "Earlier runs"],
+        ...(canEdit ? ([["settings", "Settings"]] as const) : []),
+      ]
+    : [
+        ["board", "Board"],
+        ["earlier", "Earlier runs"],
+      ];
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      {hasBoard
-        ? views.map(([value, label]) => (
-            <Button
-              key={value}
-              size="sm"
-              variant={value === view ? "secondary" : "ghost"}
-              aria-pressed={value === view}
-              onClick={() => onView(value)}
-            >
-              {label}
-            </Button>
-          ))
-        : null}
+    <>
+      <div className="flex flex-wrap items-center gap-1">
+        {views.map(([value, label]) => (
+          <Button
+            key={value}
+            size="sm"
+            variant={value === view ? "secondary" : "ghost"}
+            aria-pressed={value === view}
+            onClick={() => onView(value)}
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
       <Tooltip>
         <TooltipTrigger
           render={
@@ -285,7 +303,7 @@ function BoardViewSwitch({
         </TooltipTrigger>
         <TooltipPopup>Refresh board</TooltipPopup>
       </Tooltip>
-    </div>
+    </>
   );
 }
 
@@ -361,7 +379,36 @@ function BoardSettings({
         </div>
         <BoardIntakeSettings scope={scope} call={call} store={store} board={board} />
       </section>
+      {board.leftOutWorkflows?.length ? (
+        <LeftOutWorkflows workflows={board.leftOutWorkflows} />
+      ) : null}
     </div>
+  );
+}
+
+function LeftOutWorkflows({ workflows }: { workflows: NonNullable<Board["leftOutWorkflows"]> }) {
+  return (
+    <section aria-labelledby="board-left-out-workflows" className="flex flex-col gap-3">
+      <div className="space-y-1">
+        <h2 id="board-left-out-workflows" className="text-base font-semibold">
+          Workflows left out
+        </h2>
+        <p className="text-sm text-muted-foreground">
+          These workflows did not become stages when this board was created.
+        </p>
+      </div>
+      <ul className="flex flex-col divide-y rounded-lg border">
+        {workflows.map((workflow) => (
+          <li
+            key={`${workflow.name}:${workflow.reason}`}
+            className="flex flex-col gap-0.5 px-3 py-2 text-sm"
+          >
+            <span className="font-medium">{workflow.name}</span>
+            <span className="text-muted-foreground">{workflow.reason}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 

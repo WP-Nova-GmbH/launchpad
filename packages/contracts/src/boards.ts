@@ -134,9 +134,16 @@ export const SaveBoardIntake = Schema.Struct({
 });
 export type SaveBoardIntake = typeof SaveBoardIntake.Type;
 
+export const BoardLeftOutWorkflow = Schema.Struct({
+  name: Schema.String.check(Schema.isMaxLength(120)),
+  reason: Schema.String.check(Schema.isMaxLength(500)),
+});
+export type BoardLeftOutWorkflow = typeof BoardLeftOutWorkflow.Type;
+
 export const Board = Schema.Struct({
   ...BoardDefinitionFields,
   intake: Schema.NullOr(BoardIntake),
+  leftOutWorkflows: Schema.optionalKey(Schema.Array(BoardLeftOutWorkflow)),
   boardId: RecordId,
   organizationId: TrimmedNonEmptyString,
   repositoryId: TrimmedNonEmptyString,

@@ -222,21 +222,20 @@ export function workflowDefinitionError(steps: ReadonlyArray<WorkflowStep>): str
   }
   return null;
 }
-export const WorkflowMachineTarget = Schema.Struct({
+const MachineTargetRecord = Schema.Struct({
   kind: Schema.Literal("machine"),
   environmentId: EnvironmentId,
   projectId: ProjectId,
 });
-export type WorkflowMachineTarget = typeof WorkflowMachineTarget.Type;
 export const WorkflowVmTarget = Schema.Struct({
   kind: Schema.Literal("vm"),
   baseBranch: Schema.NullOr(TrimmedNonEmptyString),
 });
-export const WorkflowTarget = Schema.Union([WorkflowMachineTarget, WorkflowVmTarget]);
+export const WorkflowTarget = Schema.Union([MachineTargetRecord, WorkflowVmTarget]);
 export type WorkflowTarget = typeof WorkflowTarget.Type;
 /** Saved intent is independent of the execution binding accepted by a job. */
 export const WorkflowRuntime = Schema.Union([
-  WorkflowMachineTarget,
+  MachineTargetRecord,
   Schema.Struct({ kind: Schema.Literal("vm"), threadId: ThreadId }),
 ]);
 export type WorkflowRuntime = typeof WorkflowRuntime.Type;
@@ -530,29 +529,6 @@ export function workflowCommitSubjectStartIssue(definition: WorkflowDefinition, 
 }
 
 const TriggerId = TrimmedNonEmptyString.check(Schema.isMaxLength(191));
-const TriggerBase = {
-  provider: Schema.Literal("linear"),
-  connectionId: TriggerId,
-  grantId: TriggerId,
-  teamId: TriggerId,
-  labelIds: Schema.Array(TriggerId).check(Schema.isMaxLength(100)),
-};
-export const WorkflowTrigger = Schema.Union([
-  Schema.Struct({ ...TriggerBase, event: Schema.Literal("issue_created") }),
-  Schema.Struct({ ...TriggerBase, event: Schema.Literal("entered_status"), stateId: TriggerId }),
-]);
-export type WorkflowTrigger = typeof WorkflowTrigger.Type;
-export const WorkflowAutomation = Schema.Struct({
-  enabled: Schema.Boolean,
-  trigger: Schema.NullOr(WorkflowTrigger),
-  statusUpdates: Schema.optional(
-    Schema.Struct({
-      inProgressStateId: TriggerId,
-      readyForReviewStateId: TriggerId,
-    }).check(Schema.makeFilter((value) => value.inProgressStateId !== value.readyForReviewStateId)),
-  ),
-});
-export type WorkflowAutomation = typeof WorkflowAutomation.Type;
 export const WorkflowEventFacts = Schema.Struct({
   issueId: TriggerId,
   teamId: TriggerId,
@@ -631,7 +607,6 @@ export function workflowIssueUrl(value: string): string | null {
 }
 
 export const RepositoryWorkflow = Schema.Struct({
-  automation: Schema.optional(WorkflowAutomation),
   workflowId: TrimmedNonEmptyString,
   organizationId: TrimmedNonEmptyString,
   repositoryId: TrimmedNonEmptyString,
@@ -759,12 +734,6 @@ export const WorkflowActionProgress = Schema.Struct({
 export const WorkflowJobProgress = Schema.Struct({
   skillPreparationFailed: Schema.optional(Schema.Literal(true)),
   agentRetryAttempt: Schema.optional(Revision),
-  linearStatus: Schema.optional(
-    Schema.Struct({
-      phase: Schema.Literals(["in_progress", "ready_for_review"]),
-      revision: Revision,
-    }),
-  ),
   resultSaving: Schema.optional(WorkflowResultSaving),
   executionReleased: Schema.optional(Schema.Boolean),
   /** Set by relay deletion admission, independently of whether an Agent ever started. */
@@ -889,8 +858,6 @@ export const RepositoryWorkflowJob = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
   /** Null until a definition is offered. An uncertain offer remains pinned. */
   workflow: Schema.NullOr(RepositoryWorkflow),
-  linearStatusWarning: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
-  linearStatusUpdatePending: Schema.optional(Schema.Boolean),
   progress: Schema.NullOr(WorkflowJobProgress),
   /** Relay response awaiting executor acknowledgement; derived from the durable pending control. */
   responsePending: Schema.optional(Schema.Boolean),
@@ -967,7 +934,6 @@ export const RepositoryWorkflowJobSummary = Schema.Struct({
   queueReason: Schema.optional(Schema.NullOr(WorkflowQueueReason)),
   vmRecovery: RepositoryWorkflowJob.fields.vmRecovery,
   originSummary: Schema.optional(WorkflowOriginSummary),
-  targetKind: Schema.optional(Schema.Literals(["machine", "vm"])),
   jobId: RepositoryWorkflowJob.fields.jobId,
   repositoryId: RepositoryWorkflowJob.fields.repositoryId,
   workflowId: RepositoryWorkflowJob.fields.workflowId,
@@ -1001,8 +967,11 @@ export type RepositoryWorkflowJobSummary = typeof RepositoryWorkflowJobSummary.T
 
 export const WorkflowJobListView = Schema.Literals(["active", "attention", "history"]);
 export type WorkflowJobListView = typeof WorkflowJobListView.Type;
+export const WorkflowJobOriginFilter = Schema.Literals(["classic", "board"]);
+export type WorkflowJobOriginFilter = typeof WorkflowJobOriginFilter.Type;
 export const WorkflowJobPageQuery = Schema.Struct({
   view: WorkflowJobListView,
+  origin: Schema.optionalKey(WorkflowJobOriginFilter),
   cursor: Schema.optionalKey(Schema.NonEmptyString.check(Schema.isMaxLength(2048))),
   limit: Schema.optionalKey(
     Schema.NumberFromString.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 100 })),
@@ -1141,22 +1110,6 @@ export const WorkflowControlResult = Schema.Struct({
 });
 export type WorkflowControlResult = typeof WorkflowControlResult.Type;
 
-export const SaveRepositoryWorkflow = Schema.Struct({
-  automation: Schema.optional(Schema.NullOr(WorkflowAutomation)),
-  workflowId: TrimmedNonEmptyString,
-  expectedRevision: Revision,
-  definition: WorkflowDefinition,
-  archived: Schema.Boolean,
-});
-export const RunRepositoryWorkflow = Schema.Struct({
-  workflowId: TrimmedNonEmptyString,
-  // Older clients did not identify the preview they reviewed.
-  expectedRevision: Schema.optionalKey(Revision),
-  expectedTargetKind: Schema.Literals(["machine", "vm"]),
-  instruction: Instruction,
-  requestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(128))),
-  replayOnly: Schema.optional(Schema.Boolean),
-});
 export const RespondToWorkflowJob = Schema.Union([
   Schema.Struct({
     operation: Schema.Literal("retry_saving"),
@@ -1226,11 +1179,6 @@ export class WorkflowInvalidError extends Schema.TaggedError<WorkflowInvalidErro
   },
   { httpApiStatus: 400 },
 ) {}
-export class WorkflowSubmissionPendingError extends Schema.TaggedError<WorkflowSubmissionPendingError>()(
-  "WorkflowSubmissionPendingError",
-  { message: Schema.String },
-  { httpApiStatus: 409 },
-) {}
 
 export function isTerminalWorkflowJob(status: RepositoryWorkflowJob["status"]): boolean {
   return status === "done" || status === "cancelled" || status === "failed";
@@ -1254,27 +1202,8 @@ export function workflowZones(
 export const isAutomaticWorkflowStep = (step: WorkflowStep) =>
   (step.kind === "agent" && !step.conversation) || step.kind === "action";
 
-/** Derived readiness is separate from the saved rule; absence means an older relay. */
-export const WorkflowAutomationSummary = Schema.Struct({
-  workflowId: Schema.String,
-  revision: Schema.Int,
-  state: Schema.Literals(["off", "on", "needs_attention"]),
-  reason: Schema.NullOr(Schema.String),
-});
-export type WorkflowAutomationSummary = typeof WorkflowAutomationSummary.Type;
-
 export const WorkflowVmModelCatalog = Schema.Struct({
   defaultModel: TrimmedNonEmptyString,
   models: Schema.Array(ServerProviderModel),
 });
 export type WorkflowVmModelCatalog = typeof WorkflowVmModelCatalog.Type;
-
-export const WorkflowCatalog = Schema.Struct({
-  workflows: Schema.Array(RepositoryWorkflow),
-  automationSupported: Schema.optional(Schema.Boolean),
-  vmExecutionAvailable: Schema.optional(Schema.Boolean),
-  vmAutomationAvailable: Schema.optional(Schema.Boolean),
-  automationSummaries: Schema.optional(Schema.Array(WorkflowAutomationSummary)),
-  vmAuthoring: Schema.optional(Schema.Struct({ models: Schema.NullOr(WorkflowVmModelCatalog) })),
-});
-export type WorkflowCatalog = typeof WorkflowCatalog.Type;

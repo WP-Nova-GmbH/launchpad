@@ -65,9 +65,9 @@ its original submitter. Both remain attributed after the prompt reaches the agen
 ## Boards
 
 **Board**:
-A repository's stages and the cards moving through them. Its intake and stages take the place of
-the repository's separate workflows, triggers and runs list.
-_Avoid_: Pipeline, kanban
+A repository's stages and the cards moving through them, and the only way to run work on that
+repository. A repository has at most one board.
+_Avoid_: Pipeline, kanban, workflow catalog
 
 **Stage**:
 A named place on a board with a description of when cards belong there and, optionally, steps
@@ -115,23 +115,28 @@ _Avoid_: Thread VM, which belongs to a single thread
 ## Workflows
 
 **Workflow**:
-A repository-owned, named, ordered set of steps describing how work is carried out and
-reviewed.
+The named, ordered set of steps a stage runs, describing how work is carried out and reviewed.
+Each stage owns its own; a repository has no separate set of workflows.
 
 **Skill mention**:
 A named reference to an organization skill in an Agent step's instructions, a reviewer's
-request for changes, or a chat message in a thread VM. On either a Machine or a VM, a workflow
-Agent pass requires every skill it mentions and uses the versions current when the pass starts.
+request for changes, or a chat message in a thread VM. A workflow Agent pass requires every
+skill it mentions and uses the versions current when the pass starts.
 
-**Workflow copy**:
-An independent workflow created from another workflow. Later edits to the source workflow
-do not change its copies.
+**Board copy**:
+An independent board created from another repository's board, with its stages, steps and routes
+and with intake off. Cards, history and env files stay behind, and later edits to the source do
+not change the copy.
 
 **Job**:
-A single execution of a repository workflow under the definition used at its start.
+A single execution of a stage's steps for one card, under the definition used at its start.
+
+**Earlier run**:
+A job a repository workflow ran before boards replaced them. Earlier runs stay readable from the
+board, next to its closed cards.
 
 **Job handoff**:
-An offer of a job to its selected execution environment, awaiting confirmation of acceptance.
+An offer of a job to the environment on its card VM, awaiting confirmation of acceptance.
 An uncertain handoff may still have started work.
 
 **Job completion**:
@@ -142,20 +147,12 @@ A workspace preparation's programs and background previews, retained as part of 
 after the initial setup command finishes. Docker-managed containers and system services have
 a separate lifecycle.
 
-**Event trigger**:
-A repository workflow's rule selecting external events using issue details at the time of the
-event. Later issue changes do not change which occurrences created existing jobs.
-
-**Trigger occurrence**:
-A distinct external event that matches a workflow's event trigger. Several occurrences may
-refer to the same issue.
+**Issue occurrence**:
+A distinct external event about an issue, applied to card intake once however often it is
+delivered. Several occurrences may refer to the same issue.
 
 **Workflow execution environment**:
-The actual environment running a particular workflow job, including a thread VM allocated for it.
-
-**Workflow execution target**:
-A workflow's configured choice of where jobs run, such as an enrolled organization environment or
-a dedicated thread VM. It is separate from the environment allocated to a particular job.
+The actual environment running a particular job, on its card VM.
 
 **Env file**:
 A dotenv file a repository keeps in the organization for one path in its checkout, such as
@@ -172,10 +169,6 @@ _Avoid_: Secret file
 
 **Secret-bearing workflow run**:
 A workflow VM run whose starting env files include at least one env secret.
-
-**Workflow zone**:
-A visual grouping derived from a workflow's steps that distinguishes automatic work from
-each checkpoint requiring human intervention. Steps determine what happens; zones show it.
 
 **Human checkpoint**:
 A workflow step that pauses the work until a person responds, either by reviewing a result
@@ -213,9 +206,9 @@ Several users may connect to the same workspace or site without sharing their au
 _Avoid_: Organization connection, shared company account
 
 **Automation connection**:
-An organization-managed authorization to use an external workspace or site for repository workflow
-events and issue context. Organization admins manage connection, reconnection, disconnection and
-explicit repository access; the allowed repositories' maintainers configure workflow triggers.
+An organization-managed authorization to use an external workspace or site for board intake and
+issue context. Organization admins manage connection, reconnection, disconnection and explicit
+repository access; the allowed repositories' maintainers configure their board's intake.
 
 **Write approver**:
 The owner of the personal issue-tracker connection used for a proposed change.
@@ -231,12 +224,8 @@ A group within a Linear workspace that owns issues and their workflow. It is dis
 Launchpad organization or repository.
 _Avoid_: Team when referring to Linear without qualification
 
-**Ready for Review**:
-The Linear status for work ready for human review. For a workflow, it starts at the Review
-checkpoint in Launchpad and carries through to review of the pull request.
-
 **Linear automation installation**:
-Launchpad's app identity installed in a Linear workspace for organization-managed workflow automation.
+Launchpad's app identity installed in a Linear workspace for organization-managed board intake.
 It uses the access granted to the app rather than the installing administrator's personal Linear access.
 
 **Jira automation authorization**:
@@ -275,13 +264,9 @@ is separate from ownership or visibility of the thread and from the agent accoun
 _Avoid_: Thread owner, billing account
 
 **Workflow VM allowance**:
-An organization's separate limit on workflow VMs that are starting or running, for both manual
-and event-triggered jobs. Paused or saved VMs do not consume it; it is independent of personal VM
-allowances and the selected Codex account's usage allowance.
-
-**Workflow VM follow-up window**:
-At least ten idle minutes given to an already-running VM after its workflow releases the workspace,
-keeping it warm for follow-up work. New work resets idleness; reclaiming capacity waits for that window to end.
+An organization's separate limit on workflow VMs that are starting or running, including card VMs.
+Cards beyond it wait in arrival order. Paused or saved VMs do not consume it; it is independent of
+personal VM allowances and the selected Codex account's usage allowance.
 
 **Environment move**:
 A transfer of a thread's active execution location and working state from one environment to

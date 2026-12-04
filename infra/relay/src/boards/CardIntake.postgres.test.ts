@@ -53,7 +53,62 @@ const jobStatus = Effect.fnUntraced(function* (jobId: string) {
   return row;
 });
 
+const insertEnabledClassicAutomation = Effect.fnUntraced(function* (time: number) {
+  const sql = (yield* RelayDb).$client;
+  const createdAt = Store.iso(time - 10_000);
+  const record = {
+    workflowId: "classic",
+    organizationId: "org",
+    repositoryId: "repo",
+    revision: 1,
+    definition: {
+      name: "Classic",
+      target: { kind: "vm", baseBranch: null },
+      steps: [
+        { id: "work", kind: "agent", title: "Work", instruction: "Work", modelSelection: null },
+      ],
+    },
+    archived: false,
+    automation: {
+      enabled: true,
+      trigger: {
+        provider: "linear",
+        connectionId: "connection",
+        grantId: "grant",
+        teamId: "team",
+        labelIds: ["agent"],
+        event: "entered_status",
+        stateId: "todo",
+      },
+    },
+    createdAt,
+    updatedAt: createdAt,
+  };
+  yield* sql`INSERT INTO relay_repository_workflows (workflow_id, repository_id, revision, record,
+      automation_enabled, source_application_id, source_workspace_id, trigger_team_id,
+      trigger_event, trigger_grant_id, routing_generation, effective_after, target_capability)
+    VALUES ('classic', 'repo', 1, ${sql.json(record)}, true, 'native-app', 'workspace', 'team',
+      'entered_status', 'grant', 1, ${createdAt}, ${sql.json({ proven: true })})`;
+});
+
 describe.skipIf(!databaseUrl)("card intake from Linear events (PostgreSQL)", () => {
+  it.effect("feeds Linear issues to board intake without starting classic workflows", () =>
+    withIntake(
+      Effect.gen(function* () {
+        const { todo, time } = yield* setup;
+        yield* insertEnabledClassicAutomation(time);
+        yield* deliver(linearIssue(time + 1));
+        expect((yield* openCardFor("issue")).stageId).toBe(todo.stageId);
+        const sql = (yield* RelayDb).$client;
+        expect(
+          yield* sql`SELECT
+            (SELECT count(*)::int FROM relay_workflow_jobs WHERE record->>'workflowId'='classic') AS jobs,
+            (SELECT count(*)::int FROM relay_workflow_admissions) AS admissions`,
+        ).toEqual([{ jobs: 0, admissions: 0 }]);
+      }),
+    ),
+  );
+
   it.effect("creates one card per issue and keeps its issue fields current", () =>
     withIntake(
       Effect.gen(function* () {

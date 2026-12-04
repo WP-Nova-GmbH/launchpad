@@ -98,8 +98,7 @@ import { Spinner } from "../ui/spinner";
 import { SavedWorkflowResultPicker } from "./SavedWorkflowResultPicker";
 import { WorkflowAlert } from "./WorkflowAlert";
 import { WorkflowOutcome } from "./WorkflowOutcome";
-import { useWorkflowClient, workflowError } from "./workflowState";
-import { WorkflowRequestNotSentError } from "./workflowOperations";
+import { useWorkflowClient, WorkflowRequestNotSentError, workflowError } from "./workflowState";
 
 const sameSavedResult = Schema.toEquivalence(WorkflowSavedResult);
 const isRequestFailed = Schema.is(ManagedRelay.ManagedRelayRequestFailedError);

@@ -17,21 +17,10 @@ import {
   type ReactTestRendererJSON,
 } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  OrchestrationDispatchCommandError,
-  ProjectId,
-  ThreadId,
-  TurnId,
-} from "@t3tools/contracts";
-import {
-  RelayMachineId,
-  RelayRepositoryId,
-  type RelayOrganizationProject,
-} from "@t3tools/contracts/relay";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { RelayRepositoryId } from "@t3tools/contracts/relay";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
   WORKFLOW_CONVERSATION_FINISH,
@@ -39,19 +28,11 @@ import {
   type RepositoryWorkflowJob,
   type WorkflowAgentMessageQuery,
 } from "@t3tools/contracts/workflows";
+import { workflowResultCheckpoint } from "@t3tools/client-runtime/relay/workflow-result";
 import {
-  workflowResultCheckpoint,
-  type WorkflowResultCheckpoint,
-} from "@t3tools/client-runtime/relay/workflow-result";
-import {
-  activateWorkflowJobView,
-  beginWorkflowJobRequest,
-  beginMachineWorkflowReview,
-  recordMachineWorkflowReviewDiff,
   recordSavedWorkflowReviewDiff,
   requireFreshWorkflowReviewRead,
   beginWorkflowReview,
-  settleWorkflowJobRequest,
   updateWorkflowDrafts,
   workflowDraftAtom,
   workflowJobReadAtom,
@@ -61,7 +42,6 @@ import {
 } from "@t3tools/client-runtime/relay/workflow-session";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../../rpc/atomRegistry";
 import { __setClientSettingsForTests, persistClientSettingsPatch } from "../../hooks/useSettings";
-import type { WorkflowRunsReturn } from "./workflowRunsNavigation";
 
 const fixture = vi.hoisted(() => ({
   call: vi.fn(),
@@ -73,9 +53,6 @@ const fixture = vi.hoisted(() => ({
   locationHash: "",
   locationKey: "workflow-run",
   confirmCurrentInput: true,
-  workflowMachineReviewVisitId: undefined as string | undefined,
-  workflowReviewReturn: undefined as WorkflowResultCheckpoint | undefined,
-  workflowRunsReturn: undefined as WorkflowRunsReturn | undefined,
 }));
 const fixtureRouter = {
   history: {
@@ -90,32 +67,28 @@ vi.mock("@tanstack/react-router", () => ({
   useLocation: ({
     select,
   }: {
-    select: (location: {
-      hash: string;
-      state: {
-        __TSR_key: string;
-        workflowMachineReviewVisitId: string | undefined;
-        workflowReviewReturn: WorkflowResultCheckpoint | undefined;
-        workflowRunsReturn: WorkflowRunsReturn | undefined;
-      };
-    }) => unknown;
-  }) =>
-    select({
-      hash: fixture.locationHash,
-      state: {
-        __TSR_key: fixture.locationKey,
-        workflowMachineReviewVisitId: fixture.workflowMachineReviewVisitId,
-        workflowReviewReturn: fixture.workflowReviewReturn,
-        workflowRunsReturn: fixture.workflowRunsReturn,
-      },
-    }),
+    select: (location: { hash: string; state: { __TSR_key: string } }) => unknown;
+  }) => select({ hash: fixture.locationHash, state: { __TSR_key: fixture.locationKey } }),
   Link: ({
     to,
     hash,
+    search,
     children,
     ref,
-  }: PropsWithChildren<{ to: string; hash?: string; ref?: Ref<HTMLAnchorElement> }>) =>
-    createElement("a", { href: hash ? `${to}#${hash}` : to, ref }, children),
+  }: PropsWithChildren<{
+    to: string;
+    hash?: string;
+    search?: Record<string, string>;
+    ref?: Ref<HTMLAnchorElement>;
+  }>) =>
+    createElement(
+      "a",
+      {
+        href: (hash ? `${to}#${hash}` : to) + (search ? `?${new URLSearchParams(search)}` : ""),
+        ref,
+      },
+      children,
+    ),
 }));
 vi.mock("../../cloud/managedRelayState", () => ({
   useOrganizationSkillSuggestions: () => ({
@@ -287,6 +260,42 @@ const job: RepositoryWorkflowJob = {
   createdAt: "2026-10-27",
   updatedAt: "2026-10-27",
 };
+const liveVmJob = {
+  ...job,
+  workflow: {
+    workflowId: job.workflowId,
+    repositoryId: job.repositoryId,
+    organizationId: scope.organizationId,
+    archived: false,
+    revision: 1,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    definition: {
+      name: "Implementation",
+      target: { kind: "vm", baseBranch: null },
+      steps: [
+        {
+          id: "agent",
+          title: "Agent",
+          kind: "agent",
+          instruction: "Implement",
+          modelSelection: null,
+        },
+      ],
+    },
+  },
+  runtime: { kind: "vm", threadId: job.progress!.threadId },
+  status: "running",
+  progress: {
+    ...job.progress!,
+    status: "running",
+    checkpoint: null,
+    stepId: "agent",
+    generation: 0,
+    hasThread: true,
+  },
+  agentActivity: { message: "Working", tool: null, updatedAt: "2026-11-27T09:18:12.000Z" },
+} satisfies RepositoryWorkflowJob;
 let renderer: ReactTestRenderer | undefined;
 function text(
   node: ReactTestInstance | ReactTestRendererJSON | ReactTestRendererJSON[] | string | null,
@@ -300,13 +309,11 @@ const view = (
   canConfigure = true,
   organizationAdmin = false,
   workflowScope = scope,
-  projects: readonly RelayOrganizationProject[] = [],
 ) => (
   <AppAtomRegistryProvider>
     <WorkflowJob
       scope={workflowScope}
       jobId={jobId}
-      projects={projects}
       canConfigure={canConfigure}
       organizationAdmin={organizationAdmin}
       refreshCatalog={fixture.refreshCatalog}
@@ -396,9 +403,6 @@ beforeEach(() => {
   fixture.locationHash = "";
   fixture.locationKey = "workflow-run";
   fixture.confirmCurrentInput = true;
-  fixture.workflowMachineReviewVisitId = undefined;
-  fixture.workflowReviewReturn = undefined;
-  fixture.workflowRunsReturn = undefined;
 });
 afterEach(async () => {
   await act(() => renderer?.unmount());
@@ -407,80 +411,55 @@ afterEach(async () => {
 });
 
 it.each([
-  { label: "History", view: "history", current: true },
-  { label: "Needs attention", view: "attention", current: true },
-  { label: "another run", view: "history", current: false, wrongJob: true },
-  { label: "another scope", view: "history", current: false, wrongScope: true },
-  { label: "a direct link", view: undefined, current: false },
-] as const)("returns from $label to the correct runs list", async (entry) => {
-  const scopeKey = workflowSessionKey(scope, "runs");
-  fixture.workflowRunsReturn = entry.view
-    ? {
-        scopeKey: "wrongScope" in entry ? "other-scope" : scopeKey,
-        view: entry.view,
-        row: { jobId: "wrongJob" in entry ? "other-job" : job.jobId, index: 13 },
-        loadedCount: 20,
-        scrollTop: 360,
-      }
-    : undefined;
-  await mount();
-  await press("Back to runs");
-
-  expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith({
-    to: "/workflows/$repositoryId",
-    params: { repositoryId: scope.repositoryId },
-    search: { tab: "runs" },
-    state: {
-      workflowRunsReturn: entry.current
-        ? fixture.workflowRunsReturn
-        : { scopeKey, view: "active", row: null, loadedCount: 0, scrollTop: 0 },
+  {
+    label: "an earlier run",
+    origin: undefined,
+    back: "Back to earlier runs",
+    search: "?view=earlier",
+  },
+  {
+    label: "a board card",
+    origin: {
+      kind: "board",
+      organizationId: scope.organizationId,
+      repositoryId: scope.repositoryId,
+      workflowId: "workflow",
+      boardId: "board",
+      cardId: "card",
+      visitId: "visit",
     },
+    back: "Back to card",
+    search: "?cardId=card",
+  },
+] as const)("returns from $label to where it was started", async ({ origin, back, search }) => {
+  fixture.call.mockResolvedValue({
+    ...job,
+    progress: { ...job.progress!, checkpoint: null },
+    ...(origin ? { origin } : {}),
   });
+  await mount();
+
+  const link = renderer!.root.findAllByType("a").find((node) => text(node).includes(back));
+  expect(link?.props.href).toBe(`/workflows/$repositoryId${search}`);
 });
 
-it("keeps Machine context when a completed run's checkout leaves the catalog", async () => {
+it("shows the run context of an earlier Machine run", async () => {
   const manual = {
     ...job,
     origin: { kind: "manual", userId: scope.accountId },
     createdAt: "2026-10-27T13:00:00.000Z",
   } satisfies RepositoryWorkflowJob;
-  const checkout = {
-    environmentId: EnvironmentId.make("original"),
-    projectId: ProjectId.make("project"),
-    machineId: RelayMachineId.make("studio"),
-    machineLabel: "Studio Mac",
-    title: "Launchpad",
-    repositoryCanonicalKey: null,
-    createdAt: manual.createdAt,
-    updatedAt: manual.createdAt,
-    catalogUpdatedAt: manual.createdAt,
-  } satisfies RelayOrganizationProject;
-  const other = {
-    ...checkout,
-    environmentId: EnvironmentId.make("other"),
-    machineLabel: "Other Mac",
-  };
   fixture.call.mockResolvedValue(manual);
-  await act(() => {
-    renderer = create(view("job", true, false, scope, [other, checkout]));
-  });
+  await mount();
 
   expect(text(runContext())).toContain("Manual");
-  expect(text(runContext())).toContain("Studio Mac");
-  expect(text(runContext())).toContain("Checkout  Launchpad");
-  expect(text(runContext())).not.toContain("Other Mac");
+  expect(text(runContext())).toContain("Machine");
   expect(text(runContext().findByType("time"))).toBe(
     new Date(manual.createdAt).toLocaleString(undefined, {
       dateStyle: "medium",
       timeStyle: "short",
     }),
   );
-
-  await act(() => renderer!.update(view("job", true, false, scope, [other])));
-  expect(text(runContext())).toContain("Machine");
-  expect(text(runContext())).toContain("Checkout details unavailable");
-  expect(text(runContext())).not.toContain("Other Mac");
-  expect(text(runContext())).not.toContain("Studio Mac");
 });
 
 it("keeps the full submission date when the Time format setting changes", async () => {
@@ -503,7 +482,7 @@ it("keeps the full submission date when the Time format setting changes", async 
 describe("successful run outcome", () => {
   const outcome = () => renderer!.root.findByType(WorkflowOutcome);
 
-  it("opens the pull request from the outcome and still offers Machine result actions", async () => {
+  it("opens the pull request from an earlier Machine run without Machine result actions", async () => {
     const pullRequestUrl = "https://github.com/example/launchpad/pull/42";
     fixture.call.mockResolvedValue({
       ...job,
@@ -515,45 +494,8 @@ describe("successful run outcome", () => {
     const link = outcome().findByType("a");
     expect(text(link)).toContain("Open pull request");
     expect(link.props.href).toBe(pullRequestUrl);
-    expect(findButton("Inspect result")).toBeDefined();
-    expect(findButton("Open conversation")).toBeDefined();
-  });
-
-  it("keeps polling a completed run until the final Linear status update settles", async () => {
-    fixture.call.mockResolvedValue({
-      ...job,
-      linearStatusUpdatePending: true,
-      linearStatusWarning: "Linear is temporarily unavailable.",
-    } satisfies RepositoryWorkflowJob);
-    await mount();
-
-    expect(text(outcome().findByType("h2"))).toBe("Workflow completed");
-    expect(text(renderer!.toJSON())).toContain("Linear is temporarily unavailable.");
-    vi.mocked(window.clearInterval).mockClear();
-    fixture.call.mockResolvedValue(job);
-    await pollRun();
-
-    expect(text(renderer!.toJSON())).not.toContain("Linear is temporarily unavailable.");
-    expect(window.clearInterval).toHaveBeenCalled();
-  });
-
-  it.each([
-    { hasDiff: true, action: "Inspect result" },
-    { hasDiff: false, action: "Open conversation" },
-  ])("puts $action in the completed Machine outcome", async ({ hasDiff, action }) => {
-    fixture.call.mockResolvedValue({
-      ...job,
-      progress: {
-        ...job.progress!,
-        hasThread: true,
-        checkpoint: hasDiff ? job.progress!.checkpoint : null,
-      },
-    } satisfies RepositoryWorkflowJob);
-    await mount();
-
-    expect(text(outcome().findByType("h2"))).toBe("Workflow completed");
-    expect(outcome().findAllByType("button")).toContain(findButton(action));
-    if (!hasDiff) expect(findButton("Inspect result")).toBeUndefined();
+    expect(findButton("Inspect result")).toBeUndefined();
+    expect(findButton("Open conversation")).toBeUndefined();
   });
 
   const vmJobWithFollowUp = {
@@ -595,68 +537,50 @@ describe("successful run outcome", () => {
     jobId: job.jobId,
   };
 
-  it.each([
-    { context: "History", current: true },
-    { context: "another run", current: false, wrongJob: true },
-    { context: "another scope", current: false, wrongScope: true },
-  ] as const)(
-    "waits for VM capacity, restores the workspace, and opens the authorized follow-up from $context",
-    async (entry) => {
-      fixture.workflowRunsReturn = {
-        scopeKey: "wrongScope" in entry ? "other-scope" : workflowSessionKey(scope, "runs"),
-        view: "history",
-        row: { jobId: "wrongJob" in entry ? "other-job" : job.jobId, index: 13 },
-        loadedCount: 40,
-        scrollTop: 360,
-      };
-      await mountVmFollowUp();
-      expect(text(renderer!.root)).toContain("Continue the conversation");
+  it("waits for VM capacity, restores the workspace, and opens the authorized follow-up", async () => {
+    await mountVmFollowUp();
+    expect(text(renderer!.root)).toContain("Continue the conversation");
 
-      const client = {
-        continueWorkflowVm: vi.fn().mockResolvedValue({
-          state: "waiting_capacity",
-          detail: "The workspace will open when a VM slot becomes available.",
-        }),
-        getWorkflowVmFollowUp: vi
-          .fn()
-          .mockResolvedValueOnce({
-            state: "restoring",
-            detail: "The saved disk is being attached.",
-          })
-          .mockResolvedValueOnce(restoredVm),
-      };
-      fixture.call.mockImplementation((operation) => operation(client, "token"));
-      await press("Continue in VM");
+    const client = {
+      continueWorkflowVm: vi.fn().mockResolvedValue({
+        state: "waiting_capacity",
+        detail: "The workspace will open when a VM slot becomes available.",
+      }),
+      getWorkflowVmFollowUp: vi
+        .fn()
+        .mockResolvedValueOnce({
+          state: "restoring",
+          detail: "The saved disk is being attached.",
+        })
+        .mockResolvedValueOnce(restoredVm),
+    };
+    fixture.call.mockImplementation((operation) => operation(client, "token"));
+    await press("Continue in VM");
 
-      expect(text(renderer!.root)).toContain("Waiting for a VM slot");
-      expect(client.continueWorkflowVm).toHaveBeenCalledExactlyOnceWith(followUpRequest);
-      expect(fixture.open).not.toHaveBeenCalled();
+    expect(text(renderer!.root)).toContain("Waiting for a VM slot");
+    expect(client.continueWorkflowVm).toHaveBeenCalledExactlyOnceWith(followUpRequest);
+    expect(fixture.open).not.toHaveBeenCalled();
 
-      await pollFollowUp();
-      expect(text(renderer!.root)).toContain("Restoring workspace");
-      expect(fixture.open).not.toHaveBeenCalled();
+    await pollFollowUp();
+    expect(text(renderer!.root)).toContain("Restoring workspace");
+    expect(fixture.open).not.toHaveBeenCalled();
 
-      await pollFollowUp();
-      expect(client.continueWorkflowVm).toHaveBeenCalledTimes(1);
-      expect(client.getWorkflowVmFollowUp.mock.calls).toEqual([
-        [followUpRequest],
-        [followUpRequest],
-      ]);
-      expect(fixture.open).toHaveBeenCalledWith(expect.objectContaining({ generation: 3 }));
-      expect(fixture.navigate).toHaveBeenCalledWith(
-        expect.objectContaining({
-          params: { environmentId: "restored-vm", threadId: "thread" },
-          state: {
-            workflowOrigin: expect.objectContaining({
-              jobId: job.jobId,
-              workflowVmFollowUpGeneration: 3,
-            }),
-            ...(entry.current ? { workflowRunsReturn: fixture.workflowRunsReturn } : {}),
-          },
-        }),
-      );
-    },
-  );
+    await pollFollowUp();
+    expect(client.continueWorkflowVm).toHaveBeenCalledTimes(1);
+    expect(client.getWorkflowVmFollowUp.mock.calls).toEqual([[followUpRequest], [followUpRequest]]);
+    expect(fixture.open).toHaveBeenCalledWith(expect.objectContaining({ generation: 3 }));
+    expect(fixture.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        params: { environmentId: "restored-vm", threadId: "thread" },
+        state: {
+          workflowOrigin: expect.objectContaining({
+            jobId: job.jobId,
+            workflowVmFollowUpGeneration: 3,
+          }),
+        },
+      }),
+    );
+  });
 
   it("offers role-appropriate recovery while the follow-up waits for the original Codex account", async () => {
     await mountVmFollowUp();
@@ -1437,88 +1361,14 @@ describe("workflow result location navigation", () => {
     },
   );
 
-  it("opens conversation and retries the exact completed result at the current destination", async () => {
-    fixture.workflowRunsReturn = {
-      scopeKey: workflowSessionKey(scope, "runs"),
-      view: "history",
-      row: { jobId: job.jobId, index: 13 },
-      loadedCount: 20,
-      scrollTop: 360,
-    };
-    fixture.open.mockRejectedValueOnce(new Error("Location unavailable"));
-    await mount();
-    await press("Inspect result");
-    expect(fixture.navigate).not.toHaveBeenCalled();
-    await press("Retry saved diff");
-    expect(fixture.select).toHaveBeenCalledWith(
-      { environmentId: "moved-vm", threadId: "thread" },
-      "saved-turn",
-    );
-    expect(fixture.panel).toHaveBeenCalledWith(
-      { environmentId: "moved-vm", threadId: "thread" },
-      "diff",
-    );
-    const destination = fixture.navigate.mock.calls[0]![0];
-    expect(destination.params).toEqual({ environmentId: "moved-vm", threadId: "thread" });
-    expect(destination.state({}).workflowRunsReturn).toEqual(fixture.workflowRunsReturn);
-    expect(destination.state({}).workflowOrigin).toEqual({
-      ...scope,
-      jobId: "job",
-      threadId: "thread",
-      workflowVmResultReader: true,
-      savedDiffCheckpoint: {
-        checkpointId: "checkpoint",
-        turnId: "saved-turn",
-        checkpointTurnCount: 3,
-      },
-    });
-    expect(fixture.open).toHaveBeenCalledWith(
-      expect.objectContaining({ workflowResult: { ...scope, originalEnvironmentId: "original" } }),
-    );
-    await press("Open conversation");
-    expect(fixture.navigate).toHaveBeenCalledTimes(2);
-    const conversationState = fixture.navigate.mock.calls[1]![0].state({});
-    expect(conversationState.workflowRunsReturn).toEqual(fixture.workflowRunsReturn);
-    expect(conversationState.workflowOrigin.savedDiffCheckpoint).toBeUndefined();
-    expect(job.runtime).toMatchObject({ kind: "machine", environmentId: "original" });
-  });
-  it("opens the active Machine review at its checkpoint without requiring a VM review visit", async () => {
-    const review = {
-      ...job,
-      status: "awaiting_review",
-      progress: { ...job.progress!, status: "awaiting_review" },
-    } satisfies RepositoryWorkflowJob;
-    fixture.call.mockResolvedValue(review);
-    fixture.open.mockResolvedValue({
-      _tag: "Success",
-      value: { environmentId: "original", threadId: "thread" },
-    });
-    await mount();
-    await press("Inspect saved diff");
-
-    expect(fixture.select).toHaveBeenCalledWith(
-      { environmentId: "original", threadId: "thread" },
-      "saved-turn",
-    );
-    expect(fixture.navigate.mock.calls[0]![0].state({}).workflowOrigin).toEqual({
-      ...scope,
-      jobId: "job",
-      threadId: "thread",
-      reviewCheckpoint: {
-        checkpointId: "checkpoint",
-        turnId: "saved-turn",
-        checkpointTurnCount: 3,
-      },
-    });
-  });
   it.each([false, true])(
     "lands at the review after loading and preserves focus moved during the read (%s)",
     async (movedFocus) => {
       const reply = deferred();
       const review = {
-        ...job,
+        ...vmReview,
         status: "awaiting_review",
-        progress: { ...job.progress!, status: "awaiting_review" },
+        progress: { ...vmReview.progress, status: "awaiting_review" },
       } satisfies RepositoryWorkflowJob;
       const body = {};
       const ownerDocument = { body, activeElement: body };
@@ -1545,576 +1395,13 @@ describe("workflow result location navigation", () => {
       expect(section.focus).toHaveBeenCalledTimes(movedFocus ? 0 : 1);
     },
   );
-  function cacheMachineReview() {
-    const review = {
-      ...job,
-      status: "awaiting_review",
-      progress: {
-        ...job.progress!,
-        status: "awaiting_review",
-        checkpoint: {
-          checkpointId: "checkpoint",
-          turnId: "saved-turn",
-          checkpointRef: "ref",
-          checkpointTurnCount: 3,
-          kind: "review",
-          role: "member",
-        },
-      },
-      viewerControls: { canApprove: true, canRespond: true, canCancel: true },
-    } satisfies RepositoryWorkflowJob;
-    activateWorkflowJobView(appAtomRegistry, scope, job.jobId);
-    const request = beginWorkflowJobRequest(appAtomRegistry, scope, job.jobId)!;
-    settleWorkflowJobRequest(appAtomRegistry, request, review);
-    return review;
-  }
-  function recordMachineDiff(
-    checkpoint: WorkflowResultCheckpoint,
-    visitId: string,
-    targetTurnId = checkpoint.turnId,
-  ) {
-    const threadId = ThreadId.make("thread");
-    recordMachineWorkflowReviewDiff(
-      appAtomRegistry,
-      { ...scope, jobId: job.jobId, threadId, reviewCheckpoint: checkpoint },
-      visitId,
-      {
-        threadId,
-        fromTurnCount: checkpoint.checkpointTurnCount - 1,
-        toTurnCount: checkpoint.checkpointTurnCount,
-        targetTurnId: TurnId.make(targetTurnId),
-        diff: "",
-        completeWorkflowReview: true,
-      },
-    );
-  }
-  function returnToMachineReview() {
-    const review = cacheMachineReview();
-    const checkpoint = workflowResultCheckpoint(review.progress.checkpoint)!;
-    const visitId = "inspected-review";
-    beginMachineWorkflowReview(
-      appAtomRegistry,
-      scope,
-      job.jobId,
-      visitId,
-      "source-run",
-      checkpoint,
-    );
-    recordMachineDiff(checkpoint, visitId);
-    fixture.locationHash = "workflow-review";
-    fixture.workflowMachineReviewVisitId = visitId;
-    fixture.workflowReviewReturn = checkpoint;
-    return review;
-  }
-  it.each([false, true])(
-    "handles focus on a direct jump between returns to the same review (focus moved: %s)",
-    async (movedFocus) => {
-      const review = returnToMachineReview();
-      const body = {};
-      const ownerDocument = { body, activeElement: body };
-      const section = { ownerDocument, scrollIntoView: vi.fn(), focus: vi.fn() };
-      fixture.call.mockResolvedValue(review);
-      await mount(true, {
-        createNodeMock: ({ props }) =>
-          (props as { id?: string }).id === "workflow-review" ? section : null,
-      });
-      expect(section.focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
-
-      const reply = deferred();
-      fixture.call.mockReturnValueOnce(reply.promise);
-      await act(() => {
-        fixture.locationKey = "earlier-review-return";
-        renderer!.update(view());
-      });
-      expect(text(renderer!.toJSON())).toContain("Checking the current review");
-      expect(section.focus).toHaveBeenCalledTimes(1);
-
-      if (movedFocus) ownerDocument.activeElement = {};
-      await act(async () => reply.resolve(review));
-      const expectedFocusCount = movedFocus ? 1 : 2;
-      expect(section.focus).toHaveBeenCalledTimes(expectedFocusCount);
-      expect(section.scrollIntoView).toHaveBeenCalledTimes(expectedFocusCount);
-
-      ownerDocument.activeElement = body;
-      await pollRun();
-      expect(section.focus).toHaveBeenCalledTimes(expectedFocusCount);
-    },
-  );
-  it.each([
-    "same checkpoint",
-    "changed checkpoint",
-    "earlier explicit link",
-    "earlier Browser Back",
-  ] as const)(
-    "checks the returned checkpoint before moving focus or allowing approval (%s)",
-    async (returnPath) => {
-      const reply = deferred();
-      const review = returnToMachineReview();
-
-      const refreshed = {
-        ...review,
-        progress: {
-          ...review.progress,
-          revision: review.progress.revision + 1,
-          checkpoint:
-            returnPath !== "same checkpoint"
-              ? {
-                  ...review.progress.checkpoint,
-                  checkpointId: "later",
-                  turnId: "updated-review-turn",
-                  checkpointTurnCount: 4,
-                }
-              : review.progress.checkpoint,
-        },
-      } satisfies RepositoryWorkflowJob;
-      if (returnPath === "earlier explicit link" || returnPath === "earlier Browser Back") {
-        const latest = workflowResultCheckpoint(refreshed.progress.checkpoint)!;
-        const latestVisitId = "latest-inspected-review";
-        beginMachineWorkflowReview(
-          appAtomRegistry,
-          scope,
-          job.jobId,
-          latestVisitId,
-          "other-return-entry",
-          latest,
-        );
-        recordMachineDiff(latest, latestVisitId);
-        fixture.workflowMachineReviewVisitId = undefined;
-        if (returnPath === "earlier Browser Back") {
-          fixture.locationKey = "source-run";
-          fixture.locationHash = "";
-          fixture.workflowReviewReturn = undefined;
-        }
-      }
-      fixture.call.mockReturnValueOnce(reply.promise).mockResolvedValue(refreshed);
-      const body = {};
-      const ownerDocument = { body, activeElement: body };
-      const heading = { ownerDocument, scrollIntoView: vi.fn(), focus: vi.fn() };
-      const section = { ownerDocument, scrollIntoView: vi.fn(), focus: vi.fn() };
-      await mount(true, {
-        createNodeMock: ({ type, props }) =>
-          type === "h1"
-            ? heading
-            : (props as { id?: string }).id === "workflow-review"
-              ? section
-              : null,
-      });
-      expect(text(renderer!.toJSON())).toContain("Checking the current review");
-      expect(findButton("Approve result").props.disabled).toBe(true);
-      await press("Approve result");
-      expect(fixture.call).toHaveBeenCalledTimes(1);
-      expect(section.focus).not.toHaveBeenCalled();
-      expect(heading.focus).not.toHaveBeenCalled();
-
-      await act(async () => reply.resolve(refreshed));
-
-      const changed = returnPath !== "same checkpoint";
-      if (returnPath === "earlier Browser Back") {
-        expect(heading.focus).not.toHaveBeenCalled();
-        expect(section.focus).not.toHaveBeenCalled();
-      } else {
-        const target = changed ? heading : section;
-        expect(target.scrollIntoView).toHaveBeenCalledExactlyOnceWith({ block: "start" });
-        expect(target.focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
-        expect((changed ? section : heading).focus).not.toHaveBeenCalled();
-      }
-      expect(text(renderer!.toJSON())).not.toContain("Checking the current review");
-      if (changed) {
-        expect(text(renderer!.toJSON())).toContain("Review changed");
-        expect(findButton("Approve result").props.disabled).toBe(true);
-        await press("Approve result");
-        expect(fixture.call).toHaveBeenCalledTimes(1);
-
-        await press("Inspect updated diff");
-        expect(fixture.select).toHaveBeenCalledWith(
-          { environmentId: "moved-vm", threadId: "thread" },
-          "updated-review-turn",
-        );
-        expect(
-          fixture.navigate.mock.calls[0]![0].state({}).workflowOrigin.reviewCheckpoint,
-        ).toEqual(workflowResultCheckpoint(refreshed.progress.checkpoint));
-      } else {
-        expect(text(renderer!.toJSON())).not.toContain("Review changed");
-        expect(findButton("Approve result").props.disabled).not.toBe(true);
-      }
-    },
-  );
-  it("uses the exact earlier visit proof for an explicit return to the same checkpoint", async () => {
-    const review = returnToMachineReview();
-    const checkpoint = workflowResultCheckpoint(review.progress.checkpoint)!;
-    beginMachineWorkflowReview(
-      appAtomRegistry,
-      scope,
-      job.jobId,
-      "another-uninspected-visit",
-      "other-entry",
-      checkpoint,
-    );
-    fixture.call.mockResolvedValue(review);
-    await mount();
-
-    expect(text(renderer!.toJSON())).not.toContain("Current diff needs inspection");
-    expect(findButton("Approve result").props.disabled).not.toBe(true);
-  });
-  it.each(["unloaded diff", "wrong turn", "visible matching diff"] as const)(
-    "gates approval after Browser Back to the first Run entry (%s)",
-    async (diffState) => {
-      const review = cacheMachineReview();
-      const checkpoint = workflowResultCheckpoint(review.progress.checkpoint)!;
-      fixture.call.mockResolvedValue(review);
-      fixture.open.mockResolvedValue(
-        Exit.succeed({ environmentId: "original", threadId: "thread" }),
-      );
-      await mount();
-      await press("Inspect saved diff");
-
-      const destination = fixture.navigate.mock.calls[0]![0].state({});
-      expect(destination.workflowOrigin.reviewCheckpoint).toEqual(checkpoint);
-      expect(destination.workflowMachineReviewVisitId).toEqual(expect.any(String));
-      if (diffState === "wrong turn") {
-        recordMachineDiff(checkpoint, destination.workflowMachineReviewVisitId, "earlier-turn");
-      } else if (diffState === "visible matching diff") {
-        recordMachineDiff(checkpoint, destination.workflowMachineReviewVisitId);
-      }
-
-      await act(() => renderer!.unmount());
-      renderer = undefined;
-      const fresh = deferred();
-      fixture.call.mockClear().mockReturnValueOnce(fresh.promise);
-      await mount();
-
-      expect(text(renderer!.toJSON())).toContain("Checking the current review");
-      expect(findButton("Approve result").props.disabled).toBe(true);
-      await press("Approve result");
-      expect(fixture.call).toHaveBeenCalledTimes(1);
-
-      await act(async () => fresh.resolve(review));
-      expect(text(renderer!.toJSON())).not.toContain("Checking the current review");
-      if (diffState === "visible matching diff") {
-        expect(findButton("Approve result").props.disabled).not.toBe(true);
-      } else {
-        expect(text(renderer!.toJSON())).toContain("Current diff needs inspection");
-        expect(findButton("Inspect saved diff").props.disabled).not.toBe(true);
-        expect(findButton("Approve result").props.disabled).toBe(true);
-        await press("Approve result");
-        expect(fixture.call).toHaveBeenCalledTimes(1);
-      }
-    },
-  );
-  it.each(["proof cleared", "freshly inspected", "review changed"] as const)(
-    "checks the original Machine visit after reload and Back (%s)",
-    async (outcome) => {
-      const review = cacheMachineReview();
-      const checkpoint = workflowResultCheckpoint(review.progress.checkpoint)!;
-      const originalHistoryState = {
-        __TSR_key: fixture.locationKey,
-        __TSR_index: 3,
-        unrelatedState: true,
-      };
-      let sourceState: unknown = originalHistoryState;
-      const history = {
-        get state() {
-          return sourceState;
-        },
-        replaceState: vi.fn((state: unknown) => {
-          sourceState = structuredClone(state);
-        }),
-      };
-      Object.assign(window, { history });
-      fixture.call.mockResolvedValue(review);
-      await mount();
-      await press("Inspect saved diff");
-
-      const destination = fixture.navigate.mock.calls[0]![0].state(sourceState);
-      expect(destination.workflowMachineReviewSource).toBeUndefined();
-      recordMachineDiff(checkpoint, destination.workflowMachineReviewVisitId);
-      expect(history.replaceState).toHaveBeenCalledTimes(1);
-      expect(sourceState).toEqual({
-        ...originalHistoryState,
-        workflowMachineReviewSource: {
-          runKey: workflowSessionKey(scope, job.jobId),
-          id: destination.workflowMachineReviewVisitId,
-          checkpoint,
-        },
-      });
-
-      await act(() => renderer!.unmount());
-      renderer = undefined;
-      setWorkflowSessionAccount(appAtomRegistry, null);
-      setWorkflowSessionAccount(appAtomRegistry, scope.accountId);
-      if (outcome !== "proof cleared")
-        recordMachineDiff(checkpoint, destination.workflowMachineReviewVisitId);
-      const fresh = deferred();
-      fixture.call.mockClear().mockReturnValueOnce(fresh.promise);
-      await mount();
-      expect(findButton("Approve result")).toBeUndefined();
-
-      await act(() =>
-        fresh.resolve(
-          outcome === "review changed"
-            ? {
-                ...review,
-                progress: {
-                  ...review.progress,
-                  revision: review.progress.revision + 1,
-                  checkpoint: {
-                    ...review.progress.checkpoint,
-                    checkpointId: "new-review",
-                    turnId: "new-turn",
-                  },
-                },
-              }
-            : review,
-        ),
-      );
-
-      if (outcome === "freshly inspected") {
-        expect(findButton("Approve result").props.disabled).not.toBe(true);
-        expect(text(renderer!.toJSON())).not.toContain("Current diff needs inspection");
-        const respond = vi.fn().mockResolvedValue(review);
-        fixture.call.mockImplementationOnce((operation) =>
-          operation({ respondToWorkflowJob: respond }, "token"),
-        );
-        await press("Approve result");
-        expect(respond).toHaveBeenCalledWith(
-          expect.objectContaining({
-            payload: {
-              operation: "approve",
-              checkpointId: checkpoint.checkpointId,
-              expectedRevision: review.progress.revision,
-            },
-          }),
-        );
-        return;
-      }
-      expect(text(renderer!.toJSON())).toContain(
-        outcome === "review changed" ? "Review changed" : "Current diff needs inspection",
-      );
-      expect(findButton("Approve result").props.disabled).toBe(true);
-      await press("Approve result");
-      expect(fixture.call).toHaveBeenCalledTimes(1);
-    },
-  );
-  it("does not open a Machine review diff after leaving its Run history entry", async () => {
-    const review = cacheMachineReview();
-    const opening = deferred();
-    fixture.call.mockResolvedValue(review);
-    fixture.open.mockReturnValueOnce(opening.promise);
-    await mount();
-    await press("Inspect saved diff");
-
-    fixture.locationKey = "other-run-entry";
-    await act(async () => {
-      opening.resolve(Exit.succeed({ environmentId: "original", threadId: "thread" }));
-      await opening.promise;
-    });
-    expect(fixture.navigate).not.toHaveBeenCalled();
-    expect(fixture.select).not.toHaveBeenCalled();
-  });
-  it("clears an old diff open and checks a new history entry for the same Run immediately", async () => {
-    const review = cacheMachineReview();
-    const checkpoint = workflowResultCheckpoint(review.progress.checkpoint)!;
-    const oldOpening = deferred();
-    const oldRead = deferred();
-    const fresh = deferred();
-    fixture.call
-      .mockResolvedValueOnce(review)
-      .mockReturnValueOnce(oldRead.promise)
-      .mockReturnValueOnce(fresh.promise);
-    fixture.open.mockReturnValueOnce(oldOpening.promise);
-    await mount();
-    await press("Inspect saved diff");
-    expect(findButton("Opening saved diff…")).toBeDefined();
-    await pollRun();
-
-    await act(() => {
-      beginMachineWorkflowReview(
-        appAtomRegistry,
-        scope,
-        job.jobId,
-        "returned-visit",
-        "original-visit-source",
-        checkpoint,
-      );
-      recordMachineDiff(checkpoint, "returned-visit");
-      fixture.locationKey = "other-run-entry";
-      fixture.locationHash = "workflow-review";
-      fixture.workflowReviewReturn = checkpoint;
-      fixture.workflowMachineReviewVisitId = "returned-visit";
-      renderer!.update(view());
-    });
-
-    expect(fixture.call).toHaveBeenCalledTimes(3);
-    expect(findButton("Opening saved diff…")).toBeUndefined();
-    expect(text(renderer!.toJSON())).toContain("Checking the current review");
-    expect(findButton("Approve result").props.disabled).toBe(true);
-
-    const staleInstruction = "Only from the older history entry";
-    await act(async () => oldRead.resolve({ ...review, instruction: staleInstruction }));
-    expect(text(renderer!.toJSON())).not.toContain(staleInstruction);
-    expect(findButton("Approve result").props.disabled).toBe(true);
-
-    await act(async () => fresh.resolve(review));
-    expect(findButton("Approve result").props.disabled).not.toBe(true);
-    const currentOpening = deferred();
-    fixture.open.mockReturnValueOnce(currentOpening.promise);
-    await press("Inspect saved diff");
-    expect(fixture.open).toHaveBeenCalledTimes(2);
-
-    const location = Exit.succeed({ environmentId: "original", threadId: "thread" });
-    await act(async () => oldOpening.resolve(location));
-    expect(fixture.navigate).not.toHaveBeenCalled();
-    expect(findButton("Opening saved diff…")).toBeDefined();
-
-    await act(async () => currentOpening.resolve(location));
-    expect(fixture.navigate).toHaveBeenCalledOnce();
-  });
-  it.each(["transport failure", "stale response"])(
-    "keeps approval blocked after a failed return check until a successful retry (%s)",
-    async (failure) => {
-      const review = returnToMachineReview();
-      const retry = deferred();
-      if (failure === "transport failure") {
-        fixture.call.mockRejectedValueOnce(new Error("Could not reach the relay"));
-      } else {
-        fixture.call.mockResolvedValueOnce({
-          ...review,
-          progress: { ...review.progress, revision: review.progress.revision - 1 },
-        } satisfies RepositoryWorkflowJob);
-      }
-      fixture.call.mockReturnValueOnce(retry.promise).mockResolvedValue(review);
-      await mount();
-
-      const notice = renderer!.root
-        .findAllByProps({ role: "alert" })
-        .find((alert) => text(alert).includes("Couldn’t verify the current review"));
-      expect(text(notice ?? null)).toContain(
-        failure === "transport failure"
-          ? "Could not reach the relay"
-          : "Approval needs a fresh check of the result you inspected.",
-      );
-      expect(findButton("Approve result").props.disabled).toBe(true);
-      await press("Approve result");
-      expect(fixture.call).toHaveBeenCalledTimes(1);
-
-      await press("Retry check");
-      expect(fixture.call).toHaveBeenCalledTimes(2);
-      expect(text(renderer!.toJSON())).toContain("Checking the current review");
-      expect(text(renderer!.toJSON())).not.toContain("Couldn’t verify the current review");
-      expect(findButton("Approve result").props.disabled).toBe(true);
-      await press("Approve result");
-      expect(fixture.call).toHaveBeenCalledTimes(2);
-
-      await act(async () => retry.resolve(review));
-      expect(text(renderer!.toJSON())).not.toContain("Couldn’t verify the current review");
-      expect(findButton("Retry check")).toBeUndefined();
-      expect(findButton("Approve result").props.disabled).not.toBe(true);
-    },
-  );
-  it.each([
-    {
-      action: "Inspect saved diff",
-      retry: "Retry saved diff",
-      pending: "Opening saved diff…",
-      otherAction: "Open conversation",
-    },
-    {
-      action: "Open conversation",
-      retry: "Retry conversation",
-      pending: "Opening conversation…",
-      otherAction: "Inspect saved diff",
-    },
-  ])(
-    "retries $action at the same Machine destination",
-    async ({ action, retry, pending, otherAction }) => {
-      const review = {
-        ...job,
-        status: "awaiting_review",
-        progress: { ...job.progress!, status: "awaiting_review" },
-      } satisfies RepositoryWorkflowJob;
-      const reply = deferred();
-      fixture.call.mockResolvedValue(review);
-      fixture.open
-        .mockRejectedValueOnce(new Error("Location unavailable"))
-        .mockReturnValueOnce(reply.promise);
-      await mount();
-      await press(action);
-      expect(text(renderer!.toJSON())).toContain("Location unavailable");
-      expect(fixture.navigate).not.toHaveBeenCalled();
-      expect(fixture.select).not.toHaveBeenCalled();
-
-      fixture.call.mockResolvedValue({
-        ...review,
-        progress: {
-          ...review.progress,
-          revision: review.progress.revision + 1,
-          checkpoint: {
-            ...review.progress.checkpoint!,
-            checkpointId: "new-checkpoint",
-            turnId: "new-turn",
-          },
-        },
-      });
-      await press("Refresh run");
-      expect(findButton("Inspect saved diff").props.disabled).toBe(false);
-      await press(retry);
-      expect(findButton(pending)).toBeDefined();
-      expect(findButton(otherAction).props.disabled).toBe(true);
-      expect(text(renderer!.toJSON())).not.toContain("Location unavailable");
-
-      const destination = { environmentId: "original", threadId: "thread" };
-      await act(async () => reply.resolve({ _tag: "Success", value: destination }));
-      expect(fixture.navigate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ to: "/$environmentId/$threadId", params: destination }),
-      );
-      const { workflowOrigin } = fixture.navigate.mock.calls[0]![0].state({});
-      if (action === "Inspect saved diff") {
-        expect(fixture.select).toHaveBeenCalledExactlyOnceWith(destination, "saved-turn");
-        expect(fixture.panel).toHaveBeenCalledExactlyOnceWith(destination, "diff");
-        expect(workflowOrigin.reviewCheckpoint).toEqual({
-          checkpointId: "checkpoint",
-          turnId: "saved-turn",
-          checkpointTurnCount: 3,
-        });
-      } else {
-        expect(fixture.select).not.toHaveBeenCalled();
-        expect(fixture.panel).not.toHaveBeenCalled();
-        expect(workflowOrigin.reviewCheckpoint).toBeUndefined();
-      }
-    },
-  );
-  it.each(["awaiting_review", "done"] as const)(
-    "keeps the same retry control mounted when a running Machine run becomes %s",
-    async (status) => {
-      fixture.call.mockResolvedValue({
-        ...job,
-        status: "running",
-        progress: { ...job.progress!, status: "running", checkpoint: null },
-      } satisfies RepositoryWorkflowJob);
-      fixture.open.mockRejectedValueOnce(new Error("Location unavailable"));
-      await mount();
-      await press("Open conversation");
-      const retry = findButton("Retry conversation");
-      expect(retry).toBeDefined();
-
-      fixture.call.mockResolvedValue({
-        ...job,
-        status,
-        progress: { ...job.progress!, revision: job.progress!.revision + 1, status },
-      } satisfies RepositoryWorkflowJob);
-      await pollRun();
-
-      expect(findButton("Retry conversation")).toBe(retry);
-      await press("Retry conversation");
-      expect(fixture.navigate).toHaveBeenCalledOnce();
-    },
-  );
   it("clears a failed result lookup when another run is selected", async () => {
     fixture.open.mockRejectedValueOnce(new Error("Previous run location unavailable"));
+    fixture.call.mockResolvedValue(liveVmJob);
     await mount();
     await press("Open conversation");
     expect(text(renderer!.toJSON())).toContain("Previous run location unavailable");
-    fixture.call.mockResolvedValue({ ...job, jobId: "other" });
+    fixture.call.mockResolvedValue({ ...liveVmJob, jobId: "other" });
     await act(async () => renderer!.update(view("other")));
     expect(text(renderer!.toJSON())).not.toContain("Previous run location unavailable");
     await press("Open conversation");
@@ -2124,6 +1411,7 @@ describe("workflow result location navigation", () => {
   it("releases its busy state when the relay session changes during lookup", async () => {
     const reply = deferred();
     fixture.open.mockReturnValueOnce(reply.promise);
+    fixture.call.mockResolvedValue(liveVmJob);
     await mount();
     await press("Open conversation");
     expect(conversationOpeningIsBlocked()).toBe(true);
@@ -2132,7 +1420,10 @@ describe("workflow result location navigation", () => {
       readClerkToken: () => Effect.succeed("replacement-token"),
     });
     await act(async () => {
-      reply.resolve({ _tag: "Success", value: { environmentId: "moved-vm", threadId: "thread" } });
+      reply.resolve({
+        _tag: "Success",
+        value: { environmentId: "moved-vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
       await reply.promise;
     });
     expect(fixture.navigate).not.toHaveBeenCalled();
@@ -2144,21 +1435,28 @@ describe("workflow result location navigation", () => {
     const oldReply = deferred();
     const newReply = deferred();
     fixture.open.mockReturnValueOnce(oldReply.promise).mockReturnValueOnce(newReply.promise);
+    fixture.call.mockResolvedValue(liveVmJob);
     await mount();
     await press("Open conversation");
-    fixture.call.mockResolvedValue({ ...job, jobId: "other" });
+    fixture.call.mockResolvedValue({ ...liveVmJob, jobId: "other" });
     await act(async () => renderer!.update(view("other")));
     expect(conversationOpeningIsBlocked()).toBe(false);
     await press("Open conversation");
     expect(fixture.open).toHaveBeenCalledTimes(2);
     await act(async () => {
-      oldReply.resolve({ _tag: "Success", value: { environmentId: "old-vm", threadId: "thread" } });
+      oldReply.resolve({
+        _tag: "Success",
+        value: { environmentId: "old-vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
       await oldReply.promise;
     });
     expect(fixture.navigate).not.toHaveBeenCalled();
     expect(conversationOpeningIsBlocked()).toBe(true);
     await act(async () => {
-      newReply.resolve({ _tag: "Success", value: { environmentId: "new-vm", threadId: "thread" } });
+      newReply.resolve({
+        _tag: "Success",
+        value: { environmentId: "new-vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
       await newReply.promise;
     });
     expect(conversationOpeningIsBlocked()).toBe(false);
@@ -2172,12 +1470,16 @@ describe("workflow result location navigation", () => {
     });
     const reply = { promise, resolve };
     fixture.open.mockReturnValue(reply.promise);
+    fixture.call.mockResolvedValue(liveVmJob);
     await mount();
     await press("Open conversation");
     await act(() => renderer!.unmount());
     renderer = undefined;
     await act(async () => {
-      reply.resolve({ _tag: "Success", value: { environmentId: "moved-vm", threadId: "thread" } });
+      reply.resolve({
+        _tag: "Success",
+        value: { environmentId: "moved-vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
       await reply.promise;
     });
     expect(fixture.navigate).not.toHaveBeenCalled();
@@ -2308,41 +1610,6 @@ describe("workflow run presentation", () => {
       checkpoint: { ...review.progress.checkpoint, role: "maintainer" },
     },
   } satisfies RepositoryWorkflowJob;
-  it("keeps saved diff opening and recovery visible while composing feedback", async () => {
-    const lookup = deferred();
-    const retry = deferred();
-    fixture.call.mockResolvedValue(review);
-    fixture.open.mockReturnValueOnce(lookup.promise).mockReturnValueOnce(retry.promise);
-    await mount();
-    await press("Inspect saved diff");
-    await press("Request changes");
-    const editor = () => renderer!.root.findByType("textarea");
-    await act(() => editor().props.onChange({ target: { value: "Add a regression test" } }));
-    expect(findButton("Opening saved diff…")).toBeDefined();
-
-    await act(async () =>
-      lookup.resolve(
-        Exit.fail(new OrchestrationDispatchCommandError({ message: "Location unavailable" })),
-      ),
-    );
-    const recovery = renderer!.root
-      .findAllByProps({ role: "alert" })
-      .find((alert) => text(alert).includes("Location unavailable"));
-    expect(text(recovery ?? null)).toContain("Retry saved diff");
-    expect(editor().props.value).toBe("Add a regression test");
-
-    await press("Retry saved diff");
-    expect(findButton("Opening saved diff…")).toBeDefined();
-    expect(editor().props.value).toBe("Add a regression test");
-    expect(fixture.navigate).not.toHaveBeenCalled();
-
-    await act(async () =>
-      retry.resolve(
-        Exit.fail(new OrchestrationDispatchCommandError({ message: "Location still unavailable" })),
-      ),
-    );
-    expect(text(renderer!.toJSON())).toContain("Location still unavailable");
-  });
   it("returns to review without losing feedback, stays closed on refresh, and restores it on request", async () => {
     fixture.call.mockResolvedValue(review);
     await mount();
@@ -2450,12 +1717,8 @@ describe("workflow run presentation", () => {
     expect(findButton("Submit answer")).toBeUndefined();
   });
 
-  it("lets a member inspect a maintainer-only Machine review without responding", async () => {
+  it("shows a member a maintainer-only review without responding", async () => {
     fixture.call.mockResolvedValue(maintainerReview);
-    fixture.open.mockResolvedValue({
-      _tag: "Success",
-      value: { environmentId: "original", threadId: "thread" },
-    });
     await mount(false);
 
     expect(text(currentTask())).toContain(
@@ -2464,14 +1727,6 @@ describe("workflow run presentation", () => {
     expect(findButton("Request changes")).toBeUndefined();
     expect(findButton("Approve result")).toBeUndefined();
     expect(currentTask().findAllByType("form")).toHaveLength(0);
-
-    await press("Inspect saved diff");
-    expect(fixture.select).toHaveBeenCalledWith(
-      { environmentId: "original", threadId: "thread" },
-      "saved-turn",
-    );
-    await press("Open conversation");
-    expect(fixture.navigate).toHaveBeenCalledTimes(2);
   });
 
   const unconfirmedAccess = "Response access couldn’t be confirmed. Refresh the run to try again.";
@@ -2580,11 +1835,15 @@ describe("workflow run presentation", () => {
   it.each(["input", "request_changes"] as const)(
     "shows the exact submitted %s while waiting and preserves a newer draft after acknowledgement",
     async (operation) => {
-      const active = operation === "input" ? inputCheckpoint : review;
+      const active = {
+        ...(operation === "input" ? inputCheckpoint : review),
+        runtime: { kind: "vm", threadId: job.progress!.threadId },
+      } satisfies RepositoryWorkflowJob;
       const pending: RepositoryWorkflowJob = {
         ...active,
         responsePending: true,
         pendingResponseOperation: operation,
+        pendingResponseId: "pending-response",
       };
       const key = workflowSessionKey(scope, job.jobId);
       const submitted = "Use staging first.\nAdd coverage for the retry path.";
@@ -2644,11 +1903,7 @@ describe("workflow run presentation", () => {
       expect(currentTask().findAllByType("textarea")).toHaveLength(0);
       expect(findButton("Back to review")).toBeUndefined();
       expect(findButton(operation === "input" ? "Submit answer" : "Send feedback")).toBeUndefined();
-      expect(findButton("Open conversation")).toBeDefined();
-      if (operation === "request_changes") {
-        expect(findButton("Inspect saved diff")).toBeDefined();
-        expect(findButton("Approve result")).toBeUndefined();
-      }
+      expect(findButton("Approve result")).toBeUndefined();
 
       // A relay retry can update the job timestamp while the same checkpoint is still waiting.
       fixture.call.mockResolvedValue({
@@ -3596,7 +2851,7 @@ describe("workflow run outcomes", () => {
       );
 
       await act(() => renderer!.unmount());
-      let focused = "Back to runs";
+      let focused = "Back to earlier runs";
       await mount(false, {
         createNodeMock({ props }) {
           const node = props as { role?: string; "aria-label"?: string; tabIndex?: number };
@@ -3631,14 +2886,14 @@ describe("workflow run outcomes", () => {
       await pressPage("Earlier messages");
       expect(text(activity())).toContain("Loading messages…");
       expect(messageGroup()).toBe(originalGroup);
-      focused = "Back to runs";
+      focused = "Back to earlier runs";
       await act(() => delayedPage.resolve(undefined));
       expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
       expect(messageGroup()).toBe(originalGroup);
-      expect(focused).toBe("Back to runs");
+      expect(focused).toBe("Back to earlier runs");
       all.push(reply(41));
       await pollRun();
-      expect(focused).toBe("Back to runs");
+      expect(focused).toBe("Back to earlier runs");
       expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
       await pressPage("Newer messages");
       expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
@@ -4344,7 +3599,7 @@ describe("workflow run outcomes", () => {
     } satisfies RepositoryWorkflowJob);
     await pollRun();
 
-    expect(text(currentRunTask())).toContain("Preparing the workspace");
+    expect(text(currentRunTask())).toContain("Preparing “Agent”");
     expect(text(currentRunTask())).not.toContain("Retry requested");
     expect(text(currentRunTask())).not.toContain(preparationFailure.progress.detail);
     expect(findButton("Retry preparation")).toBeUndefined();
@@ -4528,7 +3783,7 @@ describe("workflow run outcomes", () => {
       },
     } satisfies RepositoryWorkflowJob);
     await pollRun();
-    expect(text(currentRunTask())).toContain("Preparing the workspace");
+    expect(text(currentRunTask())).toContain("Preparing “Agent”");
     expect(progressSummary()).toContain("2 of 2");
 
     const laterAgent = {
@@ -4572,7 +3827,7 @@ describe("workflow run outcomes", () => {
       },
     } satisfies RepositoryWorkflowJob);
     await pollRun();
-    expect(text(currentRunTask())).not.toContain("Preparing the workspace");
+    expect(text(currentRunTask())).toContain("Preparing “Agent”");
     expect(progressSummary()).not.toContain("No steps started");
   });
 
@@ -4777,8 +4032,6 @@ describe("workflow run outcomes", () => {
       expect(findButton("Request changes")).toBeUndefined();
       expect(findButton("Approve result")).toBeUndefined();
       expect(findButton("Retry approval")).toBeUndefined();
-      expect(findButton("Inspect saved diff").props.disabled).not.toBe(true);
-      expect(findButton("Open conversation").props.disabled).not.toBe(true);
 
       const pending = {
         ...blocked,
@@ -5007,7 +4260,7 @@ describe("workflow run outcomes", () => {
     },
   });
 
-  it("offers the failed step's conversation from the outcome", async () => {
+  it("names the failed step in the outcome", async () => {
     fixture.call.mockResolvedValue({
       ...job,
       workflow,
@@ -5026,11 +4279,7 @@ describe("workflow run outcomes", () => {
     const content = text(renderer!.toJSON());
     expect(content).toContain("Agent failed");
     expect(content).toContain("The provider connection closed.");
-    expect(content.match(/Back to runs/g)).toHaveLength(1);
-    await press("Open conversation");
-
-    expect(fixture.open).toHaveBeenCalledOnce();
-    expect(fixture.navigate.mock.calls[0]![0].state({}).workflowOrigin.jobId).toBe(job.jobId);
+    expect(content.match(/Back to earlier runs/g)).toHaveLength(1);
   });
 
   it.each([
@@ -5314,76 +4563,6 @@ describe("queued workflow recovery", () => {
     viewerControls: undefined,
   } satisfies RepositoryWorkflowJob;
 
-  it.each([
-    {
-      run: unboundAutomaticRun,
-      code: "environment_offline",
-      detail: "Waiting for the selected environment to reconnect.",
-      title: "Machine is offline",
-      guidance: "Launchpad will retry automatically when the Machine reconnects.",
-    },
-    {
-      run: unboundAutomaticRun,
-      code: "environment_busy",
-      detail: "Another workflow is executing on this environment.",
-      title: "Machine is busy",
-      guidance: "Launchpad will retry automatically when the Machine is available.",
-    },
-    {
-      run: unboundAutomaticRun,
-      code: "environment_update",
-      detail: "Update this environment before running automatic workflows.",
-      title: "Machine update required",
-      guidance: "Update Launchpad on the Machine",
-    },
-    {
-      run: unboundManualRun,
-      code: "environment_offline",
-      detail: "Waiting for the selected environment to reconnect.",
-      title: "Machine is offline",
-      guidance: "Launchpad will retry automatically when the Machine reconnects.",
-    },
-    {
-      run: unboundManualRun,
-      code: "environment_busy",
-      detail: "Another workflow is executing on this environment.",
-      title: "Machine is busy",
-      guidance: "Launchpad will retry automatically when the Machine is available.",
-    },
-    {
-      run: unboundManualRun,
-      code: "environment_update",
-      detail: "Update this environment to a version that supports repository workflows.",
-      title: "Machine update required",
-      guidance: "change the workflow’s target to a supported Machine or ask a maintainer",
-    },
-  ] as const)(
-    "shows the Machine blocker for $code on a $run.origin.kind run before execution starts",
-    async ({ run, code, detail, title, guidance }) => {
-      fixture.call.mockResolvedValue(run);
-      await mount();
-      const status = headerStatus();
-      expect(text(runContext())).toContain("Pending");
-      expect(text(runContext())).not.toContain("Checkout details unavailable");
-
-      fixture.call.mockResolvedValue({
-        ...run,
-        detail,
-        queueReason: { code, retryAt: null },
-      });
-      await pollRun();
-
-      const content = text(renderer!.toJSON());
-      expect(content).toContain(title);
-      expect(content).toContain(guidance);
-      expect(content).not.toContain("Waiting for execution");
-      expect(content).not.toContain("Waiting for an execution target");
-      expect(content).not.toContain(detail);
-      expect(headerStatus()).toBe(status);
-      expect(text(status)).toContain(title);
-    },
-  );
-
   it.each([unboundAutomaticRun, unboundManualRun])(
     "keeps the generic blocker for a $origin.kind VM waiting to connect",
     async (run) => {
@@ -5401,27 +4580,6 @@ describe("queued workflow recovery", () => {
       expect(content).not.toContain("Machine is offline");
     },
   );
-
-  it("keeps a manual Machine diagnostic unless the typed blocker still matches", async () => {
-    const detail = "Another workflow is executing on this environment.";
-    fixture.call.mockResolvedValue({ ...unboundManualRun, detail });
-    await mount();
-
-    const content = () => text(renderer!.toJSON());
-    expect(content()).toContain(detail);
-    expect(content()).not.toContain("Machine is busy");
-
-    const newerDetail = "Waiting for the selected environment to reconnect or acknowledge the job.";
-    fixture.call.mockResolvedValue({
-      ...unboundManualRun,
-      detail: newerDetail,
-      queueReason: { code: "environment_busy", retryAt: null },
-    });
-    await pollRun();
-
-    expect(content()).toContain(newerDetail);
-    expect(content()).not.toContain("Machine is busy");
-  });
 
   const linearReconnect = {
     code: "source_reconnect",
@@ -5697,11 +4855,7 @@ it("reloads the catalog with a manual run refresh", async () => {
   expect(fixture.call).toHaveBeenCalledTimes(reads + 1);
 });
 
-it.each([
-  { action: "Open conversation", status: "awaiting_input" },
-  { action: "Resume workflow", status: "paused" },
-] as const)("keeps focus on $action when the run becomes $status", async ({ action, status }) => {
-  const pausing = status === "paused";
+it("keeps focus on Resume workflow when the run pauses", async () => {
   fixture.call.mockResolvedValue({
     ...job,
     status: "running",
@@ -5710,7 +4864,7 @@ it.each([
       status: "running",
       checkpoint: null,
       manualPauseSupported: true,
-      manualPause: pausing ? { state: "requested" } : null,
+      manualPause: { state: "requested" },
     },
   });
   const body = {};
@@ -5719,7 +4873,11 @@ it.each([
   await mount(true, {
     createNodeMock(element) {
       const { children } = element.props as PropsWithChildren;
-      if (element.type !== "button" || !Array.isArray(children) || !children.includes(action))
+      if (
+        element.type !== "button" ||
+        !Array.isArray(children) ||
+        !children.includes("Resume workflow")
+      )
         return null;
       // Detaching the old focused element sends DOM focus back to the body.
       if (nodes.includes(ownerDocument.activeElement)) ownerDocument.activeElement = body;
@@ -5738,24 +4896,15 @@ it.each([
   ownerDocument.activeElement = nodes[0]!;
   fixture.call.mockResolvedValue({
     ...job,
-    status,
+    status: "paused",
     progress: {
       ...job.progress!,
       revision: job.progress!.revision + 1,
-      status,
-      underlyingStatus: pausing ? "waiting_capacity" : status,
-      checkpoint: pausing
-        ? null
-        : {
-            kind: "input",
-            checkpointId: "rollout",
-            role: "member",
-            generation: 0,
-            stepId: "rollout",
-            question: "Where should this run first?",
-          },
+      status: "paused",
+      underlyingStatus: "waiting_capacity",
+      checkpoint: null,
       manualPauseSupported: true,
-      manualPause: pausing ? { state: "paused" } : null,
+      manualPause: { state: "paused" },
     },
   });
   await pollRun();
