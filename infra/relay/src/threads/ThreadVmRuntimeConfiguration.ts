@@ -11,12 +11,7 @@ export interface ThreadVmRuntimeSettings {
   readonly maxRunningVms: number;
   readonly publicRelayUrl: string;
   readonly autoPauseEnabled: boolean;
-  readonly autoBackupEnabled: boolean;
   readonly autoDeleteEnabled: boolean;
-  readonly replacementEnabled: boolean;
-  readonly restoreEnabled: boolean;
-  readonly resetEnabled: boolean;
-  readonly permanentDeleteEnabled?: boolean;
   readonly previewBaseUrl?: string;
 }
 

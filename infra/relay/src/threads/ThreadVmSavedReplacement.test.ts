@@ -188,11 +188,7 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                       maxRunningVms: 1,
                       publicRelayUrl: "https://relay.invalid",
                       autoPauseEnabled: false,
-                      autoBackupEnabled: true,
                       autoDeleteEnabled: false,
-                      replacementEnabled: true,
-                      restoreEnabled: true,
-                      resetEnabled: true,
                     },
                   }),
                 );

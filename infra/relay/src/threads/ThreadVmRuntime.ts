@@ -131,33 +131,9 @@ export const loadThreadVmRuntimeSettings = Effect.gen(function* () {
   const autoPauseEnabled = yield* Config.Boolean("RELAY_THREAD_VM_AUTO_PAUSE_ENABLED").pipe(
     Config.withDefault(false),
   );
-  // Keep automatic captures off until snapshot retention and physical GC are verified.
-  const autoBackupEnabled = yield* Config.Boolean("RELAY_THREAD_VM_AUTO_BACKUP_ENABLED").pipe(
-    Config.withDefault(false),
-  );
   const autoDeleteEnabled = yield* Config.Boolean("RELAY_THREAD_VM_AUTO_DELETE_ENABLED").pipe(
     Config.withDefault(false),
   );
-  const replacementEnabled = yield* Config.Boolean("RELAY_THREAD_VM_REPLACEMENT_ENABLED").pipe(
-    Config.withDefault(false),
-  );
-  const permanentDeleteEnabled = yield* Config.Boolean(
-    "RELAY_THREAD_VM_PERMANENT_DELETE_ENABLED",
-  ).pipe(Config.withDefault(false));
-  const resetEnabled = yield* Config.Boolean("RELAY_THREAD_VM_RESET_ENABLED").pipe(
-    Config.withDefault(false),
-  );
-  const restoreEnabled = yield* Config.Boolean("RELAY_THREAD_VM_RESTORE_ENABLED").pipe(
-    Config.withDefault(false),
-  );
-  if (replacementEnabled && !autoBackupEnabled)
-    return yield* new ThreadVmRuntimeConfigurationError({
-      message: "VM replacement requires verified backups to be enabled.",
-    });
-  if (autoDeleteEnabled && !autoBackupEnabled)
-    return yield* new ThreadVmRuntimeConfigurationError({
-      message: "Automatic VM deletion requires verified backups to be enabled.",
-    });
   const hostAddresses = (yield* Config.String("E2B_HOST_ADDRESSES").pipe(Config.withDefault("")))
     .split(",")
     .map((value) => value.trim());
@@ -255,12 +231,7 @@ export const loadThreadVmRuntimeSettings = Effect.gen(function* () {
     maxRunningVms,
     publicRelayUrl: publicRelayUrl.replace(/\/$/u, ""),
     autoPauseEnabled,
-    autoBackupEnabled,
     autoDeleteEnabled,
-    replacementEnabled,
-    restoreEnabled,
-    resetEnabled,
-    permanentDeleteEnabled,
   } satisfies ThreadVmRuntimeSettings;
 }).pipe(
   Effect.mapError((error) =>
@@ -278,8 +249,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
   const sql = (yield* RelayDb).$client;
   yield* makeThreadVmCapacityStore(sql).configure(settings.hostId, settings.maxRunningVms);
   const compute = makeE2BThreadVmCompute(settings.compute);
-  if (settings.permanentDeleteEnabled)
-    yield* makeThreadDeletionStore(sql).admitMirrored(settings.hostId);
+  yield* makeThreadDeletionStore(sql).admitMirrored(settings.hostId);
   const deleting =
     yield* sql`SELECT 1 FROM relay_thread_deletions WHERE host_id=${settings.hostId} AND phase!='completed' AND retry_at<=clock_timestamp() LIMIT 1`;
   if (deleting.length)
@@ -312,21 +282,19 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
       settings.hostId,
     ).runOne();
   yield* makeThreadVmMoveCleanupWorker(sql, compute, settings.hostId).runOne();
-  if (settings.restoreEnabled) {
-    const recovery =
-      yield* sql`SELECT 1 FROM relay_thread_vm_backup_recoveries WHERE host_id=${settings.hostId} AND phase IN ('pending','retaining','retained','stopped') AND retry_at<=clock_timestamp() LIMIT 1`;
-    if (recovery.length)
-      yield* makeThreadVmBackupRecoveryWorker(
-        sql,
-        yield* ThreadArtifactObjectStorage,
-        compute,
-        settings.hostId,
-      ).runOne();
-  }
+  const recovery =
+    yield* sql`SELECT 1 FROM relay_thread_vm_backup_recoveries WHERE host_id=${settings.hostId} AND phase IN ('pending','retaining','retained','stopped') AND retry_at<=clock_timestamp() LIMIT 1`;
+  if (recovery.length)
+    yield* makeThreadVmBackupRecoveryWorker(
+      sql,
+      yield* ThreadArtifactObjectStorage,
+      compute,
+      settings.hostId,
+    ).runOne();
   const restoring = yield* sql`SELECT 1 FROM relay_thread_vm_restores r
     WHERE r.host_id=${settings.hostId} AND r.retry_at<=clock_timestamp()
       AND (r.phase IN ('pending','preparing','prepared','aborting')
-        OR (${settings.restoreEnabled && settings.workflowExecutionEnabled === true}
+        OR (${settings.workflowExecutionEnabled === true}
           AND r.phase='committed' AND r.serving_requested AND r.boot_create_started_at IS NULL
           AND r.boot_receipt IS NULL AND r.boot_ingress_recovery_claim_id IS NULL
           AND EXISTS (SELECT 1 FROM relay_thread_vm_capacity c JOIN relay_thread_vm_allocations a USING(allocation_id)
@@ -351,27 +319,22 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     compute,
     settings.hostId,
     makeE2BThreadVmWarmRestoreBootstrap(settings.compute),
-    settings.restoreEnabled,
   ).runOne();
-  if (settings.restoreEnabled) {
-    const objects = yield* ThreadArtifactObjectStorage;
-    yield* makeThreadVmRestoreImportWorker(
-      sql,
-      objects,
-      makeE2BThreadVmRestoreImport(settings.compute),
-      makeE2BThreadVmServer(settings.compute),
-      settings.hostId,
-      makeE2BThreadVmRestoreCleanup(settings.compute),
-    ).runOne();
-  }
-  if (settings.resetEnabled)
-    yield* makeThreadVmResetImportWorker(
-      sql,
-      yield* ThreadArtifactObjectStorage,
-      makeE2BThreadVmRestoreImport(settings.compute),
-      makeE2BThreadVmServer(settings.compute),
-      settings.hostId,
-    ).runOne();
+  yield* makeThreadVmRestoreImportWorker(
+    sql,
+    yield* ThreadArtifactObjectStorage,
+    makeE2BThreadVmRestoreImport(settings.compute),
+    makeE2BThreadVmServer(settings.compute),
+    settings.hostId,
+    makeE2BThreadVmRestoreCleanup(settings.compute),
+  ).runOne();
+  yield* makeThreadVmResetImportWorker(
+    sql,
+    yield* ThreadArtifactObjectStorage,
+    makeE2BThreadVmRestoreImport(settings.compute),
+    makeE2BThreadVmServer(settings.compute),
+    settings.hostId,
+  ).runOne();
   const workflowEnabled = settings.workflowExecutionEnabled === true;
   const verifiedWorkflowBuild = workflowEnabled
     ? { templateRef: settings.compute.templateId, buildId: settings.templateBuildId }
@@ -562,7 +525,7 @@ export const reconcileThreadVmLeases = Effect.fn("relay.thread_vm.reconcile_leas
 /** Default-off admission shares final-save safety; each sweep examines at most eight candidates. */
 export const reconcileThreadVmIdleDeletion = Effect.fn("relay.thread_vm.reconcile_idle_deletion")(
   function* (settings: ThreadVmRuntimeSettings | undefined) {
-    if (!settings?.autoDeleteEnabled || !settings.autoBackupEnabled) return;
+    if (!settings?.autoDeleteEnabled) return;
     const sql = (yield* RelayDb).$client,
       objects = yield* ThreadArtifactObjectStorage;
     const worker = makeThreadVmIdleDeletionWorker(sql, objects, settings.hostId);
@@ -578,24 +541,13 @@ export const reconcileThreadVmBackups = Effect.fn("relay.thread_vm.reconcile_bac
   settings: ThreadVmRuntimeSettings | undefined,
 ) {
   if (!settings) return;
-  if (settings.autoBackupEnabled) yield* reconcileThreadVmIdleDeletion(settings);
+  yield* reconcileThreadVmIdleDeletion(settings);
   const sql = (yield* RelayDb).$client;
   const compute = makeE2BThreadVmCompute(settings.compute);
-  if (settings.replacementEnabled) {
-    const objects = yield* ThreadArtifactObjectStorage;
-    const replacements = makeThreadVmReplacementCoordinator(sql, objects);
-    for (let index = 0; index < 8; index++)
-      if (!(yield* replacements.runOne(settings.hostId))) break;
-  }
+  const replacements = makeThreadVmReplacementCoordinator(sql, yield* ThreadArtifactObjectStorage);
+  for (let index = 0; index < 8; index++) if (!(yield* replacements.runOne(settings.hostId))) break;
   yield* makeThreadVmBackupRetentionWorker(sql, compute, settings.hostId).runOne();
-  // Periodic policy can be off while a managed pause still needs its own save.
-  // Already dispatched captures must also reconcile and reopen after policy changes.
-  yield* makeThreadVmBackupWorker(
-    sql,
-    compute,
-    settings.hostId,
-    settings.autoBackupEnabled,
-  ).runOne();
+  yield* makeThreadVmBackupWorker(sql, compute, settings.hostId).runOne();
   // Admission only requests a drain. Independent recovery and a completed native
   // snapshot precede deletion of the source VM.
   const finalSaves =

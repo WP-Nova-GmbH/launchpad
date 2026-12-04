@@ -134,11 +134,7 @@ describe("verified event admission (PostgreSQL)", () => {
                 maxRunningVms: 1,
                 publicRelayUrl: "https://relay.test",
                 autoPauseEnabled: false,
-                autoBackupEnabled: false,
                 autoDeleteEnabled: false,
-                replacementEnabled: false,
-                restoreEnabled: false,
-                resetEnabled: false,
               },
             }),
           );

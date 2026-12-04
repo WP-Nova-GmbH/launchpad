@@ -19,8 +19,7 @@ const serialize = (row: ThreadDeletion) => ({
 export const permanentlyDeleteThread = Effect.fn("relay.api.thread.permanently_delete")(
   function* (threadId: string, input: RelayThreadDeletionRequest) {
     const { settings } = yield* ThreadVmRuntimeConfiguration;
-    if (!settings?.permanentDeleteEnabled)
-      return yield* relayInternalErrorResponse("upstream_unavailable");
+    if (!settings) return yield* relayInternalErrorResponse("upstream_unavailable");
     const { userId } = yield* RelayClientPrincipal,
       sql = (yield* RelayDb).$client,
       store = makeThreadDeletionStore(sql);

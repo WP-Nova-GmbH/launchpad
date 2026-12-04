@@ -363,7 +363,6 @@ export const openWorkflowVmFollowUp = Effect.fn("relay.workflow_vm.follow_up.ope
         ) {
           if (source.savedDiskIssue === "snapshot_unavailable")
             return restoreFailures.snapshot_unavailable;
-          if (!settings.restoreEnabled) return unavailable;
           if (source.codexState === "replaced") return codexReplaced;
           const allocationId = yield* crypto.randomUUIDv4;
           yield* makeThreadVmRestoreStore(sql, objects).begin({

@@ -250,11 +250,7 @@ const vmSettings = {
   maxRunningVms: 1,
   publicRelayUrl: "https://relay.test",
   autoPauseEnabled: false,
-  autoBackupEnabled: false,
   autoDeleteEnabled: false,
-  replacementEnabled: false,
-  restoreEnabled: false,
-  resetEnabled: false,
 } satisfies ThreadVmRuntimeSettings;
 
 const seedVmAutomation = Effect.gen(function* () {

@@ -95,11 +95,7 @@ const fixture = Effect.fnUntraced(function* () {
     maxRunningVms: 3,
     publicRelayUrl: "https://relay.test",
     autoPauseEnabled: false,
-    autoBackupEnabled: false,
     autoDeleteEnabled: false,
-    replacementEnabled: false,
-    restoreEnabled: false,
-    resetEnabled: false,
     previewBaseUrl: "https://previews.example.test",
   };
   const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>

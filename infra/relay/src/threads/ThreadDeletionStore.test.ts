@@ -37,7 +37,6 @@ const fixture = Effect.fnUntraced(function* () {
   const authorized = <A, E, R>(
     action: Effect.Effect<A, E, R>,
     userId: string = input.ownerUserId,
-    enabled = true,
   ) =>
     action.pipe(
       Effect.provideService(RelayDb, db),
@@ -58,12 +57,7 @@ const fixture = Effect.fnUntraced(function* () {
           maxRunningVms: 1,
           publicRelayUrl: "https://relay.invalid",
           autoPauseEnabled: false,
-          autoBackupEnabled: false,
           autoDeleteEnabled: false,
-          replacementEnabled: false,
-          restoreEnabled: false,
-          resetEnabled: false,
-          permanentDeleteEnabled: enabled,
         },
       }),
     );

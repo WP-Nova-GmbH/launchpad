@@ -141,11 +141,7 @@ const api = Effect.fnUntraced(function* (f: Effect.Success<ReturnType<typeof fix
   const db = yield* PgDrizzle.makeWithDefaults();
   yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at) VALUES('org',${f.input.actorUserId},'member','now','now')`;
   yield* f.sql`INSERT INTO relay_repository_access(repository_id,organization_id,user_id,role,created_at,updated_at) VALUES('repo','org',${f.input.actorUserId},'developer','now','now')`;
-  const authorize = <A, E, R>(
-    effect: Effect.Effect<A, E, R>,
-    userId = f.input.actorUserId,
-    enabled = true,
-  ) =>
+  const authorize = <A, E, R>(effect: Effect.Effect<A, E, R>, userId = f.input.actorUserId) =>
     effect.pipe(
       Effect.provideService(RelayDb, db),
       Effect.provideService(ThreadArtifactObjectStorage, f.objects),
@@ -168,11 +164,7 @@ const api = Effect.fnUntraced(function* (f: Effect.Success<ReturnType<typeof fix
           maxRunningVms: 1,
           publicRelayUrl: "https://relay.invalid",
           autoPauseEnabled: false,
-          autoBackupEnabled: false,
           autoDeleteEnabled: false,
-          replacementEnabled: false,
-          restoreEnabled: false,
-          resetEnabled: enabled,
         },
       }),
     );
@@ -439,26 +431,18 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
       );
-      it.effect(
-        "default-off reset API and revoked repository access cannot reserve an allocation",
-        () =>
-          Effect.scoped(
-            Effect.gen(function* () {
-              const f = yield* fixture(),
-                a = yield* api(f);
-              yield* Effect.flip(
-                a.authorize(resetThreadVm(f.threadId, a.payload), f.input.actorUserId, false),
-              );
-              expect(yield* f.resets.get(f.input.operationId)).toBeNull();
-              yield* f.sql`DELETE FROM relay_repository_access WHERE user_id=${f.input.actorUserId}`;
-              expect(
-                (yield* Effect.flip(a.authorize(resetThreadVm(f.threadId, a.payload))))._tag,
-              ).toBe("RelayTenancyNotFoundError");
-              expect(
-                yield* makeThreadVmAllocationStore(f.sql).get(f.input.allocationId),
-              ).toBeNull();
-            }),
-          ),
+      it.effect("revoked repository access cannot reserve an allocation", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture(),
+              a = yield* api(f);
+            yield* f.sql`DELETE FROM relay_repository_access WHERE user_id=${f.input.actorUserId}`;
+            expect(
+              (yield* Effect.flip(a.authorize(resetThreadVm(f.threadId, a.payload))))._tag,
+            ).toBe("RelayTenancyNotFoundError");
+            expect(yield* makeThreadVmAllocationStore(f.sql).get(f.input.allocationId)).toBeNull();
+          }),
+        ),
       );
       it.effect(
         "another organization administrator cannot reset, inspect or cancel a private thread",

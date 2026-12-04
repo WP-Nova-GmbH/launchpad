@@ -209,68 +209,12 @@ it.effect("refuses enabling provisioning with missing required settings", () =>
   }),
 );
 
-it.effect(
-  "keeps idle deletion disabled unless both deletion and verified backups are explicitly enabled",
-  () =>
-    Effect.gen(function* () {
-      const disabled = yield* load(configured);
-      expect(disabled?.autoDeleteEnabled).toBe(false);
-      expect(
-        (yield* Effect.result(load({ ...configured, RELAY_THREAD_VM_AUTO_DELETE_ENABLED: "true" })))
-          ._tag,
-      ).toBe("Failure");
-      const enabled = yield* load({
-        ...configured,
-        RELAY_THREAD_VM_AUTO_DELETE_ENABLED: "true",
-        RELAY_THREAD_VM_AUTO_BACKUP_ENABLED: "true",
-      });
-      expect(enabled?.autoDeleteEnabled).toBe(true);
-    }),
-);
-
-it.effect(
-  "keeps replacement disabled until verified backups and replacement are explicitly enabled",
-  () =>
-    Effect.gen(function* () {
-      expect((yield* load(configured))?.replacementEnabled).toBe(false);
-      expect(
-        (yield* Effect.result(load({ ...configured, RELAY_THREAD_VM_REPLACEMENT_ENABLED: "true" })))
-          ._tag,
-      ).toBe("Failure");
-      expect(
-        (yield* load({
-          ...configured,
-          RELAY_THREAD_VM_REPLACEMENT_ENABLED: "true",
-          RELAY_THREAD_VM_AUTO_BACKUP_ENABLED: "true",
-        }))?.replacementEnabled,
-      ).toBe(true);
-    }),
-);
-
-it.effect("keeps serving restores disabled until explicitly enabled", () =>
+it.effect("keeps idle deletion disabled until explicitly enabled", () =>
   Effect.gen(function* () {
-    expect((yield* load(configured))?.restoreEnabled).toBe(false);
+    expect((yield* load(configured))?.autoDeleteEnabled).toBe(false);
     expect(
-      (yield* load({ ...configured, RELAY_THREAD_VM_RESTORE_ENABLED: "true" }))?.restoreEnabled,
-    ).toBe(true);
-  }),
-);
-
-it.effect("keeps resetting VMs disabled until explicitly enabled", () =>
-  Effect.gen(function* () {
-    expect((yield* load(configured))?.resetEnabled).toBe(false);
-    expect(
-      (yield* load({ ...configured, RELAY_THREAD_VM_RESET_ENABLED: "true" }))?.resetEnabled,
-    ).toBe(true);
-  }),
-);
-
-it.effect("permanent deletion stays explicitly disabled until its release gates pass", () =>
-  Effect.gen(function* () {
-    expect((yield* load(configured))?.permanentDeleteEnabled).toBe(false);
-    expect(
-      (yield* load({ ...configured, RELAY_THREAD_VM_PERMANENT_DELETE_ENABLED: "true" }))
-        ?.permanentDeleteEnabled,
+      (yield* load({ ...configured, RELAY_THREAD_VM_AUTO_DELETE_ENABLED: "true" }))
+        ?.autoDeleteEnabled,
     ).toBe(true);
   }),
 );

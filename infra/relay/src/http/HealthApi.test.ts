@@ -30,11 +30,7 @@ const settings: ThreadVmRuntimeSettings = {
   maxRunningVms: 2,
   publicRelayUrl: "https://relay.example.test",
   autoPauseEnabled: false,
-  autoBackupEnabled: false,
   autoDeleteEnabled: false,
-  replacementEnabled: false,
-  restoreEnabled: false,
-  resetEnabled: false,
 };
 
 describe("relay health VM capability", () => {
@@ -42,24 +38,12 @@ describe("relay health VM capability", () => {
     { name: "reports an unconfigured host", settings: undefined, databaseFails: false },
     { name: "reports a configured host without exposing settings", settings, databaseFails: false },
     {
-      name: "reports only effective enabled features",
+      name: "reports the switched features that are on",
       settings: {
         ...settings,
         autoPauseEnabled: true,
-        autoBackupEnabled: true,
-        restoreEnabled: true,
-        permanentDeleteEnabled: true,
-        previewBaseUrl: "https://preview.example.test",
-      },
-      databaseFails: false,
-    },
-    {
-      name: "keeps backup-dependent workers inactive when backups are disabled",
-      settings: {
-        ...settings,
         autoDeleteEnabled: true,
-        replacementEnabled: true,
-        autoBackupEnabled: false,
+        previewBaseUrl: "https://preview.example.test",
       },
       databaseFails: false,
     },
@@ -123,14 +107,12 @@ describe("relay health VM capability", () => {
               startFromDraft: true,
               moveEnvironmentFiles: true,
               autoPause: testCase.settings?.autoPauseEnabled ?? false,
-              autoBackup: testCase.settings?.autoBackupEnabled ?? false,
-              autoDelete:
-                !!testCase.settings?.autoDeleteEnabled && testCase.settings.autoBackupEnabled,
-              replacement:
-                !!testCase.settings?.replacementEnabled && testCase.settings.autoBackupEnabled,
-              restore: testCase.settings?.restoreEnabled ?? false,
-              reset: testCase.settings?.resetEnabled ?? false,
-              permanentDelete: testCase.settings?.permanentDeleteEnabled ?? false,
+              autoBackup: testCase.settings !== undefined,
+              autoDelete: testCase.settings?.autoDeleteEnabled ?? false,
+              replacement: testCase.settings !== undefined,
+              restore: testCase.settings !== undefined,
+              reset: testCase.settings !== undefined,
+              permanentDelete: testCase.settings !== undefined,
               privatePreview: !!testCase.settings?.previewBaseUrl,
             },
           });

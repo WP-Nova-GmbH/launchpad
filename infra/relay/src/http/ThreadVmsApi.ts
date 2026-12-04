@@ -192,8 +192,7 @@ export const getThreadVmReplacementCandidates = Effect.fn(
 export const selectThreadVmReplacement = Effect.fn("relay.api.thread_vms.select_replacement")(
   function* (input: { requestId: string; victimAllocationId: string }) {
     const { settings } = yield* ThreadVmRuntimeConfiguration;
-    if (!settings?.replacementEnabled || !settings.autoBackupEnabled)
-      return yield* relayInternalErrorResponse("upstream_unavailable");
+    if (!settings) return yield* relayInternalErrorResponse("upstream_unavailable");
     const { userId } = yield* RelayClientPrincipal;
     const sql = (yield* RelayDb).$client,
       objects = yield* ThreadArtifactObjectStorage;

@@ -33,7 +33,7 @@ export const restoreThreadVm = Effect.fn("relay.api.thread_vm.restore")(function
   input: RelayThreadVmRestoreRequest,
 ) {
   const { settings } = yield* ThreadVmRuntimeConfiguration;
-  if (!settings?.restoreEnabled) return yield* relayInternalErrorResponse("upstream_unavailable");
+  if (!settings) return yield* relayInternalErrorResponse("upstream_unavailable");
   const { userId } = yield* RelayClientPrincipal,
     sql = (yield* RelayDb).$client,
     objects = yield* ThreadArtifactObjectStorage;
