@@ -15,6 +15,7 @@ import {
 } from "@t3tools/client-runtime/relay/threadVmControls";
 import * as Crypto from "expo-crypto";
 import { createPortableThreadCommandAtoms } from "@t3tools/client-runtime/relay/portableThreads";
+import { createRetiredThreadReconcilerAtom } from "@t3tools/client-runtime/relay/retiredThreadReconciler";
 import { useAtomValue } from "@effect/atom-react";
 import {
   createEnvironmentThreadDetailAtoms,
@@ -79,10 +80,18 @@ const navigationPlacementIndexAtom = createPortableThreadNavigationRefreshAtom(
   },
 );
 
+const retiredThreadReconcilerAtom = createRetiredThreadReconcilerAtom(connectionAtomRuntime, {
+  shellsAtom: environmentThreadShells.threadShellsAtom,
+  purge: baseThreadEnvironment.delete,
+});
+
 export const navigationThreadShellsAtom = createPortableThreadPresentationAtom({
   shellsAtom: environmentThreadShells.threadShellsAtom,
   relayUrl: threadMoveRelayUrl,
-  indexLoadedAtom: navigationPlacementIndexAtom,
+  indexLoadedAtom: Atom.make((get) => {
+    get(retiredThreadReconcilerAtom);
+    return get(navigationPlacementIndexAtom);
+  }),
 });
 
 const EMPTY_THREAD_STATE_ATOM = Atom.make(AsyncResult.success(EMPTY_ENVIRONMENT_THREAD_STATE)).pipe(

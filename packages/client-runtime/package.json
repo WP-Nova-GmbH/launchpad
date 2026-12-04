@@ -341,6 +341,10 @@
       "types": "./src/relay/threadVmControls.ts",
       "default": "./src/relay/threadVmControls.ts"
     },
+    "./relay/retiredThreadReconciler": {
+      "types": "./src/relay/retiredThreadReconciler.ts",
+      "default": "./src/relay/retiredThreadReconciler.ts"
+    },
     "./relay/threadRunOn": {
       "types": "./src/relay/threadRunOn.ts",
       "default": "./src/relay/threadRunOn.ts"
