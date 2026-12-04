@@ -75,7 +75,10 @@ import { WorkflowRun } from "./WorkflowRun";
 import { WorkflowJob } from "./WorkflowJob";
 import { WorkflowJobs } from "./WorkflowJobs";
 import { workflowRunsBackLocation } from "./workflowRunsNavigation";
-import { WorkflowRepositoryChooser, WorkflowRepositorySwitcher } from "./WorkflowRepositoryPicker";
+import { WorkflowRepositorySwitcher } from "./WorkflowRepositoryPicker";
+import { BoardPage } from "../boards/BoardPage";
+import { RepositoryLandingChooser } from "../boards/RepositoryLanding";
+import { RepositoryTabs } from "../boards/RepositoryTabs";
 import {
   useWorkflowClient,
   useWorkflowDrafts,
@@ -93,7 +96,7 @@ import {
 } from "./workflowState";
 import { updateWorkflowDrafts } from "@t3tools/client-runtime/relay/workflow-session";
 
-type WorkflowView = "catalog" | "builder" | "run" | "job";
+type WorkflowView = "catalog" | "builder" | "run" | "job" | "board";
 
 function openWorkflowEditorFromRow(event: MouseEvent<HTMLLIElement>) {
   const { currentTarget: row, target } = event;
@@ -241,6 +244,7 @@ function ConfiguredWorkflowsPage({ view }: { view: WorkflowView }) {
   const navigate = useNavigate();
   const router = useRouter();
   const params = useParams({ strict: false });
+  const search = useSearch({ strict: false });
   const repositoryId = "repositoryId" in params ? params.repositoryId : undefined;
   const [accessAttempt, setAccessAttempt] = useState(0);
   const selection = useMemo(
@@ -329,21 +333,16 @@ function ConfiguredWorkflowsPage({ view }: { view: WorkflowView }) {
   if (!entry || !scope)
     return (
       <WorkflowPageFrame>
-        <WorkflowRepositoryChooser
+        <RepositoryLandingChooser
           key={catalog.data.membership.organization.organizationId}
+          accountId={userId}
+          openBoard={"open" in search && search.open === "board"}
           repositories={catalog.data.repositories}
           canManageRepositories={catalog.data.membership.role === "admin"}
           onManageRepositories={() => {
             void navigate({
               to: "/settings/organization",
               hash: searchableSetting("organization-repositories").id,
-            });
-          }}
-          onSelect={(repositoryId) => {
-            void navigate({
-              to: "/workflows/$repositoryId",
-              params: { repositoryId },
-              search: { tab: "workflows" },
             });
           }}
         />
@@ -354,6 +353,18 @@ function ConfiguredWorkflowsPage({ view }: { view: WorkflowView }) {
     membership.userId === scope.accountId &&
     membership.organization.organizationId === scope.organizationId &&
     membership.role === "admin";
+  if (view === "board")
+    return (
+      <WorkflowPageFrame contentClassName="gap-3 md:pt-3">
+        <BoardPage
+          key={workflowSessionKey(scope, "board")}
+          scope={scope}
+          entry={entry}
+          repositories={catalog.data.repositories}
+          organizationAdmin={organizationAdmin}
+        />
+      </WorkflowPageFrame>
+    );
   return (
     <WorkflowRepositoryView
       key={workflowSessionKey(scope, "repository")}
@@ -1419,43 +1430,12 @@ function WorkflowRepositoryView({
       </div>
     );
   const catalogTabs = (
-    <div
-      className={cn("flex flex-wrap gap-2", catalogPage && "md:gap-1")}
-      role="tablist"
-      aria-label="Workflow catalog"
-    >
-      <Button
-        role="tab"
-        size={tabSize}
-        aria-selected={tab === "workflows"}
-        variant={tab === "workflows" ? "secondary" : "ghost"}
-        onClick={() =>
-          navigate({
-            to: "/workflows/$repositoryId",
-            params: { repositoryId: scope.repositoryId },
-            search: { tab: "workflows" },
-          })
-        }
-      >
-        Workflows
-      </Button>
-      <Button
-        role="tab"
-        size={tabSize}
-        aria-selected={tab === "runs"}
-        variant={tab === "runs" ? "secondary" : "ghost"}
-        onClick={() => {
-          if (tab === "runs") return;
-          void navigate({
-            to: "/workflows/$repositoryId",
-            params: { repositoryId: scope.repositoryId },
-            search: { tab: "runs" },
-          });
-        }}
-      >
-        Runs
-      </Button>
-    </div>
+    <RepositoryTabs
+      repositoryId={scope.repositoryId}
+      current={tab}
+      size={tabSize}
+      dense={catalogPage}
+    />
   );
   const refreshWorkflowsButton = (
     <Tooltip>

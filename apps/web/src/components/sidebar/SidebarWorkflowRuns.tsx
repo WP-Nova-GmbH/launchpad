@@ -31,6 +31,7 @@ import { runtime } from "../../lib/runtime";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { SidebarGroup, useSidebar, useSidebarVisibility } from "../ui/sidebar";
+import { BoardAttentionRow, useBoardAttention } from "./SidebarBoardAttention";
 
 export function SidebarWorkflowRuns() {
   const session = useAtomValue(managedRelaySessionAtom);
@@ -64,6 +65,7 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
     () => document.visibilityState !== "hidden",
     () => false,
   );
+  const attention = useBoardAttention(session, expanded);
   const listId = useId();
   const heading = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -126,6 +128,17 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
       <div id={listId} hidden={!expanded}>
         {expanded && (
           <>
+            {attention.cards.length > 0 && (
+              <ul className="flex flex-col gap-px" aria-label="Cards that need you">
+                {attention.cards.map((card) => (
+                  <BoardAttentionRow
+                    key={card.cardId}
+                    card={card}
+                    id={`${listId}-card-${card.cardId}`}
+                  />
+                ))}
+              </ul>
+            )}
             {page.jobs.length > 0 && (
               <ul className="flex flex-col gap-px">
                 {page.jobs.map((job) => (
@@ -145,7 +158,7 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
                   Retry
                 </Button>
               </div>
-            ) : page.jobs.length === 0 ? (
+            ) : page.jobs.length === 0 && attention.cards.length === 0 ? (
               <p className="px-2.5 py-1.5 text-xs text-sidebar-muted-foreground">
                 {page.total === 0 ? "No active runs" : "Loading runs…"}
               </p>

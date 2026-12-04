@@ -233,11 +233,28 @@ export const SaveBoard = Schema.Struct({
 });
 export type SaveBoard = typeof SaveBoard.Type;
 
+export const BOARD_TRAIL_VISIT_LIMIT = 20;
+
+export const BoardTrailVisit = Schema.Struct({
+  stageId: BoardStageId,
+  stageName: Label,
+  by: Schema.Literals(["linear", "person", "agent"]),
+  stopped: Schema.Boolean,
+});
+export type BoardTrailVisit = typeof BoardTrailVisit.Type;
+
+export const BoardCardTrail = Schema.Struct({
+  visitCount: Schema.Int,
+  visits: Schema.Array(BoardTrailVisit).check(Schema.isMaxLength(BOARD_TRAIL_VISIT_LIMIT)),
+});
+export type BoardCardTrail = typeof BoardCardTrail.Type;
+
 export const BoardSnapshot = Schema.Struct({
   board: Schema.NullOr(Board),
   canEdit: Schema.Boolean,
   cards: Schema.Array(BoardCardSummary),
   truncated: Schema.Boolean,
+  trails: Schema.optionalKey(Schema.Record(BoardCardId, BoardCardTrail)),
 });
 export type BoardSnapshot = typeof BoardSnapshot.Type;
 
@@ -287,3 +304,27 @@ export type BoardSource = typeof BoardSource.Type;
 
 export const BoardSourceList = Schema.Struct({ sources: Schema.Array(BoardSource) });
 export type BoardSourceList = typeof BoardSourceList.Type;
+
+export const BOARD_ATTENTION_LIMIT = 100;
+
+export const BoardAttentionCard = Schema.Struct({
+  cardId: BoardCardId,
+  repositoryId: TrimmedNonEmptyString,
+  repositoryName: Schema.String,
+  issueIdentifier: BoardIssue.fields.identifier,
+  title: BoardIssue.fields.title,
+  stageId: BoardStageId,
+  stageName: Schema.String,
+  stagePosition: Schema.Int,
+  stopReason: Schema.NullOr(CardStop.fields.reason),
+  jobStatus: Schema.NullOr(BoardCardJob.fields.status),
+  since: Timestamp,
+});
+export type BoardAttentionCard = typeof BoardAttentionCard.Type;
+
+export const BoardAttentionList = Schema.Struct({
+  organizationId: Schema.NullOr(TrimmedNonEmptyString),
+  cards: Schema.Array(BoardAttentionCard),
+  truncated: Schema.Boolean,
+});
+export type BoardAttentionList = typeof BoardAttentionList.Type;

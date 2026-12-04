@@ -1153,7 +1153,7 @@ const mergeMetadataPage = (previous: MetadataPage | null, page: MetadataPage) =>
 const discardMetadataOnError = (code: WorkflowSourceError["code"] | undefined) =>
   code === "reconnect_required" || code === "invalid_input" || code === "conflict";
 
-function MetadataPicker({
+export function MetadataPicker({
   scope,
   grantId,
   teamId,

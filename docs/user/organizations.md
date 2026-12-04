@@ -382,6 +382,38 @@ the env file and start a fresh run.
 Anyone who can run or continue the repository's VM workflows can have the agent read these files,
 including their secrets.
 
+## Boards
+
+A board moves a repository's Linear issues through stages, one card per issue. Open it from the
+repository's **Board** tab in Workflows or with **Open board** in the command palette. When a
+repository has a board, **Workflows** in the sidebar and **Settings → Organization → Repositories →
+Manage workflows** open it. Boards need Launchpad Connect and are available on web and desktop.
+
+Maintainers and admins choose **Create board**, or **Copy from repository** to reuse another
+board's stages. A copy brings no cards, and its intake starts off.
+
+The board's **Settings** edit its stages. A stage without steps holds cards until someone moves
+them. A stage with steps runs them on a VM when a card arrives, then the agent sends the card to
+one of the stage's routes, or to its default route. New cards start in the landing stage. If
+someone saves the board while you edit, reload and choose whether to keep your edits.
+
+**Intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
+any labels it must have, and optionally an In Progress status the issue moves to when an agent
+first works on it. Intake needs a Linear workspace that an organization admin allowed for the
+repository under [Workflow sources](#workflow-sources). A card closes when its issue is completed,
+canceled, archived, moved to another team, or loses an intake label. **Closed cards** lists them.
+
+Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
+waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails
+or is cancelled, when the agent gives no usable route, or after being sent back too many times.
+Move it or choose **Run again**. The trail on each card shows its recent moves: indigo for an
+agent, amber for a person, and red for a stop.
+
+When you approve a Review for a board job, choose where the card goes next. The default route is
+preselected and the agent's choice is labelled. Cards that need you or have stopped appear in the
+sidebar under **Workflow Runs**, in place of their stage jobs. Open a card to see its stage history
+and handoff notes.
+
 ## Machines
 
 Machines are existing computers an admin connects to the organization. Every member can see

@@ -10,6 +10,7 @@ import { WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
+import * as BoardAttention from "../boards/BoardAttention.ts";
 import * as BoardCardReads from "../boards/BoardCardReads.ts";
 import * as BoardCards from "../boards/BoardCards.ts";
 import * as BoardIntakeSave from "../boards/BoardIntakeSave.ts";
@@ -153,6 +154,11 @@ export const listBoardSources = Effect.fn("BoardsApi.sources")(function* () {
   return { sources: sources.toSorted((a, b) => a.repositoryName.localeCompare(b.repositoryName)) };
 });
 
+export const listBoardAttention = Effect.fn("BoardsApi.attention")(function* () {
+  const { userId } = yield* RelayClientPrincipal;
+  return yield* BoardAttention.listAttention(userId);
+});
+
 const errors = mapRelayCommonApiErrors("not_authorized");
 
 export const boardsApi = HttpApiBuilder.group(RelayApi, "boards", (handlers) =>
@@ -177,5 +183,6 @@ export const boardsApi = HttpApiBuilder.group(RelayApi, "boards", (handlers) =>
     .handle("pageClosedCards", ({ params, query }) =>
       pageClosedBoardCards(params.repositoryId, query).pipe(errors),
     )
-    .handle("sources", () => listBoardSources().pipe(errors)),
+    .handle("sources", () => listBoardSources().pipe(errors))
+    .handle("attention", () => listBoardAttention().pipe(errors)),
 );

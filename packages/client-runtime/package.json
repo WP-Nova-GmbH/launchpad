@@ -4,6 +4,10 @@
   "type": "module",
   "exports": {
     "./organizationSkillMentions": "./src/organizationSkillMentions.ts",
+    "./relay/board": {
+      "types": "./src/relay/board/index.ts",
+      "default": "./src/relay/board/index.ts"
+    },
     "./relay/workflow-saved-results": {
       "types": "./src/relay/workflowSavedResults.ts",
       "default": "./src/relay/workflowSavedResults.ts"

@@ -1,0 +1,173 @@
+import {
+  boardRequestError,
+  moveBoardCard,
+  moveCancellation,
+  moveCancellationLabels,
+  runBoardStageAgain,
+  type MoveCancellation,
+  type PolledStore,
+} from "@t3tools/client-runtime/relay/board";
+import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
+import type {
+  BoardCard,
+  BoardCardSummary,
+  BoardSnapshot,
+  BoardStage,
+} from "@t3tools/contracts/boards";
+import { useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
+import type { BoardCall } from "./boardHooks";
+
+type PendingMove = {
+  readonly card: BoardCardSummary;
+  readonly stage: BoardStage;
+  readonly cancels: MoveCancellation;
+};
+
+async function reportCardChange(
+  failure: string,
+  change: () => Promise<{ kind: string; message?: string }>,
+) {
+  try {
+    const outcome = await change();
+    if (outcome.kind === "stale")
+      toastManager.add({
+        type: "warning",
+        title: "This card changed",
+        description: outcome.message,
+      });
+    return true;
+  } catch (cause) {
+    toastManager.add({
+      type: "error",
+      title: failure,
+      description: boardRequestError(cause, "Check your connection and try again."),
+    });
+    return false;
+  }
+}
+
+export function useCardActions({
+  scope,
+  call,
+  store,
+  onChanged,
+}: {
+  scope: WorkflowScope;
+  call: BoardCall;
+  store: PolledStore<BoardSnapshot>;
+  onChanged?: () => void;
+}) {
+  const [confirm, setConfirm] = useState<PendingMove | null>(null);
+  const [pendingCardId, setPendingCardId] = useState<string | null>(null);
+  const { repositoryId } = scope;
+  const settle = async (
+    cardId: string,
+    failure: string,
+    change: () => Promise<{ kind: string; message?: string }>,
+  ) => {
+    setPendingCardId(cardId);
+    const changed = await reportCardChange(failure, change);
+    setPendingCardId(null);
+    if (changed) onChanged?.();
+  };
+  const send = (card: BoardCardSummary, stageId: string, cancelRunningJob: boolean) =>
+    settle(card.cardId, "Could not move the card", () =>
+      moveBoardCard(
+        store,
+        (payload) =>
+          call((client, token) =>
+            client.moveBoardCard({ clerkToken: token, repositoryId, cardId: card.cardId, payload }),
+          ),
+        { card, stageId, cancelRunningJob },
+      ),
+    );
+  const requestMove = (card: BoardCardSummary, stage: BoardStage) => {
+    if (pendingCardId !== null || card.stageId === stage.stageId) return;
+    const cancels = moveCancellation(card);
+    if (cancels) setConfirm({ card, stage, cancels });
+    else void send(card, stage.stageId, false);
+  };
+  const runAgain = (card: Pick<BoardCard, "cardId" | "revision">) => {
+    if (pendingCardId !== null) return;
+    void settle(card.cardId, "Could not run the stage again", () =>
+      runBoardStageAgain(
+        store,
+        (payload) =>
+          call((client, token) =>
+            client.runBoardStageAgain({
+              clerkToken: token,
+              repositoryId,
+              cardId: card.cardId,
+              payload,
+            }),
+          ),
+        card,
+      ),
+    );
+  };
+  const dialog = (
+    <MoveConfirmDialog
+      pending={confirm}
+      onKeep={() => setConfirm(null)}
+      onConfirm={(move) => {
+        setConfirm(null);
+        void send(move.card, move.stage.stageId, true);
+      }}
+    />
+  );
+  return { requestMove, runAgain, pendingCardId, dialog };
+}
+
+function MoveConfirmDialog({
+  pending,
+  onKeep,
+  onConfirm,
+}: {
+  pending: PendingMove | null;
+  onKeep: () => void;
+  onConfirm: (move: PendingMove) => void;
+}) {
+  return (
+    <AlertDialog
+      open={pending !== null}
+      onOpenChange={(open) => {
+        if (!open) onKeep();
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            Move {pending?.card.issue.identifier} to {pending?.stage.name}?
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            Moving this card cancels {pending ? moveCancellationLabels[pending.cancels] : ""}. The
+            card's history keeps what has been done so far.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <Button variant="outline" onClick={onKeep}>
+            Keep it here
+          </Button>
+          <Button
+            variant="destructive"
+            onClick={() => {
+              if (pending) onConfirm(pending);
+            }}
+          >
+            Cancel and move
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
+  );
+}

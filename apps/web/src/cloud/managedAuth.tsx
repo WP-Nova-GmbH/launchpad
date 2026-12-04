@@ -7,6 +7,7 @@ import { usePrimaryEnvironmentId } from "../state/environments";
 import { toastManager } from "../components/ui/toast";
 import { useAuth, useUser } from "@clerk/react";
 import { setWorkflowSessionAccount } from "@t3tools/client-runtime/relay/workflow-session";
+import { setBoardEditorAccount } from "@t3tools/client-runtime/relay/board";
 import { ManagedRelay, setManagedRelaySession } from "@t3tools/client-runtime/relay";
 import {
   reportAtomCommandResult,
@@ -26,6 +27,7 @@ import { setSharedPromptSubmissionAccount } from "../sharedPromptSubmissionStore
 export function deactivateManagedRelayAuthentication(): void {
   setSharedPromptSubmissionAccount(null);
   setWorkflowSessionAccount(appAtomRegistry, null);
+  setBoardEditorAccount(appAtomRegistry, null);
   setManagedRelaySession(appAtomRegistry, null);
 }
 
@@ -35,6 +37,7 @@ export function activateManagedRelayAuthentication(
 ): void {
   setSharedPromptSubmissionAccount(accountId);
   setWorkflowSessionAccount(appAtomRegistry, accountId);
+  setBoardEditorAccount(appAtomRegistry, accountId);
   setManagedRelaySession(appAtomRegistry, {
     accountId,
     readClerkToken,

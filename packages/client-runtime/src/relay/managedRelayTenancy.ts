@@ -124,6 +124,7 @@ import type {
   BoardCardDetail,
   BoardSnapshot,
   BoardSourceList,
+  BoardAttentionList,
   ClosedCardPage,
   CreateBoard,
   MoveBoardCard,
@@ -323,6 +324,9 @@ export class ManagedRelayTenancyClient extends Context.Service<
     readonly listBoardSources: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<BoardSourceList, ManagedRelayClientError>;
+    readonly listBoardAttention: (input: {
+      readonly clerkToken: string;
+    }) => Effect.Effect<BoardAttentionList, ManagedRelayClientError>;
     /** Also what creates the caller's organization the first time they ask. */
     readonly getOrganization: (input: {
       readonly clerkToken: string;
@@ -768,6 +772,7 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     runBoardStageAgain: unavailable("clientRuntime.managedRelayTenancy.runBoardStageAgain"),
     pageClosedCards: unavailable("clientRuntime.managedRelayTenancy.pageClosedCards"),
     listBoardSources: unavailable("clientRuntime.managedRelayTenancy.listBoardSources"),
+    listBoardAttention: unavailable("clientRuntime.managedRelayTenancy.listBoardAttention"),
     renameOrganization: unavailable("clientRuntime.managedRelayTenancy.renameOrganization"),
     listMembers: unavailable("clientRuntime.managedRelayTenancy.listMembers"),
     updateMemberRole: unavailable("clientRuntime.managedRelayTenancy.updateMemberRole"),
@@ -1326,6 +1331,16 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           .pipe(
             Effect.mapError(relayRequestError("listBoardSources")),
             timeoutRelayRequest("listBoardSources"),
+          );
+      },
+    ),
+    listBoardAttention: Effect.fn("clientRuntime.managedRelayTenancy.listBoardAttention")(
+      function* (input) {
+        return yield* client.boards
+          .attention({ headers: bearerHeaders(input.clerkToken) })
+          .pipe(
+            Effect.mapError(relayRequestError("listBoardAttention")),
+            timeoutRelayRequest("listBoardAttention"),
           );
       },
     ),

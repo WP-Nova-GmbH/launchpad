@@ -1,0 +1,234 @@
+import { useDraggable } from "@dnd-kit/core";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  boardJobState,
+  boardJobStateLabels,
+  canRunStageAgain,
+  cardRouteTrail,
+  cardStopLabels,
+  type BoardJobState,
+  type RouteTrail,
+  type TrailTone,
+} from "@t3tools/client-runtime/relay/board";
+import type { BoardCardSummary, BoardCardTrail, BoardStage } from "@t3tools/contracts/boards";
+import { EllipsisIcon, OctagonAlertIcon } from "lucide-react";
+import { cn } from "../../lib/utils";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
+
+const jobBadgeVariants = {
+  waiting_vm: "outline",
+  running: "info",
+  needs_you: "warning",
+  done: "success",
+  failed: "error",
+  cancelled: "secondary",
+} as const satisfies Record<BoardJobState, string>;
+
+export function BoardJobBadge({ job }: { job: BoardCardSummary["job"] }) {
+  const state = boardJobState(job);
+  if (!state) return null;
+  return (
+    <Badge variant={jobBadgeVariants[state]} size="sm">
+      {boardJobStateLabels[state]}
+    </Badge>
+  );
+}
+
+const toneClass: Record<TrailTone, string> = {
+  neutral: "bg-muted-foreground/40",
+  person: "bg-warning",
+  agent: "bg-primary",
+  stop: "bg-destructive",
+};
+
+const toneWords: Record<TrailTone, string> = {
+  neutral: "arrived",
+  person: "moved by a person",
+  agent: "moved by an agent",
+  stop: "stopped",
+};
+
+export function RouteTrailView({ trail }: { trail: RouteTrail }) {
+  const description = trail.steps
+    .map((step) => `${step.stageName}, ${toneWords[step.tone]}`)
+    .join("; ");
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <span className="flex min-w-0 items-center gap-1" aria-label={`Route: ${description}`} />
+        }
+      >
+        {trail.earlier > 0 ? (
+          <span className="text-xs text-muted-foreground">+{trail.earlier}</span>
+        ) : null}
+        {trail.steps.map((step, index) => (
+          <span key={step.position} className="flex items-center gap-1">
+            {index > 0 ? <span aria-hidden className="h-px w-1.5 bg-border" /> : null}
+            <span
+              aria-hidden
+              className={cn("size-2 shrink-0 rounded-full", toneClass[step.tone])}
+            />
+          </span>
+        ))}
+      </TooltipTrigger>
+      <TooltipPopup>
+        <ol className="space-y-0.5">
+          {trail.steps.map((step) => (
+            <li key={step.position} className="flex items-center gap-1.5">
+              <span aria-hidden className={cn("size-2 rounded-full", toneClass[step.tone])} />
+              {step.stageName}
+              <span className="text-muted-foreground">{toneWords[step.tone]}</span>
+            </li>
+          ))}
+        </ol>
+      </TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function CardStopLine({ stop }: { stop: BoardCardSummary["stop"] }) {
+  if (!stop) return null;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<p className="flex items-start gap-1.5 text-xs text-destructive-foreground" />}
+      >
+        <OctagonAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
+        <span className="min-w-0">{cardStopLabels[stop.reason]}</span>
+      </TooltipTrigger>
+      <TooltipPopup className="max-w-xs">{stop.detail}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
+export function BoardCardTile({
+  card,
+  stage,
+  stages,
+  trail,
+  pending,
+  readOnly,
+  onOpen,
+  onMove,
+  onRunAgain,
+}: {
+  card: BoardCardSummary;
+  stage: BoardStage | undefined;
+  stages: ReadonlyArray<BoardStage>;
+  trail: BoardCardTrail | undefined;
+  pending: boolean;
+  readOnly: boolean;
+  onOpen: () => void;
+  onMove: (stage: BoardStage) => void;
+  onRunAgain: () => void;
+}) {
+  const { listeners, setNodeRef, transform, isDragging } = useDraggable({
+    id: card.cardId,
+    data: { card },
+    disabled: pending || readOnly,
+  });
+  const routeTrail = cardRouteTrail(card, stage?.name ?? "", trail);
+  const runAgain = canRunStageAgain(card, stage);
+  return (
+    <li
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform) }}
+      aria-busy={pending}
+      className={cn(
+        "group relative flex flex-col gap-2 rounded-lg border bg-card p-2.5 text-card-foreground shadow-xs/5",
+        isDragging && "z-10 shadow-lg",
+        pending && "opacity-64",
+      )}
+      {...listeners}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <button
+          type="button"
+          onClick={onOpen}
+          className="min-w-0 flex-1 cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
+        >
+          <span className="block text-xs text-muted-foreground">{card.issue.identifier}</span>
+          <span className="line-clamp-2 text-sm font-medium">{card.issue.title}</span>
+        </button>
+        {readOnly ? null : (
+          <CardMenu
+            card={card}
+            stages={stages}
+            runAgain={runAgain}
+            pending={pending}
+            onMove={onMove}
+            onRunAgain={onRunAgain}
+          />
+        )}
+      </div>
+      <CardStopLine stop={card.stop} />
+      <div className="flex min-w-0 items-center justify-between gap-2">
+        <RouteTrailView trail={routeTrail} />
+        <BoardJobBadge job={card.job} />
+      </div>
+    </li>
+  );
+}
+
+function CardMenu({
+  card,
+  stages,
+  runAgain,
+  pending,
+  onMove,
+  onRunAgain,
+}: {
+  card: BoardCardSummary;
+  stages: ReadonlyArray<BoardStage>;
+  runAgain: boolean;
+  pending: boolean;
+  onMove: (stage: BoardStage) => void;
+  onRunAgain: () => void;
+}) {
+  const targets = stages.filter((stage) => stage.stageId !== card.stageId);
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            className="relative z-10"
+            disabled={pending}
+            aria-label={`Actions for ${card.issue.identifier}`}
+          />
+        }
+      >
+        <EllipsisIcon aria-hidden />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        {runAgain ? (
+          <>
+            <MenuItem onClick={onRunAgain}>Run this stage again</MenuItem>
+            <MenuSeparator />
+          </>
+        ) : null}
+        <MenuGroup>
+          <MenuGroupLabel>Move to</MenuGroupLabel>
+          {targets.map((stage) => (
+            <MenuItem key={stage.stageId} onClick={() => onMove(stage)}>
+              {stage.name}
+            </MenuItem>
+          ))}
+        </MenuGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}

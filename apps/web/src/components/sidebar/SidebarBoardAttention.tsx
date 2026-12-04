@@ -1,0 +1,58 @@
+import { readBoardAttention, type ManagedRelaySession } from "@t3tools/client-runtime/relay";
+import { attentionLabel, createBoardAttentionStore } from "@t3tools/client-runtime/relay/board";
+import type { BoardAttentionCard } from "@t3tools/contracts/boards";
+import { Link } from "@tanstack/react-router";
+import { CircleStopIcon, HandIcon } from "lucide-react";
+import { useMemo } from "react";
+import { runtime } from "../../lib/runtime";
+import { usePolled } from "../boards/boardHooks";
+import { useSidebar } from "../ui/sidebar";
+
+export function useBoardAttention(session: ManagedRelaySession, enabled: boolean) {
+  const store = useMemo(
+    () =>
+      createBoardAttentionStore((signal) =>
+        runtime.runPromise(readBoardAttention(session), { signal }),
+      ),
+    [session],
+  );
+  const state = usePolled(store, enabled);
+  return { cards: state.value?.cards ?? [], error: state.error, refresh: store.refresh };
+}
+
+export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: string }) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  const Icon = card.stopReason ? CircleStopIcon : HandIcon;
+  return (
+    <li>
+      <Link
+        id={id}
+        to="/workflows/$repositoryId/board"
+        params={{ repositoryId: card.repositoryId }}
+        search={{ cardId: card.cardId }}
+        className="flex min-w-0 items-start gap-2 rounded-md px-2.5 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={(event) => {
+          if (isMobile && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey)
+            setOpenMobile(false);
+        }}
+      >
+        <Icon
+          aria-hidden
+          className={
+            card.stopReason
+              ? "mt-0.5 size-3.5 shrink-0 text-destructive-foreground"
+              : "mt-0.5 size-3.5 shrink-0 text-warning-foreground"
+          }
+        />
+        <span className="min-w-0">
+          <span className="block truncate">
+            {card.issueIdentifier} · {card.title}
+          </span>
+          <span className="block truncate text-xs text-sidebar-muted-foreground">
+            {card.repositoryName} · {card.stageName} · {attentionLabel(card)}
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}

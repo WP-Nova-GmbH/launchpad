@@ -1,0 +1,280 @@
+import {
+  boardStage,
+  canRunStageAgain,
+  cardStopLabels,
+  moveTargets,
+  visitsNewestFirst,
+  type PolledState,
+} from "@t3tools/client-runtime/relay/board";
+import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
+import type {
+  BoardCardDetail,
+  BoardCardSummary,
+  BoardSnapshot,
+  BoardStage,
+  StageVisit,
+} from "@t3tools/contracts/boards";
+import type { RelayOrganizationMember } from "@t3tools/contracts/relay";
+import { Link } from "@tanstack/react-router";
+import { ExternalLinkIcon, OctagonAlertIcon } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
+import { Spinner } from "../ui/spinner";
+import { WorkflowAlert } from "../workflows/WorkflowAlert";
+import { BoardJobBadge } from "./BoardCard";
+import { memberName } from "./boardHooks";
+
+const NOTE_PREVIEW = 280;
+
+export function CardDrawer({
+  scope,
+  open,
+  detail,
+  snapshot,
+  members,
+  readOnly,
+  pending,
+  workspace,
+  onClose,
+  onMove,
+  onRunAgain,
+  onRetry,
+}: {
+  scope: WorkflowScope;
+  open: boolean;
+  detail: PolledState<BoardCardDetail>;
+  snapshot: BoardSnapshot | null;
+  members: ReadonlyMap<string, RelayOrganizationMember>;
+  readOnly: boolean;
+  pending: boolean;
+  workspace?: ReactNode;
+  onClose: () => void;
+  onMove: (card: BoardCardSummary, stage: BoardStage) => void;
+  onRunAgain: (card: BoardCardSummary) => void;
+  onRetry: () => void;
+}) {
+  const card = detail.value?.card;
+  const summary = snapshot?.cards.find(({ cardId }) => cardId === card?.cardId);
+  const stage = snapshot && card ? boardStage(snapshot, card.stageId) : undefined;
+  const editable = !readOnly && card?.state === "open" && !!summary;
+  return (
+    <Sheet open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+      <SheetPopup size="wide">
+        <CardDrawerHeader card={card} stageName={stage?.name} />
+        <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-6 pb-6">
+          {detail.error ? (
+            <WorkflowAlert
+              title="Could not load this card"
+              actions={
+                <Button variant="outline" size="sm" onClick={onRetry}>
+                  Retry
+                </Button>
+              }
+            >
+              {detail.error}
+            </WorkflowAlert>
+          ) : null}
+          {!detail.value ? (
+            detail.error ? null : (
+              <Spinner />
+            )
+          ) : (
+            <>
+              <CurrentState
+                scope={scope}
+                detail={detail.value}
+                summary={summary}
+                stage={stage}
+                snapshot={snapshot}
+                editable={editable}
+                pending={pending}
+                onMove={onMove}
+                onRunAgain={onRunAgain}
+              />
+              {workspace}
+              <VisitHistory scope={scope} visits={detail.value.visits} members={members} />
+            </>
+          )}
+        </div>
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+function CardDrawerHeader({
+  card,
+  stageName,
+}: {
+  card: BoardCardDetail["card"] | undefined;
+  stageName: string | undefined;
+}) {
+  return (
+    <SheetHeader>
+      <div className="pe-8">
+        <SheetTitle>{card ? card.issue.title : "Card"}</SheetTitle>
+      </div>
+      {card ? (
+        <SheetDescription>
+          <a
+            href={card.issue.url}
+            target="_blank"
+            rel="noreferrer"
+            className="me-3 inline-flex items-center gap-1 underline-offset-4 hover:underline"
+          >
+            {card.issue.identifier}
+            <ExternalLinkIcon aria-hidden className="size-3.5" />
+          </a>
+          {card.state === "closed" ? "Closed" : (stageName ?? "")}
+        </SheetDescription>
+      ) : null}
+    </SheetHeader>
+  );
+}
+
+function CurrentState({
+  scope,
+  detail,
+  summary,
+  stage,
+  snapshot,
+  editable,
+  pending,
+  onMove,
+  onRunAgain,
+}: {
+  scope: WorkflowScope;
+  detail: BoardCardDetail;
+  summary: BoardCardSummary | undefined;
+  stage: BoardStage | undefined;
+  snapshot: BoardSnapshot | null;
+  editable: boolean;
+  pending: boolean;
+  onMove: (card: BoardCardSummary, stage: BoardStage) => void;
+  onRunAgain: (card: BoardCardSummary) => void;
+}) {
+  const { card } = detail;
+  const targets = snapshot && summary ? moveTargets(snapshot, summary) : [];
+  return (
+    <section aria-label="Current state" className="flex flex-col gap-3">
+      {card.stop ? (
+        <div className="flex items-start gap-2 rounded-lg border border-destructive/32 bg-destructive/4 p-3 text-sm">
+          <OctagonAlertIcon
+            aria-hidden
+            className="mt-0.5 size-4 shrink-0 text-destructive-foreground"
+          />
+          <div className="min-w-0 space-y-1 wrap-anywhere">
+            <p className="font-medium">{cardStopLabels[card.stop.reason]}</p>
+            <p className="text-muted-foreground">{card.stop.detail}</p>
+          </div>
+        </div>
+      ) : null}
+      {summary?.job ? (
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted-foreground">Current job</span>
+          <BoardJobBadge job={summary.job} />
+          <Link
+            to="/workflows/$repositoryId/jobs/$jobId"
+            params={{ repositoryId: scope.repositoryId, jobId: summary.job.jobId }}
+            className="text-sm underline underline-offset-4"
+          >
+            Open job
+          </Link>
+        </div>
+      ) : null}
+      {editable && summary ? (
+        <div className="flex flex-wrap gap-2">
+          {canRunStageAgain(summary, stage) ? (
+            <Button size="sm" disabled={pending} onClick={() => onRunAgain(summary)}>
+              Run this stage again
+            </Button>
+          ) : null}
+          <Menu>
+            <MenuTrigger render={<Button size="sm" variant="outline" disabled={pending} />}>
+              Move to…
+            </MenuTrigger>
+            <MenuPopup align="start">
+              {targets.map((target) => (
+                <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
+                  {target.name}
+                </MenuItem>
+              ))}
+            </MenuPopup>
+          </Menu>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function entryText(visit: StageVisit, members: ReadonlyMap<string, RelayOrganizationMember>) {
+  const { entry } = visit;
+  if (entry.by === "linear") return "Arrived from Linear";
+  if (entry.by === "person") return `Moved by ${memberName(members, entry.userId)}`;
+  return entry.reason ? `Moved by an agent: ${entry.reason}` : "Moved by an agent";
+}
+
+function VisitHistory({
+  scope,
+  visits,
+  members,
+}: {
+  scope: WorkflowScope;
+  visits: ReadonlyArray<StageVisit>;
+  members: ReadonlyMap<string, RelayOrganizationMember>;
+}) {
+  return (
+    <section aria-labelledby="card-history" className="flex flex-col gap-2">
+      <h3 id="card-history" className="text-sm font-medium">
+        History
+      </h3>
+      <ol className="flex flex-col divide-y rounded-lg border">
+        {visitsNewestFirst(visits).map((visit) => (
+          <li key={visit.visitId} className="flex flex-col gap-1.5 p-3 text-sm">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="font-medium">{visit.stageName}</span>
+              <time dateTime={visit.enteredAt} className="text-xs text-muted-foreground">
+                {new Date(visit.enteredAt).toLocaleString()}
+              </time>
+            </div>
+            <p className="text-muted-foreground wrap-anywhere">{entryText(visit, members)}</p>
+            {visit.jobIds.length > 0 ? (
+              <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                {visit.jobIds.map((jobId, index) => (
+                  <Link
+                    key={jobId}
+                    to="/workflows/$repositoryId/jobs/$jobId"
+                    params={{ repositoryId: scope.repositoryId, jobId }}
+                    className="underline underline-offset-4"
+                  >
+                    {visit.jobIds.length > 1 ? `Job ${index + 1}` : "Job"}
+                  </Link>
+                ))}
+              </p>
+            ) : null}
+            {visit.handoffNote ? <HandoffNote note={visit.handoffNote} /> : null}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+function HandoffNote({ note }: { note: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = note.length > NOTE_PREVIEW;
+  return (
+    <div className="rounded-md bg-muted/50 p-2 text-xs">
+      <p className="font-medium">Handoff note</p>
+      <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
+        {long && !expanded ? `${note.slice(0, NOTE_PREVIEW).trimEnd()}…` : note}
+      </p>
+      {long ? (
+        <Button variant="link" size="xs" onClick={() => setExpanded((value) => !value)}>
+          {expanded ? "Show less" : "Show the whole note"}
+        </Button>
+      ) : null}
+    </div>
+  );
+}

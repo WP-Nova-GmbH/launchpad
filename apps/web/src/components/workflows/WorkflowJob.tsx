@@ -31,6 +31,7 @@ import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
 import { formatAbsoluteTimestamp } from "../../timestampFormat";
 import { useClientSettings } from "../../hooks/useSettings";
 import { WorkflowAlert } from "./WorkflowAlert";
+import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
 import { WorkflowOutcome } from "./WorkflowOutcome";
 import {
   WorkflowCompletionRecovery,
@@ -595,6 +596,12 @@ export function WorkflowJob({
   } | null>(null);
   const checkpoint = selectedJob?.progress?.checkpoint;
   const vmReview = selectedJob?.runtime?.kind === "vm";
+  const reviewRoute = useReviewRoute(
+    scope,
+    call,
+    selectedJob,
+    !!checkpoint && checkpoint.kind !== "input",
+  );
   const savedReviewKey =
     selectedJob?.runtime?.kind === "vm" && checkpoint && checkpoint.kind !== "input"
       ? JSON.stringify([
@@ -1014,6 +1021,7 @@ export function WorkflowJob({
                     operation,
                     checkpointId: checkpoint!.checkpointId,
                     expectedRevision: selectedJob.progress!.revision,
+                    ...(reviewRoute?.selected ? { routeStageId: reviewRoute.selected } : {}),
                   }
                 : operation === "retry_action"
                   ? {
@@ -1990,6 +1998,11 @@ export function WorkflowJob({
     !checkpointResponsePending &&
     (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult) ? (
       <div className="flex flex-wrap items-center gap-2">
+        {approval && reviewRoute ? (
+          <div className="basis-full">
+            <ReviewRouteChoice route={reviewRoute} disabled={busy || approvalPending} />
+          </div>
+        ) : null}
         {viewChanges ??
           (approval ? (
             <Button

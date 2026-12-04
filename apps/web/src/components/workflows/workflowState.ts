@@ -55,7 +55,7 @@ export const workflowError = (cause: unknown) =>
 export const confirmWorkflow = (message: string) =>
   requestConfirmDialog(message) ?? Promise.resolve(window.confirm(message));
 
-export function useWorkflowClient(scope: WorkflowScope) {
+export function useWorkflowClient(scope: Pick<WorkflowScope, "accountId">) {
   const { getToken } = useAuth();
   return useCallback(
     async <A>(

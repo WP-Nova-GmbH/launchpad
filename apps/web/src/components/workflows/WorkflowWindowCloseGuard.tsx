@@ -6,11 +6,17 @@ import {
   workflowJobReadAtom,
 } from "@t3tools/client-runtime/relay/workflow-session";
 import {
+  boardEditorAtom,
+  boardEditorDirty,
+  hasUnsavedBoardWork,
+} from "@t3tools/client-runtime/relay/board";
+import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   ClipboardCheckIcon,
   Clock3Icon,
   FilePenLineIcon,
+  KanbanIcon,
   MessageSquareIcon,
   PlayIcon,
   SaveIcon,
@@ -77,10 +83,11 @@ export function WorkflowWindowCloseGuard() {
       event.returnValue = "";
     };
     const syncUnloadListener = () => {
-      const current = hasUnsavedWorkflowWork(
-        appAtomRegistry.get(workflowDraftAtom),
-        appAtomRegistry.get(workflowJobReadAtom),
-      );
+      const current =
+        hasUnsavedWorkflowWork(
+          appAtomRegistry.get(workflowDraftAtom),
+          appAtomRegistry.get(workflowJobReadAtom),
+        ) || hasUnsavedBoardWork(appAtomRegistry.get(boardEditorAtom));
       if (current === unsaved) return;
       unsaved = current;
       desktop?.setUnsavedWorkflowWork?.(current);
@@ -89,6 +96,7 @@ export function WorkflowWindowCloseGuard() {
     };
     const unsubscribeDrafts = appAtomRegistry.subscribe(workflowDraftAtom, syncUnloadListener);
     const unsubscribeReads = appAtomRegistry.subscribe(workflowJobReadAtom, syncUnloadListener);
+    const unsubscribeBoards = appAtomRegistry.subscribe(boardEditorAtom, syncUnloadListener);
     syncUnloadListener();
     const unsubscribeClose = supportsCloseDialog
       ? desktop.onWindowCloseBlocked?.((action = "close") => {
@@ -99,6 +107,7 @@ export function WorkflowWindowCloseGuard() {
       unsubscribeClose?.();
       unsubscribeDrafts();
       unsubscribeReads();
+      unsubscribeBoards();
       window.removeEventListener("beforeunload", vetoUnload);
       if (unsaved) desktop?.setUnsavedWorkflowWork?.(false);
     };
@@ -171,8 +180,11 @@ function WorkflowWindowCloseContent({
   const drafts = useAtomValue(workflowDraftAtom);
   const reads = useAtomValue(workflowJobReadAtom);
   const summary = summarizeWorkflowClose(drafts, reads);
+  const boardEdits = Object.entries(useAtomValue(boardEditorAtom).editors).filter(([, editor]) =>
+    boardEditorDirty(editor),
+  );
   const unsent = summary.responses.filter((response) => !response.deliveryUnconfirmed);
-  const hasEdits = !!(summary.edits.length || summary.runDrafts.length);
+  const hasEdits = !!(summary.edits.length || summary.runDrafts.length || boardEdits.length);
   const hasLocalWork = hasEdits || unsent.length > 0;
   const hasRequests = !!(
     summary.requests.length || summary.responses.some((response) => response.deliveryUnconfirmed)
@@ -202,6 +214,12 @@ function WorkflowWindowCloseContent({
       Icon: WorkflowIcon,
       title: name ?? "Untitled workflow",
       detail: hasRequests || unsent.length ? "Unsaved workflow edits" : null,
+    })),
+    ...boardEdits.map(([key]) => ({
+      key: `board:${key}`,
+      Icon: KanbanIcon,
+      title: "Unsaved board edits",
+      detail: null,
     })),
     ...summary.runDrafts.map(({ key, workflowName }) => ({
       key: `instructions:${key}`,

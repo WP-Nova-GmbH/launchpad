@@ -224,4 +224,37 @@ describe.skipIf(!databaseUrl)("organization active workflow runs (PostgreSQL)", 
         }),
       ),
   );
+  it.live("leaves board stage jobs to the board's attention list", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const db = yield* RelayDb;
+        const sql = db.$client;
+        const board = (cardId: string) =>
+          JSON.stringify({
+            workflowId: "stage-workflow",
+            requiredProtocol: 10,
+            origin: {
+              kind: "board",
+              organizationId: "org",
+              repositoryId: "repo",
+              workflowId: "stage-workflow",
+              boardId: "board",
+              cardId,
+              visitId: `visit-${cardId}`,
+            },
+          });
+        yield* sql`INSERT INTO relay_workflow_jobs
+          (job_id,repository_id,organization_id,submitter_user_id,status,record,revision,created_at,checked_at)
+          SELECT id,'repo','org',submitter,status,record::jsonb,0,'2026-11-20','2026-11-20' FROM (VALUES
+            ('manual','owner','running','{"origin":{"kind":"manual","userId":"owner"}}'),
+            ('legacy','owner','queued','{}'),
+            ('stage',NULL,'awaiting_review',${board("card")}),
+            ('stage-queued',NULL,'queued',${board("other")})
+          ) AS fixtures(id,submitter,status,record)`;
+        const page = yield* pageActiveWorkflowRuns(db, "reader", {});
+        expect(page.total).toBe(2);
+        expect(page.jobs.map((job) => job.jobId).toSorted()).toEqual(["legacy", "manual"]);
+      }),
+    ),
+  );
 });

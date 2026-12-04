@@ -41,7 +41,6 @@ import type {
 } from "@t3tools/contracts/relay";
 
 import { GitHubIcon } from "../Icons";
-import { Link } from "@tanstack/react-router";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useProjects } from "../../state/entities";
@@ -104,6 +103,8 @@ import { searchableSetting } from "./settingsSearch";
 import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
 import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
 import { EnvFilesButton, EnvFilesImportButton } from "./EnvFilesSettings";
+import { useBoardSources } from "../boards/boardHooks";
+import { ManageWorkflowsLink } from "../boards/RepositoryLanding";
 
 const ORG_ROLE_LABELS: Readonly<Record<RelayOrgRole, string>> = {
   admin: "Admin",
@@ -417,12 +418,14 @@ function RepositoryRow({
   isAdmin,
   members,
   access,
+  hasBoard,
 }: {
   entry: RelayRepositorySummary;
   state: OrganizationAdminState;
   isAdmin: boolean;
   members: ReadonlyArray<RelayOrganizationMember>;
   access: ReadonlyArray<RelayRepositoryAccessEntry> | undefined;
+  hasBoard: boolean;
 }) {
   const canConfigure = isAdmin || entry.role === "maintainer";
   const [alias, setAlias] = useState("");
@@ -609,18 +612,7 @@ function RepositoryRow({
               canonicalKeys={entry.repository.canonicalKeys}
             />
           ) : null}
-          <Button
-            variant="outline"
-            render={
-              <Link
-                to="/workflows/$repositoryId"
-                params={{ repositoryId: entry.repository.repositoryId }}
-                search={{ tab: "workflows" }}
-              />
-            }
-          >
-            Manage workflows
-          </Button>
+          <ManageWorkflowsLink repositoryId={entry.repository.repositoryId} hasBoard={hasBoard} />
         </div>
       </div>
     </SettingsRow>
@@ -1494,6 +1486,7 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
       ? registration.canonicalKey
       : undefined;
   const checkouts = useUnregisteredCheckouts(snapshot?.repositories ?? [], confirmedCheckoutKey);
+  const boards = useBoardSources(snapshot?.membership.userId).sources;
 
   if (!snapshot) return null;
   const isAdmin = snapshot.membership.role === "admin";
@@ -1541,6 +1534,9 @@ function RepositoriesSection({ state }: { state: OrganizationAdminState }) {
             isAdmin={isAdmin}
             members={snapshot.members}
             access={snapshot.access.get(entry.repository.repositoryId)}
+            hasBoard={
+              boards?.some((board) => board.repositoryId === entry.repository.repositoryId) === true
+            }
           />
         ))
       )}

@@ -206,6 +206,14 @@ export const readActiveWorkflowRunsPage = Effect.fn("clientRuntime.readActiveWor
   },
 );
 
+export const readBoardAttention = Effect.fn("clientRuntime.readBoardAttention")(function* (
+  session: ManagedRelaySession,
+) {
+  const clerkToken = yield* readSessionClerkToken(session);
+  const relay = yield* ManagedRelayTenancy.ManagedRelayTenancyClient;
+  return yield* relay.listBoardAttention({ clerkToken });
+});
+
 /** Removes an environment from the signed-in account without contacting that environment. */
 export const deregisterManagedRelayEnvironment = Effect.fn(
   "clientRuntime.managedRelaySession.deregisterEnvironment",

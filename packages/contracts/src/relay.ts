@@ -67,6 +67,7 @@ import {
   WorkflowVmFollowUpPublishingResponse,
 } from "./workflows.ts";
 import {
+  BoardAttentionList,
   BoardCard,
   BoardCardDetail,
   BoardCardId,
@@ -4722,6 +4723,11 @@ const RelayBoardsGroup = HttpApiGroup.make("boards")
     HttpApiEndpoint.get("sources", "/v1/board-sources", {
       headers: RelayBearerRequestHeaders,
       success: BoardSourceList,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("attention", "/v1/board-attention", {
+      headers: RelayBearerRequestHeaders,
+      success: BoardAttentionList,
       error: WorkflowErrors,
     }),
   )
