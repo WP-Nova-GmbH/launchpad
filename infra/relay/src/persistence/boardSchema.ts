@@ -1,4 +1,10 @@
-import type { BoardStage, CardStop, BoardIssue, VisitEntry } from "@t3tools/contracts/boards";
+import type {
+  BoardIntake,
+  BoardIssue,
+  BoardStage,
+  CardStop,
+  VisitEntry,
+} from "@t3tools/contracts/boards";
 import { sql } from "drizzle-orm";
 import {
   boolean,
@@ -7,22 +13,35 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
+  timestamp,
   uniqueIndex,
   varchar,
 } from "drizzle-orm/pg-core";
 
-export const relayBoards = pgTable("relay_boards", {
-  boardId: varchar("board_id", { length: 64 }).primaryKey(),
-  organizationId: varchar("organization_id", { length: 64 }).notNull(),
-  repositoryId: varchar("repository_id", { length: 64 }).notNull().unique(),
-  revision: integer("revision").notNull(),
-  baseBranch: text("base_branch"),
-  landingStageId: varchar("landing_stage_id", { length: 64 }).notNull(),
-  copiedFromRepositoryId: varchar("copied_from_repository_id", { length: 64 }),
-  createdAt: text("created_at").notNull(),
-  updatedAt: text("updated_at").notNull(),
-});
+export type BoardIntakeRecord = Omit<BoardIntake, "needsGrant">;
+
+export const relayBoards = pgTable(
+  "relay_boards",
+  {
+    boardId: varchar("board_id", { length: 64 }).primaryKey(),
+    organizationId: varchar("organization_id", { length: 64 }).notNull(),
+    repositoryId: varchar("repository_id", { length: 64 }).notNull().unique(),
+    revision: integer("revision").notNull(),
+    baseBranch: text("base_branch"),
+    landingStageId: varchar("landing_stage_id", { length: 64 }).notNull(),
+    copiedFromRepositoryId: varchar("copied_from_repository_id", { length: 64 }),
+    intake: jsonb("intake").$type<BoardIntakeRecord>(),
+    createdAt: text("created_at").notNull(),
+    updatedAt: text("updated_at").notNull(),
+  },
+  (table) => [
+    index("idx_boards_intake")
+      .on(sql`(${table.intake}->>'workspaceId')`, sql`(${table.intake}->>'teamId')`)
+      .where(sql`${table.intake} IS NOT NULL`),
+  ],
+);
 
 export type BoardStageRecord = Omit<BoardStage, "stageId">;
 
@@ -65,9 +84,11 @@ export const relayBoardCards = pgTable(
     record: jsonb("record").notNull().$type<BoardCardRecord>(),
     openedAt: text("opened_at").notNull(),
     closedAt: text("closed_at"),
+    issueUpdatedAt: text("issue_updated_at"),
   },
   (table) => [
     uniqueIndex("board_card_issue").on(table.boardId, table.issueWorkspaceId, table.issueId),
+    index("idx_board_cards_issue").on(table.issueWorkspaceId, table.issueId),
     index("idx_board_cards_open")
       .on(table.boardId, table.stageId)
       .where(sql`state = 'open'`),
@@ -110,5 +131,30 @@ export const relayBoardStageVisits = pgTable(
     uniqueIndex("board_visit_active")
       .on(table.cardId)
       .where(sql`left_at IS NULL`),
+  ],
+);
+
+export const relayBoardCardStatusWrites = pgTable(
+  "relay_board_card_status_writes",
+  {
+    cardId: varchar("card_id", { length: 64 })
+      .notNull()
+      .references(() => relayBoardCards.cardId, { onDelete: "cascade" }),
+    openedAt: text("opened_at").notNull(),
+    stateId: varchar("state_id", { length: 191 }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    sending: boolean("sending").notNull().default(false),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    lease: text("lease"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    settledAt: text("settled_at"),
+    outcome: varchar("outcome", { length: 16 }).$type<"applied" | "skipped" | "failed">(),
+    warning: text("warning"),
+  },
+  (table) => [
+    primaryKey({ columns: [table.cardId, table.openedAt] }),
+    index("idx_board_card_status_writes_due")
+      .on(table.nextAttemptAt)
+      .where(sql`settled_at IS NULL`),
   ],
 );

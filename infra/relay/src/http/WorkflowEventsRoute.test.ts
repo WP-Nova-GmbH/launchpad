@@ -5,6 +5,7 @@ import * as Layer from "effect/Layer";
 import { HttpRouter, HttpServerRequest } from "effect/unstable/http";
 import * as Store from "../workflowSources/Store.ts";
 import { RelayDb } from "../db.ts";
+import * as Workflows from "../jobs/Workflows.ts";
 import {
   RelayConfiguration,
   workflowLinearConfiguration,
@@ -19,6 +20,7 @@ const noDatabase = Layer.succeed(RelayDb, {} as unknown as RelayDb["Service"]);
 const invoke = (request: Request) =>
   receiveWorkflowEvent.pipe(
     Effect.provideService(HttpServerRequest.HttpServerRequest, HttpServerRequest.fromWeb(request)),
+    Effect.provide(Workflows.layer),
     Effect.provide([noDatabase, NodeCrypto.layer]),
   );
 const request = (body: string, signature?: string) =>
@@ -109,7 +111,10 @@ describe("Linear workflow HTTP receiver", () => {
       Effect.gen(function* () {
         const route = workflowEventsRoute.pipe(
           HttpRouter.provideRequest(
-            Layer.merge(noDatabase, Layer.succeed(RelayConfiguration, webhookConfig)),
+            Layer.merge(
+              Workflows.layer.pipe(Layer.provideMerge(noDatabase)),
+              Layer.succeed(RelayConfiguration, webhookConfig),
+            ),
           ),
         );
         const handler = yield* HttpRouter.toHttpEffect(route);

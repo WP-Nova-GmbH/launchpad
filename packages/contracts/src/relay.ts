@@ -78,6 +78,7 @@ import {
   MoveBoardCard,
   RunBoardStageAgain,
   SaveBoard,
+  SaveBoardIntake,
 } from "./boards.ts";
 import {
   RepositoryPolicyProof,
@@ -4671,6 +4672,13 @@ const RelayBoardsGroup = HttpApiGroup.make("boards")
       headers: RelayBearerRequestHeaders,
       params: RelayRepositoryParams,
       payload: SaveBoard,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.put("saveIntake", "/v1/repositories/:repositoryId/board/intake", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: SaveBoardIntake,
       success: BoardSnapshot,
       error: WorkflowErrors,
     }),

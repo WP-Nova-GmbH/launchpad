@@ -221,14 +221,41 @@ export const setStop = Effect.fn("BoardCards.setStop")(function* (
   );
 });
 
-export const closeCard = Effect.fn("BoardCards.close")(function* (cardId: string) {
-  const timestamp = yield* now;
+export const closeCard = <E = never, R = never>(
+  cardId: string,
+  leave: (sql: PgClient, card: BoardCard) => Effect.Effect<void, E, R> = () => Effect.void,
+) =>
+  Effect.gen(function* () {
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockCard(sql, cardId);
+        if (card.state === "closed") return card;
+        yield* leave(sql, card);
+        yield* sql`DELETE FROM relay_board_card_status_writes
+          WHERE card_id=${cardId} AND settled_at IS NULL`;
+        yield* endVisit(sql, card.cardId, timestamp);
+        return yield* writeCard(sql, { ...card, state: "closed", closedAt: timestamp });
+      }),
+    );
+  }).pipe(Effect.withSpan("BoardCards.close"));
+
+export const recordIssue = Effect.fn("BoardCards.recordIssue")(function* (
+  cardId: string,
+  input: BoardIssue,
+  issueUpdatedAt: string,
+) {
+  const issue = yield* decodeIssue(input).pipe(
+    Effect.mapError(invalid("A card's issue needs a short enough identifier, title and link.")),
+  );
   return yield* inTransaction((sql) =>
     Effect.gen(function* () {
       const card = yield* lockCard(sql, cardId);
-      if (card.state === "closed") return card;
-      yield* endVisit(sql, card.cardId, timestamp);
-      return yield* writeCard(sql, { ...card, state: "closed", closedAt: timestamp });
+      if (card.issue.workspaceId !== issue.workspaceId || card.issue.issueId !== issue.issueId)
+        return yield* invalid("A card cannot change its issue.")();
+      yield* sql`UPDATE relay_board_cards SET issue_updated_at=${issueUpdatedAt}
+        WHERE card_id=${cardId}`;
+      return yield* annotateCard(sql, { ...card, issue });
     }),
   );
 });
@@ -263,6 +290,11 @@ export const markAgentStarted = Effect.fn("BoardCards.markAgentStarted")(functio
       const card = yield* lockCard(sql, cardId);
       if (card.state === "closed") return yield* closedCard();
       if (card.firstAgentStartedAt !== null) return { card, first: false };
+      yield* sql`INSERT INTO relay_board_card_status_writes (card_id, opened_at, state_id)
+        SELECT c.card_id, c.opened_at, b.intake->>'inProgressStateId'
+        FROM relay_board_cards c JOIN relay_boards b ON b.board_id=c.board_id
+        WHERE c.card_id=${cardId} AND b.intake->>'inProgressStateId' IS NOT NULL
+        ON CONFLICT DO NOTHING`;
       return {
         card: yield* annotateCard(sql, { ...card, firstAgentStartedAt: timestamp }),
         first: true,

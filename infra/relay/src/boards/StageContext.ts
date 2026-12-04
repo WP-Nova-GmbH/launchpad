@@ -14,7 +14,12 @@ export type StageNote = { readonly stageName: string; readonly note: string };
 
 export class StageIssueReader extends Context.Service<
   StageIssueReader,
-  { readonly read: (issue: BoardIssue) => Effect.Effect<string> }
+  {
+    readonly read: (card: {
+      readonly repositoryId: string;
+      readonly issue: BoardIssue;
+    }) => Effect.Effect<string>;
+  }
 >()("launchpad-relay/boards/StageContext/StageIssueReader") {}
 
 const cutTo = (text: string, limit: number) =>
@@ -58,9 +63,12 @@ export const stageInstruction = (input: {
 export const cardIssueContext = (issue: BoardIssue) =>
   `Issue ${issue.identifier}: ${issue.title}\nLink: ${issue.url}`;
 
-export const readIssueContext = Effect.fnUntraced(function* (issue: BoardIssue) {
+export const readIssueContext = Effect.fnUntraced(function* (card: {
+  readonly repositoryId: string;
+  readonly issue: BoardIssue;
+}) {
   const reader = yield* Effect.serviceOption(StageIssueReader);
-  return Option.isSome(reader) ? yield* reader.value.read(issue) : cardIssueContext(issue);
+  return Option.isSome(reader) ? yield* reader.value.read(card) : cardIssueContext(card.issue);
 });
 
 export const readStageNotes = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
@@ -79,10 +87,10 @@ export const readStageNotes = Effect.fnUntraced(function* (sql: PgClient, cardId
 
 export const readStageInstruction = Effect.fnUntraced(function* (
   sql: PgClient,
-  card: { readonly cardId: string; readonly issue: BoardIssue },
+  card: { readonly cardId: string; readonly repositoryId: string; readonly issue: BoardIssue },
 ) {
   return stageInstruction({
-    issue: yield* readIssueContext(card.issue),
+    issue: yield* readIssueContext(card),
     notes: yield* readStageNotes(sql, card.cardId),
   });
 });

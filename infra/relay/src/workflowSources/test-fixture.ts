@@ -14,6 +14,7 @@ import * as Redacted from "effect/Redacted";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import * as Store from "./Store.ts";
+import * as Workflows from "../jobs/Workflows.ts";
 
 export const databaseUrl = process.env.WORKFLOW_SOURCES_TEST_DATABASE_URL;
 export const config = RelayConfiguration.of({
@@ -70,7 +71,7 @@ export const withDatabase = <A, E, R>(program: Effect.Effect<A, E, R>) =>
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
     );
     const dependencies = Layer.mergeAll(
-      database,
+      Workflows.layer.pipe(Layer.provideMerge(database)),
       NodeCrypto.layer,
       NodeFileSystem.layer,
       configLayer,
@@ -116,6 +117,7 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               "20261130174506_workflow_linear_issue_status",
               "20261203150428_boards",
               "20261203170433_board_stage_runs",
+              "20261204113409_board_intake",
             ].map(
               (name) =>
                 new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)

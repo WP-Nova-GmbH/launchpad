@@ -39,12 +39,18 @@ const Issue = Schema.Struct({
   url: Schema.String.check(Schema.isMaxLength(2048)),
   trashed: Schema.optional(Schema.NullOr(Schema.Boolean)),
   archivedAt: Schema.optional(Schema.NullOr(Time)),
+  state: Schema.optional(Schema.NullOr(Schema.Struct({ type: Schema.optional(Id) }))),
 });
 const OldState = Schema.Struct({ stateId: Schema.optional(Schema.NullOr(Id)) });
 const decodeEnvelope = Schema.decodeUnknownEffect(Envelope);
 const decodeIssue = Schema.decodeUnknownEffect(Issue);
 const decodeOldState = Schema.decodeEffect(OldState);
 const invalid = () => new WebhookError({ status: 400, code: "invalid_event" });
+// Keep the 120-code-unit bound without creating a lone surrogate for jsonb.
+export const shortIssueTitle = (title: string) =>
+  /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(title.slice(119, 121))
+    ? title.slice(0, 119)
+    : title.slice(0, 120);
 export const hash = (input: string) =>
   Effect.tryPromise({
     try: async () =>
@@ -86,10 +92,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
     return { ...base, kind: "ignored" as const };
   const data = yield* decodeIssue(e.data).pipe(Effect.mapError(invalid));
   const old = yield* decodeOldState(e.updatedFrom ?? {}).pipe(Effect.mapError(invalid));
-  // Keep the 120-code-unit bound without creating a lone surrogate for jsonb.
-  const title = /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(data.title.slice(119, 121))
-    ? data.title.slice(0, 119)
-    : data.title.slice(0, 120);
+  const title = shortIssueTitle(data.title);
   const facts = {
     issueId: data.id,
     teamId: data.teamId,
@@ -101,6 +104,7 @@ export const normalize = Effect.fn("workflowEvents.linear.normalize")(function* 
     occurredAt: base.occurredAt,
     issueUpdatedAt: DateTime.formatIso(DateTime.makeUnsafe(data.updatedAt)),
     ...(old.stateId !== undefined ? { previousStateId: old.stateId } : {}),
+    ...(data.state?.type ? { stateType: data.state.type } : {}),
   };
   const eligible = !data.trashed && !data.archivedAt;
   const eventKey =

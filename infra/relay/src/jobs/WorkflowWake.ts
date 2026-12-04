@@ -1,3 +1,4 @@
+import { deliverCardStatusWrites } from "../boards/CardStatusWrites.ts";
 import * as StageRuns from "../boards/StageRuns.ts";
 import { AutomaticOffers } from "../workflowEvents/AutomaticOffer.ts";
 import { deliverLinearIssueStatuses } from "../workflowEvents/IssueStatus.ts";
@@ -26,6 +27,7 @@ export const layer = Layer.effect(
       | Effect.Services<ReturnType<typeof deliverPendingWorkflowJobs>>
       | Effect.Services<ReturnType<typeof deliverLinearIssueStatuses>>
       | Effect.Services<ReturnType<typeof StageRuns.sweep>>
+      | Effect.Services<ReturnType<typeof deliverCardStatusWrites>>
       | AutomaticOffers
     >();
     return WorkflowWake.of({
@@ -38,6 +40,8 @@ export const layer = Layer.effect(
           ),
           Effect.ignoreCause({ log: true }),
           Effect.andThen(StageRuns.sweep()),
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(deliverCardStatusWrites()),
           Effect.ignoreCause({ log: true }),
           Effect.provide(context),
         );

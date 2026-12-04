@@ -91,8 +91,52 @@ export const BoardDefinition = Schema.Struct(BoardDefinitionFields).check(
 );
 export type BoardDefinition = typeof BoardDefinition.Type;
 
+export const BOARD_INTAKE_MAX_LABELS = 100;
+
+const BoardIntakeSettingsFields = {
+  enabled: Schema.Boolean,
+  grantId: IssueRef,
+  teamId: IssueRef,
+  stateId: IssueRef,
+  labelIds: Schema.Array(IssueRef).check(Schema.isMaxLength(BOARD_INTAKE_MAX_LABELS)),
+  inProgressStateId: Schema.NullOr(IssueRef),
+};
+
+export const BoardIntakeSettings = Schema.Struct(BoardIntakeSettingsFields).check(
+  Schema.makeFilter(
+    (intake) =>
+      intake.inProgressStateId !== intake.stateId ||
+      "The In Progress status must differ from the intake status.",
+  ),
+);
+export type BoardIntakeSettings = typeof BoardIntakeSettings.Type;
+
+export const BoardIntakeBackfill = Schema.Struct({
+  outcome: Schema.Literals(["done", "failed"]),
+  cards: Schema.Int,
+  detail: Schema.String,
+  at: Timestamp,
+});
+export type BoardIntakeBackfill = typeof BoardIntakeBackfill.Type;
+
+export const BoardIntake = Schema.Struct({
+  ...BoardIntakeSettingsFields,
+  workspaceId: IssueRef,
+  effectiveAfter: Schema.NullOr(Timestamp),
+  backfill: Schema.NullOr(BoardIntakeBackfill),
+  needsGrant: Schema.Boolean,
+});
+export type BoardIntake = typeof BoardIntake.Type;
+
+export const SaveBoardIntake = Schema.Struct({
+  expectedRevision: Revision,
+  intake: BoardIntakeSettings,
+});
+export type SaveBoardIntake = typeof SaveBoardIntake.Type;
+
 export const Board = Schema.Struct({
   ...BoardDefinitionFields,
+  intake: Schema.NullOr(BoardIntake),
   boardId: RecordId,
   organizationId: TrimmedNonEmptyString,
   repositoryId: TrimmedNonEmptyString,

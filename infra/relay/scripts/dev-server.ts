@@ -39,6 +39,9 @@ import { threadVmPolicyApi } from "../src/http/ThreadVmPolicyApi.ts";
 
 import * as AutomaticOffers from "../src/workflowEvents/AutomaticOffer.ts";
 import * as WorkflowWake from "../src/jobs/WorkflowWake.ts";
+import * as LinearIssues from "../src/boards/LinearIssues.ts";
+import * as StageRuns from "../src/boards/StageRuns.ts";
+import { deliverCardStatusWrites } from "../src/boards/CardStatusWrites.ts";
 import { workflowEventsRoute } from "../src/http/WorkflowEventsRoute.ts";
 import { repositoryAccessServerApi } from "../src/http/RepositoryAccessApi.ts";
 import * as RepositoryPolicies from "../src/tenancy/RepositoryPolicies.ts";
@@ -380,7 +383,11 @@ const managedEndpointClientsLayer =
 
 const runtimeLayerBase = WorkflowWake.layer
   .pipe(Layer.provideMerge(workflowVmPreparationLayer))
-  .pipe(Layer.provideMerge(AutomaticOffers.layer), Layer.provideMerge(MobileRegistrations.layer))
+  .pipe(
+    Layer.provideMerge(AutomaticOffers.layer),
+    Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
+    Layer.provideMerge(MobileRegistrations.layer),
+  )
   .pipe(
     Layer.provideMerge(AgentActivityPublisher.layer),
     Layer.provideMerge(
@@ -724,6 +731,15 @@ const main = Effect.gen(function* () {
       ),
       Layer.effectDiscard(
         deliverLinearIssueStatuses().pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.repeat(Schedule.spaced("10 seconds")),
+          Effect.forkScoped,
+        ),
+      ),
+      Layer.effectDiscard(
+        StageRuns.sweep().pipe(
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(deliverCardStatusWrites()),
           Effect.ignoreCause({ log: true }),
           Effect.repeat(Schedule.spaced("10 seconds")),
           Effect.forkScoped,

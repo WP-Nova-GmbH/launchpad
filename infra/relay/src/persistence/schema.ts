@@ -2802,6 +2802,7 @@ export {
   relayBoardStages,
   relayBoardCards,
   relayBoardStageVisits,
+  relayBoardCardStatusWrites,
 } from "./boardSchema.ts";
 
 /** Native workflow sources deliberately do not share personal MCP credentials. */

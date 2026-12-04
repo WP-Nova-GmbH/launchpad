@@ -1,7 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 import {
+  BOARD_INTAKE_MAX_LABELS,
   BOARD_MAX_STAGES,
+  BoardIntakeSettings,
   BoardStage,
   SaveBoard,
   boardDefinitionError,
@@ -147,5 +149,23 @@ describe("boardDefinitionError", () => {
         definition: board([holding("todo"), working("plan", ["plan"])]),
       }),
     ).toThrow('"plan" cannot route to itself.');
+  });
+
+  it("refuses intake that moves issues into its own status or watches too many labels", () => {
+    const isIntake = Schema.is(BoardIntakeSettings);
+    const intake = {
+      enabled: true,
+      grantId: "grant",
+      teamId: "team",
+      stateId: "todo",
+      labelIds: ["agent"],
+      inProgressStateId: "doing",
+    };
+    expect(isIntake(intake)).toBe(true);
+    expect(isIntake({ ...intake, inProgressStateId: null })).toBe(true);
+    expect(isIntake({ ...intake, inProgressStateId: "todo" })).toBe(false);
+    const labels = (count: number) => Array.from({ length: count }, (_, index) => `label-${index}`);
+    expect(isIntake({ ...intake, labelIds: labels(BOARD_INTAKE_MAX_LABELS) })).toBe(true);
+    expect(isIntake({ ...intake, labelIds: labels(BOARD_INTAKE_MAX_LABELS + 1) })).toBe(false);
   });
 });

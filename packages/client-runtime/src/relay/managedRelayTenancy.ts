@@ -129,6 +129,7 @@ import type {
   MoveBoardCard,
   RunBoardStageAgain,
   SaveBoard,
+  SaveBoardIntake,
 } from "@t3tools/contracts/boards";
 import * as Context from "effect/Context";
 import * as Stream from "effect/Stream";
@@ -291,6 +292,11 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
       readonly payload: SaveBoard;
+    }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
+    readonly saveBoardIntake: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly payload: SaveBoardIntake;
     }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
     readonly readBoardCard: (input: {
       readonly clerkToken: string;
@@ -756,6 +762,7 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     readBoard: unavailable("clientRuntime.managedRelayTenancy.readBoard"),
     createBoard: unavailable("clientRuntime.managedRelayTenancy.createBoard"),
     saveBoard: unavailable("clientRuntime.managedRelayTenancy.saveBoard"),
+    saveBoardIntake: unavailable("clientRuntime.managedRelayTenancy.saveBoardIntake"),
     readBoardCard: unavailable("clientRuntime.managedRelayTenancy.readBoardCard"),
     moveBoardCard: unavailable("clientRuntime.managedRelayTenancy.moveBoardCard"),
     runBoardStageAgain: unavailable("clientRuntime.managedRelayTenancy.runBoardStageAgain"),
@@ -1244,6 +1251,20 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
         })
         .pipe(Effect.mapError(relayRequestError("saveBoard")), timeoutRelayRequest("saveBoard"));
     }),
+    saveBoardIntake: Effect.fn("clientRuntime.managedRelayTenancy.saveBoardIntake")(
+      function* (input) {
+        return yield* client.boards
+          .saveIntake({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("saveBoardIntake")),
+            timeoutRelayRequest("saveBoardIntake"),
+          );
+      },
+    ),
     readBoardCard: Effect.fn("clientRuntime.managedRelayTenancy.readBoardCard")(function* (input) {
       return yield* client.boards
         .readCard({

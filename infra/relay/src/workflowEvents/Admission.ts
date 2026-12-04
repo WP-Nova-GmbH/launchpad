@@ -7,6 +7,7 @@ import {
   RepositoryWorkflow,
   RepositoryWorkflowJob,
 } from "@t3tools/contracts/workflows";
+import * as CardIntake from "../boards/CardIntake.ts";
 import { RelayDb } from "../db.ts";
 import { relayWorkflowJobs, relayWorkflowAdmissions } from "../persistence/schema.ts";
 import * as Sources from "../workflowSources/Store.ts";
@@ -35,7 +36,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
   if (event.kind === "ignored") {
     if (Math.abs(received - event.deliveredAt) > FRESHNESS_MS)
       return yield* new WebhookError({ status: 401, code: "stale_event" });
-    return { duplicate: false, jobs: 0 };
+    return { duplicate: false, jobs: 0, cards: 0 };
   }
   return yield* sql
     .withTransaction(
@@ -46,7 +47,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
         const prior = yield* sql<{
           job_count: number;
         }>`SELECT job_count FROM relay_workflow_occurrences WHERE application_id=${applicationId} AND workspace_id=${event.workspaceId} AND event_key=${event.eventKey}`;
-        if (prior.length) return { duplicate: true, jobs: prior[0]!.job_count };
+        if (prior.length) return { duplicate: true, jobs: prior[0]!.job_count, cards: 0 };
         if (
           Math.abs(received - event.deliveredAt) > FRESHNESS_MS ||
           Date.parse(event.occurredAt) > received + FRESHNESS_MS
@@ -71,7 +72,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
             (connection.authorization_started_at &&
               Date.parse(connection.authorization_started_at) > Date.parse(event.occurredAt))
           )
-            return { duplicate: false, jobs: 0 };
+            return { duplicate: false, jobs: 0, cards: 0 };
           const cutoff = (yield* Fence.revocationCutoff(applicationId, event.workspaceId))!;
           const now = Date.parse(yield* Fence.timestamp);
           yield* sql`UPDATE relay_workflow_connections SET status='reconnect_required',authorization_epoch=authorization_epoch+1,
@@ -90,7 +91,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           )
             yield* sql`UPDATE relay_workflow_authorizations SET expected_epoch=${connection.authorization_epoch + 1},version=version+1
               WHERE organization_id=${organizationId} AND application_id=${applicationId}`;
-          return { duplicate: false, jobs: 0 };
+          return { duplicate: false, jobs: 0, cards: 0 };
         }
         const triggerEvent =
           event.action === "create" ? "issue_created" : event.entered ? "entered_status" : null;
@@ -125,19 +126,24 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           connection.status !== "connected" ||
           !connection.payload_sealed
         )
-          return { duplicate: false, jobs: 0 };
+          return { duplicate: false, jobs: 0, cards: 0 };
         const launchpadStatusWrite =
           event.entered && !!event.actorId && event.actorId === connection.viewer_id;
         yield* storeOccurrence({
           ...event.facts,
           ...(event.entered ? { launchpadStatusWrite } : {}),
         });
+        const cards = yield* CardIntake.applyIssueEvent(
+          { organizationId, connection, admissionEnabled: config.admissionEnabled },
+          event,
+          launchpadStatusWrite,
+        );
         if (
           launchpadStatusWrite ||
           !event.eligible ||
           occurrenceTime <= Date.parse(connection.activated_at)
         )
-          return { duplicate: false, jobs: 0 };
+          return { duplicate: false, jobs: 0, cards };
         const grants = grantIds.length
           ? yield* sql<
               Sources.Grant & { created_at: string }
@@ -286,7 +292,7 @@ export const admit = Effect.fn("workflowEvents.admit")(function* (event: Normali
           yield* db.insert(relayWorkflowAdmissions).values(admissions);
         }
         yield* sql`UPDATE relay_workflow_occurrences SET job_count=${jobs.length} WHERE occurrence_id=${occurrenceId}`;
-        return { duplicate: false, jobs: jobs.length };
+        return { duplicate: false, jobs: jobs.length, cards };
       }),
     )
     .pipe(

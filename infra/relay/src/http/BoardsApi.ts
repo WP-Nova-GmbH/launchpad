@@ -4,6 +4,7 @@ import type {
   MoveBoardCard,
   RunBoardStageAgain,
   SaveBoard,
+  SaveBoardIntake,
 } from "@t3tools/contracts/boards";
 import { WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import { RelayApi, RelayClientPrincipal } from "@t3tools/contracts/relay";
@@ -11,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
 import * as BoardCardReads from "../boards/BoardCardReads.ts";
 import * as BoardCards from "../boards/BoardCards.ts";
+import * as BoardIntakeSave from "../boards/BoardIntakeSave.ts";
 import * as Boards from "../boards/Boards.ts";
 import * as BoardSave from "../boards/BoardSave.ts";
 import * as StageRuns from "../boards/StageRuns.ts";
@@ -62,6 +64,20 @@ export const saveBoard = Effect.fn("BoardsApi.save")(function* (
     request,
   );
   return { ...saved, canEdit: true };
+});
+
+export const saveBoardIntake = Effect.fn("BoardsApi.saveIntake")(function* (
+  repositoryId: string,
+  request: SaveBoardIntake,
+) {
+  const membership = yield* authorizeWorkflowRepository(repositoryId, true);
+  const snapshot = yield* BoardIntakeSave.saveIntake(
+    { organizationId: membership.organization.organizationId, repositoryId },
+    membership.userId,
+    request,
+  );
+  yield* wakeWorkflows();
+  return { ...snapshot, canEdit: true };
 });
 
 export const readBoardCard = Effect.fn("BoardsApi.readCard")(function* (
@@ -146,6 +162,9 @@ export const boardsApi = HttpApiBuilder.group(RelayApi, "boards", (handlers) =>
       createBoard(params.repositoryId, payload).pipe(errors),
     )
     .handle("save", ({ params, payload }) => saveBoard(params.repositoryId, payload).pipe(errors))
+    .handle("saveIntake", ({ params, payload }) =>
+      saveBoardIntake(params.repositoryId, payload).pipe(errors),
+    )
     .handle("readCard", ({ params }) =>
       readBoardCard(params.repositoryId, params.cardId).pipe(errors),
     )

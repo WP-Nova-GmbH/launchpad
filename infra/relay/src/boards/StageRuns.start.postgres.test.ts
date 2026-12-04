@@ -152,7 +152,7 @@ describe.skipIf(!databaseUrl)("starting stage jobs (PostgreSQL)", () => {
         const next = yield* move(yield* openCard("2"), implement.stageId);
         let reads = 0;
         const crashOnce = Layer.succeed(StageIssueReader, {
-          read: (issue) =>
+          read: ({ issue }) =>
             reads++ === 0
               ? Effect.die("The issue reader crashed.")
               : Effect.succeed(cardIssueContext(issue)),

@@ -27,6 +27,8 @@ import { threadVmPolicyApi } from "./http/ThreadVmPolicyApi.ts";
 
 import * as AutomaticOffers from "./workflowEvents/AutomaticOffer.ts";
 import * as WorkflowWake from "./jobs/WorkflowWake.ts";
+import * as LinearIssues from "./boards/LinearIssues.ts";
+import { deliverCardStatusWrites } from "./boards/CardStatusWrites.ts";
 import { workflowVmPreparationLayer } from "./jobs/WorkflowVmPreparation.ts";
 import { workflowEventsRoute } from "./http/WorkflowEventsRoute.ts";
 import { repositoryAccessServerApi } from "./http/RepositoryAccessApi.ts";
@@ -379,6 +381,7 @@ export const ApiLive = Api.make(
     const runtimeLayer = WorkflowWake.layer
       .pipe(
         Layer.provideMerge(AutomaticOffers.layer),
+        Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
         Layer.provideMerge(workflowVmPreparationLayer),
         Layer.provideMerge(
           Layer.succeed(ThreadVmRuntimeConfiguration, { settings: threadVmSettings }),
@@ -618,6 +621,8 @@ export const ApiLive = Api.make(
         Effect.andThen(deliverLinearIssueStatuses()),
         Effect.ignoreCause({ log: true }),
         Effect.andThen(StageRuns.sweep()),
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(deliverCardStatusWrites()),
         Effect.ignoreCause({ log: true }),
         Effect.provide(runtimeLayer),
       ),
