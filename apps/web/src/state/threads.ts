@@ -75,7 +75,6 @@ export const threadEnvironment = {
   delete: withPortableThreadDeletion(
     baseThreadEnvironment.delete,
     threadVmControls.action,
-    threadVmActionJournal,
     threadVmControls.routeAtom,
     randomUUID,
   ),

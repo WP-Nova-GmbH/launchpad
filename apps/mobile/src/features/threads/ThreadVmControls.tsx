@@ -54,7 +54,7 @@ import { AppText as Text, AppTextInput } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { MaterialListRow } from "../../components/MaterialListRow";
 import { MaterialRadioIndicator } from "../../components/MaterialRadioIndicator";
-import { threadVmControls, threadVmActionJournal } from "../../state/threads";
+import { threadEnvironment, threadVmControls, threadVmActionJournal } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 function Panel({ children }: { children: ReactNode }) {
   return <View className="gap-2 px-3 py-2">{children}</View>;
@@ -736,6 +736,7 @@ function ThreadVmControlPanel({
 }) {
   const registry = useContext(RegistryContext);
   const dispatch = useAtomCommand(threadVmControls.action, { reportFailure: false });
+  const removeThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const preview = useAtomCommand(threadVmControls.openPreview, { reportFailure: false });
   const checkBackup = useAtomCommand(threadVmControls.checkBackupRecovery, {
     reportFailure: false,
@@ -818,6 +819,8 @@ function ThreadVmControlPanel({
         checkBackup({ environmentId, threadId, accountId, expectedGeneration, sourceAllocationId }),
       randomUUID: Crypto.randomUUID,
       run,
+      deleteThread: () => removeThread({ environmentId, input: { threadId } }),
+      closeConfirmation,
       refresh: () => threadVmControls.refresh(registry, environmentId, threadId),
     });
   const primary = () => {

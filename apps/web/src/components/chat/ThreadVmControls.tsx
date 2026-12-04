@@ -46,7 +46,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import { threadVmControls, threadVmActionJournal } from "../../state/threads";
+import { threadEnvironment, threadVmControls, threadVmActionJournal } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -763,6 +763,7 @@ function ThreadVmControlPanel({
   const registry = useContext(RegistryContext);
   const navigate = useNavigate();
   const dispatch = useAtomCommand(threadVmControls.action, { reportFailure: false });
+  const removeThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const preview = useAtomCommand(threadVmControls.openPreview, { reportFailure: false });
   const checkBackup = useAtomCommand(threadVmControls.checkBackupRecovery, {
     reportFailure: false,
@@ -845,6 +846,8 @@ function ThreadVmControlPanel({
         checkBackup({ environmentId, threadId, accountId, expectedGeneration, sourceAllocationId }),
       randomUUID,
       run,
+      deleteThread: () => removeThread({ environmentId, input: { threadId } }),
+      closeConfirmation,
       refresh: () => threadVmControls.refresh(registry, environmentId, threadId),
     });
   const primary = () => {

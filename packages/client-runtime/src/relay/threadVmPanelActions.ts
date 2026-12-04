@@ -25,6 +25,8 @@ export function currentThreadVmBackup(
     : null;
 }
 
+const deletionUnconfirmed = "Couldn’t confirm the delete. Try again.";
+
 export type ThreadVmPanelAction =
   | ThreadVmPrimaryAction
   | "open_preview"
@@ -53,6 +55,8 @@ export async function runThreadVmPanelAction(
     ) => Promise<AtomCommandResult<RelayThreadVmBackupRecoveryCandidate | null, unknown>>;
     randomUUID: () => string;
     run: (action: ThreadVmControlAction) => void;
+    deleteThread: () => Promise<AtomCommandResult<unknown, unknown>>;
+    closeConfirmation: () => void;
     refresh: () => void;
   },
 ) {
@@ -136,17 +140,24 @@ export async function runThreadVmPanelAction(
         },
       });
       return;
-    case "delete":
-      if (!status) return;
-      run({
-        type: "delete",
-        payload: {
-          operationId: randomUUID(),
-          expectedGeneration: status.generation,
-          confirmWorkspaceLoss: true,
-        },
-      });
+    case "delete": {
+      if (panel.busy || !status) return;
+      const openedAt = panel.currentDialogRevision();
+      panel.setBusy(true);
+      panel.setError(null);
+      try {
+        const result = await panel.deleteThread();
+        if (panel.currentDialogRevision() !== openedAt) return;
+        if (result._tag === "Success") return panel.closeConfirmation();
+        const failure = squashAtomCommandFailure(result);
+        panel.setError(failure instanceof Error ? failure.message : deletionUnconfirmed);
+      } catch {
+        if (panel.currentDialogRevision() === openedAt) panel.setError(deletionUnconfirmed);
+      } finally {
+        panel.setBusy(false);
+      }
       return;
+    }
     case "restore_backup":
       if (status && selectedBackup)
         run({

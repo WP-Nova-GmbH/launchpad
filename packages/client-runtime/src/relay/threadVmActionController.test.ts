@@ -101,6 +101,28 @@ describe("account-scoped VM action presentation", () => {
     expect(await journal.list(scope)).toEqual([]);
     dispose();
   });
+  it("sends a delete without saving it", async () => {
+    const journal = createThreadVmActionJournal(storage()),
+      sent: unknown[] = [];
+    const controller = createThreadVmActionController(journal, session, relayUrl, async (input) => {
+      expect(await journal.list(scope)).toEqual([]);
+      sent.push(input.action);
+      return { threadId: request.threadId, operationId: "relay", generation: 4, phase: "stopping" };
+    });
+    const dispose = controller.mount();
+    await until(controller, (state) => state.ready);
+    const action = { type: "delete" as const, payload: { confirmWorkspaceLoss: true as const } };
+    expect(
+      await controller.run({
+        environmentId: request.environmentId,
+        threadId: request.threadId,
+        action,
+      }),
+    ).toBe(true);
+    expect(sent).toEqual([action]);
+    expect(await journal.list(scope)).toEqual([]);
+    dispose();
+  });
   it("does not consume a late acceptance after disposal or Strict Mode remount", async () => {
     const journal = createThreadVmActionJournal(storage()),
       arrived = Promise.withResolvers<void>(),

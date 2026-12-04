@@ -59,10 +59,7 @@ export function createThreadVmActionController(
     try {
       const action = input.action;
       const saved =
-        action.type === "restore" ||
-        action.type === "restore_backup" ||
-        action.type === "reset" ||
-        action.type === "delete"
+        action.type === "restore" || action.type === "restore_backup" || action.type === "reset"
           ? await journal.prepare(scope, {
               environmentId: input.environmentId,
               threadId: input.threadId,

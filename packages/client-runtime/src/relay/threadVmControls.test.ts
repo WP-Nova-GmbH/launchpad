@@ -36,8 +36,6 @@ import {
   createPortableThreadLibraryAtoms,
   verifyPortableThreadClientRoute,
 } from "./portableThreadLibrary.ts";
-import { createThreadVmActionJournal } from "./threadVmActionSubmission.ts";
-import type { ThreadMoveSubmissionStorage } from "./threadMoveSubmission.ts";
 import { layer as tenancyLayer } from "./managedRelayTenancy.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
 import { managedRelaySessionAtom } from "./managedRelayState.ts";
@@ -4572,64 +4570,58 @@ describe("owner-bound pending VM authentication", () => {
   );
 });
 
-function deletionJournal() {
-  const values = new Map<string, string>();
-  const storage: ThreadMoveSubmissionStorage = {
-    read: async (key) => values.get(key) ?? null,
-    write: async (key, value) => {
-      values.set(key, value);
-    },
-    remove: async (key) => {
-      values.delete(key);
-    },
-    withLock: async (_key, action) => action(),
-  };
-  return createThreadVmActionJournal(storage);
-}
+const deletionResponse = (phase: "stopping" | "completed") =>
+  Response.json({
+    threadId,
+    operationId: "relay-operation",
+    generation: 2,
+    phase,
+    errorCode: null,
+  });
 
 describe("deletion from ordinary thread entry points", () => {
   const operationId = "00000000-0000-4000-8000-000000000001";
   const input = { environmentId, input: { threadId } };
-  const scope = { accountId: "owner", relayUrl };
+  const deleteWith = (
+    h: Effect.Success<ReturnType<typeof harness>>,
+    calls: string[],
+    id = () => operationId,
+  ) =>
+    withPortableThreadDeletion(
+      {
+        label: "delete",
+        run: async () => {
+          calls.push("local");
+          return AsyncResult.success({ sequence: 8 });
+        },
+      },
+      h.controls.action,
+      h.controls.routeAtom,
+      id,
+    );
 
-  it.effect(
-    "uses the enrolled route from a cached archived thread without contacting its environment",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const h = yield* harness(
-            async (url, init) => {
-              const request = new Request(url, init);
-              expect(request.method).toBe("POST");
-              expect(new URL(request.url).pathname).toBe("/v1/threads/vm-thread/deletion");
-              return Response.json({
-                threadId,
-                operationId,
-                generation: 1,
-                phase: "completed",
-                errorCode: null,
-              });
-            },
-            { ...snapshot, threads: [] },
-            Atom.make(AsyncResult.success(snapshot)),
-          );
-          const command = withPortableThreadDeletion(
-            {
-              label: "delete",
-              run: async () => {
-                throw new Error("Archived portable thread reached local deletion");
-              },
-            },
-            h.controls.action,
-            deletionJournal(),
-            h.controls.routeAtom,
-            () => operationId,
-          );
-          expect((yield* Effect.promise(() => command.run(h.registry, input)))._tag).toBe(
-            "Success",
-          );
-        }),
-      ),
+  it.effect("deletes a cached archived retired copy here only after the relay accepts", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: string[] = [],
+          bodies: unknown[] = [];
+        const h = yield* harness(
+          async (url, init) => {
+            const request = new Request(url, init);
+            calls.push(request.method + " " + new URL(request.url).pathname);
+            bodies.push(await request.json());
+            return deletionResponse("stopping");
+          },
+          { ...snapshot, threads: [] },
+          Atom.make(AsyncResult.success(snapshot)),
+        );
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+        ).toBe("Success");
+        expect(calls).toEqual(["POST /v1/threads/vm-thread/deletion", "local"]);
+        expect(bodies).toEqual([{ operationId, confirmWorkspaceLoss: true }]);
+      }),
+    ),
   );
 
   it.effect(
@@ -4644,13 +4636,7 @@ describe("deletion from ordinary thread entry points", () => {
             async (url, init) => {
               const request = new Request(url, init);
               calls.push(request.method + " " + new URL(request.url).pathname);
-              return Response.json({
-                threadId,
-                operationId,
-                generation: 1,
-                phase: "completed",
-                errorCode: null,
-              });
+              return deletionResponse("completed");
             },
             { ...snapshot, threads: [] },
             archive,
@@ -4661,22 +4647,10 @@ describe("deletion from ordinary thread entry points", () => {
           yield* Deferred.succeed(loaded, snapshot);
           yield* AtomRegistry.getResult(h.registry, archive, { suspendOnWaiting: true });
           expect(h.registry.get(route)).toEqual(snapshot.threads[0]!.relayRouting);
-          const command = withPortableThreadDeletion(
-            {
-              label: "delete",
-              run: async () => {
-                throw new Error("Late archived route reached local deletion");
-              },
-            },
-            h.controls.action,
-            deletionJournal(),
-            h.controls.routeAtom,
-            () => operationId,
-          );
-          expect((yield* Effect.promise(() => command.run(h.registry, input)))._tag).toBe(
-            "Success",
-          );
-          expect(calls).toEqual(["POST /v1/threads/vm-thread/deletion"]);
+          expect(
+            (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+          ).toBe("Success");
+          expect(calls).toEqual(["POST /v1/threads/vm-thread/deletion", "local"]);
         }),
       ),
   );
@@ -4686,172 +4660,119 @@ describe("deletion from ordinary thread entry points", () => {
     () =>
       Effect.scoped(
         Effect.gen(function* () {
+          const calls: string[] = [];
           const h = yield* harness(
             async () => {
               throw new Error("Unexpected relay call");
             },
-            {
-              ...snapshot,
-              threads: [],
-            },
+            { ...snapshot, threads: [] },
           );
-          let localCalls = 0;
-          const command = withPortableThreadDeletion(
-            {
-              label: "delete",
-              run: async () => {
-                localCalls++;
-                return AsyncResult.success({ sequence: 8 });
-              },
-            },
-            h.controls.action,
-            deletionJournal(),
-            h.controls.routeAtom,
-            () => operationId,
-          );
-          expect(yield* Effect.promise(() => command.run(h.registry, input))).toMatchObject({
-            _tag: "Success",
-            value: { sequence: 8 },
-          });
-          expect(localCalls).toBe(1);
+          expect(
+            yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)),
+          ).toMatchObject({ _tag: "Success", value: { sequence: 8 } });
+          expect(calls).toEqual(["local"]);
         }),
       ),
   );
 
-  it.effect(
-    "retains a lost deletion reply and reuses its original request until physical cleanup completes",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const journal = deletionJournal(),
-            bodies: unknown[] = [];
-          let calls = 0;
-          const h = yield* harness(async (url, init) => {
-            const request = new Request(url, init);
-            expect(new URL(request.url).pathname).toBe("/v1/threads/vm-thread/deletion");
-            expect(request.method).toBe("POST");
-            expect(request.headers.get("authorization")).toBe("Bearer owner-token");
-            expect(await journal.list(scope)).toHaveLength(1);
-            bodies.push(await request.json());
-            calls++;
-            if (calls === 1) throw new Error("Lost response");
-            return Response.json({
-              threadId,
-              operationId,
-              generation: 1,
-              phase: calls === 2 ? "stopping" : "completed",
-              errorCode: null,
-            });
-          });
-          const makeCommand = (id: string) =>
-            withPortableThreadDeletion(
+  it.effect("keeps the copy after a lost reply and retries without anything saved", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: string[] = [],
+          bodies: unknown[] = [];
+        let attempts = 0;
+        const h = yield* harness(async (url, init) => {
+          bodies.push(await new Request(url, init).json());
+          if (++attempts === 1) throw new Error("Lost response");
+          return deletionResponse("stopping");
+        });
+        const retry = "00000000-0000-4000-8000-000000000002";
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+        ).toBe("Failure");
+        expect(calls).toEqual([]);
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls, () => retry).run(h.registry, input)))
+            ._tag,
+        ).toBe("Success");
+        expect(calls).toEqual(["local"]);
+        expect(bodies).toEqual([
+          { operationId, confirmWorkspaceLoss: true },
+          { operationId: retry, confirmWorkspaceLoss: true },
+        ]);
+      }),
+    ),
+  );
+
+  it.effect("keeps the retired copy when the relay refuses the delete", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: string[] = [];
+        const h = yield* harness(async () =>
+          Response.json(
+            {
+              _tag: "RelayTenancyConflictError",
+              code: "tenancy_conflict",
+              reason: "thread_deletion_conflict",
+              traceId: "fixture",
+            },
+            { status: 409 },
+          ),
+        );
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+        ).toBe("Failure");
+        expect(calls).toEqual([]);
+      }),
+    ),
+  );
+
+  it.effect("guards an active route with its generation and leaves its environment alone", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const calls: string[] = [],
+          bodies: unknown[] = [];
+        const h = yield* harness(
+          async (url, init) => {
+            bodies.push(await new Request(url, init).json());
+            return deletionResponse("stopping");
+          },
+          {
+            ...snapshot,
+            threads: [
               {
-                label: "delete",
-                run: async () => {
-                  throw new Error("Portable deletion reached environment");
-                },
+                ...snapshot.threads[0]!,
+                relayRouting: { relayUrl, generation: 3, phase: "active" },
               },
-              h.controls.action,
-              journal,
-              h.controls.routeAtom,
-              () => id,
-            );
-          expect(
-            (yield* Effect.promise(() => makeCommand(operationId).run(h.registry, input)))._tag,
-          ).toBe("Failure");
-          expect(yield* Effect.promise(() => journal.list(scope))).toHaveLength(1);
-          expect(
-            (yield* Effect.promise(() =>
-              makeCommand("00000000-0000-4000-8000-000000000002").run(h.registry, input),
-            ))._tag,
-          ).toBe("Success");
-          expect(yield* Effect.promise(() => journal.list(scope))).toHaveLength(1);
-          expect(
-            (yield* Effect.promise(() =>
-              makeCommand("00000000-0000-4000-8000-000000000003").run(h.registry, input),
-            ))._tag,
-          ).toBe("Success");
-          expect(yield* Effect.promise(() => journal.list(scope))).toEqual([]);
-          expect(bodies).toEqual(
-            Array.from({ length: 3 }, () => ({
-              operationId,
-              expectedGeneration: 1,
-              confirmWorkspaceLoss: true,
-            })),
-          );
-        }),
-      ),
+            ],
+          },
+        );
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+        ).toBe("Success");
+        expect(calls).toEqual([]);
+        expect(bodies).toEqual([
+          { operationId, confirmWorkspaceLoss: true, expectedGeneration: 3 },
+        ]);
+      }),
+    ),
   );
 
   it.effect("does not send an enrolled deletion while signed out", () =>
     Effect.scoped(
       Effect.gen(function* () {
+        const calls: string[] = [];
         const h = yield* harness(async () => {
-          throw new Error("Unexpected request");
+          calls.push("relay");
+          return deletionResponse("stopping");
         });
         h.registry.set(managedRelaySessionAtom, null);
-        const journal = deletionJournal();
-        const command = withPortableThreadDeletion(
-          {
-            label: "delete",
-            run: async () => {
-              throw new Error("Unexpected local deletion");
-            },
-          },
-          h.controls.action,
-          journal,
-          h.controls.routeAtom,
-          () => operationId,
-        );
-        expect((yield* Effect.promise(() => command.run(h.registry, input)))._tag).toBe("Failure");
-        expect(yield* Effect.promise(() => journal.list(scope))).toEqual([]);
+        expect(
+          (yield* Effect.promise(() => deleteWith(h, calls).run(h.registry, input)))._tag,
+        ).toBe("Failure");
+        expect(calls).toEqual([]);
       }),
     ),
-  );
-
-  it.effect(
-    "leaves a saved reset intact and refuses deletion until that operation is resolved",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const h = yield* harness(async () => {
-            throw new Error("Unexpected deletion request");
-          });
-          const journal = deletionJournal();
-          const reset = {
-            environmentId,
-            threadId,
-            action: {
-              type: "reset" as const,
-              payload: {
-                operationId,
-                allocationId: "00000000-0000-4000-8000-000000000002",
-                expectedGeneration: 1,
-                canonicalKey: "github.com/team/repo",
-                branch: "main",
-                revision: "a".repeat(40),
-              },
-            },
-          };
-          yield* Effect.promise(() => journal.prepare(scope, reset));
-          const command = withPortableThreadDeletion(
-            {
-              label: "delete",
-              run: async () => {
-                throw new Error("Unexpected local deletion");
-              },
-            },
-            h.controls.action,
-            journal,
-            h.controls.routeAtom,
-            () => operationId,
-          );
-          expect((yield* Effect.promise(() => command.run(h.registry, input)))._tag).toBe(
-            "Failure",
-          );
-          expect(yield* Effect.promise(() => journal.list(scope))).toEqual([reset]);
-        }),
-      ),
   );
 });
 

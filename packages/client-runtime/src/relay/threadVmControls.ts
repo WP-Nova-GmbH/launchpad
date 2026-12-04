@@ -46,7 +46,6 @@ import {
   squashAtomCommandFailure,
   type AtomCommand,
 } from "../state/runtime.ts";
-import type { createThreadVmActionJournal } from "./threadVmActionSubmission.ts";
 import { ManagedRelayTenancyClient } from "./managedRelayTenancy.ts";
 import { createThreadVmCodexPreferenceAtoms } from "./threadVmCodexPreference.ts";
 import {
@@ -327,7 +326,6 @@ export function threadVmProviderAuthPresentation(
   };
 }
 
-/** Sidebar and keybinding deletion use the same durable lifecycle request as the VM controls. */
 export function withPortableThreadDeletion<
   W extends {
     readonly environmentId: EnvironmentId;
@@ -340,17 +338,10 @@ export function withPortableThreadDeletion<
 >(
   local: AtomCommand<W, A, E>,
   action: AtomCommand<
-    {
-      environmentId: EnvironmentId;
-      threadId: ThreadId;
-      action: ThreadVmControlAction;
-      accountId?: string;
-      relayUrl?: string;
-    },
+    { environmentId: EnvironmentId; threadId: ThreadId; action: ThreadVmControlAction },
     D,
     DE
   >,
-  journal: ReturnType<typeof createThreadVmActionJournal>,
   routeAtom: (
     environmentId: EnvironmentId,
     threadId: ThreadId,
@@ -364,33 +355,27 @@ export function withPortableThreadDeletion<
         route = registry.get(routeAtom(input.environmentId, threadId));
       if (!route) return local.run(registry, input);
       return settlePromise(async () => {
-        const session = registry.get(managedRelaySessionAtom);
-        if (!session) throw new Error("Sign in to Launchpad Connect before deleting this thread.");
-        const scope = { accountId: session.accountId, relayUrl: route.relayUrl },
-          saved = await journal.prepare(scope, {
-            environmentId: input.environmentId,
-            threadId,
-            action: {
-              type: "delete",
-              payload: {
-                operationId: operationId(),
-                expectedGeneration: route.generation,
-                confirmWorkspaceLoss: true,
-              },
+        if (!registry.get(managedRelaySessionAtom))
+          throw new Error("Sign in to Launchpad Connect before deleting this thread.");
+        const retiredCopy = route.phase === "retired";
+        const deleted = await action.run(registry, {
+          environmentId: input.environmentId,
+          threadId,
+          action: {
+            type: "delete",
+            payload: {
+              operationId: operationId(),
+              confirmWorkspaceLoss: true,
+              ...(retiredCopy ? {} : { expectedGeneration: route.generation }),
             },
-          });
-        if (registry.get(managedRelaySessionAtom) !== session)
-          throw new Error(
-            "Your account changed. Check whether the deletion went through before trying again.",
-          );
-        const result = await action.run(registry, { ...saved, ...scope });
-        if (result._tag === "Failure") throw squashAtomCommandFailure(result);
-        if (registry.get(managedRelaySessionAtom) !== session)
-          throw new Error(
-            "Your account changed. Check whether the deletion went through before trying again.",
-          );
-        await journal.acknowledge(scope, saved, result.value);
-        return result.value;
+          },
+        });
+        if (deleted._tag === "Failure") throw squashAtomCommandFailure(deleted);
+        if (retiredCopy) {
+          const purged = await local.run(registry, input);
+          if (purged._tag === "Failure") throw squashAtomCommandFailure(purged);
+        }
+        return deleted.value;
       });
     },
   };
