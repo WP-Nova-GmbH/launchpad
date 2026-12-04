@@ -35,10 +35,19 @@ export interface ThreadDeletionClaim {
 /** Caller authorizes admission; cleanup continues after repository access is revoked.
  * A tombstone stops new work immediately, but never proves physical VM absence. */
 export function makeThreadDeletionStore(sql: PgClient) {
+  const columns = sql`thread_id AS "threadId",operation_id AS "operationId",owner_user_id AS "ownerUserId",requester_user_id AS "requesterUserId",audience,organization_id AS "organizationId",repository_id AS "repositoryId",workflow_job_id AS "workflowJobId",generation,host_id AS "hostId",phase,error_code AS "errorCode"`;
   const get = Effect.fn("relay.thread.delete.get")(function* (threadId: string) {
     const [row] =
-      yield* sql<ThreadDeletion>`SELECT thread_id AS "threadId",operation_id AS "operationId",owner_user_id AS "ownerUserId",requester_user_id AS "requesterUserId",audience,organization_id AS "organizationId",repository_id AS "repositoryId",workflow_job_id AS "workflowJobId",generation,host_id AS "hostId",phase,error_code AS "errorCode" FROM relay_thread_deletions WHERE thread_id=${threadId}`;
+      yield* sql<ThreadDeletion>`SELECT ${columns} FROM relay_thread_deletions WHERE thread_id=${threadId}`;
     return row ?? null;
+  });
+  const listVisible = Effect.fn("relay.thread.delete.list_visible")(function* (
+    threadIds: ReadonlyArray<string>,
+    userId: string,
+  ) {
+    return yield* sql<ThreadDeletion>`SELECT ${columns} FROM relay_thread_deletions
+      WHERE thread_id IN ${sql.in(threadIds)} AND (requester_user_id=${userId} OR owner_user_id=${userId})
+      ORDER BY thread_id`;
   });
   const begin = Effect.fn("relay.thread.delete.begin")(function* (
     input: Pick<
@@ -345,6 +354,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
   });
   return {
     get,
+    listVisible,
     begin,
     admitMirrored,
     claim,

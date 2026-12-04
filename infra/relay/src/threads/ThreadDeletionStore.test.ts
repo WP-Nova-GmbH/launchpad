@@ -7,7 +7,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as Redacted from "effect/Redacted";
-import { RelayClientPrincipal, RelayThreadDeletionRequest } from "@t3tools/contracts/relay";
+import {
+  RelayClientPrincipal,
+  RelayThreadDeletionLookupRequest,
+  RelayThreadDeletionRequest,
+} from "@t3tools/contracts/relay";
 import { RelayDb } from "../db.ts";
 import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntime.ts";
 import { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
@@ -17,8 +21,13 @@ import { repositoryUploadCatalogFixture } from "./testUtils/repositoryUploadCata
 import { makeThreadDeletionStore } from "./ThreadDeletionStore.ts";
 import { makeThreadVmBackupSourceStore } from "./ThreadVmBackupSourceStore.ts";
 import { makeThreadDeletionWorker } from "./ThreadDeletionWorker.ts";
-import { permanentlyDeleteThread, getThreadDeletion } from "../http/ThreadDeletionApi.ts";
+import {
+  permanentlyDeleteThread,
+  getThreadDeletion,
+  lookupThreadDeletions,
+} from "../http/ThreadDeletionApi.ts";
 const decodeDeletionRequest = Schema.decodeUnknownEffect(RelayThreadDeletionRequest);
+const decodeLookupRequest = Schema.decodeUnknownEffect(RelayThreadDeletionLookupRequest);
 const fixture = Effect.fnUntraced(function* () {
   const f = yield* finalSaveCatalogFixture();
   yield* repositoryUploadCatalogFixture(f.sql, f.objects, f.threadId);
@@ -549,6 +558,27 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 f.authorized(permanentlyDeleteThread(f.threadId, f.payload), "other-user"),
               ),
             ).toMatchObject({ _tag: "RelayTenancyNotFoundError", reason: "thread_not_found" });
+          }),
+        ),
+      );
+      it.effect("the deletion lookup reports only the caller's deleted threads", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const unknown = NodeCrypto.randomUUID();
+            const lookup = (userId?: string) =>
+              f.authorized(lookupThreadDeletions([f.threadId, unknown]), userId);
+            expect(yield* lookup()).toEqual({ deletions: [] });
+            const deletion = yield* f.authorized(permanentlyDeleteThread(f.threadId, f.payload));
+            expect(yield* lookup()).toEqual({ deletions: [deletion] });
+            expect(yield* lookup("other-user")).toEqual({ deletions: [] });
+            const ids = (count: number) =>
+              Array.from({ length: count }, () => NodeCrypto.randomUUID());
+            yield* Effect.flip(decodeLookupRequest({ threadIds: [] }));
+            yield* Effect.flip(decodeLookupRequest({ threadIds: ids(201) }));
+            expect((yield* decodeLookupRequest({ threadIds: ids(200) })).threadIds).toHaveLength(
+              200,
+            );
           }),
         ),
       );

@@ -11,7 +11,11 @@ import {
   getThreadVmCodexPreference,
   setThreadVmCodexPreference,
 } from "./ThreadVmCodexAuthApi.ts";
-import { permanentlyDeleteThread, getThreadDeletion } from "./ThreadDeletionApi.ts";
+import {
+  permanentlyDeleteThread,
+  getThreadDeletion,
+  lookupThreadDeletions,
+} from "./ThreadDeletionApi.ts";
 import { resetThreadVm, getThreadVmReset, cancelThreadVmReset } from "./ThreadVmResetApi.ts";
 import {
   restoreThreadVm,
@@ -268,6 +272,7 @@ export const threadVmsApi = HttpApiBuilder.group(RelayApi, "threadVms", (handler
       permanentlyDeleteThread(params.threadId, payload),
     )
     .handle("getDeletion", ({ params }) => getThreadDeletion(params.threadId))
+    .handle("lookupDeletions", ({ payload }) => lookupThreadDeletions(payload.threadIds))
     .handle("reset", ({ params, payload }) => resetThreadVm(params.threadId, payload))
     .handle("getReset", ({ params }) => getThreadVmReset(params.threadId, params.operationId))
     .handle("cancelReset", ({ params }) => cancelThreadVmReset(params.threadId, params.operationId))

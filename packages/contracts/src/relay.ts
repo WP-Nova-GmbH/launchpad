@@ -2422,6 +2422,18 @@ export const RelayThreadDeletion = Schema.Struct({
   errorCode: Schema.NullOr(Schema.String),
 });
 export type RelayThreadDeletion = typeof RelayThreadDeletion.Type;
+export const RELAY_THREAD_DELETION_LOOKUP_MAX = 200;
+export const RelayThreadDeletionLookupRequest = Schema.Struct({
+  threadIds: Schema.Array(ThreadId).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(RELAY_THREAD_DELETION_LOOKUP_MAX),
+  ),
+});
+export type RelayThreadDeletionLookupRequest = typeof RelayThreadDeletionLookupRequest.Type;
+export const RelayThreadDeletionLookup = Schema.Struct({
+  deletions: Schema.Array(RelayThreadDeletion),
+});
+export type RelayThreadDeletionLookup = typeof RelayThreadDeletionLookup.Type;
 export const RelayThreadVmProviderAuthBinding = Schema.Struct({
   operationId: Schema.NonEmptyString,
   allocationId: Schema.NonEmptyString,
@@ -3127,6 +3139,12 @@ const RelayThreadVmsGroup = HttpApiGroup.make("threadVms")
       headers: RelayBearerRequestHeaders,
       params: Schema.Struct({ threadId: ThreadId }),
       success: RelayThreadDeletion,
+      error: RelayTenancyErrors,
+    }),
+    HttpApiEndpoint.post("lookupDeletions", "/v1/thread-deletions/lookup", {
+      headers: RelayBearerRequestHeaders,
+      payload: RelayThreadDeletionLookupRequest,
+      success: RelayThreadDeletionLookup,
       error: RelayTenancyErrors,
     }),
     HttpApiEndpoint.post("reset", "/v1/threads/:threadId/vm-resets", {

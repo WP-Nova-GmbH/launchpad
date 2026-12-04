@@ -99,3 +99,14 @@ export const getThreadDeletion = Effect.fn("relay.api.thread.deletion_status")(
   },
   Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
 );
+export const lookupThreadDeletions = Effect.fn("relay.api.thread.deletion_lookup")(
+  function* (threadIds: ReadonlyArray<string>) {
+    const { userId } = yield* RelayClientPrincipal,
+      rows = yield* makeThreadDeletionStore((yield* RelayDb).$client).listVisible(
+        threadIds,
+        userId,
+      );
+    return { deletions: rows.map(serialize) };
+  },
+  Effect.catchTag("SqlError", () => relayInternalErrorResponse("persistence_failed")),
+);

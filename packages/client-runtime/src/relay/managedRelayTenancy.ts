@@ -1,4 +1,5 @@
 import type { RelayThreadDeletionRequest, RelayThreadDeletion } from "@t3tools/contracts/relay";
+import { RELAY_THREAD_DELETION_LOOKUP_MAX } from "@t3tools/contracts/relay";
 /**
  * Organization, repository, and retained portable-thread calls against the relay.
  *
@@ -480,6 +481,10 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly clerkToken: string;
       readonly threadId: ThreadId;
     }) => Effect.Effect<RelayThreadDeletion, ManagedRelayClientError>;
+    readonly lookupThreadDeletions: (input: {
+      readonly clerkToken: string;
+      readonly threadIds: ReadonlyArray<ThreadId>;
+    }) => Effect.Effect<ReadonlyArray<RelayThreadDeletion>, ManagedRelayClientError>;
     readonly resetThreadVm: (input: {
       readonly clerkToken: string;
       readonly threadId: ThreadId;
@@ -786,6 +791,7 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
       "clientRuntime.managedRelayTenancy.permanentlyDeleteThread",
     ),
     getThreadDeletion: unavailable("clientRuntime.managedRelayTenancy.getThreadDeletion"),
+    lookupThreadDeletions: unavailable("clientRuntime.managedRelayTenancy.lookupThreadDeletions"),
     resetThreadVm: unavailable("clientRuntime.managedRelayTenancy.resetThreadVm"),
     getThreadVmReset: unavailable("clientRuntime.managedRelayTenancy.getThreadVmReset"),
     cancelThreadVmReset: unavailable("clientRuntime.managedRelayTenancy.cancelThreadVmReset"),
@@ -1915,6 +1921,32 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           );
       },
       Effect.withSpan("clientRuntime.managedRelayTenancy.getThreadDeletion"),
+      withRelayClientTracing,
+    ),
+    lookupThreadDeletions: Effect.fnUntraced(
+      function* (input) {
+        const deletions: Array<RelayThreadDeletion> = [];
+        for (
+          let start = 0;
+          start < input.threadIds.length;
+          start += RELAY_THREAD_DELETION_LOOKUP_MAX
+        ) {
+          const page = yield* client.threadVms
+            .lookupDeletions({
+              headers: bearerHeaders(input.clerkToken),
+              payload: {
+                threadIds: input.threadIds.slice(start, start + RELAY_THREAD_DELETION_LOOKUP_MAX),
+              },
+            })
+            .pipe(
+              Effect.mapError(relayRequestError("look up thread deletions")),
+              timeoutRelayRequest("Thread deletion lookup"),
+            );
+          deletions.push(...page.deletions);
+        }
+        return deletions;
+      },
+      Effect.withSpan("clientRuntime.managedRelayTenancy.lookupThreadDeletions"),
       withRelayClientTracing,
     ),
     resetThreadVm: Effect.fnUntraced(
