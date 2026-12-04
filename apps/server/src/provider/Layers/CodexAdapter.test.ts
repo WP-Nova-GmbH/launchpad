@@ -210,7 +210,10 @@ function makeRuntimeFactory() {
   };
 }
 
-function makeScopedRuntimeFactory(options?: { readonly failConstruction?: boolean }) {
+function makeScopedRuntimeFactory(options?: {
+  readonly failConstruction?: boolean;
+  readonly failBeforeSpawn?: boolean;
+}) {
   const runtimes: Array<FakeCodexRuntime> = [];
   const releasedThreadIds: Array<ThreadId> = [];
 
@@ -223,9 +226,10 @@ function makeScopedRuntimeFactory(options?: { readonly failConstruction?: boolea
         }),
       );
 
-      if (options?.failConstruction) {
+      if (options?.failConstruction || options?.failBeforeSpawn) {
         return yield* new CodexErrors.CodexAppServerSpawnError({
           command: `${runtimeOptions.binaryPath} app-server`,
+          ...(options.failBeforeSpawn ? { processCreated: false as const } : {}),
           cause: new Error("runtime construction failed"),
         });
       }
@@ -344,6 +348,37 @@ validationLayer("CodexAdapterLive validation", (it) => {
         NodeAssert.ok(isProbeError(error));
         NodeAssert.equal(error.cleanupConfirmed, false);
         NodeAssert.deepStrictEqual(factory.releasedThreadIds, [asThreadId("acquisition-probe")]);
+      }),
+    ),
+  );
+
+  it.effect("confirms the stop when Codex failed before its process existed", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const factory = makeScopedRuntimeFactory({ failBeforeSpawn: true });
+        const adapter = yield* makeCodexAdapter(decodeCodexSettings({}), {
+          makeRuntime: factory.factory,
+        });
+        const threadId = asThreadId("missing-binary");
+        let runtimeEpisode: string | undefined;
+        yield* adapter
+          .startSession(
+            { threadId, runtimeMode: "full-access" },
+            { beforeStart: (episode) => Effect.sync(() => void (runtimeEpisode = episode)) },
+          )
+          .pipe(Effect.flip);
+        NodeAssert.ok(runtimeEpisode);
+        NodeAssert.equal(yield* adapter.isSessionStopConfirmed!(threadId, runtimeEpisode), true);
+        yield* adapter.stopSession(threadId, runtimeEpisode);
+
+        const probe = yield* adapter
+          .probeSession({
+            threadId: asThreadId("missing-binary-probe"),
+            runtimeMode: "full-access",
+          })
+          .pipe(Effect.flip);
+        NodeAssert.ok(isProbeError(probe));
+        NodeAssert.equal(probe.cleanupConfirmed, true);
       }),
     ),
   );

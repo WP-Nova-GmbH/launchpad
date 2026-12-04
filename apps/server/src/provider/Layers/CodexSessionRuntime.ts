@@ -30,6 +30,7 @@ import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizeModelSlug } from "@t3tools/shared/model";
 import * as Crypto from "effect/Crypto";
 import type * as Cause from "effect/Cause";
+import type * as PlatformError from "effect/PlatformError";
 import * as NodeChildSpawner from "@effect/platform-node/NodeChildProcessSpawner";
 import {
   inspectIdleWorkflowVmStop,
@@ -1474,6 +1475,10 @@ export const rollbackCodexThread = Effect.fn("rollbackCodexThread")(function* (
 
 const isMissingProcess = Schema.is(Schema.Struct({ code: Schema.Literal("ESRCH") }));
 
+const childNeverStarted = ({ reason }: PlatformError.PlatformError) =>
+  (reason.module === "ChildProcess" && reason.method === "spawn") ||
+  (reason.module === "FileSystem" && reason.method === "access");
+
 /** Stop only the captured child; a lost leader with surviving children is unconfirmed ownership. */
 export const stopCodexProcess = Effect.fn("CodexSessionRuntime.stopProcess")(function* (
   threadId: ThreadId,
@@ -1537,6 +1542,7 @@ export const makeCodexSessionRuntime = (
     if (options.workflowProxy && (!trackWorkloads || !controlSpawner))
       return yield* new CodexErrors.CodexAppServerSpawnError({
         command: `${options.binaryPath} app-server`,
+        processCreated: false,
         cause: "Workflow Codex process verification is unavailable.",
       });
     const runtimeScope = trackWorkloads
@@ -1585,6 +1591,7 @@ export const makeCodexSessionRuntime = (
     if (trackWorkloads && spawnCommand.shell)
       return yield* new CodexErrors.CodexAppServerSpawnError({
         command: `${options.binaryPath} app-server`,
+        processCreated: false,
         cause: "VM workloads require a direct executable.",
       });
     const trackedLaunch = trackWorkloads
@@ -1614,6 +1621,7 @@ export const makeCodexSessionRuntime = (
           (cause) =>
             new CodexErrors.CodexAppServerSpawnError({
               command: `${options.binaryPath} app-server`,
+              ...(childNeverStarted(cause) ? { processCreated: false as const } : {}),
               cause,
             }),
         ),

@@ -599,6 +599,18 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       : session.status === "ready"
         ? invocation.complete
         : Effect.void;
+  const rejectStoppedStart = (
+    invocation: ProviderInvocation,
+    adapter: ProviderAdapterShape<ProviderAdapterError>,
+    threadId: ThreadId,
+    runtimeEpisode: string | undefined,
+  ) =>
+    runtimeEpisode === undefined || !adapter.isSessionStopConfirmed
+      ? Effect.void
+      : adapter.isSessionStopConfirmed(threadId, runtimeEpisode).pipe(
+          Effect.flatMap((stopped) => (stopped ? invocation.reject : Effect.void)),
+          Effect.ignoreCause({ log: true }),
+        );
   const serverConfig = yield* ServerConfig.ServerConfig;
   const checkpointSql = yield* SqlClient.SqlClient;
   const nativeCheckpoints = makeThreadNativeCheckpoint(checkpointSql);
@@ -2117,6 +2129,14 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             ["ProviderAdapterValidationError", "ProviderAdapterSessionNotFoundError"],
             (cause) => invocation.reject.pipe(Effect.andThen(Effect.fail(cause))),
           ),
+          Effect.tapError(() =>
+            rejectStoppedStart(
+              invocation,
+              adapter,
+              input.binding.threadId,
+              acquisitionOwner?.runtimeEpisode,
+            ),
+          ),
           Effect.onError(() =>
             clearMcpSession(input.binding.threadId, acquisitionOwner?.mcpProviderSessionId),
           ),
@@ -2463,6 +2483,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
             Effect.catchTag(
               ["ProviderAdapterValidationError", "ProviderAdapterSessionNotFoundError"],
               (cause) => invocation.reject.pipe(Effect.andThen(Effect.fail(cause))),
+            ),
+            Effect.tapError(() =>
+              rejectStoppedStart(invocation, adapter, threadId, acquisitionOwner?.runtimeEpisode),
             ),
             Effect.onError(() => clearMcpSession(threadId, acquisitionOwner?.mcpProviderSessionId)),
           );

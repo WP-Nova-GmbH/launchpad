@@ -486,6 +486,7 @@ function makeFakeCodexAdapter(
     rollbackThread,
     uploadFeedback,
     stopAll,
+    confirmStop: (threadId: ThreadId, episode: string) => confirmations.set(episode, threadId),
   };
 }
 
@@ -6462,6 +6463,54 @@ ordinaryAdmissions.layer("Ordinary provider checkout admissions", (it) => {
         }>`SELECT completed FROM checkout_work_admissions WHERE thread_id=${threadId} AND work_id LIKE ${operation === "recover" ? "recover-session:%" : "start-session:%"} ORDER BY sequence DESC`;
         assert.equal(rows[0]?.completed, 1);
         assert.deepEqual(yield* captures.blockers({ checkoutRoot: root, gitCommonRoot: root }), []);
+      }),
+  );
+
+  it.effect.each([
+    ["start", true],
+    ["recover", true],
+    ["start", false],
+  ] as const)(
+    "retires a failed native %s only when its stop is confirmed: %s",
+    ([operation, stopped]) =>
+      Effect.gen(function* () {
+        const id = `spawn-failure-${operation}-${stopped}`;
+        const { threadId, provider, captures, root } = yield* prepare(id);
+        if (operation === "recover") yield* ordinaryAdmissions.codex.stopAll();
+        ordinaryAdmissions.codex.startSession.mockImplementationOnce((input, options) =>
+          (options?.beforeStart?.(id) ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                if (stopped) ordinaryAdmissions.codex.confirmStop(input.threadId, id);
+              }),
+            ),
+            Effect.andThen(
+              Effect.fail(
+                new ProviderAdapterProcessError({
+                  provider: CODEX_DRIVER,
+                  threadId: input.threadId,
+                  detail: "Failed to spawn Codex App Server process.",
+                }),
+              ),
+            ),
+          ),
+        );
+        const attempt =
+          operation === "recover"
+            ? provider.sendTurn({ threadId, input: "Recover" }).pipe(Effect.asVoid)
+            : provider
+                .startSession(threadId, {
+                  threadId,
+                  providerInstanceId: codexInstanceId,
+                  runtimeMode: "full-access",
+                })
+                .pipe(Effect.asVoid);
+        assert.equal((yield* Effect.flip(attempt))._tag, "ProviderAdapterProcessError");
+        const blockers = yield* captures.blockers({ checkoutRoot: root, gitCommonRoot: root });
+        assert.deepEqual(
+          blockers.map((row) => row.workId.split(":")[0]),
+          stopped ? [] : [`${operation}-session`],
+        );
       }),
   );
 

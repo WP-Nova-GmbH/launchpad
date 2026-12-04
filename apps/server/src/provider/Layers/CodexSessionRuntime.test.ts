@@ -12,6 +12,7 @@ import * as Ref from "effect/Ref";
 import * as Exit from "effect/Exit";
 import * as PlatformError from "effect/PlatformError";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { ChildProcessSpawner } from "effect/unstable/process";
 import { DEFAULT_MODEL, ThreadId } from "@t3tools/contracts";
 import * as CodexErrors from "effect-codex-app-server/errors";
@@ -89,6 +90,45 @@ it.effect("launches the actual Codex runtime through the isolated workflow launc
     NodeAssert.equal(launches, 1);
   }).pipe(Effect.scoped),
 );
+
+describe("Codex spawn failure", () => {
+  const start = (binaryPath: string) =>
+    makeCodexSessionRuntime({
+      threadId: ThreadId.make("spawn-failure"),
+      binaryPath,
+      cwd: process.cwd(),
+      runtimeMode: "full-access",
+    }).pipe(Effect.provide(NodeCrypto.layer), Effect.scoped, Effect.flip);
+  const processCreated = (error: CodexErrors.CodexAppServerError) =>
+    error._tag === "CodexAppServerSpawnError" ? error.processCreated : "not a spawn error";
+
+  it.effect("proves no process when the executable is missing", () =>
+    Effect.gen(function* () {
+      const error = yield* start("/nonexistent/launchpad-spawn-test/codex").pipe(
+        Effect.provide(NodeServices.layer),
+      );
+      NodeAssert.equal(processCreated(error), false);
+    }),
+  );
+
+  it.effect("leaves a failure after the child started unproven", () =>
+    Effect.gen(function* () {
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.fail(
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "ChildProcess",
+            method: "fromWritable(stdin)",
+          }),
+        ),
+      );
+      const error = yield* start("codex").pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      NodeAssert.equal(processCreated(error), undefined);
+    }),
+  );
+});
 
 describe("Codex thread history", () => {
   for (const numTurns of [1, 2, 3, 5]) {

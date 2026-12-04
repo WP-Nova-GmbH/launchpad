@@ -2659,6 +2659,12 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
           Effect.provideService(Scope.Scope, sessionScope),
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, childProcessSpawner),
           Effect.provideService(Crypto.Crypto, crypto),
+          Effect.tapError((cause) =>
+            Effect.sync(() => {
+              if (cause._tag === "CodexAppServerSpawnError" && cause.processCreated === false)
+                nativeAttempted = false;
+            }),
+          ),
           Effect.mapError(
             (cause) =>
               new ProviderAdapterProcessError({

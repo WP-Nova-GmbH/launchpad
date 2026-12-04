@@ -133,6 +133,7 @@ export class CodexAppServerSpawnError extends Schema.TaggedError<CodexAppServerS
   "CodexAppServerSpawnError",
   {
     command: Schema.optional(Schema.String),
+    processCreated: Schema.optionalKey(Schema.Literal(false)),
     cause: Schema.Defect(),
   },
 ) {
