@@ -48,6 +48,29 @@ const readIndexBlobs = Effect.fnUntraced(function* (cwd: string, indexTree: stri
   return blobs;
 });
 
+export const resolveGitBackedFiles = Effect.fnUntraced(function* (
+  checkout: string,
+  manifest: Pick<ThreadWorkspaceManifest, "files" | "gitBackedPaths" | "indexTree">,
+) {
+  const gitBackedFiles = new Map<string, string>();
+  if (!manifest.gitBackedPaths?.length) return gitBackedFiles;
+  const blobs = yield* readIndexBlobs(checkout, manifest.indexTree);
+  const files = new Map(manifest.files.map((file) => [file.path, file]));
+  for (const entry of manifest.gitBackedPaths) {
+    const blob = blobs.get(entry);
+    const file = files.get(entry);
+    if (
+      !blob ||
+      file?.kind !== "file" ||
+      blob.executable !== file.executable ||
+      isEnvironmentPath(entry)
+    )
+      return yield* workspaceFailure("Git workspace file does not match the saved index.");
+    gitBackedFiles.set(entry, blob.objectId);
+  }
+  return gitBackedFiles;
+});
+
 const readSourceState = Effect.fnUntraced(function* (cwd: string, threadId: string) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
@@ -580,24 +603,12 @@ export const importThreadWorkspace = Effect.fn("importThreadWorkspace")(function
       yield* git(directory, ["symbolic-ref", "HEAD", `refs/heads/${manifest.branch}`]);
       yield* git(directory, ["update-ref", `refs/heads/${manifest.branch}`, manifest.head]);
     } else yield* git(directory, ["update-ref", "--no-deref", "HEAD", manifest.head]);
-    const gitBackedFiles = new Map<string, string>();
-    if (manifest.gitBackedPaths?.length) {
-      const blobs = yield* readIndexBlobs(directory, manifest.indexTree);
-      const files = new Map(manifest.files.map((file) => [file.path, file]));
-      for (const entry of manifest.gitBackedPaths) {
-        const blob = blobs.get(entry);
-        const file = files.get(entry);
-        if (
-          !blob ||
-          file?.kind !== "file" ||
-          blob.executable !== file.executable ||
-          isEnvironmentPath(entry)
-        )
-          return yield* workspaceFailure("Git workspace file does not match the saved index.");
-        gitBackedFiles.set(entry, blob.objectId);
-      }
-    }
-    yield* materializeWorkspaceFiles(manifest.files, root, directory, gitBackedFiles);
+    yield* materializeWorkspaceFiles(
+      manifest.files,
+      root,
+      directory,
+      yield* resolveGitBackedFiles(directory, manifest),
+    );
     if (manifest.environmentFiles)
       yield* excludeImportedEnvironmentFiles(directory, manifest.environmentFiles);
     yield* git(directory, ["update-ref", "-d", headRef]);

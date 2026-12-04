@@ -9,6 +9,7 @@ import { makeThreadCheckoutClaims, type ThreadCheckoutRequest } from "./ThreadCh
 import {
   exportThreadWorkspace,
   importThreadWorkspace,
+  resolveGitBackedFiles,
   ThreadWorkspaceManifest,
 } from "./ThreadWorkspaceTransfer.ts";
 import {
@@ -213,6 +214,7 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
           input.workspace.files,
           yield* fs.realPath(input.artifactDirectory),
           claim.checkoutPath,
+          yield* resolveGitBackedFiles(claim.checkoutPath, input.workspace),
         );
         if (
           (yield* gitText(claim.checkoutPath, ["write-tree"])) !== input.workspace.indexTree ||

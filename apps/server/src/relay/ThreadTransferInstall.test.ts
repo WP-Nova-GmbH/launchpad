@@ -50,11 +50,17 @@ const environment = (root: string) =>
 it.layer(Layer.merge(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServices.layer))))(
   "thread transfer installation",
   (it) => {
-    for (const mode of ["main", "worktree", "fresh"] as const) {
+    for (const [mode, gitBacked] of [
+      ["main", false],
+      ["worktree", false],
+      ["fresh", false],
+      ["main", true],
+      ["worktree", true],
+    ] as const) {
       const dirty = mode === "worktree",
         fresh = mode === "fresh";
       it.effect(
-        `installs a complete archive into a ${fresh ? "fresh VM main checkout" : dirty ? "worktree" : "clean main checkout"} and leaves execution frozen`,
+        `installs a complete ${gitBacked ? "git-backed " : ""}archive into a ${fresh ? "fresh VM main checkout" : dirty ? "worktree" : "clean main checkout"} and leaves execution frozen`,
         () =>
           Effect.scoped(
             Effect.gen(function* () {
@@ -86,6 +92,7 @@ it.layer(Layer.merge(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServ
               yield* fs.makeDirectory(sourceRoot);
               yield* git(sourceRoot, ["init", "-b", "main"]);
               yield* fs.writeFileString(path.join(sourceRoot, "README"), "base\n");
+              yield* fs.writeFileString(path.join(sourceRoot, "LICENSE"), "unchanged\n");
               yield* git(sourceRoot, ["add", "."]);
               yield* git(sourceRoot, ["commit", "-m", "base"]);
               if (fresh) yield* fs.makeDirectory(destinationRoot);
@@ -174,6 +181,7 @@ it.layer(Layer.merge(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServ
                   attachmentsDir: path.join(sourceState, "attachments"),
                   serverDataRoot: sourceState,
                   native: { codexHome, rolloutPath },
+                  ...(gitBacked ? { gitBackedFiles: true as const } : {}),
                 };
                 const saved = yield* archive.exportFrozen(exportInput);
                 // A cancelled source reopens only its unchanged generation and
@@ -185,6 +193,9 @@ it.layer(Layer.merge(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServ
                 const retrySaved = yield* archive.exportFrozen({ ...exportInput, ...retry });
                 return { saved, retrySaved };
               }).pipe(Effect.provide(environment(sourceState)));
+              expect(saved.manifest.workspace.gitBackedPaths).toEqual(
+                gitBacked ? ["LICENSE"] : undefined,
+              );
               yield* fs.remove(sourceRoot, { recursive: true });
               yield* fs.remove(sourceState, { recursive: true });
               yield* Effect.gen(function* () {
@@ -232,6 +243,9 @@ it.layer(Layer.merge(NodeServices.layer, RunnerLayer.pipe(Layer.provide(NodeServ
                 );
                 expect((yield* git(installed.checkoutPath, ["show", ":README"])).stdout).toBe(
                   "staged work\n",
+                );
+                expect(yield* fs.readFileString(path.join(installed.checkoutPath, "LICENSE"))).toBe(
+                  "unchanged\n",
                 );
                 expect(installed.checkoutPath === destinationRoot).toBe(!dirty);
                 if (dirty)
