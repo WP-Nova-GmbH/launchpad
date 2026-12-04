@@ -9,7 +9,7 @@ import type {
   ThreadMoveWaitingForAuth,
 } from "@t3tools/contracts/relay";
 import { act, useState, type ComponentProps, type PropsWithChildren } from "react";
-import { create, type ReactTestRenderer } from "react-test-renderer";
+import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   CommandId,
@@ -479,8 +479,10 @@ const view = (chat = false) =>
   ) : (
     <ThreadVmControls environmentId={env} threadId={thread} />
   );
+const textOf = (node: ReactTestInstance): string =>
+  node.children.map((child) => (typeof child === "string" ? child : textOf(child))).join("");
 const button = (label: string) =>
-  renderer!.root.findAllByType("button").find((node) => node.children.join("") === label)!;
+  renderer!.root.findAllByType("button").find((node) => textOf(node) === label)!;
 const privateVmDestination = () =>
   renderer!.root
     .findAllByType("button")
@@ -491,7 +493,7 @@ const dialogs = () => renderer!.root.findAllByType("dialog");
 const dialogButton = (label: string) =>
   dialogs()[0]!
     .findAllByType("button")
-    .find((node) => node.children.join("") === label)!;
+    .find((node) => textOf(node) === label)!;
 const dialogText = () =>
   dialogs()[0]!
     .findAll((node) => typeof node.type === "string")
@@ -605,7 +607,7 @@ async function openConfirmation(kind: "reset" | "delete" | "backup", chat = fals
       ? renderer!.root
           .findByType("section")
           .findAllByType("button")
-          .find((node) => node.children.join("") === label)!
+          .find((node) => textOf(node) === label)!
       : button(label);
     target.props.onClick();
   });
@@ -1446,7 +1448,7 @@ describe("simplified VM controls", () => {
       } else {
         const actions = renderer!.root
           .findAllByType("button")
-          .filter((node) => node.children.join("") === action);
+          .filter((node) => textOf(node) === action);
         expect(actions).toHaveLength(1);
         await act(async () => actions[0]!.props.onClick());
         expect(dialogs()).toHaveLength(1);

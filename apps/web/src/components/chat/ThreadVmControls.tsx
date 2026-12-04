@@ -31,6 +31,7 @@ import {
   threadVmConfirmationDetail,
   threadVmText,
   type ThreadVmControlAction,
+  type ThreadVmPrimaryAction,
   type ThreadVmProviderAuthDialogView,
 } from "@t3tools/client-runtime/relay/threadVmControls";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -52,7 +53,24 @@ import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
-import { CheckCircle2Icon, RefreshCwIcon, XIcon } from "lucide-react";
+import {
+  AppWindowIcon,
+  ArchiveRestoreIcon,
+  ArrowUpRightIcon,
+  CheckCircle2Icon,
+  CircleXIcon,
+  GaugeIcon,
+  HistoryIcon,
+  LogInIcon,
+  PlayIcon,
+  RefreshCwIcon,
+  ReplaceIcon,
+  RotateCcwIcon,
+  Trash2Icon,
+  UserRoundCogIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogPopup,
@@ -134,13 +152,28 @@ function ActionButton({
     </Button>
   );
 }
+const menuRowClassName =
+  "flex w-full cursor-pointer items-center gap-3 rounded-md px-3 py-2 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&>svg]:size-4 [&>svg]:shrink-0";
+const primaryActionIcons: Record<ThreadVmPrimaryAction, LucideIcon> = {
+  resume: PlayIcon,
+  restore: ArchiveRestoreIcon,
+  reset: RotateCcwIcon,
+  sign_in: LogInIcon,
+  replace: ReplaceIcon,
+  cancel_setup: CircleXIcon,
+  cancel_restore: CircleXIcon,
+  cancel_reset: CircleXIcon,
+  check: RefreshCwIcon,
+};
 function MenuAction({
   label,
+  icon: Icon,
   onPress,
   disabled,
   danger,
 }: {
   label: string;
+  icon: LucideIcon;
   onPress: () => void;
   disabled: boolean;
   danger?: boolean;
@@ -150,9 +183,10 @@ function MenuAction({
       type="button"
       disabled={disabled}
       onClick={onPress}
-      className={`w-full rounded-md px-2 py-2 text-left text-xs hover:bg-accent disabled:pointer-events-none disabled:opacity-50 ${danger ? "text-destructive" : "text-foreground"}`}
+      className={`${menuRowClassName} ${danger ? "text-destructive-foreground hover:bg-destructive/10" : "text-foreground hover:bg-accent [&>svg]:text-muted-foreground"}`}
     >
-      {label}
+      <Icon aria-hidden />
+      <span className="min-w-0 flex-1">{label}</span>
     </button>
   );
 }
@@ -705,13 +739,16 @@ function VmCodexAccountSummary({
     ) : null;
   const presentation = threadVmAuthSourcePresentation(source);
   return (
-    <div className="grid gap-1 px-2 py-1">
-      <Note>
-        {presentation.label}. {presentation.detail}
-      </Note>
+    <div className="grid gap-0.5">
+      <div className="px-3 pb-1">
+        <Note>
+          {presentation.label}. {presentation.detail}
+        </Note>
+      </div>
       {source.mode === "organization" ? (
         <a
           href="https://chatgpt.com/settings/usage"
+          className={`${menuRowClassName} text-foreground hover:bg-accent [&>svg]:text-muted-foreground`}
           onClick={(event) => {
             event.preventDefault();
             void openLink("https://chatgpt.com/settings/usage", { recordHistory: false }).catch(
@@ -719,10 +756,16 @@ function VmCodexAccountSummary({
             );
           }}
         >
-          Manage usage
+          <GaugeIcon aria-hidden />
+          <span className="min-w-0 flex-1">Manage usage</span>
+          <ArrowUpRightIcon aria-hidden />
         </a>
       ) : null}
-      {error ? <Note>{error}</Note> : null}
+      {error ? (
+        <div className="px-3">
+          <Note>{error}</Note>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -914,7 +957,7 @@ function ThreadVmControlPanel({
     </Button>
   );
   const actions = (close: () => void, standalone = false) => (
-    <div className="grid gap-1 border-t border-border pt-2 empty:hidden" aria-label="VM actions">
+    <div className="grid gap-0.5 border-t border-border pt-2 empty:hidden" aria-label="VM actions">
       {status?.allocation && !status.pendingProviderAuth ? (
         <VmCodexAccountSummary environmentId={environmentId} threadId={threadId} />
       ) : null}
@@ -925,6 +968,7 @@ function ThreadVmControlPanel({
               ? "Change Codex account…"
               : "Codex account…"
           }
+          icon={UserRoundCogIcon}
           disabled={disabled}
           onPress={perform(close, () =>
             openConfirmation(
@@ -936,6 +980,7 @@ function ThreadVmControlPanel({
       {presentation.primary && !deletionNote && !standalone ? (
         <MenuAction
           label={presentation.primary.label}
+          icon={primaryActionIcons[presentation.primary.type]}
           disabled={
             disabled ||
             (presentation.primary.type !== "replace" && presentation.disabledReason !== null)
@@ -946,6 +991,7 @@ function ThreadVmControlPanel({
       {presentation.canPreview ? (
         <MenuAction
           label="Open preview…"
+          icon={AppWindowIcon}
           disabled={disabled}
           onPress={perform(close, () => openConfirmation("preview"))}
         />
@@ -953,6 +999,7 @@ function ThreadVmControlPanel({
       {presentation.canRecoverBackup ? (
         <MenuAction
           label="Recover from backup…"
+          icon={HistoryIcon}
           disabled={disabled}
           onPress={perform(close, () => void panelAction("check_backup"))}
         />
@@ -962,6 +1009,7 @@ function ThreadVmControlPanel({
       presentation.primary?.type !== "cancel_restore" ? (
         <MenuAction
           label="Cancel restore"
+          icon={CircleXIcon}
           disabled={disabled}
           onPress={perform(
             close,
@@ -974,6 +1022,7 @@ function ThreadVmControlPanel({
       presentation.primary?.type !== "cancel_reset" ? (
         <MenuAction
           label="Cancel reset"
+          icon={CircleXIcon}
           disabled={disabled}
           onPress={perform(
             close,
@@ -984,6 +1033,7 @@ function ThreadVmControlPanel({
       {presentation.canCancelSetup && presentation.primary?.type !== "cancel_setup" ? (
         <MenuAction
           label="Cancel VM setup"
+          icon={CircleXIcon}
           disabled={disabled}
           onPress={perform(close, () => void run({ type: "cancel_setup" }))}
         />
@@ -991,6 +1041,7 @@ function ThreadVmControlPanel({
       {status?.replacement ? (
         <MenuAction
           label="Cancel VM request"
+          icon={CircleXIcon}
           disabled={disabled}
           onPress={perform(
             close,
@@ -1000,12 +1051,15 @@ function ThreadVmControlPanel({
         />
       ) : null}
       {presentation.canDelete ? (
-        <MenuAction
-          label="Permanently delete thread"
-          danger
-          disabled={disabled}
-          onPress={perform(close, () => openConfirmation("delete"))}
-        />
+        <div className="not-first:mt-1.5 not-first:border-t not-first:border-border not-first:pt-1.5">
+          <MenuAction
+            label="Permanently delete thread"
+            icon={Trash2Icon}
+            danger
+            disabled={disabled}
+            onPress={perform(close, () => openConfirmation("delete"))}
+          />
+        </div>
       ) : null}
     </div>
   );
