@@ -201,7 +201,11 @@ it.effect("advertises receiver formats on the existing authenticated move poll",
             expect(decodeJson(new TextDecoder().decode(request.body.body))).toEqual({
               after: null,
               limit: 50,
-              threadTransferFormats: ["launchpad-thread-chunks-v1", "launchpad-thread-chunks-v2"],
+              threadTransferFormats: [
+                "launchpad-thread-chunks-v1",
+                "launchpad-thread-chunks-v2",
+                "launchpad-workspace-git-v3",
+              ],
             });
             return HttpClientResponse.fromWeb(request, Response.json({ entries: [], next: null }));
           }),

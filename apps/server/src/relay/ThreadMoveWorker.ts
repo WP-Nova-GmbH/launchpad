@@ -284,7 +284,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           true,
         );
     }
-    if (gitBackedFiles && environmentFiles === undefined)
+    if (gitBackedFiles && destination.kind === "vm" && environmentFiles === undefined)
       return yield* fail(owner.threadId, "This move cannot use a Git-backed archive.", true);
     const exported = yield* archive
       .exportSource(
@@ -835,7 +835,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
               ? ["launchpad-thread-chunks-v1"]
               : yield* transport.sourceFormats(
                   owner,
-                  !tracked && head.destination.kind === "vm" ? true : undefined,
+                  tracked !== (head.destination.kind === "vm") ? true : undefined,
                 ),
           ))
         );

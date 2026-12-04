@@ -40,7 +40,10 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as ChildProcess from "effect/unstable/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/unstable/process/ChildProcessSpawner";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { ServerConfig } from "../config.ts";
 import { OrchestrationLayerLive } from "../orchestration/runtimeLayer.ts";
@@ -83,7 +86,11 @@ import {
 } from "./ThreadVmCodexAuthSource.ts";
 import { THREAD_VM_IDENTITY_SECRET } from "./ThreadVmEnrollment.ts";
 import * as vmMoveWorkspace from "./ThreadVmMoveWorkspace.ts";
-import { VmWorkloadMaintenance, VmWorkloadTracking } from "../vmWorkloadCommand.ts";
+import {
+  VmControlSpawner,
+  VmWorkloadMaintenance,
+  VmWorkloadTracking,
+} from "../vmWorkloadCommand.ts";
 import { ThreadExecution } from "./ThreadExecution.ts";
 import { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
 
@@ -193,6 +200,52 @@ const environment = (root: string) =>
     Layer.provideMerge(NodeServices.layer),
     Layer.fresh,
   );
+const sealableVmControl = Effect.gen(function* () {
+  const raw = yield* ChildProcessSpawner.ChildProcessSpawner;
+  let sealedBy: string | null = null;
+  return ChildProcessSpawner.make((command) => {
+    if (command._tag !== "StandardCommand") return Effect.die("Unexpected piped VM control");
+    const [action, , operation] = command.args;
+    const launch =
+      action === "run-transfer"
+        ? command.args.slice(5)
+        : action === "run"
+          ? command.args.slice(3)
+          : [];
+    if (launch.length) {
+      const [separator, executable, ...args] = launch;
+      if (separator !== "--" || !executable) return Effect.die("Unexpected VM workload launch");
+      return raw.spawn(ChildProcess.make(executable, args, command.options));
+    }
+    if (action === "seal" || action === "stop") sealedBy = operation ?? null;
+    if (action === "reopen") sealedBy = null;
+    return Effect.succeed(
+      ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(1),
+        exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+        isRunning: Effect.succeed(false),
+        kill: () => Effect.void,
+        unref: Effect.succeed(Effect.void),
+        stdin: Sink.drain,
+        stderr: Stream.empty,
+        all: Stream.empty,
+        stdout: Stream.encodeText(
+          Stream.make(
+            JSON.stringify({
+              bootId: "00000000-0000-4000-8000-000000000000",
+              epoch: 0,
+              sealedBy,
+              groups: [],
+              stopped: true,
+            }),
+          ),
+        ),
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+      }),
+    );
+  });
+});
 const decodeQueue = Schema.decodeEffect(Schema.fromJsonString(ThreadPromptQueue));
 const encodeMoveJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeMoveArchive = Schema.decodeUnknownEffect(
@@ -267,6 +320,7 @@ for (const lost of [
   "nested-worktree-private-vm-git-backed-corrupt",
   "nested-worktree-private-vm-thin",
   "nested-worktree-machine",
+  "machine-from-vm-git-backed",
   "unsafe-symlink-private-vm",
   "unreadable-source-vm-identity",
   "source-retargeted-project",
@@ -336,11 +390,14 @@ for (const lost of [
                                                       ? "uploads the selected checkout and environment files after a source retry"
                                                       : lost === "nested-worktree-machine"
                                                         ? "preserves strict export for nested worktrees in ordinary machine moves"
-                                                        : lost === "unsafe-symlink-private-vm"
-                                                          ? "reports an unsafe symlink and waits for manual action before saving again"
-                                                          : lost === "unreadable-source-vm-identity"
-                                                            ? "stops an unscoped VM move when it cannot read the source identity"
-                                                            : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                                        : lost === "machine-from-vm-git-backed"
+                                                          ? "moves a VM thread to a desktop that restores unchanged files from Git"
+                                                          : lost === "unsafe-symlink-private-vm"
+                                                            ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                            : lost ===
+                                                                "unreadable-source-vm-identity"
+                                                              ? "stops an unscoped VM move when it cannot read the source identity"
+                                                              : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -360,6 +417,7 @@ for (const lost of [
           const gitBacked =
             lost === "nested-worktree-private-vm-git-backed" || gitBackedCorrupt || thin;
           const unsafeSymlink = lost === "unsafe-symlink-private-vm";
+          const fromVm = lost === "machine-from-vm-git-backed";
           const invalidIdentity = lost === "unreadable-source-vm-identity";
           const toPrivateVm =
             lost === "nested-worktree-private-vm" || gitBacked || unsafeSymlink || invalidIdentity;
@@ -393,6 +451,7 @@ for (const lost of [
           yield* git(src, ["init", "-b", "main"]);
           yield* git(src, ["remote", "add", "origin", "https://github.com/test/enrollment.git"]);
           yield* fs.writeFileString(path.join(src, "README"), "committed\n");
+          if (fromVm) yield* fs.writeFileString(path.join(src, "LICENSE"), "unchanged\n");
           if (toPrivateVm && moveNestedWorktree)
             yield* fs.writeFileString(path.join(src, ".gitignore"), ".env*\n/dgraph/\n");
           if (lost.startsWith("cancel-"))
@@ -485,7 +544,7 @@ for (const lost of [
                 if (lost.startsWith("encoding-cancel-"))
                   return yield* Effect.die("Cancellation must not discover a new encoding");
                 if (lost === "encoding-health-retry" && formatReads === 1) return yield* failure();
-                if (gitBacked) {
+                if (gitBacked || fromVm) {
                   expect(allowGitBacked).toBe(true);
                   return thin ? THREAD_TRANSFER_THIN_FORMATS : THREAD_TRANSFER_GIT_BACKED_FORMATS;
                 }
@@ -505,7 +564,7 @@ for (const lost of [
                   ...remote!,
                   transferEncodingPolicy: thin
                     ? "workspace-git-thin-v4-8MiB"
-                    : gitBacked
+                    : gitBacked || fromVm
                       ? "workspace-git-v3-8MiB"
                       : lost === "encoding-wait" && selections === 1
                         ? null
@@ -573,7 +632,7 @@ for (const lost of [
                     phase: "preparing",
                     sourceCursor: null,
                     manifestSha256: null,
-                    ...(packedEncoding ? { transferEncodingPolicy: null } : {}),
+                    ...(packedEncoding || fromVm ? { transferEncodingPolicy: null } : {}),
                   }),
               ).pipe(
                 Effect.tap(() => {
@@ -1080,7 +1139,9 @@ for (const lost of [
               expect(uploadStarts).toBe(0);
               return;
             }
-            let source = yield* makeThreadMoveWorker(transport, history, commands);
+            let source = yield* makeThreadMoveWorker(transport, history, commands).pipe(
+              Effect.provideService(VmWorkloadTracking, fromVm),
+            );
             if (unsafeSymlink) {
               const detail =
                 'Workspace symlink "config/local-settings" points outside the transferable repository.';
@@ -2254,8 +2315,24 @@ for (const lost of [
               new TextDecoder().decode(uploads.get(remote!.manifestArtifactId!)!),
             );
             expect(index.format).toBe(
-              packedEncoding ? "launchpad-thread-chunks-v2" : "launchpad-thread-chunks-v1",
+              packedEncoding || fromVm
+                ? "launchpad-thread-chunks-v2"
+                : "launchpad-thread-chunks-v1",
             );
+            if (fromVm) {
+              const manifest = yield* decodeMoveArchive(
+                yield* fs.readFileString(
+                  path.join(
+                    (yield* ServerConfig).stateDir,
+                    "move-transfers",
+                    "source",
+                    remote!.operationId,
+                    "manifest.json",
+                  ),
+                ),
+              );
+              expect(manifest.workspace.gitBackedPaths).toEqual(["LICENSE"]);
+            }
             expect(formatReads).toBe(lost === "encoding-health-retry" ? 2 : 1);
             if (lost === "encoding-health-retry") expect(selections).toBe(1);
             if (lost === "parallel-transfer") expect(maximumUploads).toBe(4);
@@ -2725,6 +2802,8 @@ for (const lost of [
               }
               expect((yield* queue).entries.map((entry) => entry.messageId)).toEqual(["prompt"]);
               expect(yield* fs.readFileString(path.join(dst, "README"))).toBe("uncommitted work\n");
+              if (fromVm)
+                expect(yield* fs.readFileString(path.join(dst, "LICENSE"))).toBe("unchanged\n");
               if (lost === "capture-upload-blocked")
                 expect(yield* fs.exists(path.join(dst, "after-capture"))).toBe(false);
               if (lost === "parallel-transfer") {
@@ -2755,7 +2834,11 @@ for (const lost of [
             expect((yield* fences.get(threadId))?.phase).toBe("retired");
             expect(yield* fs.readFileString(path.join(src, "README"))).toBe("uncommitted work\n");
             expect(commits).toBe(1);
-          }).pipe(Effect.provide(environment(path.join(root, "source-state"))));
+          }).pipe(
+            Effect.provide(environment(path.join(root, "source-state"))),
+            Effect.provideServiceEffect(VmControlSpawner, sealableVmControl),
+            Effect.provideService(VmWorkloadMaintenance, Semaphore.makeUnsafe(1)),
+          );
         }),
       ).pipe(Effect.provide(RunnerLayer.pipe(Layer.provideMerge(NodeServices.layer)))),
   );

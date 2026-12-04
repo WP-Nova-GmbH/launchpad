@@ -117,7 +117,7 @@ export function makeThreadMoveTransport<E, R>(
         const client = yield* clientFor(owner);
         return yield* client.threadMoves.pending({
           params: { environmentId: EnvironmentId.make(owner.environmentId) },
-          payload: { after, limit: 50, threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS },
+          payload: { after, limit: 50, threadTransferFormats: THREAD_TRANSFER_GIT_BACKED_FORMATS },
         });
       }).pipe(
         Effect.timeout("15 seconds"),
