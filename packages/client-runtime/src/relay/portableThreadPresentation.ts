@@ -295,6 +295,31 @@ function portableThreadRoutingFingerprint(shells: ReadonlyArray<EnvironmentThrea
   );
 }
 
+export const createWakeupAtom = <R, E>(runtime: Atom.AtomRuntime<R, E>) =>
+  runtime.atom(
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const wakeups = yield* Effect.serviceOption(ConnectionWakeups);
+        const connectivity = yield* Effect.serviceOption(Connectivity);
+        return Stream.merge(
+          Option.isSome(wakeups)
+            ? wakeups.value.changes.pipe(
+                Stream.filter(isApplicationActiveWakeup),
+                Stream.map(() => ({})),
+              )
+            : Stream.empty,
+          Option.isSome(connectivity)
+            ? connectivity.value.changes.pipe(
+                Stream.changes,
+                Stream.filter((value) => value !== "offline"),
+                Stream.map(() => ({})),
+              )
+            : Stream.empty,
+        );
+      }),
+    ),
+  );
+
 /** One client-owned index refresh, shared by web and mobile, without polling the full library. */
 export function createPortableThreadNavigationRefreshAtom<R, E>(
   runtime: Atom.AtomRuntime<R, E>,
@@ -332,29 +357,7 @@ export function createPortableThreadNavigationRefreshAtom<R, E>(
         .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
     ),
   );
-  const wakeupAtom = runtime.atom(
-    Stream.unwrap(
-      Effect.gen(function* () {
-        const wakeups = yield* Effect.serviceOption(ConnectionWakeups);
-        const connectivity = yield* Effect.serviceOption(Connectivity);
-        return Stream.merge(
-          Option.isSome(wakeups)
-            ? wakeups.value.changes.pipe(
-                Stream.filter(isApplicationActiveWakeup),
-                Stream.map(() => ({})),
-              )
-            : Stream.empty,
-          Option.isSome(connectivity)
-            ? connectivity.value.changes.pipe(
-                Stream.changes,
-                Stream.filter((value) => value !== "offline"),
-                Stream.map(() => ({})),
-              )
-            : Stream.empty,
-        );
-      }),
-    ),
-  );
+  const wakeupAtom = createWakeupAtom(runtime);
   const movingQueryAtom = Atom.family((threadId: ThreadId) =>
     runtime
       .atom((get) =>

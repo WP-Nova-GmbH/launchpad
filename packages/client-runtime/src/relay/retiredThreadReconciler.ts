@@ -5,6 +5,7 @@ import { Atom } from "effect/unstable/reactivity";
 import { createRuntimeCommand, type AtomCommand } from "../state/runtime.ts";
 import { ManagedRelayTenancyClient } from "./managedRelayTenancy.ts";
 import { managedRelaySessionAtom, type ManagedRelaySession } from "./managedRelayState.ts";
+import { createWakeupAtom } from "./portableThreadPresentation.ts";
 
 interface ThreadCopy {
   readonly environmentId: EnvironmentId;
@@ -68,6 +69,7 @@ export function createRetiredThreadReconcilerAtom<R, E>(
   },
 ) {
   const lookup = createDeletionLookup(runtime);
+  const wakeupAtom = createWakeupAtom(runtime);
   const fingerprintAtom = Atom.make((get) =>
     JSON.stringify(
       retiredCopies(get(input.shellsAtom))
@@ -97,13 +99,17 @@ export function createRetiredThreadReconcilerAtom<R, E>(
       const result = await lookup.run(registry, { session: current, copies });
       if (result._tag === "Failure" || !active || registry.get(managedRelaySessionAtom) !== current)
         return;
-      for (const copy of result.value.checked) settled.add(copy.key);
-      for (const copy of result.value.checked)
-        if (result.value.deleted.has(copy.threadId))
-          await input.purge.run(registry, {
-            environmentId: copy.environmentId,
-            input: { threadId: copy.threadId },
-          });
+      for (const copy of result.value.checked) {
+        const finished =
+          !result.value.deleted.has(copy.threadId) ||
+          (
+            await input.purge.run(registry, {
+              environmentId: copy.environmentId,
+              input: { threadId: copy.threadId },
+            })
+          )._tag === "Success";
+        if (finished) settled.add(copy.key);
+      }
     };
     const reconcile = () => {
       if (running) {
@@ -119,11 +125,14 @@ export function createRetiredThreadReconcilerAtom<R, E>(
     };
     get.subscribe(managedRelaySessionAtom, reconcile);
     get.subscribe(runtime, reconcile);
-    get.subscribe(fingerprintAtom, reconcile);
+    get.subscribe(wakeupAtom, (result) => {
+      if (result._tag === "Success") reconcile();
+    });
+    get.mount(wakeupAtom);
     get.mount(fingerprintAtom);
+    get.subscribe(fingerprintAtom, reconcile, { immediate: true });
     get.addFinalizer(() => {
       active = false;
     });
-    reconcile();
   }).pipe(Atom.keepAlive);
 }
