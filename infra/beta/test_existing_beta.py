@@ -78,7 +78,7 @@ class ExistingServiceTests(unittest.TestCase):
 
 
 class ExistingFirewallTests(unittest.TestCase):
-    def firewall(self, variant, key_matches=True):
+    def firewall(self, variant, wt0_address="100.100.73.30"):
         table = {"table": {"family": "inet", "name": "launchpad_thread_vm"}}
         guest = {"rule": {"chain": "input", "expr": ["guest policy"]}}
         stock = {"nftables": [table, guest]}
@@ -86,7 +86,6 @@ class ExistingFirewallTests(unittest.TestCase):
         changed = copy.deepcopy(netbird)
         changed["nftables"][-1] = {"rule": {"chain": "input", "expr": ["changed guest policy"]}}
         live = {"stock": stock, "netbird": netbird, "other": changed}[variant]
-        wireguard_key = "a" * 43 + "="
         calls = []
 
         def run(*cmd, input=None):
@@ -107,26 +106,27 @@ class ExistingFirewallTests(unittest.TestCase):
                 self.assertEqual(cmd[1:], ("is-active", "--quiet", "netbird.service"))
                 return ""
             if cmd[0] == "netbird":
-                return json.dumps({"management": {"connected": True}, "publicKey": wireguard_key})
-            if cmd[0] == "ip":
-                return json.dumps([{"flags": ["UP"], "linkinfo": {"info_kind": "wireguard"}}])
-            if cmd == ("wg", "show", "wt0", "public-key"):
-                return wireguard_key if key_matches else "b" * 43 + "="
+                return json.dumps({"management": {"connected": True}, "netbirdIp": "100.100.73.30/16"})
+            if cmd == ("ip", "-details", "-json", "addr", "show", "dev", "wt0"):
+                return json.dumps([{"flags": ["UP"], "linkinfo": {"info_kind": "wireguard"}, "addr_info": [
+                    {"family": "inet", "local": wt0_address, "prefixlen": 16},
+                    {"family": "inet6", "local": "fe80::1", "prefixlen": 64},
+                ]}])
             self.fail("Unexpected command")
 
-        with patch.object(compute, "run", run), patch.object(compute.shutil, "which", return_value="/usr/bin/wg"):
+        with patch.object(compute, "run", run):
             compute.verify_active_rules()
         return calls
 
     def test_stock_and_verified_netbird_rules(self):
         self.assertNotIn("netbird", self.firewall("stock"))
-        self.assertIn("wg", self.firewall("netbird"))
+        self.assertIn("ip", self.firewall("netbird"))
 
     def test_rejects_an_extra_rule_or_a_different_wireguard_interface(self):
         with self.assertRaisesRegex(ValueError, "approved beta policies"):
             self.firewall("other")
         with self.assertRaisesRegex(ValueError, "WireGuard interface"):
-            self.firewall("netbird", key_matches=False)
+            self.firewall("netbird", wt0_address="100.100.73.31")
 
 
 if __name__ == "__main__":

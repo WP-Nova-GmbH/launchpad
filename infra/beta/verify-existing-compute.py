@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 import re
 import runpy
-import shutil
 import sys
 
 E2B = Path(__file__).resolve().parents[1] / "e2b"
@@ -48,14 +47,12 @@ def verify_active_rules():
         raise ValueError("The active firewall differs from both approved beta policies")
     run("systemctl", "is-active", "--quiet", "netbird.service")
     status = json.loads(run("netbird", "status", "--json"))
-    link, = json.loads(run("ip", "-details", "-json", "link", "show", "dev", "wt0"))
-    if not shutil.which("wg"):
-        raise ValueError("Install the WireGuard wg utility to verify NetBird ownership of wt0")
-    public_key = run("wg", "show", "wt0", "public-key").strip()
+    link, = json.loads(run("ip", "-details", "-json", "addr", "show", "dev", "wt0"))
+    addresses = [f"{address['local']}/{address['prefixlen']}"
+                 for address in link["addr_info"] if address["family"] == "inet"]
     if (link["linkinfo"]["info_kind"] != "wireguard" or "UP" not in link["flags"]
             or status["management"]["connected"] is not True
-            or not re.fullmatch(r"[A-Za-z0-9+/]{43}=", public_key)
-            or status["publicKey"] != public_key):
+            or addresses != [status["netbirdIp"]]):
         raise ValueError("wt0 is not the active NetBird WireGuard interface")
 
 
