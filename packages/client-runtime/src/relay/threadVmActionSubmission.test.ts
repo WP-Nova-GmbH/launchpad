@@ -45,7 +45,7 @@ function storage() {
       return next;
     },
   };
-  return store;
+  return { ...store, data };
 }
 describe("durable VM lifecycle requests", () => {
   it("keeps the owner-selected backup and native point through a lost reply and restart", async () => {
@@ -135,18 +135,25 @@ describe("durable VM lifecycle requests", () => {
     expect(retry).toEqual(request);
     expect(await restarted.list(scope)).toEqual([request]);
   });
-  it("serializes competing choices and never replaces an uncertain restore with deletion", async () => {
+  it("serializes competing choices and never replaces an uncertain restore with a reset", async () => {
     const journal = createThreadVmActionJournal(storage());
-    const deletion: ThreadVmActionSubmission = {
+    const reset: ThreadVmActionSubmission = {
       ...request,
       action: {
-        type: "delete",
-        payload: { operationId, expectedGeneration: 4, confirmWorkspaceLoss: true },
+        type: "reset",
+        payload: {
+          operationId,
+          allocationId,
+          expectedGeneration: 4,
+          canonicalKey: "github.com/acme/app",
+          branch: "main",
+          revision: "a".repeat(40),
+        },
       },
     };
     const outcomes = await Promise.allSettled([
       journal.prepare(scope, request),
-      journal.prepare(scope, deletion),
+      journal.prepare(scope, reset),
     ]);
     expect(outcomes[0].status).toBe("fulfilled");
     expect(outcomes[1].status).toBe("rejected");
@@ -206,33 +213,28 @@ describe("durable VM lifecycle requests", () => {
     });
     expect(await journal.list(scope)).toEqual([]);
   });
-  it("keeps deletion reachable after its index entry is gone until physical cleanup completes", async () => {
+  it("drops deletes saved by older versions so they stop blocking the thread", async () => {
     const disk = storage(),
       journal = createThreadVmActionJournal(disk);
-    const deletion: ThreadVmActionSubmission = {
-      ...request,
+    await journal.prepare(scope, request);
+    const key = [...disk.data.keys()][0] ?? "",
+      saved = disk.data.get(key) ?? "";
+    const deletion = {
+      environmentId: "old-vm",
       action: {
         type: "delete",
         payload: { operationId, expectedGeneration: 4, confirmWorkspaceLoss: true },
       },
     };
-    await journal.prepare(scope, deletion);
-    const receipt = {
-      operationId,
-      threadId: request.threadId,
-      generation: 4,
-      phase: "cleaning",
-      errorCode: null,
-    };
-    expect(await journal.acknowledge(scope, deletion, receipt)).toBe(false);
-    const restarted = createThreadVmActionJournal(disk);
-    expect(await restarted.list(scope)).toEqual([deletion]);
-    await expect(
-      restarted.acknowledge(scope, deletion, { ...receipt, generation: 5 }),
-    ).rejects.toThrow("different");
-    expect(await restarted.acknowledge(scope, deletion, { ...receipt, phase: "completed" })).toBe(
-      true,
-    );
+    disk.data.set(key, JSON.stringify([...JSON.parse(saved), { ...deletion, threadId: "gone" }]));
+    expect(await journal.list(scope)).toEqual([request]);
+    expect(disk.data.get(key)).toBe(saved);
+    disk.data.set(key, JSON.stringify([{ ...deletion, threadId: request.threadId }]));
+    expect(await journal.prepare(scope, request)).toEqual(request);
+    expect(disk.data.get(key)).toBe(saved);
+    disk.data.set(key, JSON.stringify([{ ...deletion, threadId: "gone" }]));
+    expect(await journal.list(scope)).toEqual([]);
+    expect(disk.data.has(key)).toBe(false);
   });
   it("does not clear another pending thread, account or relay", async () => {
     const journal = createThreadVmActionJournal(storage()),

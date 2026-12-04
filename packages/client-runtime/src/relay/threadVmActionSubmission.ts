@@ -4,10 +4,8 @@ import {
   RelayThreadVmBackupRecoveryRequest,
   RelayThreadVmBackupRecoveryCancellation,
   RelayThreadVmResetRequest,
-  RelayThreadDeletionRequest,
   RelayThreadVmRestoreResponse,
   RelayThreadVmResetResponse,
-  RelayThreadDeletion,
   RelayThreadVmReplacement,
 } from "@t3tools/contracts/relay";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
@@ -20,19 +18,21 @@ const Action = Schema.Union([
     payload: RelayThreadVmBackupRecoveryRequest,
   }),
   Schema.Struct({ type: Schema.Literal("reset"), payload: RelayThreadVmResetRequest }),
-  Schema.Struct({ type: Schema.Literal("delete"), payload: RelayThreadDeletionRequest }),
 ]);
 const Submission = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
   action: Action,
 });
-const codec = Schema.fromJsonString(Schema.Array(Submission));
-const decode = Schema.decodeSync(codec),
-  encode = Schema.encodeSync(codec);
+const LegacyDeletion = Schema.Struct({
+  action: Schema.Struct({ type: Schema.Literal("delete") }),
+});
+const decode = Schema.decodeSync(
+  Schema.fromJsonString(Schema.Array(Schema.Union([Submission, LegacyDeletion]))),
+);
+const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Submission)));
 const decodeRestore = Schema.decodeUnknownSync(RelayThreadVmRestoreResponse),
   decodeReset = Schema.decodeUnknownSync(RelayThreadVmResetResponse),
-  decodeDeletion = Schema.decodeUnknownSync(RelayThreadDeletion),
   decodeReplacement = Schema.decodeUnknownSync(RelayThreadVmReplacement);
 export type ThreadVmActionSubmission = typeof Submission.Type;
 export interface ThreadVmActionScope {
@@ -48,12 +48,22 @@ const keyFor = (scope: ThreadVmActionScope) => {
 /** Retains uncertain lifecycle requests independently of environment discovery and app restarts. */
 export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage) {
   const listeners = new Set<() => void>();
-  const list = async (scope: ThreadVmActionScope) => {
+  const read = async (scope: ThreadVmActionScope) => {
     const raw = await storage.read(keyFor(scope));
-    const entries = raw === null ? [] : decode(raw);
+    const stored = raw === null ? [] : decode(raw);
+    const entries = stored.filter((e): e is ThreadVmActionSubmission => e.action.type !== "delete");
     if (new Set(entries.map((e) => e.threadId)).size !== entries.length)
       throw new Error("Saved VM requests contain duplicate threads.");
-    return entries;
+    return { entries, legacy: entries.length !== stored.length };
+  };
+  const list = async (scope: ThreadVmActionScope) => {
+    const { entries, legacy } = await read(scope);
+    if (!legacy) return entries;
+    return storage.withLock(keyFor(scope), async () => {
+      const current = await read(scope);
+      if (current.legacy) await save(scope, current.entries);
+      return current.entries;
+    });
   };
   const save = async (
     scope: ThreadVmActionScope,
@@ -65,7 +75,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
   };
   const prepare = (scope: ThreadVmActionScope, incoming: ThreadVmActionSubmission) =>
     storage.withLock(keyFor(scope), async () => {
-      const entries = await list(scope),
+      const { entries } = await read(scope),
         prior = entries.find((e) => e.threadId === incoming.threadId);
       if (prior) {
         if (prior.action.type !== incoming.action.type)
@@ -83,42 +93,31 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
     response: unknown,
   ) =>
     storage.withLock(keyFor(scope), async () => {
-      const entries = await list(scope),
+      const { entries } = await read(scope),
         prior = entries.find((e) => e.threadId === submitted.threadId);
       if (!prior || encode([prior]) !== encode([submitted]))
         throw new Error("The VM request changed while confirming it.");
       const { action, threadId } = prior,
         request = action.payload;
       let finished: boolean;
-      if (action.type === "delete") {
-        const receipt = decodeDeletion(response);
+      const reply = action.type === "reset" ? decodeReset(response) : decodeRestore(response);
+      if (reply.status === "quota_reached") {
+        if (
+          reply.replacement?.threadId !== threadId ||
+          reply.replacement.requestId !== request.operationId
+        )
+          throw new Error("This VM replacement request was not kept.");
+        finished = false;
+      } else {
+        const receipt = "restore" in reply ? reply.restore : reply.reset;
         if (
           receipt.threadId !== threadId ||
           receipt.operationId !== request.operationId ||
-          receipt.generation !== request.expectedGeneration
+          receipt.allocationId !== request.allocationId ||
+          receipt.generation !== request.expectedGeneration + 1
         )
-          throw new Error("A different deletion was confirmed.");
-        finished = receipt.phase === "completed";
-      } else {
-        const reply = action.type === "reset" ? decodeReset(response) : decodeRestore(response);
-        if (reply.status === "quota_reached") {
-          if (
-            reply.replacement?.threadId !== threadId ||
-            reply.replacement.requestId !== request.operationId
-          )
-            throw new Error("This VM replacement request was not kept.");
-          finished = false;
-        } else {
-          const receipt = "restore" in reply ? reply.restore : reply.reset;
-          if (
-            receipt.threadId !== threadId ||
-            receipt.operationId !== request.operationId ||
-            receipt.allocationId !== action.payload.allocationId ||
-            receipt.generation !== action.payload.expectedGeneration + 1
-          )
-            throw new Error("A different VM operation was confirmed.");
-          finished = true;
-        }
+          throw new Error("A different VM operation was confirmed.");
+        finished = true;
       }
       if (finished)
         await save(
@@ -133,9 +132,9 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
     response: unknown,
   ) =>
     storage.withLock(keyFor(scope), async () => {
-      const entries = await list(scope),
+      const { entries } = await read(scope),
         prior = entries.find((e) => e.threadId === threadId);
-      if (!prior || prior.action.type === "delete") return;
+      if (!prior) return;
       const receipt = decodeReplacement(response);
       if (
         receipt.threadId !== threadId ||
@@ -154,7 +153,7 @@ export function createThreadVmActionJournal(storage: ThreadMoveSubmissionStorage
     response: unknown,
   ) =>
     storage.withLock(keyFor(scope), async () => {
-      const entries = await list(scope),
+      const { entries } = await read(scope),
         prior = entries.find((entry) => entry.threadId === submitted.threadId),
         receipt = Schema.decodeUnknownSync(RelayThreadVmBackupRecoveryCancellation)(response);
       if (

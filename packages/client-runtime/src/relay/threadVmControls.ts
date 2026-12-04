@@ -501,7 +501,6 @@ export const threadVmText = {
   signInCheckFailed: "Could not check Codex sign-in",
   requestChanged: "Close this dialog to check its current status.",
   choiceUnconfirmed: "Check whether your account choice went through before choosing another.",
-  deletionUnconfirmed: "This deletion isn’t confirmed yet.",
   requestUnconfirmed: "This VM request isn’t confirmed yet.",
 } as const;
 

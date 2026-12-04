@@ -846,11 +846,7 @@ function ThreadVmControlPanel({
       ) : null}
       {pending ? (
         <Panel>
-          <Note>
-            {pending.action.type === "delete"
-              ? threadVmText.deletionUnconfirmed
-              : threadVmText.requestUnconfirmed}
-          </Note>
+          <Note>{threadVmText.requestUnconfirmed}</Note>
           <ActionButton
             label="Send again"
             disabled={disabled}
