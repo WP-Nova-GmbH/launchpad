@@ -1,18 +1,40 @@
 import {
+  closestCenter,
+  DndContext,
+  PointerSensor,
+  pointerWithin,
+  useDraggable,
+  useSensor,
+  useSensors,
+  type Active,
+} from "@dnd-kit/core";
+import { restrictToHorizontalAxis } from "@dnd-kit/modifiers";
+import { horizontalListSortingStrategy, SortableContext } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
   boardRouteLayout,
-  stepStrip,
+  placeStage,
+  setLandingStage,
   type BoardDraft,
   type BoardMapRoute,
   type BoardRouteLayout,
 } from "@t3tools/client-runtime/relay/board";
-import type { Board, BoardStage } from "@t3tools/contracts/boards";
-import { TriangleAlertIcon } from "lucide-react";
-import { useId } from "react";
-import { Badge } from "../ui/badge";
+import type { Board, BoardCardSummary } from "@t3tools/contracts/boards";
+import { useId, useState, type ComponentProps } from "react";
 import styles from "./boardMap.module.css";
+import {
+  AddStageNode,
+  IntakeNode,
+  MapLegend,
+  NODE_HEIGHT,
+  NODE_WIDTH,
+  openCardCounts,
+  stageDescription,
+  StageNode,
+  type DragKind,
+} from "./BoardMapNodes";
+import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
-const NODE_WIDTH = 152;
-const NODE_HEIGHT = 92;
 const NODE_GAP = 44;
 const LANE = 14;
 const EDGE = 20;
@@ -45,7 +67,7 @@ function mapGeometry(layout: BoardRouteLayout, stageCount: number, intakeArc: bo
     top,
     bottom,
     middle: top + NODE_HEIGHT / 2,
-    width: columnLeft(stageCount + 1) - NODE_GAP + EDGE,
+    width: columnLeft(stageCount + 2) - NODE_GAP + EDGE,
     height: bottom + layout.lanes.below * LANE + EDGE,
   };
 }
@@ -78,11 +100,18 @@ function routePath(route: BoardMapRoute, geometry: Geometry) {
   );
 }
 
+function intakeEnd(landingIndex: number, aboveLanes: number, geometry: Geometry) {
+  if (landingIndex === 0) return { x: stageLeft(0), y: geometry.middle, arc: false };
+  const x = stageLeft(landingIndex) + NODE_WIDTH * 0.3 + laneShift(aboveLanes);
+  return { x, y: geometry.top, arc: true };
+}
+
 function intakePath(landingIndex: number, aboveLanes: number, geometry: Geometry) {
-  if (landingIndex === 0) return straightPath(0, 1, geometry.middle);
+  const end = intakeEnd(landingIndex, aboveLanes, geometry);
+  if (!end.arc) return straightPath(0, 1, geometry.middle);
   return arcPath(
     columnLeft(0) + NODE_WIDTH * 0.7,
-    stageLeft(landingIndex) + NODE_WIDTH * 0.3 + laneShift(aboveLanes),
+    end.x,
     geometry.top,
     geometry.top - (aboveLanes + 1) * LANE,
   );
@@ -149,220 +178,163 @@ function RouteLayer({
   );
 }
 
-const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "cards"}`;
-
-function stageSummary(stage: BoardStage) {
-  const description = stage.description.trim().split("\n")[0] ?? "";
-  if (stage.steps.length === 0) return description ? `Holding · ${description}` : "Holding";
-  const steps = `${stage.steps.length} ${stage.steps.length === 1 ? "step" : "steps"}`;
-  return description || steps;
-}
-
-function stageDescription(
-  stage: BoardStage,
-  names: ReadonlyMap<string, string>,
-  facts: { readonly count: number; readonly landing: boolean; readonly problem: boolean },
-) {
-  const nameOf = (stageId: string) => names.get(stageId) || "Untitled stage";
-  const routes =
-    stage.steps.length === 0
-      ? "Holding stage: people move cards on from here."
-      : stage.routes.length === 0
-        ? "No routes yet."
-        : `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
-  return [
-    facts.landing ? "Landing stage." : null,
-    routes,
-    `${cardCount(facts.count)}.`,
-    facts.problem ? "Needs a fix before saving." : null,
-  ]
-    .filter(Boolean)
-    .join(" ");
-}
-
-function StageNode({
-  stage,
-  description,
-  count,
-  landing,
-  problem,
-  selected,
-  onSelect,
+function IntakeHandle({
+  end,
+  on,
+  disabled,
 }: {
-  stage: BoardStage;
-  description: string;
-  count: number;
-  landing: boolean;
-  problem: boolean;
-  selected: boolean;
-  onSelect: () => void;
+  end: ReturnType<typeof intakeEnd>;
+  on: boolean;
+  disabled: boolean;
 }) {
-  const id = useId();
-  const strip = stepStrip(stage);
+  const { setNodeRef, listeners, transform, isDragging } = useDraggable({
+    id: "intake-arrow",
+    data: { kind: "intake" },
+    disabled,
+  });
   return (
-    <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
-      <button
-        type="button"
-        className={styles.node}
-        data-holding={stage.steps.length === 0 || undefined}
-        aria-label={stage.name || "Untitled stage"}
-        aria-describedby={id}
-        aria-pressed={selected}
-        onClick={onSelect}
-      >
-        <span className={styles.title}>
-          <span className={styles.name}>{stage.name || "Untitled stage"}</span>
-          {problem ? <TriangleAlertIcon aria-hidden className={styles.problem} /> : null}
-          {count > 0 ? (
-            <Badge variant="outline" size="sm">
-              {count}
-            </Badge>
-          ) : null}
-        </span>
-        <span className={styles.summary}>{stageSummary(stage)}</span>
-        <span className={styles.footer}>
-          <span className={styles.strip}>
-            {strip.length === 0 ? (
-              <span data-actor="none" />
-            ) : (
-              strip.map(({ stepId, actor }) => <span key={stepId} data-actor={actor} />)
-            )}
-          </span>
-          {landing ? (
-            <Badge variant="info" size="sm">
-              Landing
-            </Badge>
-          ) : null}
-        </span>
-      </button>
-      <span id={id} className="sr-only">
-        {description}
-      </span>
-    </li>
+    <div
+      ref={setNodeRef}
+      className={styles.intakeHandle}
+      data-off={!on || undefined}
+      data-dragging={isDragging || undefined}
+      aria-hidden
+      style={{
+        left: end.arc ? end.x : end.x - 10,
+        top: end.arc ? end.y - 10 : end.y,
+        transform: CSS.Translate.toString(transform),
+      }}
+      {...listeners}
+    />
   );
 }
 
-function intakeStatus(intake: Board["intake"]) {
-  if (intake?.needsGrant) return "Needs Linear access";
-  if (!intake) return "Not set up";
-  return intake.enabled ? "On" : "Off";
+const kindOf = (active: Active): DragKind =>
+  active.data.current?.kind === "intake" ? "intake" : "stage";
+
+function useMapDrag(draft: BoardDraft, onChange: (draft: BoardDraft) => void) {
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const [dragging, setDragging] = useState<DragKind | null>(null);
+  const drop = (active: Active, stageId: string) => {
+    const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
+    if (index < 0) return;
+    const next =
+      kindOf(active) === "stage"
+        ? placeStage(draft, String(active.id), index)
+        : stageId === draft.landingStageId
+          ? draft
+          : setLandingStage(draft, stageId);
+    if (next !== draft) onChange(next);
+  };
+  return {
+    dragging,
+    context: {
+      sensors,
+      collisionDetection: dragging === "intake" ? pointerWithin : closestCenter,
+      modifiers: dragging === "stage" ? [restrictToHorizontalAxis] : [],
+      onDragStart: ({ active }) => setDragging(kindOf(active)),
+      onDragCancel: () => setDragging(null),
+      onDragEnd: ({ active, over }) => {
+        setDragging(null);
+        if (over) drop(active, String(over.id));
+      },
+    } satisfies ComponentProps<typeof DndContext>,
+  };
 }
 
-function IntakeNode({
-  intake,
-  landingName,
-  selected,
-  onSelect,
-}: {
-  intake: Board["intake"];
-  landingName: string;
-  selected: boolean;
-  onSelect: () => void;
-}) {
-  const id = useId();
-  const status = intakeStatus(intake);
-  return (
-    <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
-      <button
-        type="button"
-        className={`${styles.node} ${styles.intake}`}
-        data-needs-access={intake?.needsGrant || undefined}
-        aria-label="Linear intake"
-        aria-describedby={id}
-        aria-pressed={selected}
-        onClick={onSelect}
-      >
-        <span className={styles.title}>
-          <span className={styles.name}>Linear intake</span>
-        </span>
-        <span className={styles.summary}>{status}</span>
-        <span className={styles.summary}>Cards land in {landingName}</span>
-      </button>
-      <span id={id} className="sr-only">
-        {status}. New cards land in {landingName}.
-      </span>
-    </li>
-  );
-}
-
-function MapLegend() {
-  return (
-    <div className={styles.legend} aria-hidden>
-      <span>
-        <span className={styles.swatch} data-kind="default" />
-        Default route
-      </span>
-      <span>
-        <span className={styles.swatch} data-kind="other" />
-        Other route
-      </span>
-      <span>
-        <span className={styles.swatch} data-kind="person" />
-        Moved by a person
-      </span>
-    </div>
-  );
-}
-
-export function BoardMap({
-  draft,
-  intake,
-  openCards,
-  selectedNode,
-  problemStageId,
-  onSelect,
-}: {
+type BoardMapProps = {
   draft: BoardDraft;
   intake: Board["intake"];
-  openCards: ReadonlyMap<string, number>;
+  cards: ReadonlyArray<BoardCardSummary>;
   selectedNode: string;
   problemStageId: string | null;
-  onSelect: (node: string) => void;
-}) {
+  disabled: boolean;
+  fields: { registerField: RegisterField; requestFocus: RequestFocus };
+  onSelect: (node: string) => Promise<void>;
+  onChange: (draft: BoardDraft) => void;
+};
+
+function MapNodes({
+  draft,
+  intake,
+  cards,
+  selectedNode,
+  problemStageId,
+  disabled,
+  fields,
+  onSelect,
+  onChange,
+  top,
+}: BoardMapProps & { top: number }) {
+  const openCards = openCardCounts(cards);
+  const names = new Map(draft.stages.map((stage) => [stage.stageId, stage.name]));
+  const shared = { draft, disabled, ...fields, onSelect, onChange };
+  return (
+    <ol aria-label="Board map" className={styles.nodes} style={{ top, left: EDGE, gap: NODE_GAP }}>
+      <IntakeNode
+        intake={intake}
+        landingName={names.get(draft.landingStageId) || "the first stage"}
+        selected={selectedNode === INTAKE_NODE}
+        onSelect={() => void onSelect(INTAKE_NODE)}
+      />
+      <SortableContext
+        items={draft.stages.map((stage) => stage.stageId)}
+        strategy={horizontalListSortingStrategy}
+      >
+        {draft.stages.map((stage) => {
+          const facts = {
+            count: openCards.get(stage.stageId) ?? 0,
+            landing: stage.stageId === draft.landingStageId,
+            problem: stage.stageId === problemStageId,
+          };
+          return (
+            <StageNode
+              key={stage.stageId}
+              stage={stage}
+              description={stageDescription(stage, names, facts)}
+              facts={facts}
+              menu={{ ...shared, openCards: facts.count, selected: selectedNode === stage.stageId }}
+            />
+          );
+        })}
+      </SortableContext>
+      <AddStageNode {...shared} />
+    </ol>
+  );
+}
+
+export function BoardMap(props: BoardMapProps) {
+  const { draft, intake, disabled, onChange } = props;
   const layout = boardRouteLayout(draft);
   const landingIndex = draft.stages.findIndex((stage) => stage.stageId === draft.landingStageId);
   const geometry = mapGeometry(layout, draft.stages.length, landingIndex > 0);
-  const names = new Map(draft.stages.map((stage) => [stage.stageId, stage.name]));
+  const drag = useMapDrag(draft, onChange);
+  const intakeOn = intake?.enabled === true && !intake.needsGrant;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className={styles.map}>
-        <div className={styles.canvas} style={{ width: geometry.width, height: geometry.height }}>
-          <RouteLayer
-            layout={layout}
-            geometry={geometry}
-            landingIndex={landingIndex}
-            intakeOn={intake?.enabled === true && !intake.needsGrant}
-          />
-          <ol
-            aria-label="Board map"
-            className={styles.nodes}
-            style={{ top: geometry.top, left: EDGE, gap: NODE_GAP }}
+        <DndContext {...drag.context}>
+          <div
+            className={styles.canvas}
+            data-dragging={drag.dragging ?? undefined}
+            style={{ width: geometry.width, height: geometry.height }}
           >
-            <IntakeNode
-              intake={intake}
-              landingName={names.get(draft.landingStageId) || "the first stage"}
-              selected={selectedNode === INTAKE_NODE}
-              onSelect={() => onSelect(INTAKE_NODE)}
+            <RouteLayer
+              layout={layout}
+              geometry={geometry}
+              landingIndex={landingIndex}
+              intakeOn={intakeOn}
             />
-            {draft.stages.map((stage) => {
-              const facts = {
-                count: openCards.get(stage.stageId) ?? 0,
-                landing: stage.stageId === draft.landingStageId,
-                problem: stage.stageId === problemStageId,
-              };
-              return (
-                <StageNode
-                  key={stage.stageId}
-                  stage={stage}
-                  description={stageDescription(stage, names, facts)}
-                  {...facts}
-                  selected={selectedNode === stage.stageId}
-                  onSelect={() => onSelect(stage.stageId)}
-                />
-              );
-            })}
-          </ol>
-        </div>
+            <MapNodes {...props} top={geometry.top} />
+            {landingIndex >= 0 ? (
+              <IntakeHandle
+                end={intakeEnd(landingIndex, layout.lanes.above, geometry)}
+                on={intakeOn}
+                disabled={disabled}
+              />
+            ) : null}
+          </div>
+        </DndContext>
       </div>
       <MapLegend />
     </div>

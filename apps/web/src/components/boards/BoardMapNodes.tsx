@@ -1,0 +1,257 @@
+import { useSortable } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import { addStage, stepStrip } from "@t3tools/client-runtime/relay/board";
+import {
+  BOARD_MAX_STAGES,
+  type Board,
+  type BoardCardSummary,
+  type BoardStage,
+} from "@t3tools/contracts/boards";
+import { PlusIcon, TriangleAlertIcon } from "lucide-react";
+import { useId } from "react";
+import { randomUUID } from "../../lib/utils";
+import { Badge } from "../ui/badge";
+import styles from "./boardMap.module.css";
+import {
+  ADD_STAGE_FIELD,
+  BoardMapStageMenu,
+  cardCount,
+  stageField,
+  type StageMenuProps,
+} from "./BoardMapStageMenu";
+
+export const NODE_WIDTH = 152;
+export const NODE_HEIGHT = 92;
+
+export type DragKind = "stage" | "intake";
+
+export function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
+  const counts = new Map<string, number>();
+  for (const card of cards)
+    if (card.state === "open") counts.set(card.stageId, (counts.get(card.stageId) ?? 0) + 1);
+  return counts;
+}
+
+function stageSummary(stage: BoardStage) {
+  const description = stage.description.trim().split("\n")[0] ?? "";
+  if (stage.steps.length === 0) return description ? `Holding · ${description}` : "Holding";
+  const steps = `${stage.steps.length} ${stage.steps.length === 1 ? "step" : "steps"}`;
+  return description || steps;
+}
+
+export type StageFacts = {
+  readonly count: number;
+  readonly landing: boolean;
+  readonly problem: boolean;
+};
+
+export function stageDescription(
+  stage: BoardStage,
+  names: ReadonlyMap<string, string>,
+  facts: StageFacts,
+) {
+  const nameOf = (stageId: string) => names.get(stageId) || "Untitled stage";
+  const routes =
+    stage.steps.length === 0
+      ? "Holding stage: people move cards on from here."
+      : stage.routes.length === 0
+        ? "No routes yet."
+        : `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
+  return [
+    facts.landing ? "Landing stage." : null,
+    routes,
+    `${cardCount(facts.count)}.`,
+    facts.problem ? "Needs a fix before saving." : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function StageNodeContent({ stage, facts }: { stage: BoardStage; facts: StageFacts }) {
+  const strip = stepStrip(stage);
+  return (
+    <>
+      <span className={styles.title}>
+        <span className={styles.name}>{stage.name || "Untitled stage"}</span>
+        {facts.problem ? <TriangleAlertIcon aria-hidden className={styles.problem} /> : null}
+        {facts.count > 0 ? (
+          <Badge variant="outline" size="sm">
+            {facts.count}
+          </Badge>
+        ) : null}
+      </span>
+      <span className={styles.summary}>{stageSummary(stage)}</span>
+      <span className={styles.footer}>
+        <span className={styles.strip}>
+          {strip.length === 0 ? (
+            <span data-actor="none" />
+          ) : (
+            strip.map(({ stepId, actor }) => <span key={stepId} data-actor={actor} />)
+          )}
+        </span>
+        {facts.landing ? (
+          <Badge variant="info" size="sm">
+            Landing
+          </Badge>
+        ) : null}
+      </span>
+    </>
+  );
+}
+
+export function StageNode({
+  stage,
+  description,
+  facts,
+  menu,
+}: {
+  stage: BoardStage;
+  description: string;
+  facts: StageFacts;
+  menu: StageMenuProps;
+}) {
+  const id = useId();
+  const {
+    setNodeRef,
+    setActivatorNodeRef,
+    listeners,
+    transform,
+    transition,
+    isDragging,
+    isOver,
+    active,
+  } = useSortable({ id: stage.stageId, data: { kind: "stage" }, disabled: menu.disabled });
+  const landingTarget = isOver && active?.data.current?.kind === "intake";
+  return (
+    <li
+      ref={setNodeRef}
+      className={styles.stage}
+      data-dragging={isDragging || undefined}
+      data-drop-target={landingTarget || undefined}
+      style={{
+        width: NODE_WIDTH,
+        height: NODE_HEIGHT,
+        transform: CSS.Translate.toString(transform),
+        transition,
+      }}
+    >
+      <button
+        type="button"
+        className={styles.node}
+        data-holding={stage.steps.length === 0 || undefined}
+        aria-label={stage.name || "Untitled stage"}
+        aria-describedby={id}
+        aria-pressed={menu.selected}
+        ref={(node) => {
+          setActivatorNodeRef(node);
+          menu.registerField(stageField(stage.stageId, "select"), node);
+        }}
+        {...listeners}
+        onClick={() => void menu.onSelect(stage.stageId)}
+      >
+        <StageNodeContent stage={stage} facts={facts} />
+      </button>
+      <span className={styles.menu}>
+        <BoardMapStageMenu stageId={stage.stageId} {...menu} />
+      </span>
+      <span id={id} className="sr-only">
+        {description}
+      </span>
+    </li>
+  );
+}
+
+function intakeStatus(intake: Board["intake"]) {
+  if (intake?.needsGrant) return "Needs Linear access";
+  if (!intake) return "Not set up";
+  return intake.enabled ? "On" : "Off";
+}
+
+export function IntakeNode({
+  intake,
+  landingName,
+  selected,
+  onSelect,
+}: {
+  intake: Board["intake"];
+  landingName: string;
+  selected: boolean;
+  onSelect: () => void;
+}) {
+  const id = useId();
+  const status = intakeStatus(intake);
+  return (
+    <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
+      <button
+        type="button"
+        className={`${styles.node} ${styles.intake}`}
+        data-needs-access={intake?.needsGrant || undefined}
+        aria-label="Linear intake"
+        aria-describedby={id}
+        aria-pressed={selected}
+        onClick={onSelect}
+      >
+        <span className={styles.title}>
+          <span className={styles.name}>Linear intake</span>
+        </span>
+        <span className={styles.summary}>{status}</span>
+        <span className={styles.summary}>Cards land in {landingName}</span>
+      </button>
+      <span id={id} className="sr-only">
+        {status}. New cards land in {landingName}.
+      </span>
+    </li>
+  );
+}
+
+export function AddStageNode({
+  draft,
+  disabled,
+  registerField,
+  requestFocus,
+  onSelect,
+  onChange,
+}: Pick<
+  StageMenuProps,
+  "draft" | "disabled" | "registerField" | "requestFocus" | "onSelect" | "onChange"
+>) {
+  const full = draft.stages.length >= BOARD_MAX_STAGES;
+  return (
+    <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
+      <button
+        type="button"
+        className={styles.add}
+        disabled={disabled || full}
+        ref={(node) => registerField(ADD_STAGE_FIELD, node)}
+        onClick={() => {
+          const stageId = randomUUID();
+          onChange(addStage(draft, stageId));
+          void onSelect(stageId).then(() => requestFocus(stageField(stageId, "select")));
+        }}
+      >
+        <PlusIcon aria-hidden />
+        Add stage
+        {full ? <span className={styles.summary}>{BOARD_MAX_STAGES} stages at most</span> : null}
+      </button>
+    </li>
+  );
+}
+
+export function MapLegend() {
+  return (
+    <div className={styles.legend} aria-hidden>
+      <span>
+        <span className={styles.swatch} data-kind="default" />
+        Default route
+      </span>
+      <span>
+        <span className={styles.swatch} data-kind="other" />
+        Other route
+      </span>
+      <span>
+        <span className={styles.swatch} data-kind="person" />
+        Moved by a person
+      </span>
+    </div>
+  );
+}
