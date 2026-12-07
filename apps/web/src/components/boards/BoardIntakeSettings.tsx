@@ -38,17 +38,18 @@ type IntakeFrame = {
   readonly intake: BoardIntake;
 };
 
-function IntakeLayout({ frame, children }: { frame: IntakeFrame; children: ReactNode }) {
+type PanelFrame = IntakeFrame & { readonly inProgressName: string | undefined };
+
+function IntakeLayout({ frame, children }: { frame: PanelFrame; children: ReactNode }) {
   const { form, names } = frame.intake;
   const { draft } = frame.landing;
   const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
-  const inProgressName = useInProgressName(frame.scope, form);
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
       <IntakeFlow
         form={form}
         names={names}
-        inProgressName={inProgressName}
+        inProgressName={frame.inProgressName}
         landingName={stageDisplayName(landing?.name ?? "")}
         headingId={frame.heading.id}
         headingRef={frame.heading.ref}
@@ -74,7 +75,7 @@ export function useIntakeSources(scope: WorkflowScope) {
 type IntakeSources = ReturnType<typeof useIntakeSources>;
 
 export function BoardIntakeSettings({
-  frame,
+  frame: base,
   board,
   sources,
 }: {
@@ -82,6 +83,8 @@ export function BoardIntakeSettings({
   board: Board;
   sources: IntakeSources;
 }) {
+  const inProgressName = useInProgressName(base.scope, base.intake.form);
+  const frame = { ...base, inProgressName };
   const { grants } = sources;
   const sourcesError = sources.error ? (
     <SourcesError
@@ -192,7 +195,7 @@ function useIntakeEditor(scope: WorkflowScope, board: Board, grantId: string) {
 }
 
 type IntakeFormProps = {
-  frame: IntakeFrame;
+  frame: PanelFrame;
   board: Board;
   grants: Grants;
   offOnly: boolean;
@@ -252,6 +255,7 @@ function IntakeInspector({
           pickerProps={pickerProps}
           form={form}
           names={frame.intake.names}
+          inProgressName={frame.inProgressName}
           fields={frame.fields}
           edit={edit}
         />

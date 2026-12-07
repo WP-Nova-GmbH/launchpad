@@ -35,6 +35,7 @@ export function IntakePickers({
   pickerProps,
   form,
   names,
+  inProgressName,
   fields,
   edit,
 }: {
@@ -43,6 +44,7 @@ export function IntakePickers({
   pickerProps: PickerAccess;
   form: IntakeForm;
   names: IntakeNames;
+  inProgressName: string | undefined;
   fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
@@ -67,6 +69,7 @@ export function IntakePickers({
             kind="teams"
             label="Team"
             value={form.teamId}
+            selectedName={names.team}
             triggerRef={registerAs(fields, intakeField("teamId"))}
             onChoose={(teamId) =>
               edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
@@ -76,7 +79,8 @@ export function IntakePickers({
             <TeamPickers
               pickerProps={pickerProps}
               form={form}
-              labelNames={names.labels}
+              names={names}
+              inProgressName={inProgressName}
               fields={fields}
               edit={edit}
             />
@@ -132,13 +136,15 @@ function WorkspaceSelect({
 function TeamPickers({
   pickerProps,
   form,
-  labelNames,
+  names,
+  inProgressName,
   fields,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
-  labelNames: ReadonlyMap<string, string>;
+  names: IntakeNames;
+  inProgressName: string | undefined;
   fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
@@ -150,6 +156,7 @@ function TeamPickers({
         kind="states"
         label="Intake status"
         value={form.stateId}
+        selectedName={names.state}
         triggerRef={registerAs(fields, intakeField("stateId"))}
         onChoose={(stateId) =>
           edit(
@@ -160,7 +167,7 @@ function TeamPickers({
       <IntakeLabels
         form={form}
         disabled={pickerProps.disabled}
-        names={labelNames}
+        names={names.labels}
         fields={fields}
         picker={
           <MetadataPicker
@@ -178,7 +185,13 @@ function TeamPickers({
           edit({ labelIds: form.labelIds.filter((label) => label !== labelId) })
         }
       />
-      <InProgressStatus pickerProps={pickerProps} form={form} fields={fields} edit={edit} />
+      <InProgressStatus
+        pickerProps={pickerProps}
+        form={form}
+        name={inProgressName}
+        fields={fields}
+        edit={edit}
+      />
     </>
   );
 }
@@ -235,11 +248,13 @@ function IntakeLabels({
 function InProgressStatus({
   pickerProps,
   form,
+  name,
   fields,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
+  name: string | undefined;
   fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
@@ -252,6 +267,7 @@ function InProgressStatus({
         label="In Progress status (optional)"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
+        selectedName={name}
         triggerRef={registerAs(fields, intakeField("inProgressStateId"))}
         excludedIds={[form.stateId]}
         onChoose={(inProgressStateId) => edit({ inProgressStateId })}

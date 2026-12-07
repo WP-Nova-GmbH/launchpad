@@ -25,9 +25,11 @@ export function useWorkflowSources<T>(
   {
     mergeSnapshot,
     discardSnapshotOnError,
+    enabled = true,
   }: {
     mergeSnapshot?: (previous: T | null, result: T) => T;
     discardSnapshotOnError?: (code: SourceFailure["code"]) => boolean;
+    enabled?: boolean;
   } = {},
 ) {
   const { getToken, userId } = useAuth();
@@ -115,6 +117,7 @@ export function useWorkflowSources<T>(
     [load],
   );
   useEffect(() => {
+    if (!enabled) return;
     void refresh();
     const focus = () => void refresh();
     window.addEventListener("focus", focus);
@@ -122,7 +125,7 @@ export function useWorkflowSources<T>(
       version.current++;
       window.removeEventListener("focus", focus);
     };
-  }, [refresh]);
+  }, [refresh, enabled]);
   const mutate = async <A>(operation: Operation<A>) => {
     if (writing.current || uncertain.current) return null;
     writing.current = true;

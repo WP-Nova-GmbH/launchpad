@@ -1742,7 +1742,7 @@ const pickerScope = {
   repositoryId: RelayRepositoryId.make("repo"),
 };
 const refreshSource = vi.fn(async () => {});
-async function mountTeamPicker() {
+async function mountTeamPicker(open = true) {
   fixture.repo = {
     ...fixture.repo,
     eligible: [],
@@ -1776,11 +1776,38 @@ async function mountTeamPicker() {
     );
   });
   await drain();
+  if (!open) return;
+  await openTeamPicker(true);
+  await drain();
 }
+const openTeamPicker = (open: boolean) =>
+  act(() => renderer.root.findAllByProps({ "data-picker": true })[0]!.props.onOpenChange(open));
 const teamPicker = () =>
   renderer.root
     .findAllByProps({ "data-picker": true })
     .find((node) => node.props.value === "saved-team");
+
+it.effect("loads picker options only once the picker opens", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      const reads: string[] = [];
+      fixture.metadataReply = (kind) => {
+        reads.push(kind);
+        return Response.json({
+          items: [{ id: "saved-team", name: "Saved team" }],
+          nextCursor: null,
+        });
+      };
+      await mountTeamPicker(false);
+      expect(reads).toEqual([]);
+      await openTeamPicker(true);
+      await drain();
+      expect(reads).toEqual(["teams"]);
+      expect(teamPicker()?.props["data-options"]).toEqual(["Saved team"]);
+    });
+  }),
+);
 
 it.effect("keeps picker results and query while retrying the same metadata page", () =>
   Effect.gen(function* () {

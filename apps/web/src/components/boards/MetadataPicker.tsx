@@ -44,7 +44,14 @@ function useMetadataPage(
     kind,
     teamId,
     cursor,
-  }: { grantId: string; kind: MetadataKind; teamId: string | undefined; cursor: string | null },
+    open,
+  }: {
+    grantId: string;
+    kind: MetadataKind;
+    teamId: string | undefined;
+    cursor: string | null;
+    open: boolean;
+  },
 ) {
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) =>
@@ -61,6 +68,7 @@ function useMetadataPage(
   return useWorkflowSources(scope.accountId, read, {
     mergeSnapshot: mergeMetadataPage,
     discardSnapshotOnError: discardMetadataOnError,
+    enabled: open,
   });
 }
 
@@ -76,17 +84,20 @@ type MetadataSource = {
   onReconnectRequired: () => void;
 };
 
-function useMetadataOptions({
-  scope,
-  grantId,
-  teamId,
-  kind,
-  value,
-  selectedName,
-  excludedIds,
-  refreshSource,
-  onReconnectRequired,
-}: MetadataSource) {
+function useMetadataOptions(
+  {
+    scope,
+    grantId,
+    teamId,
+    kind,
+    value,
+    selectedName,
+    excludedIds,
+    refreshSource,
+    onReconnectRequired,
+  }: MetadataSource,
+  open: boolean,
+) {
   const [cursor, setCursor] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const {
@@ -95,7 +106,7 @@ function useMetadataOptions({
     errorCode,
     loading,
     refresh,
-  } = useMetadataPage(scope, { grantId, kind, teamId, cursor });
+  } = useMetadataPage(scope, { grantId, kind, teamId, cursor, open });
   const reconnectRequired = errorCode === "reconnect_required";
   const reportReconnectRequired = useEffectEvent(onReconnectRequired);
   useLayoutEffect(() => {
@@ -157,7 +168,8 @@ export function MetadataPicker({
   checkingAccess: boolean;
 }) {
   const [query, setQuery] = useState("");
-  const metadata = useMetadataOptions(source);
+  const [open, setOpen] = useState(false);
+  const metadata = useMetadataOptions(source, open);
   const { kind, value } = source;
   const { options, name, savedOption } = metadata;
   const addingLabels = kind === "labels";
@@ -172,6 +184,7 @@ export function MetadataPicker({
         itemToStringLabel={(item) => item.name}
         isItemEqualToValue={(a, b) => a.id === b.id}
         disabled={disabled}
+        onOpenChange={setOpen}
         onValueChange={(item) => {
           if (!checkingAccess && item) onChoose(item.id);
         }}
