@@ -205,11 +205,11 @@ board's stages. A copy brings no cards, and its intake starts off.
 If a repository had workflows before boards, Launchpad generated its board from them: a Todo
 stage where new cards land, one stage per VM workflow in their old order, each sending cards on to
 the next, and a Done stage. Its intake is filled in from the workflows' Linear trigger where they
-had one, but starts off: nothing reaches the board until a maintainer or admin reviews **Intake**
-and turns it on. Turning intake on also adds cards for matching issues already in Linear. Machine
-workflows were not carried over, and workflows that could not become stages are listed in the
-board's **Settings** with the reason. The board's **Earlier runs** keeps the repository's runs
-from before boards readable, newest first, for everyone who can see the board.
+had one, but starts off: nothing reaches the board until a maintainer or admin reviews
+**Linear intake** and turns it on. Turning intake on also adds cards for matching issues already
+in Linear. Machine workflows were not carried over, and workflows that could not become stages are
+listed in the board's **Settings** with the reason. The board's **Earlier runs** keeps the
+repository's runs from before boards readable, newest first, for everyone who can see the board.
 
 The board's **Settings** show the board as a map: **Linear intake** first, then each stage and its
 routes. Select a stage to edit its name and steps in its flow. Use **+** to add a step and select a
@@ -225,7 +225,7 @@ route. New cards start in the landing stage: drag the intake arrow onto another 
 Changes to stages and intake wait in a bar at the bottom until you choose **Save**, which stores
 them all. If someone saves the board while you edit, reload and choose whether to keep your edits.
 
-**Intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
+**Linear intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
 any labels it must have, and optionally an In Progress status the issue moves to when an agent
 first works on it. Intake needs a Linear workspace that an organization admin allowed for the
 repository under [Workflow sources](#workflow-sources). A card closes when its issue is completed,

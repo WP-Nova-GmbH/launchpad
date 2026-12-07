@@ -406,8 +406,8 @@ function BoardViewSwitch({
 
 const lostAccessNotice = (organizationAdmin: boolean) =>
   organizationAdmin
-    ? "New Linear issues no longer become cards because this repository lost its Linear access. Allow a Linear connection for it again under Workflow sources, then choose that connection in Intake settings."
-    : "New Linear issues no longer become cards because this repository lost its Linear access. Ask an organization admin to allow a Linear connection for it again, then choose that connection in Intake settings.";
+    ? "New Linear issues no longer become cards because this repository lost its Linear access. Allow a Linear connection for it again under Workflow sources, then choose that connection in Linear intake settings."
+    : "New Linear issues no longer become cards because this repository lost its Linear access. Ask an organization admin to allow a Linear connection for it again, then choose that connection in Linear intake settings.";
 
 function BoardNotices({
   snapshot,
@@ -440,7 +440,7 @@ function BoardNotices({
           announce={false}
           actions={
             <Button variant="outline" size="sm" onClick={onSettings}>
-              Intake settings
+              Linear intake settings
             </Button>
           }
         >
