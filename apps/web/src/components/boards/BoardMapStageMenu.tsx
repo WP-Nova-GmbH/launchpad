@@ -2,6 +2,7 @@ import {
   addStage,
   moveStage,
   removeStage,
+  stageDisplayName,
   type BoardDraft,
 } from "@t3tools/client-runtime/relay/board";
 import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
@@ -60,7 +61,7 @@ export function BoardMapStageMenu({ stageId, ...props }: StageMenuProps & { stag
   const reasonId = useId();
   const skipFocus = useRef(false);
   const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
-  const name = draft.stages[index]?.name.trim() || "Untitled stage";
+  const name = stageDisplayName(draft.stages[index]?.name ?? "");
   const actions = stageMenuActions(stageId, props);
   const blocked = openCards > 0;
   const leaving = (action: () => void) => () => {

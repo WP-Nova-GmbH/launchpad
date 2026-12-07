@@ -1,6 +1,7 @@
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import {
   setLandingStage,
+  stageDisplayName,
   type BoardDraft,
   type IntakeForm,
 } from "@t3tools/client-runtime/relay/board";
@@ -333,7 +334,7 @@ export function LandsIn({
         <SelectPopup>
           {draft.stages.map((stage) => (
             <SelectItem key={stage.stageId} value={stage.stageId}>
-              {stage.name || "Untitled stage"}
+              {stageDisplayName(stage.name)}
             </SelectItem>
           ))}
         </SelectPopup>

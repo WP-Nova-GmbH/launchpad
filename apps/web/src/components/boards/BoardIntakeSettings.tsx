@@ -4,6 +4,7 @@ import {
   boardEditorKey,
   intakeFormOf,
   openIntakeEditor,
+  stageDisplayName,
   updateBoardIntakeEditors,
   type BoardDraft,
   type BoardIntakeEditor,
@@ -56,7 +57,7 @@ function IntakeLayout({
       <IntakeFlow
         form={form}
         names={names}
-        landingName={landing?.name.trim() || "Untitled stage"}
+        landingName={stageDisplayName(landing?.name ?? "")}
         headingId={frame.heading.id}
         headingRef={frame.heading.ref}
       />

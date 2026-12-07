@@ -2,6 +2,7 @@ import {
   describeStage,
   renameStage,
   setStageSteps,
+  stageDisplayName,
   type BoardDraftProblem,
 } from "@t3tools/client-runtime/relay/board";
 import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
@@ -179,10 +180,7 @@ export function StageFlow({
     models.issues.find((issue) => issue.stepId === step.id)?.detail;
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
-      <section
-        className={styles.panel}
-        aria-label={`${stage.name.trim() || "Untitled stage"} flow`}
-      >
+      <section className={styles.panel} aria-label={`${stageDisplayName(stage.name)} flow`}>
         <StageHeader stage={stage} menu={menu} />
         <div className={styles.canvas}>
           <p className={styles.start}>When a card enters {stage.name.trim() || "this stage"}</p>

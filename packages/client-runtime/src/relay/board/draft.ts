@@ -28,6 +28,8 @@ const comparedDraft = (draft: BoardDraft) => ({
   stages: draft.stages.map(withoutHoldingRoutes),
 });
 
+export const stageDisplayName = (name: string) => name.trim() || "Untitled stage";
+
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
   Equal.equals(comparedDraft(left), comparedDraft(right));
 

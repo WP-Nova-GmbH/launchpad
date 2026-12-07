@@ -4,6 +4,7 @@ import {
   normalizedBoardDraft,
   sameBoardDraft,
   sameBoardStage,
+  stageDisplayName,
   type BoardDraft,
 } from "./draft.ts";
 import type { BoardEditor, settleBoardSave } from "./editorState.ts";
@@ -118,9 +119,7 @@ function changedStageNames(baseline: BoardDraft, draft: BoardDraft) {
   const before = new Map(baseline.stages.map((stage) => [stage.stageId, stage]));
   return draft.stages.flatMap((stage) => {
     const previous = before.get(stage.stageId);
-    return previous && !sameBoardStage(previous, stage)
-      ? [stage.name.trim() || "Untitled stage"]
-      : [];
+    return previous && !sameBoardStage(previous, stage) ? [stageDisplayName(stage.name)] : [];
   });
 }
 

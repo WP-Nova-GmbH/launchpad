@@ -1,6 +1,6 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { addStage, stepStrip } from "@t3tools/client-runtime/relay/board";
+import { addStage, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
 import {
   BOARD_MAX_STAGES,
   type Board,
@@ -50,7 +50,7 @@ export function stageDescription(
   names: ReadonlyMap<string, string>,
   facts: StageFacts,
 ) {
-  const nameOf = (stageId: string) => names.get(stageId) || "Untitled stage";
+  const nameOf = (stageId: string) => stageDisplayName(names.get(stageId) ?? "");
   const routes =
     stage.steps.length === 0
       ? "Holding stage: people move cards on from here."
@@ -72,7 +72,7 @@ function StageNodeContent({ stage, facts }: { stage: BoardStage; facts: StageFac
   return (
     <>
       <span className={styles.title}>
-        <span className={styles.name}>{stage.name || "Untitled stage"}</span>
+        <span className={styles.name}>{stageDisplayName(stage.name)}</span>
         {facts.problem ? <TriangleAlertIcon aria-hidden className={styles.problem} /> : null}
         {facts.count > 0 ? (
           <Badge variant="outline" size="sm">
@@ -139,7 +139,7 @@ export function StageNode({
         type="button"
         className={styles.node}
         data-holding={stage.steps.length === 0 || undefined}
-        aria-label={stage.name || "Untitled stage"}
+        aria-label={stageDisplayName(stage.name)}
         aria-describedby={id}
         aria-pressed={menu.selected}
         ref={(node) => {

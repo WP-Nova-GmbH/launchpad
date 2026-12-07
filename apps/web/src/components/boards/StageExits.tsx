@@ -1,6 +1,7 @@
 import {
   setDefaultRoute,
   setStageRoutes,
+  stageDisplayName,
   type BoardDraft,
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardStage } from "@t3tools/contracts/boards";
@@ -109,7 +110,7 @@ export function StageExits({
         {routes.map((route) => (
           <li key={route.stageId}>
             <RouteChip
-              name={route.name || "Untitled stage"}
+              name={stageDisplayName(route.name)}
               isDefault={route.stageId === stage.defaultRoute}
               earlier={route.earlier}
               disabled={disabled}
@@ -136,7 +137,7 @@ export function StageExits({
                   key={other.stageId}
                   onClick={() => setRoutes([...stage.routes, other.stageId])}
                 >
-                  {other.name || "Untitled stage"}
+                  {stageDisplayName(other.name)}
                 </MenuItem>
               ))}
             </MenuPopup>
