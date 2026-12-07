@@ -134,66 +134,76 @@ it.effect("retains only the exact follow-up commits and verifies the expected an
 const encodeRun = Schema.encodeSync(Schema.fromJsonString(WorkflowRun));
 const cardThreadId = ThreadId.make("workflow:card");
 
+const cardCheckoutWithPublishedStages = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const runner = yield* ProcessRunner;
+  const worktreePath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-worktree-" });
+  const protectedPath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-git-" });
+  const checkout = (args: ReadonlyArray<string>) =>
+    runner.run({ command: "/usr/bin/git", args, cwd: worktreePath }).pipe(
+      Effect.map((result) => {
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.trim();
+      }),
+    );
+  const commit = (file: string, message: string) =>
+    fs
+      .writeFileString(`${worktreePath}/${file}`, message)
+      .pipe(
+        Effect.andThen(checkout(["add", "--all"])),
+        Effect.andThen(checkout(["commit", "-q", "-m", message])),
+        Effect.andThen(checkout(["rev-parse", "HEAD"])),
+      );
+  yield* checkout(["init", "-q", "--initial-branch=launchpad/card"]);
+  yield* checkout(["config", "user.name", "Card"]);
+  yield* checkout(["config", "user.email", "card@example.test"]);
+  yield* checkout(["config", "commit.gpgSign", "false"]);
+  const baseSha = yield* commit("base.txt", "base");
+  yield* checkout(["switch", "-q", "-c", "published"]);
+  const first = yield* commit("plan.txt", "first stage");
+  const second = yield* commit("build.txt", "second stage");
+  yield* checkout(["switch", "-q", "launchpad/card"]);
+  yield* runner.run({ command: "/usr/bin/git", args: ["init", "-q", "--bare", protectedPath] });
+  yield* runner.run({
+    command: "/usr/bin/git",
+    args: ["--git-dir", protectedPath, "fetch", "-q", worktreePath, "published:published"],
+  });
+  yield* checkout(["branch", "-q", "-D", "published"]);
+  return { worktreePath, protectedPath, checkout, baseSha, first, second };
+});
+
+const doneCardJob = (jobId: string, baseSha: string, worktreePath: string): WorkflowRun => {
+  const template = initial();
+  return {
+    ...template,
+    jobId,
+    baseSha,
+    worktreePath,
+    executionReserved: false,
+    runtime: {
+      kind: "vm",
+      jobId,
+      cardId: "card",
+      organizationId: "org",
+      repositoryId: "repo",
+      threadId: cardThreadId,
+      allocationId: "allocation",
+      environmentId: EnvironmentId.make("environment"),
+      generation: 1,
+      operationId: "operation",
+      projectId: ProjectId.make("project"),
+    },
+    progress: { ...template.progress, threadId: cardThreadId, status: "done" },
+  };
+};
+
 it.effect("pins each card job's conversation to its own result on the card branch", () =>
   Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const runner = yield* ProcessRunner;
     const sql = yield* SqlClient.SqlClient;
-    const worktreePath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-worktree-" });
-    const protectedPath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-git-" });
-    const checkout = (args: ReadonlyArray<string>) =>
-      runner.run({ command: "/usr/bin/git", args, cwd: worktreePath }).pipe(
-        Effect.map((result) => {
-          assert.strictEqual(result.code, 0, result.stderr);
-          return result.stdout.trim();
-        }),
-      );
-    const commit = (file: string, message: string) =>
-      fs
-        .writeFileString(`${worktreePath}/${file}`, message)
-        .pipe(
-          Effect.andThen(checkout(["add", "--all"])),
-          Effect.andThen(checkout(["commit", "-q", "-m", message])),
-          Effect.andThen(checkout(["rev-parse", "HEAD"])),
-        );
-    yield* checkout(["init", "-q", "--initial-branch=launchpad/card"]);
-    yield* checkout(["config", "user.name", "Card"]);
-    yield* checkout(["config", "user.email", "card@example.test"]);
-    yield* checkout(["config", "commit.gpgSign", "false"]);
-    const baseSha = yield* commit("base.txt", "base");
-    yield* checkout(["switch", "-q", "-c", "published"]);
-    const first = yield* commit("plan.txt", "first stage");
-    const second = yield* commit("build.txt", "second stage");
-    yield* checkout(["switch", "-q", "launchpad/card"]);
-    yield* runner.run({ command: "/usr/bin/git", args: ["init", "-q", "--bare", protectedPath] });
-    yield* runner.run({
-      command: "/usr/bin/git",
-      args: ["--git-dir", protectedPath, "fetch", "-q", worktreePath, "published:published"],
-    });
-    yield* checkout(["branch", "-q", "-D", "published"]);
+    const { worktreePath, protectedPath, checkout, baseSha, first, second } =
+      yield* cardCheckoutWithPublishedStages;
     for (const jobId of ["card-job-1", "card-job-2"]) {
-      const template = initial();
-      const run: WorkflowRun = {
-        ...template,
-        jobId,
-        baseSha,
-        worktreePath,
-        executionReserved: false,
-        runtime: {
-          kind: "vm",
-          jobId,
-          cardId: "card",
-          organizationId: "org",
-          repositoryId: "repo",
-          threadId: cardThreadId,
-          allocationId: "allocation",
-          environmentId: EnvironmentId.make("environment"),
-          generation: 1,
-          operationId: "operation",
-          projectId: ProjectId.make("project"),
-        },
-        progress: { ...template.progress, threadId: cardThreadId, status: "done" },
-      };
+      const run = doneCardJob(jobId, baseSha, worktreePath);
       yield* sql`INSERT INTO repository_workflow_jobs (job_id, thread_id, status, execution_reserved, record_json)
         VALUES (${jobId}, ${cardThreadId}, 'done', 0, ${encodeRun(run)})`;
     }
