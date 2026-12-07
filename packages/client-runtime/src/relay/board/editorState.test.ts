@@ -29,6 +29,20 @@ describe("board editor state", () => {
     expect(boardEditorDirty({ ...opened, saving: true })).toBe(true);
   });
 
+  it("moves unsaved edits onto a newer revision that only changed intake", () => {
+    const edited = {
+      ...openBoardEditor(undefined, board),
+      draft: renameStage(board, "todo", "Backlog"),
+    };
+    const intakeSaved = { ...board, revision: board.revision + 1 };
+    const moved = openBoardEditor(edited, intakeSaved);
+    expect(moved.baseline).toBe(intakeSaved);
+    expect(moved.draft).toBe(edited.draft);
+    expect(boardEditorDirty(moved)).toBe(true);
+    expect(openBoardEditor(moved, board)).toBe(moved);
+    expect(openBoardEditor(edited, newer)).toBe(edited);
+  });
+
   it("offers a stale save the latest board, keeping or dropping the edits on request", () => {
     const edited = {
       ...openBoardEditor(undefined, board),

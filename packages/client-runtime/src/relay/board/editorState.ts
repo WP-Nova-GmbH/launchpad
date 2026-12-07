@@ -33,7 +33,12 @@ export const hasUnsavedBoardWork = (state: BoardEditorState) =>
   Object.values(state.editors).some(boardEditorDirty) ||
   Object.values(state.intake).some(intakeEditorDirty);
 
+const keepsDefinition = (editor: BoardEditor, board: Board) =>
+  board.revision > editor.baseline.revision &&
+  sameBoardDraft(boardDraftOf(editor.baseline), boardDraftOf(board));
+
 export function openBoardEditor(editor: BoardEditor | undefined, board: Board): BoardEditor {
+  if (editor && keepsDefinition(editor, board)) return { ...editor, baseline: board };
   if (editor && boardEditorDirty(editor)) return editor;
   if (editor?.baseline.revision === board.revision) return editor;
   return { baseline: board, draft: boardDraftOf(board), saving: false, error: null, latest: null };
