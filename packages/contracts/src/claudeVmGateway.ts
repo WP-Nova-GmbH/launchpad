@@ -95,3 +95,9 @@ export const RelayClaudeVmGatewayExpectedEpoch = Schema.Struct({
   expectedEpoch: NonNegativeInt,
 });
 export type RelayClaudeVmGatewayExpectedEpoch = typeof RelayClaudeVmGatewayExpectedEpoch.Type;
+
+export const RelayClaudeVmPass = Schema.Struct({
+  pass: TrimmedNonEmptyString.check(Schema.isMaxLength(4096)),
+  expiresAt: IsoDateTime,
+});
+export type RelayClaudeVmPass = typeof RelayClaudeVmPass.Type;

@@ -10,6 +10,7 @@ import {
   threadVmCodexTokenCommand,
   threadVmCodexModelPolicyCommand,
 } from "./cli/threadVm.ts";
+import { threadVmClaudePassCommand } from "./cli/threadVmClaudePass.ts";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Effect from "effect/Effect";
@@ -93,6 +94,7 @@ export const makeCli = ({ cloudEnabled = hasCloudPublicConfig } = {}) =>
       threadVmGitCredentialCommand,
       threadVmCodexTokenCommand,
       threadVmCodexModelPolicyCommand,
+      threadVmClaudePassCommand,
       sshHelperCommand,
       themeCommand,
       triageCommand,

@@ -69,11 +69,18 @@ const makeForwarding = (sql: PgClient, secrets: RelaySecretBox["Service"]) => ({
   readForForwarding: Effect.fn("claude_vm_gateway.read_for_forwarding")(function* (
     organizationId: string,
   ) {
-    const [row] = yield* sql<{ epoch: number; baseUrl: string; tokenSealed: string }>`SELECT epoch,
-      base_url AS "baseUrl", token_sealed AS "tokenSealed" FROM relay_claude_vm_gateways
+    const [row] = yield* sql<{
+      epoch: number;
+      status: "connected" | "failing";
+      errorCode: ClaudeVmGatewayErrorCode | null;
+      baseUrl: string;
+      tokenSealed: string;
+    }>`SELECT epoch, status, error_code AS "errorCode", base_url AS "baseUrl",
+      token_sealed AS "tokenSealed" FROM relay_claude_vm_gateways
       WHERE organization_id=${organizationId} AND status<>'disconnected'`;
     if (!row) return null;
-    return { epoch: row.epoch, baseUrl: row.baseUrl, token: yield* secrets.open(row.tokenSealed) };
+    const { tokenSealed, ...gateway } = row;
+    return { ...gateway, token: yield* secrets.open(tokenSealed) };
   }),
   recordHealth: Effect.fn("claude_vm_gateway.record_health")(function* (
     organizationId: string,

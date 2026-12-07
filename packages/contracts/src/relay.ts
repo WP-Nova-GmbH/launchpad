@@ -128,6 +128,7 @@ import {
   RelayClaudeVmGatewayConnect,
   RelayClaudeVmGatewayExpectedEpoch,
   RelayClaudeVmGatewayUpdate,
+  RelayClaudeVmPass,
 } from "./claudeVmGateway.ts";
 import {
   CodexVmConnectionError,
@@ -3591,6 +3592,20 @@ const RelayThreadVmCodexAuthGroup = HttpApiGroup.make("threadVmCodexAuth")
     ),
   )
   .middleware(RelayEnvironmentAuth);
+const RelayThreadVmClaudeGatewayGroup = HttpApiGroup.make("threadVmClaudeGateway")
+  .add(
+    HttpApiEndpoint.post(
+      "claudeVmPass",
+      "/v1/environments/:environmentId/threads/:threadId/credentials/claude",
+      {
+        params: RelayThreadOwnerParams,
+        payload: Schema.Struct(RelayThreadGeneration),
+        success: RelayClaudeVmPass,
+        error: RelayTenancyErrors,
+      },
+    ),
+  )
+  .middleware(RelayEnvironmentAuth);
 const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
   .add(
     HttpApiEndpoint.post(
@@ -5778,6 +5793,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayThreadMovesGroup,
     RelayThreadEnvironmentGroup,
     RelayThreadVmCodexAuthGroup,
+    RelayThreadVmClaudeGatewayGroup,
     RelayThreadVmEnrollmentGroup,
     RelayThreadVmsGroup,
     RelayRepositoriesGroup,

@@ -48,6 +48,8 @@ describe.skipIf(!databaseUrl)("Claude VM gateway store (PostgreSQL)", () => {
           });
           expect(yield* store.readForForwarding(organizationId)).toEqual({
             epoch: 1,
+            status: "connected",
+            errorCode: null,
             baseUrl,
             token: "tok-1234",
           });
@@ -96,6 +98,8 @@ describe.skipIf(!databaseUrl)("Claude VM gateway store (PostgreSQL)", () => {
           yield* store.update(admin, 2, otherUrl, sealedToken("tok-5678"));
           expect(yield* store.readForForwarding(organizationId)).toEqual({
             epoch: 3,
+            status: "connected",
+            errorCode: null,
             baseUrl: otherUrl,
             token: "tok-5678",
           });
@@ -140,6 +144,11 @@ describe.skipIf(!databaseUrl)("Claude VM gateway store (PostgreSQL)", () => {
           expect(yield* store.read(organizationId)).toMatchObject({ status: "connected" });
           expect(yield* store.recordHealth(organizationId, 2, "unreachable")).toBe(true);
           expect(yield* store.read(organizationId)).toMatchObject({
+            status: "failing",
+            errorCode: "unreachable",
+          });
+          expect(yield* store.readForForwarding(organizationId)).toMatchObject({
+            epoch: 2,
             status: "failing",
             errorCode: "unreachable",
           });

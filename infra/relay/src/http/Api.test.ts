@@ -1790,6 +1790,30 @@ describe("relay request tracing", () => {
   );
 });
 
+it.effect("leaves Claude gateway inference streams without the relay deadline", () =>
+  Effect.gen(function* () {
+    const request = HttpServerRequest.fromWeb(
+      new Request("https://relay.test/v1/vm-inference/claude/v1/messages?beta=true", {
+        method: "POST",
+      }),
+    );
+    const entered = yield* Deferred.make<void>();
+    const completed = yield* Deferred.make<void>();
+    const fiber = yield* traceRelayHttpRequestWith(
+      Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(completed)),
+        Effect.as(HttpServerResponse.empty({ status: 200 })),
+      ),
+      Layer.empty,
+    ).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request), Effect.forkChild);
+    yield* Deferred.await(entered);
+    yield* TestClock.adjust(Duration.millis(RELAY_MOVE_REQUEST_DEADLINE_MS + 1));
+    expect(fiber.pollUnsafe() === undefined).toBe(true);
+    yield* Deferred.succeed(completed, undefined);
+    expect((yield* Fiber.join(fiber)).status).toBe(200);
+  }),
+);
+
 it.effect("gives only verified move publication the bounded full-archive deadline", () =>
   Effect.gen(function* () {
     for (const [method, suffix, deadline] of [

@@ -106,6 +106,7 @@ import * as ProviderAccounts from "../tenancy/ProviderAccounts.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 import { currentTraceId, withSpanAttributes } from "../observability.ts";
 import { tenancyForbidden } from "./tenancyErrors.ts";
+import { CLAUDE_VM_INFERENCE_PREFIX } from "./ClaudeVmGatewayAnswers.ts";
 import * as RelayDb from "../db.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntime.ts";
 
@@ -249,6 +250,7 @@ const relayRequestDeadline = <E, R>(
     // Preview handlers bound their own upstream handshake and response lifetimes.
     if (isThreadVmPreviewHost(request, previewBaseUrl)) return yield* httpEffect;
     const path = request.url.split("?", 1)[0]!;
+    if (path.startsWith(`${CLAUDE_VM_INFERENCE_PREFIX}/`)) return yield* httpEffect;
     const checkpointRequest =
       (request.method === "PUT" &&
         /^\/v1\/environments\/[^/]+\/threads\/[^/]+\/artifacts\/[0-9a-f-]{36}$/u.test(path)) ||

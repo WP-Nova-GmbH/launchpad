@@ -44,6 +44,7 @@ import * as StageRuns from "../src/boards/StageRuns.ts";
 import { deliverCardStatusWrites } from "../src/boards/CardStatusWrites.ts";
 import { generateBoards } from "../src/boards/GenerateBoards.ts";
 import { workflowEventsRoute } from "../src/http/WorkflowEventsRoute.ts";
+import { claudeVmGatewayProxyRoute } from "../src/http/ClaudeVmGatewayProxy.ts";
 import { repositoryAccessServerApi } from "../src/http/RepositoryAccessApi.ts";
 import * as RepositoryPolicies from "../src/tenancy/RepositoryPolicies.ts";
 /**
@@ -117,6 +118,7 @@ import { providerAccountsServerApi } from "../src/http/ProviderAccountsApi.ts";
 import { claudeVmGatewayApi } from "../src/http/ClaudeVmGatewayApi.ts";
 import { codexVmConnectionsApi } from "../src/http/CodexVmConnectionsApi.ts";
 import { threadVmCodexAuthApi } from "../src/http/ThreadVmCodexAuthApi.ts";
+import { threadVmClaudeGatewayApi } from "../src/http/ThreadVmClaudePassApi.ts";
 import * as ClaudeGatewayHttpNode from "../src/tenancy/ClaudeGatewayHttpNode.ts";
 import * as CodexVmOAuth from "../src/tenancy/CodexVmOAuth.ts";
 import { issueTrackersApi, issueTrackersServerApi } from "../src/http/IssueTrackersApi.ts";
@@ -552,6 +554,7 @@ const relayApiLayer = Layer.mergeAll(
   codexVmConnectionsApi,
   claudeVmGatewayApi,
   threadVmCodexAuthApi,
+  threadVmClaudeGatewayApi,
   issueTrackersApi,
   workflowSourcesApi,
   issueTrackersServerApi,
@@ -579,6 +582,7 @@ const makeRouterLayer = (previewBaseUrl?: string) =>
       issueTrackerCallbackRoute.pipe(Layer.provide(runtimeLayer)),
       workflowSourceCallbackRoute.pipe(Layer.provide(runtimeLayer)),
       workflowEventsRoute.pipe(Layer.provide(runtimeLayer)),
+      claudeVmGatewayProxyRoute.pipe(Layer.provide(runtimeLayer)),
     ).pipe(Layer.provide([Etag.layerWeak, makeRelayCors(previewBaseUrl)])),
     relayNotFoundRoute,
     threadVmPreviewRoutes.pipe(Layer.provide(Layer.merge(runtimeLayer, threadVmPreviewNode))),

@@ -29,6 +29,7 @@ const harness = (store: ClaudeVmGateways) => {
           probes.push([url, value]);
           return answer;
         }),
+      forward: () => Effect.die("unexpected forward"),
     }),
   });
   const answerWith = (next: ClaudeVmGatewayErrorCode | null) => {
