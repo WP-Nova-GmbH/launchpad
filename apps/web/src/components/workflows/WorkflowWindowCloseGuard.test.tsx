@@ -193,7 +193,7 @@ it("protects unsaved intake settings and lists them", async () => {
 
   await act(() => closeBlocked!());
   expect(content(dialog()!)).toContain("Close window with unsaved edits?");
-  expect(content(dialog()!)).toContain("Unsaved intake settings");
+  expect(content(dialog()!)).toContain("Unsaved Linear intake settings");
 });
 
 it("keeps the same unsaved work when the user declines Quit and confirms Quit separately", async () => {
