@@ -154,7 +154,6 @@ function CurrentState({
   onRunAgain: (card: BoardCardSummary) => void;
 }) {
   const { card } = detail;
-  const targets = snapshot && summary ? moveTargets(snapshot, summary) : [];
   return (
     <section aria-label="Current state" className="flex flex-col gap-3">
       {card.stop ? (
@@ -183,27 +182,66 @@ function CurrentState({
         </div>
       ) : null}
       {editable && summary ? (
-        <div className="flex flex-wrap gap-2">
-          {canRunStageAgain(summary, stage) ? (
-            <Button size="sm" disabled={pending} onClick={() => onRunAgain(summary)}>
-              Run this stage again
-            </Button>
-          ) : null}
-          <Menu>
-            <MenuTrigger render={<Button size="sm" variant="outline" disabled={pending} />}>
-              Move to…
-            </MenuTrigger>
-            <MenuPopup align="start">
-              {targets.map((target) => (
-                <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
-                  {target.name}
-                </MenuItem>
-              ))}
-            </MenuPopup>
-          </Menu>
-        </div>
+        <CardActions
+          summary={summary}
+          stage={stage}
+          targets={snapshot ? moveTargets(snapshot, summary) : []}
+          pending={pending}
+          onMove={onMove}
+          onRunAgain={onRunAgain}
+        />
       ) : null}
     </section>
+  );
+}
+
+function CardActions({
+  summary,
+  stage,
+  targets,
+  pending,
+  onMove,
+  onRunAgain,
+}: {
+  summary: BoardCardSummary;
+  stage: BoardStage | undefined;
+  targets: ReadonlyArray<BoardStage>;
+  pending: boolean;
+  onMove: (card: BoardCardSummary, stage: BoardStage) => void;
+  onRunAgain: (card: BoardCardSummary) => void;
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {canRunStageAgain(summary, stage) ? (
+        <Button
+          size="sm"
+          aria-disabled={pending || undefined}
+          onClick={() => {
+            if (!pending) onRunAgain(summary);
+          }}
+        >
+          Run this stage again
+        </Button>
+      ) : null}
+      <Menu
+        onOpenChange={(open, details) => {
+          if (open && pending) details.cancel();
+        }}
+      >
+        <MenuTrigger
+          render={<Button size="sm" variant="outline" aria-disabled={pending || undefined} />}
+        >
+          Move to…
+        </MenuTrigger>
+        <MenuPopup align="start">
+          {targets.map((target) => (
+            <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
+              {target.name}
+            </MenuItem>
+          ))}
+        </MenuPopup>
+      </Menu>
+    </div>
   );
 }
 
