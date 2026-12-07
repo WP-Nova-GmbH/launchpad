@@ -25,6 +25,7 @@ import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { changeIntakeEditor } from "./BoardSaveBar";
 import { IntakeFlow } from "./IntakeFlow";
+import type { RegisterField } from "./useFieldFocus";
 import {
   IntakePickers,
   LandsIn,
@@ -38,6 +39,7 @@ export type IntakeFrame = {
   readonly scope: WorkflowScope;
   readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
   readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
+  readonly registerField: RegisterField;
 };
 
 function IntakeLayout({
@@ -278,6 +280,7 @@ function IntakeInspector({
           pickerProps={pickerProps}
           form={form}
           names={names}
+          registerField={frame.registerField}
           edit={edit}
         />
       )}

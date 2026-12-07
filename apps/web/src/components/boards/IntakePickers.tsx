@@ -18,6 +18,7 @@ import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { MetadataPicker } from "./MetadataPicker";
+import type { RegisterField } from "./useFieldFocus";
 
 export type PickerAccess = {
   readonly scope: WorkflowScope;
@@ -30,12 +31,17 @@ export type PickerAccess = {
 
 export type Grants = WorkflowRepositorySources["sources"];
 
+export const intakeField = (field: keyof IntakeForm) => `intake:${field}`;
+
+type FieldRef = (field: keyof IntakeForm) => (node: HTMLElement | null) => void;
+
 export function IntakePickers({
   grants,
   grantAvailable,
   pickerProps,
   form,
   names,
+  registerField,
   edit,
 }: {
   grants: Grants;
@@ -43,8 +49,10 @@ export function IntakePickers({
   pickerProps: PickerAccess;
   form: IntakeForm;
   names: IntakeNames;
+  registerField: RegisterField;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
+  const fieldRef: FieldRef = (field) => (node) => registerField(intakeField(field), node);
   return (
     <>
       {grants.length > 1 || !grantAvailable ? (
@@ -52,6 +60,7 @@ export function IntakePickers({
           grants={grants}
           value={form.grantId}
           disabled={pickerProps.disabled}
+          triggerRef={fieldRef("grantId")}
           onChange={(next) =>
             edit({ grantId: next, teamId: "", stateId: "", labelIds: [], inProgressStateId: null })
           }
@@ -64,6 +73,7 @@ export function IntakePickers({
             kind="teams"
             label="Team"
             value={form.teamId}
+            triggerRef={fieldRef("teamId")}
             onChoose={(teamId) =>
               edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
             }
@@ -73,6 +83,7 @@ export function IntakePickers({
               pickerProps={pickerProps}
               form={form}
               labelNames={names.labels}
+              fieldRef={fieldRef}
               edit={edit}
             />
           ) : null}
@@ -86,11 +97,13 @@ function WorkspaceSelect({
   grants,
   value,
   disabled,
+  triggerRef,
   onChange,
 }: {
   grants: Grants;
   value: string;
   disabled: boolean;
+  triggerRef: (node: HTMLElement | null) => void;
   onChange: (grantId: string) => void;
 }) {
   const id = useId();
@@ -104,7 +117,7 @@ function WorkspaceSelect({
           if (typeof grantId === "string") onChange(grantId);
         }}
       >
-        <SelectTrigger aria-labelledby={id}>
+        <SelectTrigger ref={triggerRef} aria-labelledby={id}>
           <SelectValue>
             {grants.find(({ grant }) => grant.grantId === value)?.source.workspaceName ??
               "Choose a workspace"}
@@ -126,11 +139,13 @@ function TeamPickers({
   pickerProps,
   form,
   labelNames,
+  fieldRef,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
   labelNames: ReadonlyMap<string, string>;
+  fieldRef: FieldRef;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
@@ -141,6 +156,7 @@ function TeamPickers({
         kind="states"
         label="Intake status"
         value={form.stateId}
+        triggerRef={fieldRef("stateId")}
         onChoose={(stateId) =>
           edit(
             stateId === form.inProgressStateId ? { stateId, inProgressStateId: null } : { stateId },
@@ -166,7 +182,7 @@ function TeamPickers({
           edit({ labelIds: form.labelIds.filter((label) => label !== labelId) })
         }
       />
-      <InProgressStatus pickerProps={pickerProps} form={form} edit={edit} />
+      <InProgressStatus pickerProps={pickerProps} form={form} fieldRef={fieldRef} edit={edit} />
     </>
   );
 }
@@ -280,10 +296,12 @@ function IntakeLabels({
 function InProgressStatus({
   pickerProps,
   form,
+  fieldRef,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
+  fieldRef: FieldRef;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
@@ -295,6 +313,7 @@ function InProgressStatus({
         label="In Progress status (optional)"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
+        triggerRef={fieldRef("inProgressStateId")}
         excludedIds={[form.stateId]}
         onChoose={(inProgressStateId) => edit({ inProgressStateId })}
       />

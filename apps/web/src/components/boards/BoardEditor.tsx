@@ -11,6 +11,7 @@ import {
   type BoardDraft,
   type BoardDraftProblem,
   type BoardEditor as BoardEditorEntry,
+  type IntakeForm,
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
@@ -24,13 +25,13 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
-import { useIntakeMatch } from "./IntakePickers";
+import { intakeField, useIntakeMatch } from "./IntakePickers";
 import { BoardMap, INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
 import { StageFlow } from "./StageFlow";
 import { stageDefinition } from "./stageSteps";
-import { useFieldFocus } from "./useFieldFocus";
+import { useFieldFocus, type RegisterField } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
 
 export function useBoardEditorEntry(scope: WorkflowScope, board: Board | null) {
@@ -93,27 +94,33 @@ function selectionActions(
     if (!shown.stageId) return focus();
     void select({ stageId: shown.stageId, stepId: shown.stepId }).then(focus);
   };
+  const showIntake = (field: keyof IntakeForm) =>
+    void onSelect({ node: INTAKE_NODE }).then(() =>
+      fields.requestFocus(intakeField(field), INTAKE_NODE),
+    );
   const selected = resolvedSelection(draft, selection);
   const returnFocus = (...nodes: ReadonlyArray<HTMLElement>) =>
     fields.requestFocus(
       ...nodes,
       selected.stageId ? stageField(selected.stageId, "select") : INTAKE_NODE,
     );
-  return { selected, select, showProblem, returnFocus };
+  return { selected, select, showProblem, showIntake, returnFocus };
 }
 
 function saveProblemOf(
   boardProblem: BoardDraftProblem | null,
-  intakeProblem: string | null,
+  intakeProblem: ReturnType<typeof useBoardSave>["intakeProblem"],
   showProblem: (problem: BoardDraftProblem) => void,
-  showIntake: () => void,
+  showIntake: (field: keyof IntakeForm) => void,
 ): SaveProblem | null {
   if (boardProblem)
     return {
       message: boardProblem.message,
       show: boardProblem.stageId || boardProblem.field ? () => showProblem(boardProblem) : null,
     };
-  return intakeProblem ? { message: intakeProblem, show: showIntake } : null;
+  return intakeProblem
+    ? { message: intakeProblem.message, show: () => showIntake(intakeProblem.field) }
+    : null;
 }
 
 type BoardEditorProps = {
@@ -125,11 +132,10 @@ type BoardEditorProps = {
   selection: SettingsSelection;
   onSelect: SelectSettings;
   intakeGrantAvailable: (grantId: string) => boolean;
-  renderIntake: (landing: {
-    draft: BoardDraft;
-    disabled: boolean;
-    onChange: (draft: BoardDraft) => void;
-  }) => ReactNode;
+  renderIntake: (
+    landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void },
+    registerField: RegisterField,
+  ) => ReactNode;
 };
 
 export function BoardEditor(props: BoardEditorProps) {
@@ -152,7 +158,7 @@ export function BoardEditor(props: BoardEditorProps) {
     boardDirty && !entry.saving ? problem : null,
     saveState.intakeProblem,
     actions.showProblem,
-    () => void onSelect({ node: INTAKE_NODE }),
+    actions.showIntake,
   );
   const shared = { draft, cards, disabled: saving, fields, onChange: edit };
   return (
@@ -182,7 +188,7 @@ export function BoardEditor(props: BoardEditorProps) {
         returnFocus={actions.returnFocus}
       >
         {actions.selected.node === INTAKE_NODE ? (
-          renderIntake({ draft, disabled: saving, onChange: edit })
+          renderIntake({ draft, disabled: saving, onChange: edit }, fields.registerField)
         ) : (
           <StagePanel
             {...shared}

@@ -29,12 +29,19 @@ export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
 export const completeIntakeForm = (form: IntakeForm): BoardIntakeSettings | null =>
   form.grantId && form.teamId && form.stateId ? form : null;
 
-export function intakeFormProblem(form: IntakeForm, grantAvailable: boolean): string | null {
-  if (!form.grantId || (form.enabled && !grantAvailable)) return "Choose a Linear workspace.";
-  if (!form.teamId) return "Choose a team.";
-  if (!form.stateId) return "Choose an intake status.";
+export function intakeFormProblem(
+  form: IntakeForm,
+  grantAvailable: boolean,
+): { readonly message: string; readonly field: keyof IntakeForm } | null {
+  if (!form.grantId || (form.enabled && !grantAvailable))
+    return { message: "Choose a Linear workspace.", field: "grantId" };
+  if (!form.teamId) return { message: "Choose a team.", field: "teamId" };
+  if (!form.stateId) return { message: "Choose an intake status.", field: "stateId" };
   if (form.inProgressStateId === form.stateId)
-    return "Choose an In Progress status other than the intake status.";
+    return {
+      message: "Choose an In Progress status other than the intake status.",
+      field: "inProgressStateId",
+    };
   return null;
 }
 

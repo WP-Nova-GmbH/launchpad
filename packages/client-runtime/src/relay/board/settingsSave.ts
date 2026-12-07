@@ -72,7 +72,7 @@ async function saveIntakeForm(
 ) {
   const intake = completeIntakeForm(editor.draft);
   if (!intake) {
-    const error = intakeFormProblem(editor.draft, true) ?? INTAKE_SAVE_FAILED;
+    const error = intakeFormProblem(editor.draft, true)?.message ?? INTAKE_SAVE_FAILED;
     return { outcome: { kind: "refused", error } as const, snapshot: null };
   }
   try {

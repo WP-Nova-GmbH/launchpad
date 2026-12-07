@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type {
   WorkflowSourceError,
   WorkflowSourceMetadataPage,
@@ -143,6 +143,7 @@ export function MetadataPicker({
   placeholder,
   addedIds,
   onChoose,
+  triggerRef,
   disabled = false,
   checkingAccess,
   ...source
@@ -151,6 +152,7 @@ export function MetadataPicker({
   placeholder?: string;
   addedIds?: ReadonlyArray<string>;
   onChoose: (id: string) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
   disabled?: boolean;
   checkingAccess: boolean;
 }) {
@@ -175,6 +177,7 @@ export function MetadataPicker({
         }}
       >
         <MetadataPickerTrigger
+          triggerRef={triggerRef}
           label={label}
           addingLabels={addingLabels}
           text={name ?? (value ? savedOption : (placeholder ?? `Choose ${label.toLowerCase()}`))}
@@ -194,16 +197,19 @@ export function MetadataPicker({
 }
 
 function MetadataPickerTrigger({
+  triggerRef,
   label,
   addingLabels,
   text,
 }: {
+  triggerRef: Ref<HTMLButtonElement> | undefined;
   label: string;
   addingLabels: boolean;
   text: string;
 }) {
   return (
     <ComboboxTrigger
+      ref={triggerRef}
       render={
         addingLabels ? (
           <Button type="button" variant="ghost" size="compact" />
