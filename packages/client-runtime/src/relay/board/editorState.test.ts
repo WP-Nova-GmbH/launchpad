@@ -56,6 +56,21 @@ describe("board editor state", () => {
     expect(openBoardEditor(edited, newer)).toBe(edited);
   });
 
+  it("drops a stale save's conflict once a newer board reverts what conflicted", () => {
+    const edited = {
+      ...openBoardEditor(undefined, board),
+      draft: renameStage(board, "todo", "Backlog"),
+    };
+    const changed = { ...board, revision: 5, stages: [stage("todo"), stage("later")] };
+    const stale = settleBoardSave(edited, { kind: "stale", latest: changed, error: "Changed" });
+    expect(openBoardEditor(stale, { ...board, revision: 4 }).latest).toBe(changed);
+    const reverted = { ...board, revision: 6 };
+    const moved = openBoardEditor(stale, reverted);
+    expect(moved).toMatchObject({ baseline: reverted, latest: null, error: null });
+    expect(moved.draft).toBe(edited.draft);
+    expect(reloadBoardEditor(moved, true)).toBe(moved);
+  });
+
   it("offers a stale save the latest board, keeping or dropping the edits on request", () => {
     const edited = {
       ...openBoardEditor(undefined, board),
