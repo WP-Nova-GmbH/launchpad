@@ -7,19 +7,9 @@ import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import type { BoardCall } from "./boardHooks";
 
-export function ClosedCards({
-  scope,
-  call,
-  openCards,
-  onOpen,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  openCards: BoardSnapshot["cards"];
-  onOpen: (card: BoardCard) => void;
-}) {
+export function useClosedCards(scope: WorkflowScope, call: BoardCall) {
   const { repositoryId } = scope;
-  const closed = useMemo(
+  return useMemo(
     () =>
       createClosedBoardCards((cursor) =>
         call((client, token) =>
@@ -32,9 +22,27 @@ export function ClosedCards({
       ),
     [call, repositoryId],
   );
+}
+
+export type ClosedCardsPager = ReturnType<typeof useClosedCards>;
+
+export const reloadClosedCards = (closed: ClosedCardsPager, openCards: BoardSnapshot["cards"]) =>
+  closed.getSnapshot().loaded
+    ? closed.refresh(openCards.map(({ cardId }) => cardId))
+    : closed.loadMore();
+
+export function ClosedCards({
+  closed,
+  openCards,
+  onOpen,
+}: {
+  closed: ClosedCardsPager;
+  openCards: BoardSnapshot["cards"];
+  onOpen: (card: BoardCard) => void;
+}) {
   const state = useSyncExternalStore(closed.subscribe, closed.getSnapshot, closed.getSnapshot);
   useEffect(() => {
-    void closed.loadMore();
+    if (!closed.getSnapshot().loaded) void closed.loadMore();
   }, [closed]);
   const openIds = openCards.map(({ cardId }) => cardId).join();
   useEffect(() => {

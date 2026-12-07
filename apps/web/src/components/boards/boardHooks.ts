@@ -38,6 +38,15 @@ export function usePolled<A>(store: PolledStore<A>, enabled = true) {
   return state;
 }
 
+export function useInFlight() {
+  const [running, setRunning] = useState(0);
+  const track = (work: () => Promise<unknown> | undefined) => {
+    setRunning((count) => count + 1);
+    void Promise.resolve(work()).finally(() => setRunning((count) => count - 1));
+  };
+  return { busy: running > 0, track };
+}
+
 export function useBoardStore(scope: WorkflowScope, call: BoardCall) {
   const { repositoryId } = scope;
   return useMemo(

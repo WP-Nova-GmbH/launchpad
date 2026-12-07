@@ -7,9 +7,10 @@ import {
 } from "@t3tools/contracts/boards";
 import type { RelayOrganizationMember, RelayRepositorySummary } from "@t3tools/contracts/relay";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { ArrowLeftIcon, RefreshCwIcon } from "lucide-react";
+import { ArrowLeftIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "../ui/button";
+import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
@@ -21,16 +22,23 @@ import { BoardIntakeSettings } from "./BoardIntakeSettings";
 import { BoardLanes } from "./BoardLanes";
 import { CardDrawer } from "./CardDrawer";
 import { CardWorkspace } from "./CardWorkspace";
-import { ClosedCards } from "./ClosedCards";
+import {
+  ClosedCards,
+  reloadClosedCards,
+  useClosedCards,
+  type ClosedCardsPager,
+} from "./ClosedCards";
 import { NoBoard } from "./CreateBoard";
 import { EarlierRuns } from "./EarlierRuns";
 import {
   useBoardCardStore,
   useBoardStore,
+  useInFlight,
   useOrganizationMembers,
   usePolled,
   type BoardCall,
 } from "./boardHooks";
+import { RetryButton } from "./RetryButton";
 import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
@@ -74,11 +82,8 @@ export function BoardPage({
   const snapshot = state.value;
   const canEdit = snapshot?.canEdit === true && !!snapshot.board;
   const { cardId, view, go } = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
-  const [reloads, setReloads] = useState(0);
-  const refresh = () => {
-    setReloads((count) => count + 1);
-    void store.refresh();
-  };
+  const closed = useClosedCards(scope, call);
+  const reload = useBoardReload(store, view === "board" ? closed : null, snapshot);
   return (
     <>
       <BoardHeader
@@ -87,28 +92,30 @@ export function BoardPage({
         view={view}
         canEdit={canEdit}
         hasBoard={!!snapshot?.board}
+        refreshing={reload.refreshing}
         onView={(next) => go(next === "board" ? {} : { view: next })}
-        onRefresh={refresh}
+        onRefresh={reload.refresh}
       />
       {state.error ? (
         <BoardLoadError
           error={state.error}
           stale={!!snapshot}
-          onRetry={() => void store.refresh()}
+          retrying={reload.retrying}
+          onRetry={reload.retry}
         />
       ) : null}
       {view === "earlier" ? (
         <div className="max-w-5xl">
-          <EarlierRuns key={reloads} scope={scope} call={call} />
+          <EarlierRuns key={reload.reloads} scope={scope} call={call} />
         </div>
       ) : snapshot ? (
         <BoardContent
           scope={scope}
           call={call}
           store={store}
+          closed={closed}
           snapshot={snapshot}
           view={view}
-          reloads={reloads}
           actions={actions}
           go={go}
         />
@@ -136,24 +143,47 @@ export function BoardPage({
   );
 }
 
+function useBoardReload(
+  store: PolledStore<BoardSnapshot>,
+  closed: ClosedCardsPager | null,
+  snapshot: BoardSnapshot | null,
+) {
+  const [reloads, setReloads] = useState(0);
+  const refreshing = useInFlight();
+  const retrying = useInFlight();
+  return {
+    reloads,
+    refreshing: refreshing.busy,
+    retrying: retrying.busy,
+    refresh: () => {
+      setReloads((count) => count + 1);
+      refreshing.track(() =>
+        Promise.all([
+          store.refresh(),
+          closed ? reloadClosedCards(closed, snapshot?.cards ?? []) : undefined,
+        ]),
+      );
+    },
+    retry: () => retrying.track(() => store.refresh()),
+  };
+}
+
 function BoardLoadError({
   error,
   stale,
+  retrying,
   onRetry,
 }: {
   error: string;
   stale: boolean;
+  retrying: boolean;
   onRetry: () => void;
 }) {
   return (
     <WorkflowAlert
       title="Could not load the board"
       variant={stale ? "warning" : "error"}
-      actions={
-        <Button variant="outline" size="sm" onClick={onRetry}>
-          Retry
-        </Button>
-      }
+      actions={<RetryButton busy={retrying} onRetry={onRetry} />}
     >
       {error}
       {stale ? " Showing the last loaded board." : null}
@@ -165,18 +195,18 @@ function BoardContent({
   scope,
   call,
   store,
+  closed,
   snapshot,
   view,
-  reloads,
   actions,
   go,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
+  closed: ClosedCardsPager;
   snapshot: BoardSnapshot;
   view: Exclude<BoardView, "earlier">;
-  reloads: number;
   actions: ReturnType<typeof useCardActions>;
   go: (search: BoardSearch) => void;
 }) {
@@ -204,9 +234,7 @@ function BoardContent({
       />
       <div className="max-w-5xl">
         <ClosedCards
-          key={reloads}
-          scope={scope}
-          call={call}
+          closed={closed}
           openCards={snapshot.cards}
           onOpen={(card) => go({ cardId: card.cardId })}
         />
@@ -221,6 +249,7 @@ function BoardHeader({
   view,
   canEdit,
   hasBoard,
+  refreshing,
   onView,
   onRefresh,
 }: {
@@ -229,6 +258,7 @@ function BoardHeader({
   view: BoardView;
   canEdit: boolean;
   hasBoard: boolean;
+  refreshing: boolean;
   onView: (view: BoardView) => void;
   onRefresh: () => void;
 }) {
@@ -260,6 +290,7 @@ function BoardHeader({
           view={view}
           canEdit={canEdit}
           hasBoard={hasBoard}
+          refreshing={refreshing}
           onView={onView}
           onRefresh={onRefresh}
         />
@@ -272,12 +303,14 @@ function BoardViewSwitch({
   view,
   canEdit,
   hasBoard,
+  refreshing,
   onView,
   onRefresh,
 }: {
   view: BoardView;
   canEdit: boolean;
   hasBoard: boolean;
+  refreshing: boolean;
   onView: (view: BoardView) => void;
   onRefresh: () => void;
 }) {
@@ -309,10 +342,18 @@ function BoardViewSwitch({
       <Tooltip>
         <TooltipTrigger
           render={
-            <Button variant="ghost" size="icon-sm" aria-label="Refresh board" onClick={onRefresh} />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Refresh board"
+              aria-disabled={refreshing || undefined}
+              onClick={() => {
+                if (!refreshing) onRefresh();
+              }}
+            />
           }
         >
-          <RefreshCwIcon aria-hidden />
+          <RefreshIcon refreshing={refreshing} />
         </TooltipTrigger>
         <TooltipPopup>Refresh board</TooltipPopup>
       </Tooltip>
