@@ -323,9 +323,9 @@ function BoardWideSettings({
       aria-labelledby={`${id}-board`}
       className="grid gap-4 rounded-xl border p-4 md:grid-cols-2"
     >
-      <h2 id={`${id}-board`} className="text-sm font-medium md:col-span-2">
+      <h3 id={`${id}-board`} className="text-sm font-medium md:col-span-2">
         Board
-      </h2>
+      </h3>
       <div className="grid content-start gap-1.5">
         <Label id={`${id}-landing`}>Landing stage</Label>
         <Select

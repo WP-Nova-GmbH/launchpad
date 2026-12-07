@@ -8,6 +8,7 @@ import { BOARD_MAX_STAGES, type BoardCardSummary } from "@t3tools/contracts/boar
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { cn, randomUUID } from "../../lib/utils";
 import { useId } from "react";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
@@ -20,6 +21,7 @@ export function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
 }
 
 const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "cards"}`;
+const stepCount = (count: number) => `${count} ${count === 1 ? "step" : "steps"}`;
 
 type ListProps = {
   draft: BoardDraft;
@@ -40,11 +42,19 @@ export function StageList({
 }: ListProps & { selectedStageId: string | null }) {
   const { draft, disabled, registerField, onSelect, onChange } = props;
   return (
-    <section aria-labelledby="board-stages" className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="board-stages" className="text-sm font-medium">
-          Stages
-        </h2>
+    <div className="flex min-w-0 flex-col gap-2">
+      <ol aria-label="Stages" className="flex flex-col gap-1">
+        {draft.stages.map((stage, index) => (
+          <StageListItem
+            key={stage.stageId}
+            {...props}
+            stage={stage}
+            index={index}
+            selected={stage.stageId === selectedStageId}
+          />
+        ))}
+      </ol>
+      <div>
         <Button
           type="button"
           size="xs"
@@ -61,18 +71,7 @@ export function StageList({
           Add stage
         </Button>
       </div>
-      <ol className="flex flex-col gap-1">
-        {draft.stages.map((stage, index) => (
-          <StageListItem
-            key={stage.stageId}
-            {...props}
-            stage={stage}
-            index={index}
-            selected={stage.stageId === selectedStageId}
-          />
-        ))}
-      </ol>
-    </section>
+    </div>
   );
 }
 
@@ -90,6 +89,7 @@ function StageListItem({
   onChange,
 }: ListProps & { stage: Stage; index: number; selected: boolean }) {
   const field = (name: string) => `stage:${stage.stageId}:${name}`;
+  const name = stage.name.trim();
   const move = (offset: -1 | 1) => {
     onChange(moveStage(draft, stage.stageId, offset));
     const [toward, away] = offset === -1 ? ["earlier", "later"] : ["later", "earlier"];
@@ -113,6 +113,7 @@ function StageListItem({
       <StageListButton
         stage={stage}
         selected={selected}
+        landing={stage.stageId === draft.landingStageId}
         invalid={stage.stageId === problemStageId}
         openCards={openCards.get(stage.stageId) ?? 0}
         register={(node) => registerField(field("select"), node)}
@@ -122,7 +123,7 @@ function StageListItem({
         type="button"
         size="icon-xs"
         variant="ghost"
-        aria-label={`Move ${stage.name} earlier`}
+        aria-label={`Move ${name || "this stage"} earlier`}
         ref={(node) => registerField(field("earlier"), node)}
         disabled={disabled || index === 0}
         onClick={() => move(-1)}
@@ -133,7 +134,7 @@ function StageListItem({
         type="button"
         size="icon-xs"
         variant="ghost"
-        aria-label={`Move ${stage.name} later`}
+        aria-label={`Move ${name || "this stage"} later`}
         ref={(node) => registerField(field("later"), node)}
         disabled={disabled || index === draft.stages.length - 1}
         onClick={() => move(1)}
@@ -141,7 +142,7 @@ function StageListItem({
         <ArrowDownIcon aria-hidden />
       </Button>
       <RemoveStageButton
-        name={stage.name}
+        name={name}
         openCards={openCards.get(stage.stageId) ?? 0}
         disabled={disabled || draft.stages.length === 1}
         onRemove={remove}
@@ -153,6 +154,7 @@ function StageListItem({
 function StageListButton({
   stage,
   selected,
+  landing,
   invalid,
   openCards,
   register,
@@ -160,6 +162,7 @@ function StageListButton({
 }: {
   stage: Stage;
   selected: boolean;
+  landing: boolean;
   invalid: boolean;
   openCards: number;
   register: (node: HTMLElement | null) => void;
@@ -180,10 +183,15 @@ function StageListButton({
         {stage.name || "Untitled stage"}
         {invalid ? <span className="sr-only">, needs a fix before saving</span> : null}
         <span className="ms-2 text-xs text-muted-foreground">
-          {stage.steps.length === 0 ? "Holding" : `${stage.steps.length} steps`}
+          {stage.steps.length === 0 ? "Holding" : stepCount(stage.steps.length)}
           {openCards > 0 ? ` · ${cardCount(openCards)}` : null}
         </span>
       </span>
+      {landing ? (
+        <Badge variant="info" size="sm">
+          Landing
+        </Badge>
+      ) : null}
     </button>
   );
 }
@@ -201,7 +209,7 @@ function RemoveStageButton({
 }) {
   const reasonId = useId();
   const blocked = openCards > 0;
-  const reason = `"${name}" still holds ${cardCount(openCards)}. Move them to another stage before removing it.`;
+  const reason = `${name ? `"${name}"` : "This stage"} still holds ${cardCount(openCards)}. Move them to another stage before removing it.`;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -210,7 +218,7 @@ function RemoveStageButton({
             type="button"
             size="icon-xs"
             variant="ghost-destructive"
-            aria-label={`Remove ${name}`}
+            aria-label={`Remove ${name || "this stage"}`}
             aria-disabled={blocked || undefined}
             aria-describedby={blocked ? reasonId : undefined}
             disabled={disabled}
