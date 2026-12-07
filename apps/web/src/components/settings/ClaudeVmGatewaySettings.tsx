@@ -131,9 +131,9 @@ function GatewayForm({
             minLength={CLAUDE_GATEWAY_TOKEN_MIN_LENGTH}
             placeholder={
               hostChanged
-                ? "Enter the token again for the new host"
+                ? "Token needed for the new host"
                 : gateway.tokenHint
-                  ? `Saved token ••••${gateway.tokenHint}, enter a new value to replace`
+                  ? `Saved ••••${gateway.tokenHint}, type to replace`
                   : "Gateway token"
             }
             aria-label="Claude gateway token"

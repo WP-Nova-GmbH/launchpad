@@ -106,19 +106,22 @@ export const newestClaudeVmGateway = (
 
 const readGateway: Operation = (client, clerkToken) => client.getClaudeVmGateway({ clerkToken });
 
-const gatewayActions = (mutate: (operation: Operation) => Promise<boolean>, epoch: number) => ({
+const gatewayActions = (
+  mutate: (epoch: number, operation: Operation) => Promise<boolean>,
+  epoch: number,
+) => ({
   connect: (payload: RelayClaudeVmGatewayConnect) =>
-    mutate((client, clerkToken) => client.connectClaudeVmGateway({ clerkToken, payload })),
+    mutate(epoch, (client, clerkToken) => client.connectClaudeVmGateway({ clerkToken, payload })),
   update: (payload: Omit<RelayClaudeVmGatewayUpdate, "expectedEpoch">) =>
-    mutate((client, clerkToken) =>
+    mutate(epoch, (client, clerkToken) =>
       client.updateClaudeVmGateway({ clerkToken, payload: { ...payload, expectedEpoch: epoch } }),
     ),
   test: () =>
-    mutate((client, clerkToken) =>
+    mutate(epoch, (client, clerkToken) =>
       client.testClaudeVmGateway({ clerkToken, expectedEpoch: epoch }),
     ),
   disconnect: () =>
-    mutate((client, clerkToken) =>
+    mutate(epoch, (client, clerkToken) =>
       client.disconnectClaudeVmGateway({ clerkToken, expectedEpoch: epoch }),
     ),
 });
@@ -129,7 +132,10 @@ export function useClaudeVmGateway(organizationId: string) {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [readError, setReadError] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<{
+    readonly message: string;
+    readonly epoch: number;
+  } | null>(null);
   const apply = useCallback((next: RelayClaudeVmGateway) => {
     setGateway((previous) => newestClaudeVmGateway(previous, next));
     setReadError(null);
@@ -138,9 +144,12 @@ export function useClaudeVmGateway(organizationId: string) {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      apply(await run(readGateway, false));
+      const next = await run(readGateway, false);
+      apply(next);
+      return next;
     } catch (error) {
       setReadError(failureMessage(error));
+      return null;
     } finally {
       setLoading(false);
     }
@@ -151,15 +160,16 @@ export function useClaudeVmGateway(organizationId: string) {
   }, [load]);
 
   const mutate = useCallback(
-    async (operation: Operation) => {
+    async (epoch: number, operation: Operation) => {
       setBusy(true);
       setActionError(null);
       try {
         apply(await run(operation, true));
         return true;
       } catch (error) {
-        setActionError(failureMessage(error));
-        void load();
+        const message = failureMessage(error);
+        const latest = await load();
+        setActionError({ message, epoch: latest?.epoch ?? epoch });
         return false;
       } finally {
         setBusy(false);
@@ -184,7 +194,7 @@ export function useClaudeVmGateway(organizationId: string) {
     loading,
     busy,
     readError,
-    actionError,
+    actionError: actionError && actionError.epoch === gateway?.epoch ? actionError.message : null,
     refresh,
     ...gatewayActions(mutate, gateway?.epoch ?? 0),
   };
