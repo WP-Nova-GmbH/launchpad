@@ -1,8 +1,8 @@
 import {
-  boardDraftOf,
   boardEditorAtom,
   boardEditorDirty,
   boardEditorKey,
+  discardBoardDraft,
   intakeEditorDirty,
   updateBoardEditors,
   updateBoardIntakeEditors,
@@ -48,10 +48,7 @@ export function BoardEditorGuard({ scope }: { scope: WorkflowScope }) {
     updateBoardEditors(appAtomRegistry, scope.accountId, (editors) => {
       const editor = editors[key];
       if (!editor || editor.saving) return editors;
-      return {
-        ...editors,
-        [key]: { ...editor, draft: boardDraftOf(editor.baseline), error: null, latest: null },
-      };
+      return { ...editors, [key]: discardBoardDraft(editor, editor.baseline) };
     });
     updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
       const { [key]: editor, ...others } = editors;
