@@ -45,8 +45,13 @@ function useBoardRoute(
   const search = useSearch({ from: "/workflows/$repositoryId/" });
   const view: BoardView =
     search.view === "settings" && !canEdit && ready ? "board" : (search.view ?? "board");
-  const go = (next: BoardSearch) =>
-    void navigate({ to: "/workflows/$repositoryId", params: { repositoryId }, search: next });
+  const go = (next: BoardSearch, { replace = false } = {}) =>
+    void navigate({
+      to: "/workflows/$repositoryId",
+      params: { repositoryId },
+      search: next,
+      replace,
+    });
   return { cardId: search.cardId, view, go };
 }
 
@@ -120,7 +125,7 @@ export function BoardPage({
           members={members}
           pending={actions.pendingCardIds.has(cardId)}
           organizationAdmin={organizationAdmin}
-          onClose={() => go(view === "board" ? {} : { view })}
+          onClose={() => go(view === "board" ? {} : { view }, { replace: true })}
           onMove={actions.requestMove}
           onRunAgain={actions.runAgain}
         />
