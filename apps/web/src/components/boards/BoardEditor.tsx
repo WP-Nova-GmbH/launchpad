@@ -24,7 +24,7 @@ import { useBoardEditorEntry } from "./editorEntries";
 import { intakeField } from "./IntakePickers";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
-import { stageField } from "./BoardMapStageMenu";
+import { stageField, stepField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
 import { saveProblemOf, type SaveProblem } from "./saveProblem";
 import { StageFlow } from "./StageFlow";
@@ -49,7 +49,7 @@ const draftProblem = (draft: BoardDraft, models: VmModels) =>
 const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
   if (field === "baseBranch" || !stageId) return BASE_BRANCH_FIELDS;
   const stage = stageField(stageId, "select");
-  return stepId ? [`step:${stepId}:model`, `step:${stepId}:title`, stage] : [stage];
+  return stepId ? [stepField(stepId, "model"), stepField(stepId, "title"), stage] : [stage];
 };
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };

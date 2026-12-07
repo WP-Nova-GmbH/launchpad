@@ -19,6 +19,7 @@ import {
   BoardMapStageMenu,
   cardCount,
   stageField,
+  stepField,
   type StageEdit,
   type StageMenuProps,
 } from "./BoardMapStageMenu";
@@ -39,7 +40,7 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
     if (stage.steps.length >= WORKFLOW_MAX_STEPS) return;
     const step = newStep(kind, randomUUID());
     setSteps([...stage.steps.slice(0, index), step, ...stage.steps.slice(index)]);
-    void onSelectStep(step.id).then(() => requestFocus(`step:${step.id}:title`));
+    void onSelectStep(step.id).then(() => requestFocus(stepField(step.id, "title")));
   };
   const remove = (step: WorkflowStep) => {
     const index = stage.steps.indexOf(step);
@@ -47,7 +48,7 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
     setSteps(stage.steps.filter((entry) => entry.id !== step.id));
     void onSelectStep(next?.id ?? null).then(() =>
       requestFocus(
-        ...(next ? [`step:${next.id}:title`] : []),
+        ...(next ? [stepField(next.id, "title")] : []),
         stageField(stage.stageId, "add-step"),
       ),
     );
@@ -63,7 +64,7 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
     return false;
   };
   const close = (step: WorkflowStep) =>
-    void onSelectStep(null).then(() => requestFocus(`step:${step.id}:node`));
+    void onSelectStep(null).then(() => requestFocus(stepField(step.id, "node")));
   return { setSteps, insert, remove, move, close };
 }
 
@@ -153,7 +154,7 @@ function StageInspector({
         disabled={disabled}
         close={() => steps.close(selected)}
         insertPushBranch={() => steps.insert("push", stage.steps.indexOf(selected))}
-        registerField={(field, node) => registerField(`step:${selected.id}:${field}`, node)}
+        registerField={(field, node) => registerField(stepField(selected.id, field), node)}
         change={steps.setSteps}
         onRequestRemove={steps.remove}
         onRequestMove={steps.move}
@@ -200,7 +201,7 @@ export function StageFlow({
             models={models}
             disabled={disabled}
             registerAddStep={(node) => registerField(stageField(stage.stageId, "add-step"), node)}
-            registerStep={(stepId, node) => registerField(`step:${stepId}:node`, node)}
+            registerStep={(stepId, node) => registerField(stepField(stepId, "node"), node)}
             onSelectStep={(stepId) => void onSelectStep(stepId)}
             onInsert={steps.insert}
             onReorder={steps.setSteps}

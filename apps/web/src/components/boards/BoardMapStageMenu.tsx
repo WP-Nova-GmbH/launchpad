@@ -18,6 +18,8 @@ export const cardCount = (count: number) => `${count} open ${count === 1 ? "card
 export const stageField = (stageId: string, name: "select" | "menu" | "add-step") =>
   `stage:${stageId}:${name}`;
 
+export const stepField = (stepId: string, name: string) => `step:${stepId}:${name}`;
+
 export const ADD_STAGE_FIELD = "add-stage";
 
 export type StageEdit = {
