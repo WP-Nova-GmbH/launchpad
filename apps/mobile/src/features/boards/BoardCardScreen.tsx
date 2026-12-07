@@ -8,7 +8,12 @@ import {
   cardStopLabels,
   moveTargets,
 } from "@t3tools/client-runtime/relay/board";
-import type { BoardCardDetail, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
+import {
+  BOARD_SNAPSHOT_CARD_LIMIT,
+  type BoardCardDetail,
+  type BoardCardSummary,
+  type BoardSnapshot,
+} from "@t3tools/contracts/boards";
 import { RelayRepositoryId } from "@t3tools/contracts/relay";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, RefreshControl, ScrollView, View } from "react-native";
@@ -56,8 +61,19 @@ function cardActionsProblem(
   boardError: string | null,
 ) {
   if (summary) return null;
-  if (snapshot) return "Could not find this card on its board, so it can't be moved right now.";
-  return boardError ? "Could not load this card's stages, so it can't be moved right now." : null;
+  if (snapshot?.truncated)
+    return {
+      message: `This board has more than ${BOARD_SNAPSHOT_CARD_LIMIT} open cards and this one is not among the first ${BOARD_SNAPSHOT_CARD_LIMIT}, so it can't be moved or run again here.`,
+      retry: false,
+    };
+  if (snapshot)
+    return {
+      message: "Could not find this card on its board, so it can't be moved right now.",
+      retry: true,
+    };
+  return boardError
+    ? { message: "Could not load this card's stages, so it can't be moved right now.", retry: true }
+    : null;
 }
 
 function CardActions({
@@ -103,8 +119,10 @@ function CardActions({
       />
       {problem ? (
         <View className="gap-2 border-t border-border-subtle p-4">
-          <Text className="text-sm text-foreground-muted">{problem}</Text>
-          <MaterialButton label="Retry" loading={refreshing} onPress={onRetry} />
+          <Text className="text-sm text-foreground-muted">{problem.message}</Text>
+          {problem.retry ? (
+            <MaterialButton label="Retry" loading={refreshing} onPress={onRetry} />
+          ) : null}
         </View>
       ) : null}
     </>
