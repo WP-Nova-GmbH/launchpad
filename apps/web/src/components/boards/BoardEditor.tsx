@@ -102,7 +102,8 @@ function selectionActions(
   const returnFocus = (...nodes: ReadonlyArray<HTMLElement>) =>
     fields.requestFocus(
       ...nodes,
-      selected.stageId ? stageField(selected.stageId, "select") : INTAKE_NODE,
+      ...(selected.stageId ? [stageField(selected.stageId, "select")] : []),
+      INTAKE_NODE,
     );
   return { selected, select, showProblem, showIntake, returnFocus };
 }
