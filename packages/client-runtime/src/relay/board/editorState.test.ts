@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { renameStage } from "./draft.ts";
+import { renameStage, setStageSteps } from "./draft.ts";
 import {
   boardEditorDirty,
   hasUnsavedBoardWork,
@@ -7,7 +7,7 @@ import {
   reloadBoardEditor,
   settleBoardSave,
 } from "./editorState.ts";
-import { stage, testBoard } from "./testBoard.ts";
+import { agentStep, stage, testBoard } from "./testBoard.ts";
 
 const board = testBoard([stage("todo"), stage("done")]);
 const newer = { ...board, revision: board.revision + 1, baseBranch: "main" };
@@ -27,6 +27,19 @@ describe("board editor state", () => {
       false,
     );
     expect(boardEditorDirty({ ...opened, saving: true })).toBe(true);
+  });
+
+  it("is clean again after a holding stage gains and loses a step", () => {
+    const opened = openBoardEditor(undefined, board);
+    const working = { ...opened, draft: setStageSteps(opened.draft, "todo", [agentStep]) };
+    expect(boardEditorDirty(working)).toBe(true);
+    const holding = { ...working, draft: setStageSteps(working.draft, "todo", []) };
+    expect(holding.draft.stages[0]?.routes).toEqual(["done"]);
+    expect(boardEditorDirty(holding)).toBe(false);
+    expect(openBoardEditor(holding, newer).baseline).toBe(newer);
+    expect(
+      boardEditorDirty({ ...holding, draft: renameStage(holding.draft, "todo", "Todo ") }),
+    ).toBe(true);
   });
 
   it("moves unsaved edits onto a newer revision that only changed intake", () => {

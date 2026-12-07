@@ -19,11 +19,17 @@ export const boardDraftOf = (board: Board): BoardDraft => ({
   stages: board.stages,
 });
 
+const withoutHoldingRoutes = (stage: BoardStage): BoardStage =>
+  stage.steps.length === 0 ? { ...stage, routes: [], defaultRoute: null } : stage;
+
+const comparedDraft = (draft: BoardDraft) => ({
+  baseBranch: draft.baseBranch,
+  landingStageId: draft.landingStageId,
+  stages: draft.stages.map(withoutHoldingRoutes),
+});
+
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
-  Equal.equals(
-    { baseBranch: left.baseBranch, landingStageId: left.landingStageId, stages: left.stages },
-    { baseBranch: right.baseBranch, landingStageId: right.landingStageId, stages: right.stages },
-  );
+  Equal.equals(comparedDraft(left), comparedDraft(right));
 
 export function nextStageName(draft: BoardDraft) {
   const taken = new Set(draft.stages.map((stage) => stage.name.toLowerCase()));
@@ -211,9 +217,8 @@ export const normalizedBoardDraft = (draft: BoardDraft): BoardDraft => ({
   ...draft,
   baseBranch: draft.baseBranch?.trim() || null,
   stages: draft.stages.map((stage) => ({
-    ...stage,
+    ...withoutHoldingRoutes(stage),
     name: stage.name.trim(),
     description: stage.description.trim(),
-    ...(stage.steps.length === 0 ? { routes: [], defaultRoute: null } : {}),
   })),
 });
