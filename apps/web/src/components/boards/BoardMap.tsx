@@ -34,20 +34,13 @@ import {
   StageNode,
   type DragKind,
 } from "./BoardMapNodes";
+import { INTAKE_NODE } from "./settingsSelection";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 const NODE_GAP = 44;
 const LANE = 14;
 const EDGE = 20;
 const CORNER = 6;
-
-export const INTAKE_NODE = "intake";
-
-export type SettingsSelection = {
-  readonly node?: string | undefined;
-  readonly step?: string | undefined;
-};
-export type SelectSettings = (selection: SettingsSelection) => Promise<void>;
 
 type Geometry = {
   readonly top: number;

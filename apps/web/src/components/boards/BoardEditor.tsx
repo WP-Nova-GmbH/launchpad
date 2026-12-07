@@ -27,11 +27,17 @@ import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
 import { intakeField } from "./IntakePickers";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
-import { BoardMap, INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./BoardMap";
+import { BoardMap } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
 import { StageFlow } from "./StageFlow";
 import { stageDefinition } from "./stageSteps";
+import {
+  INTAKE_NODE,
+  resolvedSelection,
+  type SelectSettings,
+  type SettingsSelection,
+} from "./settingsSelection";
 import { useFieldFocus, type RegisterField } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
 
@@ -71,16 +77,6 @@ const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
 
 type FieldFocus = ReturnType<typeof useFieldFocus>;
-
-function resolvedSelection(draft: BoardDraft, { node, step }: SettingsSelection) {
-  if (node === INTAKE_NODE) return { node, stageId: null, stepId: null };
-  const stage =
-    draft.stages.find((entry) => entry.stageId === node) ??
-    draft.stages.find((entry) => entry.stageId === draft.landingStageId) ??
-    draft.stages[0];
-  const stepId = step && stage?.steps.some((entry) => entry.id === step) ? step : null;
-  return { node: stage?.stageId ?? INTAKE_NODE, stageId: stage?.stageId ?? null, stepId };
-}
 
 function selectionActions(
   draft: BoardDraft,

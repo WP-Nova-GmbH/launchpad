@@ -13,7 +13,7 @@ import {
 import { useLocation } from "@tanstack/react-router";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import { BoardEditor } from "./BoardEditor";
-import type { SelectSettings, SettingsSelection } from "./BoardMap";
+import type { SelectSettings, SettingsSelection } from "./settingsSelection";
 import { BoardIntakeSettings, useIntakeSources } from "./BoardIntakeSettings";
 import type { BoardCall } from "./boardHooks";
 

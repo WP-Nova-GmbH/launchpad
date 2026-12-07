@@ -21,7 +21,7 @@ import { WorkflowPageFrame } from "../workflows/WorkflowPageFrame";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
-import type { SelectSettings, SettingsSelection } from "./BoardMap";
+import { INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./settingsSelection";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
 import { CardDrawer } from "./CardDrawer";
@@ -260,7 +260,7 @@ function BoardContent({
         snapshot={snapshot}
         selection={route.selection}
         onSelect={route.select}
-        onTargetHandled={() => void route.select({ node: "intake" })}
+        onTargetHandled={() => void route.select({ node: INTAKE_NODE })}
       />
     );
   return (
@@ -269,7 +269,7 @@ function BoardContent({
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
         onSettings={() =>
-          route.go({ view: "settings", node: "intake" }, { hash: BOARD_INTAKE_TARGET })
+          route.go({ view: "settings", node: INTAKE_NODE }, { hash: BOARD_INTAKE_TARGET })
         }
       />
       <BoardLanes
