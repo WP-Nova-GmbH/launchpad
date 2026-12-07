@@ -23,26 +23,23 @@ const scope = {
   generation: 1,
 };
 
-const fixture = Effect.fnUntraced(function* (options: { readonly published: boolean }) {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped();
-  const source = `${dir}/source`,
-    workspace = `${dir}/workspace`,
-    reviewGitDir = `${dir}/review.git`;
-  const runner = yield* make();
-  yield* fs.makeDirectory(source);
-  const gitIn = (
-    cwd: string,
-    args: ReadonlyArray<string>,
-    env?: NodeJS.ProcessEnv,
-    stdin?: string,
-  ) =>
+const gitAt =
+  (runner: ProcessRunner["Service"]) =>
+  (cwd: string, args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv, stdin?: string) =>
     runner
       .run({ command: "git", args, cwd, ...(env ? { env } : {}), ...(stdin ? { stdin } : {}) })
       .pipe(
         Effect.tap((result) => Effect.sync(() => assert.equal(result.code, 0, result.stderr))),
         Effect.map((result) => result.stdout.trim()),
       );
+
+const sourceRepository = Effect.fnUntraced(function* (
+  gitIn: ReturnType<typeof gitAt>,
+  source: string,
+  options: { readonly published: boolean },
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(source);
   const git = (args: ReadonlyArray<string>) => gitIn(source, args);
   const commit = (message: string) =>
     git(["add", "-A"]).pipe(
@@ -64,7 +61,11 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
   const patch = yield* git(["diff", "--no-color", "--no-ext-diff", base, result]);
   if (options.published) yield* git(["branch", "launchpad/card-1", result]);
   yield* git(["checkout", "-q", "--detach", base]);
-  const values = new Map<string, Uint8Array>([
+  return { base, result, resultTree, patch: `${patch}\n` };
+});
+
+const vmIdentitySecrets = () =>
+  new Map<string, Uint8Array>([
     [
       THREAD_VM_IDENTITY_SECRET,
       new TextEncoder().encode(
@@ -80,21 +81,31 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
       ),
     ],
   ]);
-  const calls: Array<ProcessRunInput> = [];
-  const provide = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+
+const vmServices =
+  (vm: {
+    readonly fs: FileSystem.FileSystem;
+    readonly runner: ProcessRunner["Service"];
+    readonly values: Map<string, Uint8Array>;
+    readonly calls: Array<ProcessRunInput>;
+    readonly source: string;
+    readonly workspace: string;
+    readonly reviewGitDir: string;
+  }) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(
-      Effect.provideService(WorkflowReviewGitDirectory, reviewGitDir),
+      Effect.provideService(WorkflowReviewGitDirectory, vm.reviewGitDir),
       Effect.provideService(ServerSecretStore, {
-        get: (name) => Effect.sync(() => Option.fromNullishOr(values.get(name))),
+        get: (name) => Effect.sync(() => Option.fromNullishOr(vm.values.get(name))),
         set: (name, value) =>
           Effect.sync(() => {
-            values.set(name, value);
+            vm.values.set(name, value);
           }),
         create: (name, value) =>
-          values.has(name)
+          vm.values.has(name)
             ? Effect.fail(new SecretStorePersistError({ resource: name, cause: "exists" }))
             : Effect.sync(() => {
-                values.set(name, value);
+                vm.values.set(name, value);
               }),
         remove: () => Effect.die("must not remove setup state"),
         getOrCreateRandom: () => Effect.die("must not create an identity"),
@@ -105,25 +116,41 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
       Effect.provideService(ProcessRunner, {
         run: (request) =>
           Effect.gen(function* () {
-            calls.push(request);
+            vm.calls.push(request);
             if (request.command === "/opt/launchpad/bin/launchpad-workload-exec") {
-              yield* fs.makeDirectory(workspace);
-              return yield* runner.run({ command: "true", args: [] });
+              yield* vm.fs.makeDirectory(vm.workspace);
+              return yield* vm.runner.run({ command: "true", args: [] });
             }
-            return yield* runner.run(
+            return yield* vm.runner.run(
               request.env?.GIT_CONFIG_VALUE_0?.startsWith("Authorization:")
-                ? { ...request, args: request.args.map((arg) => (arg === remote ? source : arg)) }
+                ? {
+                    ...request,
+                    args: request.args.map((arg) => (arg === remote ? vm.source : arg)),
+                  }
                 : request,
             );
           }),
       }),
     );
+
+const fixture = Effect.fnUntraced(function* (options: { readonly published: boolean }) {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped();
+  const source = `${dir}/source`,
+    workspace = `${dir}/workspace`,
+    reviewGitDir = `${dir}/review.git`;
+  const runner = yield* make();
+  const gitIn = gitAt(runner);
+  const repository = yield* sourceRepository(gitIn, source, options);
+  const values = vmIdentitySecrets();
+  const calls: Array<ProcessRunInput> = [];
+  const provide = vmServices({ fs, runner, values, calls, source, workspace, reviewGitDir });
   const input = {
     operationId: "operation",
     scope,
     canonicalKey: "github.com/acme/project",
     branch: "launchpad/card-1",
-    revision: base,
+    revision: repository.base,
   };
   const prepare = (rebuild: { readonly patch: string | null }) =>
     prepareThreadVmWorkspace(
@@ -141,10 +168,7 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
   });
   return {
     fs,
-    base,
-    result,
-    resultTree,
-    patch: `${patch}\n`,
+    ...repository,
     workspace,
     values,
     calls,
