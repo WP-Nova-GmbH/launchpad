@@ -103,17 +103,13 @@ export function BoardIntakeSettings({
   if (!sources.snapshot || (offOnly && board.intake?.enabled !== true))
     return (
       <IntakeLayout frame={frame} form={intakeFormOf(board, "")}>
-        {() =>
-          sources.snapshot ? (
-            <>
-              {sourcesError}
-              <MissingGrant needsGrant={needsGrant} granted={false} />
-              <LandsIn {...frame.landing} />
-            </>
-          ) : (
-            (sourcesError ?? <Spinner />)
-          )
-        }
+        {() => (
+          <>
+            {sourcesError ?? (sources.snapshot ? null : <Spinner />)}
+            {sources.snapshot ? <MissingGrant needsGrant={needsGrant} granted={false} /> : null}
+            <LandsIn {...frame.landing} />
+          </>
+        )}
       </IntakeLayout>
     );
   return (
