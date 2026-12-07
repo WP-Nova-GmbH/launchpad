@@ -358,7 +358,7 @@ export function LandsIn({
         }}
       >
         <SelectTrigger aria-labelledby={id} aria-describedby={`${id}-help`}>
-          <SelectValue>{landing?.name || "Choose a stage"}</SelectValue>
+          <SelectValue>{landing ? stageDisplayName(landing.name) : "Choose a stage"}</SelectValue>
         </SelectTrigger>
         <SelectPopup>
           {draft.stages.map((stage) => (
