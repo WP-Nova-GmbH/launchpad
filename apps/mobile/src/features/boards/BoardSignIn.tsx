@@ -16,8 +16,9 @@ export function BoardSignIn({ message }: { message: string }) {
 function ClerkBoardSignIn({ message }: { message: string }) {
   const navigation = useNavigation();
   const { isLoaded, isSignedIn } = useAuth({ treatPendingAsSignedOut: false });
-  if (!isLoaded || isSignedIn)
-    return <ActivityIndicator accessibilityLabel="Checking your account" />;
+  if (!isLoaded) return <ActivityIndicator accessibilityLabel="Checking your account" />;
+  if (isSignedIn)
+    return <Text className="px-1 text-foreground-muted">Connecting to Launchpad…</Text>;
   return (
     <View className="gap-3 px-1">
       <Text className="text-foreground-muted">{message}</Text>

@@ -166,7 +166,7 @@ export function WorkflowJobsScreen(props: Props) {
 }
 
 function ConfiguredWorkflowJobsScreen(props: Props) {
-  const { userId } = useAuth();
+  const { userId } = useAuth({ treatPendingAsSignedOut: false });
   return (
     <WorkflowJobsContent
       key={
@@ -182,7 +182,7 @@ function ConfiguredWorkflowJobsScreen(props: Props) {
 }
 
 function WorkflowJobsContent(props: Props) {
-  const { getToken, isSignedIn, userId } = useAuth();
+  const { getToken, isSignedIn, userId } = useAuth({ treatPendingAsSignedOut: false });
   const latestGetToken = useRef(getToken);
   useLayoutEffect(() => {
     latestGetToken.current = getToken;

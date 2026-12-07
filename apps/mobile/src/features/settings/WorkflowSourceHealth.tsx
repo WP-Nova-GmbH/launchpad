@@ -21,7 +21,7 @@ export function WorkflowSourceHealth({
   repositoryId: RelayRepositoryId;
   focused: boolean;
 }) {
-  const { getToken, userId } = useAuth();
+  const { getToken, userId } = useAuth({ treatPendingAsSignedOut: false });
   const key = (userId ?? "") + ":" + repositoryId;
   const [read, setRead] = useState<{
     key: string;
