@@ -26,6 +26,7 @@ import {
   useMemberNames,
   usePolledWhileFocused,
 } from "./boardRelay";
+import { BoardSignIn } from "./BoardSignIn";
 import { CardHistory } from "./CardHistory";
 import { MoveCardMenu } from "./MoveCardMenu";
 import { useCardActions, type CardNotice } from "./useCardActions";
@@ -174,9 +175,7 @@ export function BoardCardScreen(props: Props) {
           ) : undefined
         }
       >
-        {!call ? (
-          <Text className="text-foreground-muted">Sign in to Launchpad to see this card.</Text>
-        ) : null}
+        {!call ? <BoardSignIn message="Sign in to Launchpad to see this card." /> : null}
         {error ? (
           <ErrorBanner title="Could not load this card" message={error}>
             <MaterialButton label="Retry" onPress={() => void refresh()} />

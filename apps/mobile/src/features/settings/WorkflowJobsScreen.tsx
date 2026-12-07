@@ -89,6 +89,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsRow } from "./components/SettingsRow";
+import { BoardSignIn } from "../boards/BoardSignIn";
 import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
 import { issueLine, useBoardJobCardIssue } from "../boards/useBoardJobCard";
 
@@ -824,7 +825,7 @@ function WorkflowJobsContent(props: Props) {
         </View>
       ) : null}
       {!isSignedIn ? (
-        <Text className="text-foreground-muted">Sign in to view repository jobs.</Text>
+        <BoardSignIn message="Sign in to Launchpad to see this job." />
       ) : !selectedJobId ? (
         <SettingsSection title="Workflow jobs">
           <Text className="p-4 text-foreground-muted">

@@ -15,6 +15,7 @@ import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { attentionIcon } from "./attentionIcon";
+import { BoardSignIn } from "./BoardSignIn";
 import {
   sinceLabel,
   useAttentionStore,
@@ -89,9 +90,7 @@ export function NeedsYouScreen() {
         }
       >
         {!session ? (
-          <Text className="text-foreground-muted">
-            Sign in to Launchpad to see cards that need you.
-          </Text>
+          <BoardSignIn message="Sign in to Launchpad to see cards that need you." />
         ) : null}
         {state?.error ? (
           <ErrorBanner title="Could not refresh" message={state.error}>
