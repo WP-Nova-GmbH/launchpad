@@ -469,6 +469,7 @@ function CardDrawerContainer({
   const snapshot = usePolled(store).value;
   const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
   const closing = useRef(false);
+  const retrying = useInFlight();
   useEffect(() => {
     if (revision !== undefined) void cardStore.refresh();
   }, [cardStore, revision]);
@@ -496,7 +497,8 @@ function CardDrawerContainer({
       }}
       onMove={onMove}
       onRunAgain={onRunAgain}
-      onRetry={() => void cardStore.refresh()}
+      retrying={retrying.busy}
+      onRetry={() => retrying.track(() => cardStore.refresh())}
     />
   );
 }

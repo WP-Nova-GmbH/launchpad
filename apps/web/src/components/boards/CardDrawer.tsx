@@ -29,6 +29,7 @@ import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BoardJobBadge } from "./BoardCard";
 import { memberName } from "./boardHooks";
+import { RetryButton } from "./RetryButton";
 
 export function CardDrawer({
   scope,
@@ -41,6 +42,7 @@ export function CardDrawer({
   onClose,
   onMove,
   onRunAgain,
+  retrying,
   onRetry,
 }: {
   scope: WorkflowScope;
@@ -53,6 +55,7 @@ export function CardDrawer({
   onClose: () => void;
   onMove: (card: BoardCardSummary, stage: BoardStage) => void;
   onRunAgain: (card: BoardCardSummary) => void;
+  retrying: boolean;
   onRetry: () => void;
 }) {
   const card = detail.value?.card;
@@ -67,11 +70,7 @@ export function CardDrawer({
           {detail.error ? (
             <WorkflowAlert
               title="Could not load this card"
-              actions={
-                <Button variant="outline" size="sm" onClick={onRetry}>
-                  Retry
-                </Button>
-              }
+              actions={<RetryButton busy={retrying} onRetry={onRetry} />}
             >
               {detail.error}
             </WorkflowAlert>
