@@ -29,6 +29,15 @@ export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
 export const completeIntakeForm = (form: IntakeForm): BoardIntakeSettings | null =>
   form.grantId && form.teamId && form.stateId ? form : null;
 
+export function intakeFormProblem(form: IntakeForm, grantAvailable: boolean): string | null {
+  if (!form.grantId || (form.enabled && !grantAvailable)) return "Choose a Linear workspace.";
+  if (!form.teamId) return "Choose a team.";
+  if (!form.stateId) return "Choose an intake status.";
+  if (form.inProgressStateId === form.stateId)
+    return "Choose an In Progress status other than the intake status.";
+  return null;
+}
+
 export const sameIntakeForm = (left: IntakeForm, right: IntakeForm) =>
   left.enabled === right.enabled &&
   left.grantId === right.grantId &&

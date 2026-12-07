@@ -15,6 +15,7 @@ import { MetadataPicker } from "./MetadataPicker";
 export type PickerAccess = {
   readonly scope: WorkflowScope;
   readonly grantId: string;
+  readonly disabled: boolean;
   readonly checkingAccess: boolean;
   readonly refreshSource: () => Promise<void>;
   readonly onReconnectRequired: () => void;
@@ -41,6 +42,7 @@ export function IntakePickers({
         <WorkspaceSelect
           grants={grants}
           value={form.grantId}
+          disabled={pickerProps.disabled}
           onChange={(next) =>
             edit({ grantId: next, teamId: "", stateId: "", labelIds: [], inProgressStateId: null })
           }
@@ -67,10 +69,12 @@ export function IntakePickers({
 function WorkspaceSelect({
   grants,
   value,
+  disabled,
   onChange,
 }: {
   grants: Grants;
   value: string;
+  disabled: boolean;
   onChange: (grantId: string) => void;
 }) {
   const id = useId();
@@ -79,6 +83,7 @@ function WorkspaceSelect({
       <Label id={id}>Linear workspace</Label>
       <Select
         value={value}
+        disabled={disabled}
         onValueChange={(grantId) => {
           if (typeof grantId === "string") onChange(grantId);
         }}
@@ -127,6 +132,7 @@ function TeamPickers({
       />
       <IntakeLabels
         form={form}
+        disabled={pickerProps.disabled}
         names={labelNames}
         picker={
           <MetadataPicker
@@ -163,11 +169,13 @@ function useLabelNames(scope: WorkflowScope, form: IntakeForm) {
 
 function IntakeLabels({
   form,
+  disabled,
   names,
   picker,
   onRemove,
 }: {
   form: IntakeForm;
+  disabled: boolean;
   names: ReadonlyMap<string, string>;
   picker: ReactNode;
   onRemove: (labelId: string) => void;
@@ -188,6 +196,7 @@ function IntakeLabels({
               type="button"
               aria-label={`Remove ${names.get(labelId) ?? "label"}`}
               className="cursor-pointer"
+              disabled={disabled}
               onClick={() => onRemove(labelId)}
             >
               <XIcon aria-hidden />
@@ -230,6 +239,7 @@ function InProgressStatus({
           size="xs"
           variant="ghost"
           className="self-start"
+          disabled={pickerProps.disabled}
           onClick={() => edit({ inProgressStateId: null })}
         >
           Don't change the issue's status

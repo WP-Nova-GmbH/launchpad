@@ -7,6 +7,7 @@ import {
   discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
+  intakeFormProblem,
   openIntakeEditor,
   settleIntakeSave,
   updateBoardIntakeEditors,
@@ -16,10 +17,10 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { Board, BoardIntakeBackfill, BoardSnapshot } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useId } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { searchableSetting } from "../settings/settingsSearch";
@@ -230,9 +231,11 @@ function IntakeSettingsForm({
   const grantAvailable = grants.some(({ grant }) => grant.grantId === form.grantId);
   const edit = (patch: Partial<IntakeForm>) =>
     change((current) => ({ ...current, draft: { ...current.draft, ...patch }, error: null }));
+  const problem = intakeFormProblem(form, grantAvailable);
   const pickerProps: PickerAccess = {
     scope,
     grantId: form.grantId,
+    disabled: saving,
     checkingAccess: saving,
     refreshSource: refreshSources,
     onReconnectRequired: () => void refreshSources(),
@@ -243,20 +246,16 @@ function IntakeSettingsForm({
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (saving) return;
+        if (saving || !dirty || problem) return;
         void saveIntake({ scope, call, store, board, grantId, draft: form, change });
       }}
     >
       {error ? <WorkflowAlert title="Could not save intake">{error}</WorkflowAlert> : null}
-      <label className="flex min-h-7 cursor-pointer items-center gap-3 text-sm font-medium pointer-coarse:min-h-11">
-        <Switch
-          size="sm"
-          checked={form.enabled}
-          disabled={offOnly && !editor.baseline.enabled}
-          onCheckedChange={(enabled) => edit({ enabled })}
-        />
-        Create cards from Linear issues
-      </label>
+      <IntakeSwitch
+        enabled={form.enabled}
+        disabled={saving || (offOnly && !editor.baseline.enabled)}
+        onChange={(enabled) => edit({ enabled })}
+      />
       {offOnly ? null : (
         <IntakePickers
           grants={grants}
@@ -271,7 +270,7 @@ function IntakeSettingsForm({
         saved={!dirty && editor.savedRevision === board.revision}
         saving={saving}
         dirty={dirty}
-        canSave={completeIntakeForm(form) !== null && (grantAvailable || !form.enabled)}
+        problem={dirty ? problem : null}
         onDiscard={() =>
           change((current) => discardIntakeDraft(current, intakeFormOf(board, grantId)))
         }
@@ -280,44 +279,85 @@ function IntakeSettingsForm({
   );
 }
 
+function IntakeSwitch({
+  enabled,
+  disabled,
+  onChange,
+}: {
+  enabled: boolean;
+  disabled: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  return (
+    <label className="flex min-h-7 cursor-pointer items-center gap-3 text-sm font-medium pointer-coarse:min-h-11">
+      <Switch size="sm" checked={enabled} disabled={disabled} onCheckedChange={onChange} />
+      Create cards from Linear issues
+    </label>
+  );
+}
+
 function IntakeFooter({
   board,
   saved,
   saving,
   dirty,
-  canSave,
+  problem,
   onDiscard,
 }: {
   board: Board;
   saved: boolean;
   saving: boolean;
   dirty: boolean;
-  canSave: boolean;
+  problem: string | null;
   onDiscard: () => void;
 }) {
+  const problemId = useId();
   const backfill = board.intake?.enabled ? board.intake.backfill : null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-      <div role="status" className="grid gap-0.5 text-xs">
-        {saved ? <p className="text-muted-foreground">Intake saved.</p> : null}
-        {backfill ? (
-          <p
-            className={
-              backfill.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground"
-            }
-          >
-            {backfill.detail}
+      <div className="grid gap-0.5 text-xs">
+        {problem ? (
+          <p id={problemId} className="text-muted-foreground">
+            {problem}
           </p>
         ) : null}
+        <IntakeStatus saved={saved} backfill={backfill} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" disabled={!dirty || saving} onClick={onDiscard}>
           Discard changes
         </Button>
-        <Button type="submit" disabled={!canSave || saving}>
+        <Button
+          type="submit"
+          disabled={!dirty || saving || problem !== null}
+          aria-describedby={problem ? problemId : undefined}
+        >
           {saving ? "Saving…" : "Save intake"}
         </Button>
       </div>
+    </div>
+  );
+}
+
+function IntakeStatus({
+  saved,
+  backfill,
+}: {
+  saved: boolean;
+  backfill: BoardIntakeBackfill | null;
+}) {
+  return (
+    <div role="status" className="grid gap-0.5">
+      {saved ? <p className="text-muted-foreground">Intake saved.</p> : null}
+      {backfill ? (
+        <p
+          className={
+            backfill.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground"
+          }
+        >
+          {backfill.detail}
+        </p>
+      ) : null}
     </div>
   );
 }

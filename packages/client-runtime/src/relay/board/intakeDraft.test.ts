@@ -5,6 +5,7 @@ import {
   discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
+  intakeFormProblem,
   openIntakeEditor,
   settleIntakeSave,
 } from "./intakeDraft.ts";
@@ -64,6 +65,18 @@ describe("intake draft", () => {
     const discarded = discardIntakeDraft(refreshed, form(intakeChanged));
     expect(intakeEditorDirty(discarded)).toBe(false);
     expect(discarded).toMatchObject({ error: null, draft: form(intakeChanged) });
+  });
+
+  it("names the first missing choice that keeps intake from saving", () => {
+    const saved = form(board);
+    expect(intakeFormProblem(saved, true)).toBeNull();
+    expect(intakeFormProblem(saved, false)).toBe("Choose a Linear workspace.");
+    expect(intakeFormProblem({ ...saved, enabled: false }, false)).toBeNull();
+    expect(intakeFormProblem({ ...saved, teamId: "", stateId: "" }, true)).toBe("Choose a team.");
+    expect(intakeFormProblem({ ...saved, stateId: "" }, true)).toBe("Choose an intake status.");
+    expect(intakeFormProblem({ ...saved, inProgressStateId: "triage" }, true)).toBe(
+      "Choose an In Progress status other than the intake status.",
+    );
   });
 
   it("starts a board without intake on the first granted workspace", () => {
