@@ -41,7 +41,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as CheckpointDiffQuery from "../../checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
-import { WorkflowRunStore, layer as WorkflowRunStoreLayer } from "../../jobs/WorkflowRunStore.ts";
+import {
+  type WorkflowRun,
+  WorkflowRunStore,
+  layer as WorkflowRunStoreLayer,
+} from "../../jobs/WorkflowRunStore.ts";
 import { workflowPromptId, workflowTurnPauseDetails } from "../../jobs/workflowSequence.ts";
 import * as VcsDriverRegistry from "../../vcs/VcsDriverRegistry.ts";
 import * as OrganizationSourceControlCredentials from "../../relay/OrganizationSourceControlCredentials.ts";
@@ -884,6 +888,98 @@ describe("CheckpointReactor", () => {
       }),
   );
 
+  const cardTurnRunner = (
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    { threadId, createdAt }: Effect.Success<ReturnType<typeof seedWorkflowVmRun>>,
+  ) =>
+    Effect.fnUntraced(function* (n: number, messageId: string, file: string) {
+      const turnId = asTurnId(`turn-${n}`);
+      const queue = (yield* Effect.promise(harness.readModel)).threads[0]!.promptQueue;
+      const attemptId = CommandId.make(`claim-${n}`);
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.enqueue",
+        threadId,
+        commandId: CommandId.make(`enqueue-${n}`),
+        message: { messageId: MessageId.make(messageId), text: "Work", attachments: [] },
+        runtimeMode: "approval-required",
+        interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+        createdAt,
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.claim",
+        threadId,
+        commandId: attemptId,
+        messageId: MessageId.make(messageId),
+        expectedRevision: 1,
+        expectedControlRevision: queue?.revision ?? 0,
+        createdAt,
+      });
+      yield* harness.engine.dispatch({
+        type: "thread.prompt.admit",
+        threadId,
+        commandId: CommandId.make(`admit-${n}`),
+        turnId,
+        attemptId,
+        evidence: "provider-ack",
+        createdAt,
+      });
+      NodeFS.writeFileSync(NodePath.join(harness.cwd, file), `stage ${n}\n`);
+      harness.provider.emit({
+        type: "turn.completed",
+        eventId: EventId.make(`finish-${n}`),
+        provider: ProviderDriverKind.make("codex"),
+        turnId,
+        threadId,
+        createdAt,
+        payload: { state: "completed" },
+      });
+      yield* Effect.promise(harness.drain);
+      return turnId;
+    });
+
+  const acceptNextCardJob = Effect.fnUntraced(function* (
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    { store, binding }: Effect.Success<ReturnType<typeof seedWorkflowVmRun>>,
+    first: WorkflowRun,
+  ) {
+    yield* store.save({
+      ...first,
+      executionReserved: false,
+      progress: { ...first.progress, status: "done" },
+    });
+    const secondBinding = { ...binding, jobId: "job-2" };
+    const second = {
+      ...first,
+      jobId: secondBinding.jobId,
+      previousCardJobId: first.jobId,
+      runtime: { ...secondBinding, kind: "vm" as const },
+    };
+    expect(yield* store.tryAccept(second)).toBe(true);
+    NodeFS.writeFileSync(NodePath.join(harness.cwd, "handoff.txt"), "between stages\n");
+    const secondRef = workflowBaselineRef(second);
+    const secondBaseline = yield* harness.checkpointStore.captureCheckpoint({
+      cwd: harness.cwd,
+      checkpointRef: secondRef,
+      strictWorkflowCapture: true,
+    });
+    expect(
+      yield* store.saveCheckpointPin(
+        secondBinding,
+        "",
+        0,
+        {
+          ...secondBaseline,
+          checkpointRef: secondRef,
+          baselineCommitId: secondBaseline.commitId,
+        },
+        null,
+        undefined,
+        secondBaseline.workflowIgnoreRules,
+      ),
+    ).not.toBeNull();
+    return { second, secondBinding, secondBaseline };
+  });
+
   effectIt.effect(
     "reviews each job of a board card from its own baseline and saves against the card base",
     () =>
@@ -896,94 +992,19 @@ describe("CheckpointReactor", () => {
             nativeCheckpoint: () => Effect.void,
           }),
         );
-        const { store, threadId, createdAt, binding, baseline } = yield* seedWorkflowVmRun(
-          harness,
-          "card",
-        );
+        const seeded = yield* seedWorkflowVmRun(harness, "card");
+        const { store, createdAt, binding, baseline } = seeded;
         const query = yield* Effect.promise(() => runtime!.runPromise(CheckpointDiffQuery.make));
-        const runTurn = Effect.fnUntraced(function* (n: number, messageId: string, file: string) {
-          const turnId = asTurnId(`turn-${n}`);
-          const queue = (yield* Effect.promise(harness.readModel)).threads[0]!.promptQueue;
-          const attemptId = CommandId.make(`claim-${n}`);
-          yield* harness.engine.dispatch({
-            type: "thread.prompt.enqueue",
-            threadId,
-            commandId: CommandId.make(`enqueue-${n}`),
-            message: { messageId: MessageId.make(messageId), text: "Work", attachments: [] },
-            runtimeMode: "approval-required",
-            interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-            createdAt,
-          });
-          yield* harness.engine.dispatch({
-            type: "thread.prompt.claim",
-            threadId,
-            commandId: attemptId,
-            messageId: MessageId.make(messageId),
-            expectedRevision: 1,
-            expectedControlRevision: queue?.revision ?? 0,
-            createdAt,
-          });
-          yield* harness.engine.dispatch({
-            type: "thread.prompt.admit",
-            threadId,
-            commandId: CommandId.make(`admit-${n}`),
-            turnId,
-            attemptId,
-            evidence: "provider-ack",
-            createdAt,
-          });
-          NodeFS.writeFileSync(NodePath.join(harness.cwd, file), `stage ${n}\n`);
-          harness.provider.emit({
-            type: "turn.completed",
-            eventId: EventId.make(`finish-${n}`),
-            provider: ProviderDriverKind.make("codex"),
-            turnId,
-            threadId,
-            createdAt,
-            payload: { state: "completed" },
-          });
-          yield* Effect.promise(harness.drain);
-          return turnId;
-        });
+        const runTurn = cardTurnRunner(harness, seeded);
         const first = (yield* store.get(binding.jobId))!;
         const firstTurn = yield* runTurn(1, workflowPromptId(first), "plan.txt");
         const firstPin = (yield* store.getCapturedWorkflowTurn(binding, firstTurn))!;
         expect(firstPin.baselineCommitId).toBe(baseline.commitId);
-        yield* store.save({
-          ...first,
-          executionReserved: false,
-          progress: { ...first.progress, status: "done" },
-        });
-        const secondBinding = { ...binding, jobId: "job-2" };
-        const second = {
-          ...first,
-          jobId: secondBinding.jobId,
-          previousCardJobId: first.jobId,
-          runtime: { ...secondBinding, kind: "vm" as const },
-        };
-        expect(yield* store.tryAccept(second)).toBe(true);
-        NodeFS.writeFileSync(NodePath.join(harness.cwd, "handoff.txt"), "between stages\n");
-        const secondRef = workflowBaselineRef(second);
-        const secondBaseline = yield* harness.checkpointStore.captureCheckpoint({
-          cwd: harness.cwd,
-          checkpointRef: secondRef,
-          strictWorkflowCapture: true,
-        });
-        expect(
-          yield* store.saveCheckpointPin(
-            secondBinding,
-            "",
-            0,
-            {
-              ...secondBaseline,
-              checkpointRef: secondRef,
-              baselineCommitId: secondBaseline.commitId,
-            },
-            null,
-            undefined,
-            secondBaseline.workflowIgnoreRules,
-          ),
-        ).not.toBeNull();
+        const { second, secondBinding, secondBaseline } = yield* acceptNextCardJob(
+          harness,
+          seeded,
+          first,
+        );
         const secondTurn = yield* runTurn(2, workflowPromptId(second), "build.txt");
         const secondPin = (yield* store.getCapturedWorkflowTurn(secondBinding, secondTurn))!;
         expect(secondPin.baselineCommitId).toBe(secondBaseline.commitId);
