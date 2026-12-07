@@ -1084,6 +1084,81 @@ it.layer(NodeServices.layer)("moves in the shared queue", (it) => {
     }),
   );
 
+  it.effect("starts a private VM from a branch only before the thread has a conversation", () =>
+    Effect.gen(function* () {
+      const fresh = yield* readModelWithThread;
+      const startFrom = { remoteBranch: "main", newBranch: "t3code/start" };
+      const branchMove = { ...enqueueMove(), destination: { kind: "vm" as const, startFrom } };
+      const conversation = (
+        state: OrchestrationReadModel,
+        change: "message" | "turn",
+      ): OrchestrationReadModel => ({
+        ...state,
+        threads: state.threads.map((thread) =>
+          change === "message"
+            ? {
+                ...thread,
+                messages: [
+                  {
+                    id: MessageId.make("hello"),
+                    role: "user" as const,
+                    text: "hello",
+                    turnId: null,
+                    streaming: false,
+                    createdAt,
+                    updatedAt: createdAt,
+                  },
+                ],
+              }
+            : {
+                ...thread,
+                latestTurn: {
+                  turnId: TurnId.make("completed-turn"),
+                  state: "completed" as const,
+                  requestedAt: createdAt,
+                  startedAt: createdAt,
+                  completedAt: createdAt,
+                  assistantMessageId: null,
+                },
+              },
+        ),
+      });
+      const branchStartRefused = { detail: "Only a new thread can start from a branch." };
+      for (const change of ["message", "turn"] as const) {
+        const used = conversation(fresh, change);
+        expect(yield* apply(used, branchMove).pipe(Effect.flip)).toMatchObject(branchStartRefused);
+        const queued = yield* apply(used, enqueueMove());
+        expect(
+          yield* apply(queued, {
+            type: "thread.move.edit",
+            commandId: CommandId.make("edit-move"),
+            threadId,
+            messageId: MessageId.make("move"),
+            expectedRevision: 1,
+            destination: branchMove.destination,
+            createdAt,
+          }).pipe(Effect.flip),
+        ).toMatchObject(branchStartRefused);
+      }
+      const claimMove = {
+        type: "thread.move.claim" as const,
+        threadId,
+        commandId: CommandId.make("claim-branch-move"),
+        messageId: MessageId.make("move"),
+        expectedRevision: 1,
+        expectedControlRevision: 0,
+        createdAt,
+      };
+      const queued = yield* apply(fresh, branchMove);
+      expect(queue(queued).entries[0]).toMatchObject({ destination: { kind: "vm", startFrom } });
+      expect(yield* apply(conversation(queued, "turn"), claimMove).pipe(Effect.flip)).toMatchObject(
+        branchStartRefused,
+      );
+      const claimed = yield* apply(queued, claimMove);
+      expect(queue(claimed).entries[0]).toMatchObject({ state: "moving" });
+    }),
+  );
+
   it.effect("keeps an existing empty paused queue paused when scheduling a move", () =>
     Effect.gen(function* () {
       const paused = yield* apply(yield* readModelWithThread, {

@@ -2,6 +2,7 @@ import type {
   OrchestrationCommand,
   OrchestrationEvent,
   OrchestrationThread,
+  ThreadMoveDestination,
   ThreadPromptQueueChangedPayload,
   ThreadPromptQueue,
   ThreadPromptPauseReason,
@@ -34,6 +35,15 @@ type PlannedEvent = OrchestrationEvent extends infer T
     ? Omit<T, "sequence">
     : never
   : never;
+
+const branchStartOnConversation = (
+  thread: OrchestrationThread,
+  destination: ThreadMoveDestination,
+) =>
+  destination.kind === "vm" &&
+  destination.startFrom !== undefined &&
+  (thread.latestTurn !== null || thread.messages.length > 0);
+const branchStartError = "Only a new thread can start from a branch.";
 
 /** Scheduling and dispatch must see the same settled, empty, capacity-paused queue. */
 export function capacityRetryTurnId(queue: ThreadPromptQueue) {
@@ -137,6 +147,8 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
     case "thread.move.enqueue": {
       if (thread.archivedAt !== null)
         return yield* fail("Unarchive this thread before scheduling a move.");
+      if (branchStartOnConversation(thread, command.destination))
+        return yield* fail(branchStartError);
       if (
         isImportedAgentSessionMessageId(command.messageId) ||
         queue.entries.some((item) => item.messageId === command.messageId) ||
@@ -196,6 +208,8 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
           "The move is not ready to start. Wait for the preceding work to settle.",
         );
       if (queue.entries.some(promptNeedsLocalSkillFiles)) return yield* fail(queuedSkillMoveError);
+      if (branchStartOnConversation(thread, candidate.destination))
+        return yield* fail(branchStartError);
       const { detail: _pendingDetail, waitingForCheckout: _pendingWait, ...claimed } = candidate;
       return [
         change({
@@ -271,6 +285,8 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
       if (command.type === "thread.move.edit") {
         if (candidate.state !== "pending")
           return yield* fail("A move already in progress cannot be edited.");
+        if (branchStartOnConversation(thread, command.destination))
+          return yield* fail(branchStartError);
         return [
           change({
             entry: {

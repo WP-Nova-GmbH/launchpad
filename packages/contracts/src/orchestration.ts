@@ -1005,8 +1005,28 @@ export type ThreadVmMoveEnvironmentFilesResult = typeof ThreadVmMoveEnvironmentF
 export const THREAD_VM_MOVE_CHOOSE_FILES_AGAIN = "Choose files again to continue.";
 export const threadVmMoveNeedsFileChoice = (detail: string | null | undefined) =>
   detail?.endsWith(THREAD_VM_MOVE_CHOOSE_FILES_AGAIN) === true;
+const ThreadVmStartBranch = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(255),
+  Schema.makeFilter(
+    (name) =>
+      (name !== "@" &&
+        name !== "HEAD" &&
+        !name.startsWith("-") &&
+        ![...name].some((char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127) &&
+        !/[~^:?*[\\]|\.\.|@\{|\/\/|^\/|\/$|\.$/u.test(name) &&
+        name.split("/").every((part) => !part.startsWith(".") && !part.endsWith(".lock"))) ||
+      "Enter a valid Git branch name.",
+  ),
+);
+export const ThreadVmStartFrom = Schema.Struct({
+  remoteBranch: ThreadVmStartBranch,
+  newBranch: Schema.optionalKey(ThreadVmStartBranch),
+});
+export type ThreadVmStartFrom = typeof ThreadVmStartFrom.Type;
 const ThreadMoveVmDestination = Schema.Struct({
   kind: Schema.Literal("vm"),
+  startFrom: Schema.optionalKey(ThreadVmStartFrom),
   environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
   environmentFileSource: Schema.optionalKey(
     Schema.Struct({

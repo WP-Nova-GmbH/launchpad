@@ -76,6 +76,7 @@ import { ThreadTransferArchiveManifest } from "./ThreadTransferArchive.ts";
 import { listPrivateVmEnvironmentFiles } from "./ThreadWorkspaceFiles.ts";
 import { ThreadMoveError, type ThreadMoveTransport } from "./ThreadMoveTransport.ts";
 import { makeThreadMoveWorker as makeWorker } from "./ThreadMoveWorker.ts";
+import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { makeThreadMoveSweep } from "./ThreadRelayCoordinator.ts";
 import { makeThreadNativeCheckpoint } from "./ThreadNativeCheckpoint.ts";
 import { ThreadVmProviderAuth, makeThreadVmProviderAuth } from "./ThreadVmProviderAuth.ts";
@@ -180,6 +181,7 @@ const environment = (root: string) =>
         }),
       ).pipe(Layer.provide(SqlitePersistenceMemory)),
     ),
+    Layer.provideMerge(GitVcsDriver.layer),
     Layer.provideMerge(ServerConfig.layerTest(process.cwd(), root)),
     Layer.provideMerge(RunnerLayer),
     Layer.provideMerge(
@@ -319,6 +321,9 @@ for (const lost of [
   "nested-worktree-private-vm-git-backed",
   "nested-worktree-private-vm-git-backed-corrupt",
   "nested-worktree-private-vm-thin",
+  "nested-worktree-private-vm-branch",
+  "private-vm-branch-outdated",
+  "private-vm-branch-missing",
   "nested-worktree-machine",
   "machine-from-vm-git-backed",
   "unsafe-symlink-private-vm",
@@ -386,18 +391,26 @@ for (const lost of [
                                                   ? "reopens the original machine after a Git-backed restore fails and the VM is removed"
                                                   : lost === "nested-worktree-private-vm-thin"
                                                     ? "sends only commits GitHub lacks and stops clearly when the VM can't fetch the rest"
-                                                    : lost === "nested-worktree-private-vm"
-                                                      ? "uploads the selected checkout and environment files after a source retry"
-                                                      : lost === "nested-worktree-machine"
-                                                        ? "preserves strict export for nested worktrees in ordinary machine moves"
-                                                        : lost === "machine-from-vm-git-backed"
-                                                          ? "moves a VM thread to a desktop that restores unchanged files from Git"
-                                                          : lost === "unsafe-symlink-private-vm"
-                                                            ? "reports an unsafe symlink and waits for manual action before saving again"
-                                                            : lost ===
-                                                                "unreadable-source-vm-identity"
-                                                              ? "stops an unscoped VM move when it cannot read the source identity"
-                                                              : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                                    : lost === "nested-worktree-private-vm-branch"
+                                                      ? "starts a private VM from a pushed branch instead of the local edits"
+                                                      : lost === "private-vm-branch-outdated"
+                                                        ? "asks to update a VM runner that can't start from a branch"
+                                                        : lost === "private-vm-branch-missing"
+                                                          ? "stops before uploading when the branch can't be fetched"
+                                                          : lost === "nested-worktree-private-vm"
+                                                            ? "uploads the selected checkout and environment files after a source retry"
+                                                            : lost === "nested-worktree-machine"
+                                                              ? "preserves strict export for nested worktrees in ordinary machine moves"
+                                                              : lost ===
+                                                                  "machine-from-vm-git-backed"
+                                                                ? "moves a VM thread to a desktop that restores unchanged files from Git"
+                                                                : lost ===
+                                                                    "unsafe-symlink-private-vm"
+                                                                  ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                                  : lost ===
+                                                                      "unreadable-source-vm-identity"
+                                                                    ? "stops an unscoped VM move when it cannot read the source identity"
+                                                                    : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -413,14 +426,24 @@ for (const lost of [
           const moveNestedWorktree = lost.startsWith("nested-worktree-");
           const gitBackedCorrupt = lost === "nested-worktree-private-vm-git-backed-corrupt";
           const thin = lost === "nested-worktree-private-vm-thin";
+          const branchOutdated = lost === "private-vm-branch-outdated";
+          const branchFailure = branchOutdated || lost === "private-vm-branch-missing";
+          const branchStart = lost === "nested-worktree-private-vm-branch" || branchFailure;
           const destinationFails = gitBackedCorrupt || thin;
           const gitBacked =
-            lost === "nested-worktree-private-vm-git-backed" || gitBackedCorrupt || thin;
+            lost === "nested-worktree-private-vm-git-backed" ||
+            gitBackedCorrupt ||
+            thin ||
+            (branchStart && !branchOutdated);
           const unsafeSymlink = lost === "unsafe-symlink-private-vm";
           const fromVm = lost === "machine-from-vm-git-backed";
           const invalidIdentity = lost === "unreadable-source-vm-identity";
           const toPrivateVm =
-            lost === "nested-worktree-private-vm" || gitBacked || unsafeSymlink || invalidIdentity;
+            lost === "nested-worktree-private-vm" ||
+            gitBacked ||
+            branchStart ||
+            unsafeSymlink ||
+            invalidIdentity;
           const postInstallAuthLoss = lost.startsWith("vm-auth-");
           const targetProjectId =
             postInstallAuthLoss || toPrivateVm ? ProjectId.make(`vm:${threadId}`) : projectId;
@@ -479,6 +502,26 @@ for (const lost of [
             "origin",
             "https://github.com/test/enrollment.git",
           ]);
+          let branchCommit = "";
+          if (branchStart) {
+            const upstream = path.join(root, "upstream.git"),
+              upstreamWork = path.join(root, "upstream-work");
+            yield* git(root, ["clone", "--bare", src, upstream]);
+            yield* git(root, ["clone", upstream, upstreamWork]);
+            yield* git(upstreamWork, ["checkout", "-b", "feature"]);
+            yield* fs.writeFileString(path.join(upstreamWork, "README"), "branch work\n");
+            yield* fs.makeDirectory(path.join(upstreamWork, "docs"));
+            yield* fs.writeFileString(path.join(upstreamWork, "docs", "guide.md"), "guide\n");
+            yield* git(upstreamWork, ["add", "."]);
+            yield* git(upstreamWork, ["commit", "-m", "feature"]);
+            yield* git(upstreamWork, ["push", "origin", "feature"]);
+            branchCommit = (yield* git(upstreamWork, ["rev-parse", "HEAD"])).stdout.trim();
+            yield* git(src, [
+              "config",
+              `url.${upstream}.insteadOf`,
+              "https://github.com/test/enrollment.git",
+            ]);
+          }
           if (gitBacked) {
             yield* fs.writeFileString(path.join(src, "README"), "staged work\n");
             yield* git(src, ["add", "README"]);
@@ -602,7 +645,9 @@ for (const lost of [
                   ...(gitBacked
                     ? { transferEncodingPolicy: null, sourceReopenRequired: true }
                     : {}),
-                  ...(thin ? { repositoryCanonicalKeys: ["github.com/test/enrollment"] } : {}),
+                  ...(thin || branchStart
+                    ? { repositoryCanonicalKeys: ["github.com/test/enrollment"] }
+                    : {}),
                 };
                 return { status: "accepted" as const, move: remote };
               }),
@@ -919,7 +964,18 @@ for (const lost of [
               messageId: MessageId.make("move"),
               destination:
                 lost.startsWith("encoding-cancel-") || toPrivateVm
-                  ? { kind: "vm", ...environmentFileSelection }
+                  ? {
+                      kind: "vm",
+                      ...environmentFileSelection,
+                      ...(branchStart
+                        ? {
+                            startFrom: {
+                              remoteBranch: branchFailure ? "missing" : "feature",
+                              newBranch: "t3code/start",
+                            },
+                          }
+                        : {}),
+                    }
                   : {
                       kind: "environment",
                       environmentId: destinationId,
@@ -1142,6 +1198,28 @@ for (const lost of [
             let source = yield* makeThreadMoveWorker(transport, history, commands).pipe(
               Effect.provideService(VmWorkloadTracking, fromVm),
             );
+            if (branchFailure) {
+              const detail = branchOutdated
+                ? "This private VM can't start from a branch yet. Update the VM runner, or start from your local checkout."
+                : 'Couldn\'t fetch "missing" from origin. Check that the branch is pushed and the remote is reachable, then retry.';
+              expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
+                detail,
+                requiresRetry: true,
+              });
+              expect(remote?.participantStates?.[0]?.failure).toMatchObject({
+                detail,
+                requiresRetry: true,
+              });
+              expect(manualFailures).toHaveLength(1);
+              expect(uploadStarts).toBe(0);
+              expect(
+                (yield* git(src, ["for-each-ref", "refs/remotes/origin/"])).stdout.includes(
+                  "refs/remotes/origin/missing",
+                ),
+              ).toBe(false);
+              expect(yield* fs.readFileString(path.join(src, "README"))).toBe("uncommitted work\n");
+              return;
+            }
             if (unsafeSymlink) {
               const detail =
                 'Workspace symlink "config/local-settings" points outside the transferable repository.';
@@ -1222,12 +1300,17 @@ for (const lost of [
                   "manifest.json",
                 );
                 const manifest = yield* decodeMoveArchive(yield* fs.readFileString(file));
-                expect(manifest.workspace.files.map((entry) => entry.path)).toEqual([
-                  ".env",
-                  ".gitignore",
-                  "README",
-                  "new.ts",
-                ]);
+                expect(manifest.workspace.files.map((entry) => entry.path)).toEqual(
+                  branchStart
+                    ? [".env", ".gitignore", "README", "docs", "docs/guide.md"]
+                    : [".env", ".gitignore", "README", "new.ts"],
+                );
+                if (branchStart)
+                  expect(manifest.workspace).toMatchObject({
+                    head: branchCommit,
+                    branch: "t3code/start",
+                    checkpoints: [],
+                  });
                 if (gitBacked) {
                   expect(manifest.workspace.format).toBe(
                     thin ? "launchpad-workspace-v4" : "launchpad-workspace-v3",
@@ -1235,7 +1318,9 @@ for (const lost of [
                   expect(manifest.workspace.baseCommit).toBe(
                     thin ? (yield* git(src, ["rev-parse", "HEAD"])).stdout.trim() : undefined,
                   );
-                  expect(manifest.workspace.gitBackedPaths).toEqual([".gitignore"]);
+                  expect(manifest.workspace.gitBackedPaths).toEqual(
+                    branchStart ? [".gitignore", "README", "docs/guide.md"] : [".gitignore"],
+                  );
                   const index = yield* decodeTransferIndex(
                     new TextDecoder().decode(uploads.get(remote!.manifestArtifactId!)!),
                   );
@@ -1330,16 +1415,33 @@ for (const lost of [
                     expect(yield* fs.readFileString(path.join(vmRoot, ".gitignore"))).toBe(
                       sourceGitignore,
                     );
+                    expect(yield* fs.readFileString(path.join(vmRoot, ".env"))).toBe(
+                      "SELECTED=fixture\n",
+                    );
+                    expect(yield* fs.exists(path.join(vmRoot, ".env.other"))).toBe(false);
+                    if (branchStart) {
+                      expect(yield* fs.readFileString(path.join(vmRoot, "README"))).toBe(
+                        "branch work\n",
+                      );
+                      expect(yield* fs.readFileString(path.join(vmRoot, "docs", "guide.md"))).toBe(
+                        "guide\n",
+                      );
+                      expect(yield* fs.exists(path.join(vmRoot, "new.ts"))).toBe(false);
+                      expect((yield* git(vmRoot, ["status", "--porcelain"])).stdout).toBe("");
+                      expect((yield* git(vmRoot, ["symbolic-ref", "HEAD"])).stdout.trim()).toBe(
+                        "refs/heads/t3code/start",
+                      );
+                      expect((yield* git(vmRoot, ["rev-parse", "HEAD"])).stdout.trim()).toBe(
+                        branchCommit,
+                      );
+                      return;
+                    }
                     expect(yield* fs.readFileString(path.join(vmRoot, "README"))).toBe(
                       "uncommitted work\n",
                     );
                     expect(yield* fs.readFileString(path.join(vmRoot, "new.ts"))).toBe(
                       "export const value = 1;\n",
                     );
-                    expect(yield* fs.readFileString(path.join(vmRoot, ".env"))).toBe(
-                      "SELECTED=fixture\n",
-                    );
-                    expect(yield* fs.exists(path.join(vmRoot, ".env.other"))).toBe(false);
                     expect((yield* git(vmRoot, ["status", "--porcelain"])).stdout).toBe(
                       "MM README\n?? new.ts\n",
                     );
@@ -1412,6 +1514,15 @@ for (const lost of [
                   expect(yield* fs.readFileString(path.join(src, ".env"))).toBe(
                     "SELECTED=fixture\n",
                   );
+                  if (branchStart) {
+                    expect((yield* git(src, ["symbolic-ref", "HEAD"])).stdout.trim()).toBe(
+                      "refs/heads/main",
+                    );
+                    expect((yield* git(src, ["show", ":README"])).stdout).toBe("staged work\n");
+                    expect(
+                      (yield* git(src, ["rev-parse", "refs/remotes/origin/feature"])).stdout.trim(),
+                    ).toBe(branchCommit);
+                  }
                 }
               } else {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({

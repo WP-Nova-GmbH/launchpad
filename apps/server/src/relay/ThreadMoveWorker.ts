@@ -11,6 +11,7 @@ import {
   ThreadId,
   type ThreadMoveDestination,
   ThreadPromptQueue,
+  type ThreadVmStartFrom,
   OrchestrationSession,
 } from "@t3tools/contracts";
 import {
@@ -78,9 +79,12 @@ import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
 import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import {
+  quoteWorkspacePath,
   ThreadWorkspaceOmittedFileError,
   ThreadWorkspaceTransferError,
 } from "./ThreadWorkspaceTransferError.ts";
+import { findRepositoryRemote } from "./ThreadWorkspaceArchive.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { makeThreadTransferAborts } from "./ThreadTransferAbort.ts";
 import {
   ThreadMoveError,
@@ -140,6 +144,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
   const background = yield* ThreadBackgroundLivenessService;
   const provider = yield* ProviderService;
   const runner = yield* ProcessRunner;
+  const gitDriver = yield* GitVcsDriver;
   const registry = yield* ProviderInstanceRegistry;
   const tracked = yield* VmWorkloadTracking;
   const vmAuth = yield* Effect.serviceOption(ThreadVmProviderAuth);
@@ -225,13 +230,59 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     );
     return { directory, manifest, sha256: digest };
   });
+  const fetchStartBranch = Effect.fnUntraced(function* (
+    owner: ThreadMoveOwner,
+    start: ThreadVmStartFrom,
+    repositoryCanonicalKeys: ReadonlyArray<string> | undefined,
+  ) {
+    const hold = yield* captures.get(owner.operationId);
+    if (hold?.phase !== "capturing")
+      return yield* fail(
+        owner.threadId,
+        "The source checkout changed after its snapshot admission.",
+      );
+    const cwd = hold.checkoutRoot;
+    let remote: string | undefined;
+    for (const key of repositoryCanonicalKeys ?? []) {
+      remote = yield* findRepositoryRemote(cwd, key).pipe(
+        Effect.provideService(ProcessRunner, runner),
+      );
+      if (remote !== undefined) break;
+    }
+    if (remote === undefined)
+      return yield* fail(
+        owner.threadId,
+        "This checkout has no Git remote for the project's repository, so it can't start from a branch.",
+        true,
+      );
+    const branch = quoteWorkspacePath(start.remoteBranch);
+    yield* gitDriver
+      .fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: start.remoteBranch })
+      .pipe(
+        Effect.mapError(() =>
+          fail(
+            owner.threadId,
+            `Couldn't fetch ${branch} from ${remote}. Check that the branch is pushed and the remote is reachable, then retry.`,
+            true,
+          ),
+        ),
+      );
+    const commit = yield* workspaceGitText(cwd, [
+      "rev-parse",
+      "--verify",
+      `refs/remotes/${remote}/${start.remoteBranch}^{commit}`,
+    ]).pipe(Effect.provideService(ProcessRunner, runner));
+    return { commit, branch: start.newBranch ?? start.remoteBranch };
+  });
   const sourceArchive = Effect.fnUntraced(function* (
     owner: ThreadMoveOwner,
     sealedSha256: string | undefined,
     destination: ThreadMoveDestination,
     gitBackedFiles: boolean,
     baseRepository: string | undefined,
+    repositoryCanonicalKeys: ReadonlyArray<string> | undefined,
   ) {
+    const start = destination.kind === "vm" ? destination.startFrom : undefined;
     const target = operationPath(owner, "source");
     if (yield* fs.exists(target)) {
       const saved = yield* inspectArchive(
@@ -284,8 +335,17 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           true,
         );
     }
+    if (start && !gitBackedFiles)
+      return yield* fail(
+        owner.threadId,
+        "This private VM can't start from a branch yet. Update the VM runner, or start from your local checkout.",
+        true,
+      );
     if (gitBackedFiles && destination.kind === "vm" && environmentFiles === undefined)
       return yield* fail(owner.threadId, "This move cannot use a Git-backed archive.", true);
+    const startFrom = start
+      ? yield* fetchStartBranch(owner, start, repositoryCanonicalKeys)
+      : undefined;
     const exported = yield* archive
       .exportSource(
         {
@@ -297,6 +357,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           ...(baseRepository ? { baseRepository } : {}),
           ...(environmentFiles ? { skipLocalDirectories: true, environmentFiles } : {}),
           ...(source ? { environmentFileCheckoutKey: source.checkoutKey } : {}),
+          ...(startFrom ? { startFrom } : {}),
         },
         provider,
       )
@@ -1088,9 +1149,10 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         );
         return yield* error;
       }
+      const repositoryCanonicalKeys = move.repositoryCanonicalKeys;
       const baseRepository =
         encodingPolicy === "workspace-git-thin-v4-8MiB"
-          ? threadGithubRepository(move.repositoryCanonicalKeys)
+          ? threadGithubRepository(repositoryCanonicalKeys)
           : undefined;
       const priorCapture = yield* captures.get(owner.operationId);
       const sealedSha256 =
@@ -1179,6 +1241,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           head.destination,
           encodingPolicy !== "v1-64MiB" && encodingPolicy !== "workspace-raw-v2-8MiB",
           baseRepository,
+          repositoryCanonicalKeys,
         );
         // Reused archives must still match the exact frozen placement and event head.
         yield* verifySourceOwner(owner, saved);

@@ -39,6 +39,7 @@ import {
   type FetchWorkspaceBase,
   importThreadWorkspace,
 } from "./ThreadWorkspaceTransfer.ts";
+import { exportRefWorkspace } from "./ThreadRefWorkspaceExport.ts";
 import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import { attachmentRelativePath } from "../attachmentStore.ts";
@@ -81,6 +82,7 @@ export function makeThreadTransferArchive(
     readonly environmentFileCheckoutKey?: string;
     readonly gitBackedFiles?: true;
     readonly baseRepository?: string;
+    readonly startFrom?: { readonly commit: string; readonly branch: string };
   }) {
     yield* assertWorkflowThreadReleased(sql, input.threadId).pipe(
       Effect.mapError((error) => fail(error.message)),
@@ -283,7 +285,7 @@ export function makeThreadTransferArchive(
         if (prior.length)
           return yield* fail("Existing provider work has no transferable native conversation.");
       }
-      const exportWorkspace = (gitBackedFiles?: true) =>
+      const exportCheckout = (gitBackedFiles?: true) =>
         exportThreadWorkspace({
           threadId: input.threadId,
           workspaceRoot,
@@ -304,6 +306,22 @@ export function makeThreadTransferArchive(
               }
             : {}),
         });
+      const startFrom = input.startFrom;
+      const exportWorkspace = (gitBackedFiles?: true) =>
+        startFrom
+          ? exportRefWorkspace({
+              threadId: input.threadId,
+              workspaceRoot,
+              artifactRoot: directory,
+              startCommit: startFrom.commit,
+              branch: startFrom.branch,
+              environmentFiles: input.environmentFiles ?? [],
+              ...(input.environmentFileCheckoutKey
+                ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
+                : {}),
+              ...(input.baseRepository ? { baseRepository: input.baseRepository } : {}),
+            })
+          : exportCheckout(gitBackedFiles);
       let workspace = yield* exportWorkspace(input.gitBackedFiles);
       let manifest: ThreadTransferArchiveManifest = {
         format: "launchpad-thread-transfer-v1",
@@ -319,6 +337,10 @@ export function makeThreadTransferArchive(
       ) {
         // Decide before sealing so retries can reuse the same archive and encoding policy.
         yield* fs.remove(workspace.directory, { recursive: true });
+        if (startFrom)
+          return yield* fail(
+            "This branch has too many files to start a private VM from it. Start from your local checkout instead.",
+          );
         workspace = yield* exportWorkspace();
         manifest = { ...manifest, workspace: workspace.manifest };
         encoded = yield* encodeManifest(manifest);

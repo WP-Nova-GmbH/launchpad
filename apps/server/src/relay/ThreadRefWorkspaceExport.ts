@@ -37,6 +37,14 @@ type StartBlob = {
   readonly path: string;
 };
 
+const compareScanOrder = (left: WorkspaceFile, right: WorkspaceFile) => {
+  const a = left.path.split("/"),
+    b = right.path.split("/");
+  for (let i = 0; i < Math.min(a.length, b.length); i++)
+    if (a[i] !== b[i]) return a[i]! < b[i]! ? -1 : 1;
+  return a.length - b.length;
+};
+
 const readStartCommit = Effect.fnUntraced(function* (input: {
   readonly root: string;
   readonly threadId: string;
@@ -227,6 +235,9 @@ export const exportRefWorkspace = Effect.fn("exportRefWorkspace")(function* (inp
       tree.blobs.map((blob) => blob.path),
     );
     const files = yield* describeStartFiles(root, tree);
+    const gitBacked = new Set(
+      tree.blobs.flatMap((blob) => (blob.mode === "120000" ? [] : [blob.path])),
+    );
     yield* addEnvironmentFiles(
       files,
       yield* copySelectedEnvironmentFiles(
@@ -236,6 +247,7 @@ export const exportRefWorkspace = Effect.fn("exportRefWorkspace")(function* (inp
         input.environmentFileCheckoutKey,
       ),
     );
+    files.sort(compareScanOrder);
     yield* validateWorkspaceFiles(files);
     const indexCommit = yield* writeIndexCommit(builder.temporaryGit, indexTree, input.startCommit);
     const baseCommit = yield* findStartBase(root, input.startCommit, input.baseRepository);
@@ -261,7 +273,9 @@ export const exportRefWorkspace = Effect.fn("exportRefWorkspace")(function* (inp
       bundle: yield* workspaceFileHash(bundlePath),
       index: yield* workspaceFileHash(builder.indexPath),
       files,
-      gitBackedPaths: tree.blobs.flatMap((blob) => (blob.mode === "120000" ? [] : [blob.path])),
+      gitBackedPaths: files.flatMap((file) =>
+        file.kind === "file" && gitBacked.has(file.path) ? [file.path] : [],
+      ),
       ...(input.environmentFiles.length ? { environmentFiles: [...input.environmentFiles] } : {}),
       ...(baseCommit ? { baseCommit } : {}),
     };

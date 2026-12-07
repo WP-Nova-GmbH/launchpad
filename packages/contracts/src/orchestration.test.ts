@@ -126,6 +126,57 @@ it.effect("rejects unsafe and duplicate private VM environment file selections",
   }),
 );
 
+it.effect("accepts Git branch names to start a private VM from and rejects invalid ones", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(ThreadMoveDestination);
+    for (const startFrom of [
+      { remoteBranch: "main" },
+      { remoteBranch: "feature/login-form", newBranch: "t3code/4f2a9c1e" },
+      { remoteBranch: "release-1.2", newBranch: "fix/@scope_v2" },
+    ])
+      assert.deepStrictEqual<unknown>(yield* decode({ kind: "vm", startFrom }), {
+        kind: "vm",
+        startFrom,
+      });
+    for (const remoteBranch of [
+      "",
+      "-main",
+      "HEAD",
+      "@",
+      "a..b",
+      "a b",
+      "a~1",
+      "a^",
+      "a:b",
+      "a?",
+      "a*",
+      "a[b",
+      "a\\b",
+      "a@{1}",
+      "a//b",
+      "/a",
+      "a/",
+      "a.",
+      ".hidden",
+      "a/.hidden",
+      "a.lock",
+      "a/b.lock/c",
+      "tab\tname",
+      "del\u007f",
+      "x".repeat(256),
+    ])
+      assert.ok(
+        yield* Effect.flip(decode({ kind: "vm", startFrom: { remoteBranch } })),
+        remoteBranch,
+      );
+    assert.ok(
+      yield* Effect.flip(
+        decode({ kind: "vm", startFrom: { remoteBranch: "main", newBranch: "-x" } }),
+      ),
+    );
+  }),
+);
+
 it.effect("decodes a dispatch error after its bootstrap thread was deleted", () =>
   Effect.gen(function* () {
     const error = yield* decodeDispatchCommandError({
