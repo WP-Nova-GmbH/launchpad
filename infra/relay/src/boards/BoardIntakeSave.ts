@@ -28,6 +28,13 @@ const selection = (intake: Intake, stateId: string, labels: boolean) => ({
   stateId,
 });
 
+const keepsSelection = (stored: BoardIntakeRecord, intake: Intake) =>
+  stored.grantId === intake.grantId &&
+  stored.teamId === intake.teamId &&
+  stored.stateId === intake.stateId &&
+  stored.inProgressStateId === intake.inProgressStateId &&
+  stored.labelIds.join() === intake.labelIds.join();
+
 const validate = Effect.fnUntraced(function* (connection: Store.Connection, intake: Intake) {
   yield* Sources.validateTrigger(connection, selection(intake, intake.stateId, true));
   if (intake.inProgressStateId === null) return;
@@ -137,7 +144,7 @@ export const saveIntake = Effect.fn("BoardIntakeSave.save")(function* (
     const stored = request.intake.enabled
       ? null
       : (yield* loadBoard(sql, scope.repositoryId))?.intake;
-    if (stored?.grantId === request.intake.grantId)
+    if (stored && keepsSelection(stored, request.intake))
       return {
         connection: null,
         ...(yield* store(scope, userId, request, null, stored.workspaceId)),

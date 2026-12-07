@@ -153,10 +153,18 @@ describe.skipIf(!databaseUrl)("saving board intake (PostgreSQL)", () => {
           asUser("maintainer")(
             saveBoardIntake("repo", { expectedRevision, intake: settings }),
           ).pipe(Effect.provide(api.layer));
+        const refused = (settings: typeof intake) =>
+          Effect.flip(save(revision + 1, settings)).pipe(Effect.map(({ _tag }) => _tag));
         yield* save(revision);
+        expect(yield* refused({ ...intake, enabled: false, stateId: "missing" })).toBe(
+          "WorkflowInvalidError",
+        );
         const sql = (yield* RelayDb).$client;
         yield* sql`UPDATE relay_workflow_repository_grants SET revoked=true`;
-        expect((yield* Effect.flip(save(revision + 1)))._tag).toBe("WorkflowInvalidError");
+        expect(yield* refused(intake)).toBe("WorkflowInvalidError");
+        expect(yield* refused({ ...intake, enabled: false, grantId: "other" })).toBe(
+          "WorkflowInvalidError",
+        );
         const off = yield* save(revision + 1, { ...intake, enabled: false });
         expect(off.board?.intake).toMatchObject({
           enabled: false,
