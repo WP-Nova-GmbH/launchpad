@@ -10,7 +10,7 @@ import {
   type DragStartEvent,
   type UniqueIdentifier,
 } from "@dnd-kit/core";
-import { boardLanes, type BoardLane } from "@t3tools/client-runtime/relay/board";
+import { boardLanes, moveCancellation, type BoardLane } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -20,21 +20,26 @@ import { BoardCardPreview, BoardCardTile } from "./BoardCard";
 import { useFieldFocus } from "./useFieldFocus";
 
 function dragAnnouncements(snapshot: BoardSnapshot): Announcements {
-  const card = (id: UniqueIdentifier) =>
-    snapshot.cards.find(({ cardId }) => cardId === id)?.issue.identifier ?? "The card";
+  const find = (id: UniqueIdentifier) => snapshot.cards.find(({ cardId }) => cardId === id);
+  const card = (id: UniqueIdentifier) => find(id)?.issue.identifier ?? "The card";
   const stage = (id: UniqueIdentifier | undefined) =>
-    snapshot.board?.stages.find(({ stageId }) => stageId === id)?.name;
+    snapshot.board?.stages.find(({ stageId }) => stageId === id);
   return {
     onDragStart: ({ active }) => `Picked up ${card(active.id)}.`,
     onDragOver: ({ active, over }) => {
-      const name = stage(over?.id);
-      return name
-        ? `${card(active.id)} is over ${name}.`
+      const target = stage(over?.id);
+      return target
+        ? `${card(active.id)} is over ${target.name}.`
         : `${card(active.id)} is no longer over a stage.`;
     },
     onDragEnd: ({ active, over }) => {
-      const name = stage(over?.id);
-      return name ? `Dropped ${card(active.id)} on ${name}.` : `Dropped ${card(active.id)}.`;
+      const dropped = find(active.id);
+      const target = stage(over?.id);
+      if (!target) return `Dropped ${card(active.id)}.`;
+      if (dropped?.stageId === target.stageId) return `${card(active.id)} stays in ${target.name}.`;
+      if (dropped && moveCancellation(dropped))
+        return `Moving ${card(active.id)} to ${target.name} needs your confirmation.`;
+      return `Dropped ${card(active.id)} on ${target.name}.`;
     },
     onDragCancel: ({ active }) => `Stopped dragging ${card(active.id)}.`,
   };
