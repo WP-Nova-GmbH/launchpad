@@ -33,6 +33,7 @@ type StageRoutes = {
 export type ReviewRoute = {
   readonly options: ReadonlyArray<ReviewRouteOption>;
   readonly selected: string | null;
+  readonly loading: boolean;
   readonly unavailable: boolean;
   readonly choose: (stageId: string) => void;
 };
@@ -91,6 +92,7 @@ export function useReviewRoute(
   return {
     options,
     selected,
+    loading: loaded === null,
     unavailable: loaded !== null && options.length === 0,
     choose: (stageId) => setChoice({ key, stageId }),
   };
@@ -98,6 +100,7 @@ export function useReviewRoute(
 
 export function ReviewRouteChoice({ route, disabled }: { route: ReviewRoute; disabled: boolean }) {
   const id = useId();
+  if (route.loading) return <p className="text-sm text-muted-foreground">Loading routes…</p>;
   if (route.unavailable)
     return (
       <p className="text-xs text-muted-foreground">

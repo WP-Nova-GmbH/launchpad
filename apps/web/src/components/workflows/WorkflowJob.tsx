@@ -805,6 +805,7 @@ export function WorkflowJob({
     if (
       (operation === "approve" &&
         (!viewerControls.canApprove ||
+          reviewRoute?.loading ||
           (finishing && !completionRetryable) ||
           currentRead.job !== selectedJob ||
           (vmReview &&
@@ -1317,7 +1318,8 @@ export function WorkflowJob({
                 (reviewNeedsInspection ||
                   checkingReview ||
                   waitingForSavedReviewRender ||
-                  manualState.checkpointBlocked))
+                  manualState.checkpointBlocked ||
+                  reviewRoute?.loading))
             }
             onClick={() => {
               if (!recovery.retrying) void respond(recoveryRetry);
@@ -1787,7 +1789,8 @@ export function WorkflowJob({
                 checkingReview ||
                 waitingForSavedReviewRender ||
                 manualState.checkpointBlocked ||
-                approvalPending
+                approvalPending ||
+                reviewRoute?.loading
               }
               onClick={() => void respond("approve")}
             >
