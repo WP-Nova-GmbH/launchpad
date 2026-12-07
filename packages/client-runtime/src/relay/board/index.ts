@@ -5,6 +5,7 @@ export * from "./draft.ts";
 export * from "./operations.ts";
 export * from "./polledStore.ts";
 export * from "./selectors.ts";
+export * from "./settingsSave.ts";
 export * from "./stores.ts";
 export * from "./editorState.ts";
 export * from "./intakeDraft.ts";

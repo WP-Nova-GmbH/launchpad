@@ -31,6 +31,9 @@ const comparedDraft = (draft: BoardDraft) => ({
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
   Equal.equals(comparedDraft(left), comparedDraft(right));
 
+export const sameBoardStage = (left: BoardStage, right: BoardStage) =>
+  Equal.equals(withoutHoldingRoutes(left), withoutHoldingRoutes(right));
+
 export function nextStageName(draft: BoardDraft) {
   const taken = new Set(draft.stages.map((stage) => stage.name.toLowerCase()));
   for (let index = 1; ; index++) {
