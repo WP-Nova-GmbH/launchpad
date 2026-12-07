@@ -159,6 +159,43 @@
   background: var(--primary);
 }
 
+.zone[data-kind="match"] {
+  background: color-mix(in srgb, var(--primary) 7%, transparent);
+}
+
+.facts {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  margin: 0;
+}
+
+.facts > div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--popover);
+  font-size: 13px;
+}
+
+.facts dt {
+  flex: none;
+  width: 56px;
+  color: var(--muted-foreground);
+}
+
+.facts dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+}
+
 .zone[data-kind="review"] .zoneLabel::before,
 .zone[data-kind="answer"] .zoneLabel::before {
   background: var(--warning);
@@ -303,7 +340,7 @@
   font-size: 12px;
 }
 
-.exits {
+.card {
   width: min(360px, 100%);
   padding: 12px 14px;
   border: 1px solid var(--border);
@@ -336,6 +373,10 @@
 .addRoute svg {
   width: 13px;
   height: 13px;
+}
+
+span.route {
+  cursor: default;
 }
 
 .route[data-default] {

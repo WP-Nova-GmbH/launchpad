@@ -11,6 +11,7 @@ import {
   openIntakeEditor,
   settleIntakeSave,
   updateBoardIntakeEditors,
+  type BoardDraft,
   type BoardIntakeEditor,
   type IntakeForm,
   type PolledStore,
@@ -20,7 +21,7 @@ import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-sessi
 import type { Board, BoardIntakeBackfill, BoardSnapshot } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useId } from "react";
+import { useCallback, useEffect, useId, type ReactNode, type Ref } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { searchableSetting } from "../settings/settingsSearch";
@@ -29,19 +30,60 @@ import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import type { BoardCall } from "./boardHooks";
-import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
+import { IntakeFlow } from "./IntakeFlow";
+import {
+  IntakePickers,
+  LandsIn,
+  useIntakeNames,
+  type Grants,
+  type IntakeNames,
+  type PickerAccess,
+} from "./IntakePickers";
+
+export type IntakeFrame = {
+  readonly scope: WorkflowScope;
+  readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
+  readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
+};
+
+function IntakeLayout({
+  frame,
+  form,
+  children,
+}: {
+  frame: IntakeFrame;
+  form: IntakeForm;
+  children: (names: IntakeNames) => ReactNode;
+}) {
+  const names = useIntakeNames(frame.scope, form);
+  const { draft } = frame.landing;
+  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+      <IntakeFlow
+        form={form}
+        names={names}
+        landingName={landing?.name.trim() || "Untitled stage"}
+        headingId={frame.heading.id}
+        headingRef={frame.heading.ref}
+      />
+      <div className="flex min-w-0 flex-col gap-4 rounded-xl border p-4">{children(names)}</div>
+    </div>
+  );
+}
 
 export function BoardIntakeSettings({
-  scope,
+  frame,
   call,
   store,
   board,
 }: {
-  scope: WorkflowScope;
+  frame: IntakeFrame;
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   board: Board;
 }) {
+  const { scope } = frame;
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) => client.repository(token, scope.repositoryId),
     [scope.repositoryId],
@@ -59,30 +101,42 @@ export function BoardIntakeSettings({
       onRetry={() => void sources.refresh()}
     />
   ) : null;
-  if (!sources.snapshot) return sourcesError ?? <Spinner />;
   const needsGrant = board.intake?.needsGrant === true;
   const offOnly = grants.length === 0;
-  if (offOnly && board.intake?.enabled !== true)
+  if (!sources.snapshot || (offOnly && board.intake?.enabled !== true))
     return (
-      <>
-        {sourcesError}
-        <MissingGrant needsGrant={needsGrant} granted={false} />
-      </>
+      <IntakeLayout frame={frame} form={intakeFormOf(board, "")}>
+        {() =>
+          sources.snapshot ? (
+            <>
+              {sourcesError}
+              <MissingGrant needsGrant={needsGrant} granted={false} />
+              <LandsIn {...frame.landing} />
+            </>
+          ) : (
+            (sourcesError ?? <Spinner />)
+          )
+        }
+      </IntakeLayout>
     );
   return (
-    <>
-      {sourcesError}
-      {offOnly || needsGrant ? <MissingGrant needsGrant={needsGrant} granted={!offOnly} /> : null}
-      <IntakeSettingsForm
-        scope={scope}
-        call={call}
-        store={store}
-        board={board}
-        grants={grants}
-        offOnly={offOnly}
-        refreshSources={sources.refresh}
-      />
-    </>
+    <IntakeSettingsForm
+      frame={frame}
+      call={call}
+      store={store}
+      board={board}
+      grants={grants}
+      offOnly={offOnly}
+      alerts={
+        <>
+          {sourcesError}
+          {offOnly || needsGrant ? (
+            <MissingGrant needsGrant={needsGrant} granted={!offOnly} />
+          ) : null}
+        </>
+      }
+      refreshSources={sources.refresh}
+    />
   );
 }
 
@@ -206,32 +260,65 @@ async function saveIntake({
   }
 }
 
-function IntakeSettingsForm({
-  scope,
-  call,
-  store,
-  board,
-  grants,
-  offOnly,
-  refreshSources,
-}: {
-  scope: WorkflowScope;
+type IntakeFormProps = {
+  frame: IntakeFrame;
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   board: Board;
   grants: Grants;
   offOnly: boolean;
+  alerts: ReactNode;
   refreshSources: () => Promise<void>;
+};
+
+function IntakeSettingsForm(props: IntakeFormProps) {
+  const grantId = props.grants[0]?.grant.grantId ?? "";
+  const { editor, change } = useIntakeEditor(props.frame.scope, props.board, grantId);
+  return (
+    <IntakeLayout frame={props.frame} form={editor?.draft ?? intakeFormOf(props.board, grantId)}>
+      {(names) =>
+        editor ? (
+          <IntakeEditorForm
+            {...props}
+            grantId={grantId}
+            editor={editor}
+            change={change}
+            names={names}
+          />
+        ) : (
+          <Spinner />
+        )
+      }
+    </IntakeLayout>
+  );
+}
+
+function IntakeEditorForm({
+  frame,
+  call,
+  store,
+  board,
+  grants,
+  offOnly,
+  alerts,
+  refreshSources,
+  grantId,
+  editor,
+  change,
+  names,
+}: IntakeFormProps & {
+  grantId: string;
+  editor: BoardIntakeEditor;
+  change: IntakeChange;
+  names: IntakeNames;
 }) {
-  const grantId = grants[0]?.grant.grantId ?? "";
-  const { editor, change } = useIntakeEditor(scope, board, grantId);
-  if (!editor) return <Spinner />;
+  const { scope } = frame;
   const { draft: form, saving, error } = editor;
   const dirty = intakeEditorDirty(editor);
-  const grantAvailable = grants.some(({ grant }) => grant.grantId === form.grantId);
+  const grant = grants.find((entry) => entry.grant.grantId === form.grantId);
   const edit = (patch: Partial<IntakeForm>) =>
     change((current) => ({ ...current, draft: { ...current.draft, ...patch }, error: null }));
-  const problem = intakeFormProblem(form, grantAvailable);
+  const problem = intakeFormProblem(form, !!grant);
   const pickerProps: PickerAccess = {
     scope,
     grantId: form.grantId,
@@ -250,6 +337,7 @@ function IntakeSettingsForm({
         void saveIntake({ scope, call, store, board, grantId, draft: form, change });
       }}
     >
+      {alerts}
       {error ? <WorkflowAlert title="Could not save intake">{error}</WorkflowAlert> : null}
       <IntakeSwitch
         enabled={form.enabled}
@@ -259,12 +347,14 @@ function IntakeSettingsForm({
       {offOnly ? null : (
         <IntakePickers
           grants={grants}
-          grantAvailable={grantAvailable}
+          grantAvailable={!!grant}
           pickerProps={pickerProps}
           form={form}
+          names={names}
           edit={edit}
         />
       )}
+      <LandsIn {...frame.landing} />
       <IntakeFooter
         board={board}
         saved={!dirty && editor.savedRevision === board.revision}
@@ -275,7 +365,25 @@ function IntakeSettingsForm({
           change((current) => discardIntakeDraft(current, intakeFormOf(board, grantId)))
         }
       />
+      {grant && grants.length === 1 ? <WorkspaceFooter name={grant.source.workspaceName} /> : null}
     </form>
+  );
+}
+
+function WorkspaceFooter({ name }: { name: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs">
+      <span className="min-w-0 truncate text-muted-foreground">Linear workspace: {name}</span>
+      <Button
+        size="xs"
+        variant="ghost"
+        render={
+          <Link to="/settings/organization" hash={searchableSetting("workflow-sources").id} />
+        }
+      >
+        Change
+      </Button>
+    </div>
   );
 }
 

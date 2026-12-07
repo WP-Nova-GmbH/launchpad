@@ -11,7 +11,6 @@ import {
   openBoardEditor,
   reloadBoardEditor,
   setBaseBranch,
-  setLandingStage,
   settleBoardSave,
   updateBoardEditors,
   type BoardDraft,
@@ -25,8 +24,6 @@ import { useEffect, useId, type ReactNode } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
-import { Label } from "../ui/label";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
@@ -162,7 +159,7 @@ export function BoardEditor({
   cards,
   selection,
   onSelect,
-  intakePanel,
+  renderIntake,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
@@ -171,7 +168,11 @@ export function BoardEditor({
   cards: ReadonlyArray<BoardCardSummary>;
   selection: SettingsSelection;
   onSelect: SelectSettings;
-  intakePanel: ReactNode;
+  renderIntake: (landing: {
+    draft: BoardDraft;
+    disabled: boolean;
+    onChange: (draft: BoardDraft) => void;
+  }) => ReactNode;
 }) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
@@ -202,7 +203,7 @@ export function BoardEditor({
           onSelect={(node) => onSelect({ node })}
         />
       </div>
-      {intakeSelected ? intakePanel : null}
+      {intakeSelected ? renderIntake({ draft, disabled: saving, onChange: edit }) : null}
       <BoardForm
         save={() => void saveBoardDraft({ scope, call, store, entry, change })}
         entry={entry}
@@ -212,9 +213,7 @@ export function BoardEditor({
         shownProblem={shownProblem}
         onShowProblem={actions.showProblem}
       >
-        {intakeSelected ? (
-          <LandsIn draft={draft} disabled={saving} onChange={edit} />
-        ) : (
+        {intakeSelected ? null : (
           <StagePanel
             {...shared}
             organizationId={scope.organizationId}
@@ -327,45 +326,6 @@ function StagePanel({
       }}
       onSelectStep={(stepId) => onSelect({ stageId: selected.stageId, stepId })}
     />
-  );
-}
-
-function LandsIn({
-  draft,
-  disabled,
-  onChange,
-}: {
-  draft: BoardDraft;
-  disabled: boolean;
-  onChange: (draft: BoardDraft) => void;
-}) {
-  const id = useId();
-  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
-  return (
-    <div className="grid max-w-sm content-start gap-1.5">
-      <Label id={id}>Lands in</Label>
-      <Select
-        value={draft.landingStageId}
-        disabled={disabled}
-        onValueChange={(value) => {
-          if (typeof value === "string") onChange(setLandingStage(draft, value));
-        }}
-      >
-        <SelectTrigger aria-labelledby={id} aria-describedby={`${id}-help`}>
-          <SelectValue>{landing?.name || "Choose a stage"}</SelectValue>
-        </SelectTrigger>
-        <SelectPopup>
-          {draft.stages.map((stage) => (
-            <SelectItem key={stage.stageId} value={stage.stageId}>
-              {stage.name || "Untitled stage"}
-            </SelectItem>
-          ))}
-        </SelectPopup>
-      </Select>
-      <p id={`${id}-help`} className="text-xs text-muted-foreground">
-        New cards from Linear start here. You can also drag the intake arrow onto a stage.
-      </p>
-    </div>
   );
 }
 

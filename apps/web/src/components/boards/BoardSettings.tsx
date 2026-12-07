@@ -73,24 +73,14 @@ export function BoardSettings({
         cards={snapshot.cards}
         selection={selection}
         onSelect={onSelect}
-        intakePanel={
-          <section aria-labelledby={BOARD_INTAKE_TARGET} className="flex flex-col gap-3">
-            <div className="space-y-1">
-              <h2
-                id={BOARD_INTAKE_TARGET}
-                ref={intakeHeading}
-                tabIndex={-1}
-                className="text-base font-semibold"
-              >
-                Linear intake
-              </h2>
-              <p className="text-sm text-muted-foreground">
-                Linear issues that match become cards in the landing stage.
-              </p>
-            </div>
-            <BoardIntakeSettings scope={scope} call={call} store={store} board={board} />
-          </section>
-        }
+        renderIntake={(landing) => (
+          <BoardIntakeSettings
+            frame={{ scope, landing, heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading } }}
+            call={call}
+            store={store}
+            board={board}
+          />
+        )}
       />
       {board.leftOutWorkflows?.length ? (
         <LeftOutWorkflows workflows={board.leftOutWorkflows} />

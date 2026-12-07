@@ -1,5 +1,9 @@
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
-import type { IntakeForm } from "@t3tools/client-runtime/relay/board";
+import {
+  setLandingStage,
+  type BoardDraft,
+  type IntakeForm,
+} from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { WorkflowRepositorySources, WorkflowSourceSelection } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
@@ -28,12 +32,14 @@ export function IntakePickers({
   grantAvailable,
   pickerProps,
   form,
+  names,
   edit,
 }: {
   grants: Grants;
   grantAvailable: boolean;
   pickerProps: PickerAccess;
   form: IntakeForm;
+  names: IntakeNames;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
@@ -59,7 +65,14 @@ export function IntakePickers({
               edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
             }
           />
-          {form.teamId ? <TeamPickers pickerProps={pickerProps} form={form} edit={edit} /> : null}
+          {form.teamId ? (
+            <TeamPickers
+              pickerProps={pickerProps}
+              form={form}
+              labelNames={names.labels}
+              edit={edit}
+            />
+          ) : null}
         </>
       ) : null}
     </>
@@ -109,13 +122,14 @@ function WorkspaceSelect({
 function TeamPickers({
   pickerProps,
   form,
+  labelNames,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
+  labelNames: ReadonlyMap<string, string>;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
-  const labelNames = useLabelNames(pickerProps.scope, form);
   return (
     <>
       <MetadataPicker
@@ -154,17 +168,54 @@ function TeamPickers({
   );
 }
 
-function useLabelNames(scope: WorkflowScope, form: IntakeForm) {
-  const { grantId, teamId, labelIds } = form;
+export type IntakeNames = {
+  readonly team: string | undefined;
+  readonly state: string | undefined;
+  readonly inProgress: string | undefined;
+  readonly labels: ReadonlyMap<string, string>;
+};
+
+function useSelection(
+  scope: WorkflowScope,
+  grantId: string,
+  teamId: string,
+  stateId: string,
+  labelKey: string,
+) {
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) =>
-      grantId && teamId && labelIds.length > 0
-        ? client.selection(token, scope.repositoryId, { grantId, teamId, labelIds })
+      grantId && teamId
+        ? client.selection(token, scope.repositoryId, {
+            grantId,
+            teamId,
+            ...(stateId ? { stateId } : {}),
+            labelIds: labelKey ? labelKey.split(",") : [],
+          })
         : Effect.succeed<WorkflowSourceSelection | null>(null),
-    [scope.repositoryId, grantId, teamId, labelIds],
+    [scope.repositoryId, grantId, teamId, stateId, labelKey],
   );
-  const { snapshot } = useWorkflowSources(scope.accountId, read);
-  return new Map(snapshot?.labels.map((label) => [label.id, label.name]) ?? []);
+  return useWorkflowSources(scope.accountId, read).snapshot;
+}
+
+const nameOf = (item: { id: string; name: string } | null | undefined, id: string | null) =>
+  item && item.id === id ? item.name : undefined;
+
+export function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
+  const { grantId, teamId, stateId, inProgressStateId } = form;
+  const chosen = useSelection(scope, grantId, teamId, stateId, form.labelIds.join(","));
+  const inProgress = useSelection(
+    scope,
+    inProgressStateId ? grantId : "",
+    teamId,
+    inProgressStateId ?? "",
+    "",
+  );
+  return {
+    team: nameOf(chosen?.team, teamId),
+    state: nameOf(chosen?.state, stateId),
+    inProgress: nameOf(inProgress?.state, inProgressStateId),
+    labels: new Map(chosen?.labels.map((label) => [label.id, label.name]) ?? []),
+  };
 }
 
 function IntakeLabels({
@@ -245,6 +296,45 @@ function InProgressStatus({
           Don't change the issue's status
         </Button>
       ) : null}
+    </div>
+  );
+}
+
+export function LandsIn({
+  draft,
+  disabled,
+  onChange,
+}: {
+  draft: BoardDraft;
+  disabled: boolean;
+  onChange: (draft: BoardDraft) => void;
+}) {
+  const id = useId();
+  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  return (
+    <div className="grid gap-1.5">
+      <Label id={id}>Lands in</Label>
+      <Select
+        value={draft.landingStageId}
+        disabled={disabled}
+        onValueChange={(value) => {
+          if (typeof value === "string") onChange(setLandingStage(draft, value));
+        }}
+      >
+        <SelectTrigger aria-labelledby={id} aria-describedby={`${id}-help`}>
+          <SelectValue>{landing?.name || "Choose a stage"}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {draft.stages.map((stage) => (
+            <SelectItem key={stage.stageId} value={stage.stageId}>
+              {stage.name || "Untitled stage"}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      <p id={`${id}-help`} className="text-xs text-muted-foreground">
+        New cards from Linear start here. You can also drag the intake arrow onto a stage.
+      </p>
     </div>
   );
 }

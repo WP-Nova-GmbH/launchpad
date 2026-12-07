@@ -98,7 +98,7 @@ export function StageExits({
     ? "Picked by the agent, or by you at the Review."
     : "Picked by the agent.";
   return (
-    <section className={styles.exits} aria-labelledby={id}>
+    <section className={styles.card} aria-labelledby={id}>
       <h3 id={id} className="font-medium text-sm">
         Then the card moves to
       </h3>
