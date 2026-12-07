@@ -107,8 +107,8 @@ export function setStageSteps(
 ): BoardDraft {
   const neighbour = neighbourOf(draft, stageId);
   return changeStage(draft, stageId, (stage) => {
-    if (steps.length === 0) return { ...stage, steps, routes: [], defaultRoute: null };
-    if (stage.steps.length > 0 || stage.routes.length > 0 || !neighbour) return { ...stage, steps };
+    if (steps.length === 0 || stage.steps.length > 0 || stage.routes.length > 0 || !neighbour)
+      return { ...stage, steps };
     return { ...stage, steps, routes: [neighbour], defaultRoute: neighbour };
   });
 }
@@ -171,5 +171,6 @@ export const normalizedBoardDraft = (draft: BoardDraft): BoardDraft => ({
     ...stage,
     name: stage.name.trim(),
     description: stage.description.trim(),
+    ...(stage.steps.length === 0 ? { routes: [], defaultRoute: null } : {}),
   })),
 });

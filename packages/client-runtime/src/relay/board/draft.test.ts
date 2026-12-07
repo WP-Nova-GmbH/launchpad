@@ -75,7 +75,7 @@ describe("board draft", () => {
     expect(moveStage(draft, "done", 1)).toBe(draft);
   });
 
-  it("routes a stage that gains its first step to its neighbour, and clears routes when it loses them", () => {
+  it("routes a stage that gains its first step to its neighbour, and saves no routes for holding stages", () => {
     const working = setStageSteps(draft, "todo", [agentStep]);
     expect(routesOf(working, "todo")).toMatchObject({
       routes: ["implement"],
@@ -84,8 +84,16 @@ describe("board draft", () => {
     const lastWorking = setStageSteps(draft, "done", [agentStep]);
     expect(routesOf(lastWorking, "done")).toMatchObject({ routes: ["review"] });
     const holding = setStageSteps(draft, "implement", []);
-    expect(routesOf(holding, "implement")).toMatchObject({ routes: [], defaultRoute: null });
     expect(boardDraftError(holding)).toBeNull();
+    expect(routesOf(normalizedBoardDraft(holding), "implement")).toMatchObject({
+      routes: [],
+      defaultRoute: null,
+    });
+    const swapped = setStageSteps(holding, "implement", [{ ...agentStep, id: "other" }]);
+    expect(routesOf(swapped, "implement")).toMatchObject({
+      routes: ["review", "done"],
+      defaultRoute: "review",
+    });
   });
 
   it("keeps the default route among the routes, never routing a stage to itself", () => {

@@ -313,7 +313,7 @@ function StageRoutes({
         {others.map((other) => (
           <label key={other.stageId} className="flex cursor-pointer items-center gap-2 text-sm">
             <Checkbox
-              checked={stage.routes.includes(other.stageId)}
+              checked={!holding && stage.routes.includes(other.stageId)}
               disabled={disabled || holding}
               onCheckedChange={(checked) =>
                 onChange(
@@ -331,7 +331,7 @@ function StageRoutes({
           </label>
         ))}
       </div>
-      {stage.routes.length > 0 ? (
+      {!holding && stage.routes.length > 0 ? (
         <div className="grid gap-1.5">
           <Label id={`${id}-default`}>Default route</Label>
           <Select
