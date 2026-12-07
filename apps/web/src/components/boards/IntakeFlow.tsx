@@ -27,8 +27,8 @@ function FlowCard({
 }
 
 function MatchFacts({ form, names }: { form: IntakeForm; names: IntakeNames }) {
-  const team = form.teamId ? (names.team ?? "Saved team") : "Not chosen";
-  const status = form.stateId ? (names.state ?? "Saved status") : "Not chosen";
+  const team = form.teamId ? (names.team ?? "Selected team") : "Not chosen";
+  const status = form.stateId ? (names.state ?? "Selected status") : "Not chosen";
   return (
     <section className={styles.zone} data-kind="match" aria-label="It matches when">
       <span className={styles.zoneLabel} aria-hidden>
@@ -55,9 +55,11 @@ function MatchFacts({ form, names }: { form: IntakeForm; names: IntakeNames }) {
                 {names.labels.get(labelId) ?? "Label"}
               </Badge>
             ))}
-            <span className="text-muted-foreground">
-              {form.labelIds.length === 0 ? "Any labels" : "all of these"}
-            </span>
+            {form.labelIds.length === 1 ? null : (
+              <span className="text-muted-foreground">
+                {form.labelIds.length === 0 ? "Any labels" : "all of these"}
+              </span>
+            )}
           </dd>
         </div>
       </dl>
@@ -89,6 +91,9 @@ export function IntakeFlow({
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const status = form.stateId ? (names.state ?? "the intake status") : "the intake status";
+  const labelCount = form.labelIds.length;
+  const withLabels =
+    labelCount === 0 ? "" : labelCount === 1 ? " with the label" : " with the labels";
   return (
     <section className={styles.panel} aria-labelledby={headingId}>
       <header className={styles.header}>
@@ -126,13 +131,13 @@ export function IntakeFlow({
             <span className={styles.route}>
               Linear status
               <ArrowRightIcon aria-hidden />
-              {names.inProgress ?? "Saved status"}
+              {names.inProgress ?? "Selected status"}
             </span>
           </FlowCard>
         ) : null}
         <FlowCard
           title="The card closes when the issue"
-          detail={`Moving it back to ${status}${form.labelIds.length > 0 ? " with the labels" : ""} reopens the same card.`}
+          detail={`Moving it back to ${status}${withLabels} reopens the same card.`}
         >
           {closeReasons(form).map((reason) => (
             <span key={reason} className={styles.route}>
