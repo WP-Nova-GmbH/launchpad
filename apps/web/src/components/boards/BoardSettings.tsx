@@ -19,12 +19,15 @@ import type { BoardCall } from "./boardHooks";
 
 export const BOARD_INTAKE_TARGET = "board-intake-settings";
 
-function useIntakeTarget(scope: WorkflowScope, onHandled: () => void) {
+function useIntakeTarget(scope: WorkflowScope, sourcesSettled: boolean, onHandled: () => void) {
   const wanted = useLocation({
     select: (location) => location.hash.replace(/^#/, "") === BOARD_INTAKE_TARGET,
   });
   const editors = useAtomValue(boardEditorAtom);
-  const ready = editors.accountId === scope.accountId && !!editors.editors[boardEditorKey(scope)];
+  const ready =
+    sourcesSettled &&
+    editors.accountId === scope.accountId &&
+    !!editors.editors[boardEditorKey(scope)];
   const heading = useRef<HTMLHeadingElement>(null);
   const handled = useEffectEvent(onHandled);
   useLayoutEffect(() => {
@@ -54,8 +57,12 @@ export function BoardSettings({
   onSelect: SelectSettings;
   onTargetHandled: () => void;
 }) {
-  const intakeHeading = useIntakeTarget(scope, onTargetHandled);
   const intakeSources = useIntakeSources(scope);
+  const intakeHeading = useIntakeTarget(
+    scope,
+    !!intakeSources.snapshot || !!intakeSources.error,
+    onTargetHandled,
+  );
   const { board } = snapshot;
   if (!board) return null;
   return (
