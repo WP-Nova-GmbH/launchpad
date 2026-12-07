@@ -67,12 +67,15 @@ function MatchFacts({ form, names }: { form: IntakeForm; names: IntakeNames }) {
   );
 }
 
+function labelReason(count: number) {
+  if (count === 0) return [];
+  return [count === 1 ? "loses the label" : "loses a label"];
+}
+
 const closeReasons = (form: IntakeForm) => [
   "is Done",
   "is Canceled",
-  ...(form.labelIds.length === 0
-    ? []
-    : [form.labelIds.length === 1 ? "loses the label" : "loses a label"]),
+  ...labelReason(form.labelIds.length),
   "moves team",
   "is deleted or archived",
 ];

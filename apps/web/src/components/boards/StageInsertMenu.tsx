@@ -25,14 +25,11 @@ export const stepKindIcons = {
   open_pull_request: PullRequestGlyph.pullRequest,
 } satisfies Record<StepKind, unknown>;
 
-export const stepKindOf = (step: WorkflowStep): StepKind =>
-  step.kind === "action"
-    ? step.action === "push"
-      ? "push"
-      : "open_pull_request"
-    : step.kind === "agent" && step.conversation
-      ? "conversation"
-      : step.kind;
+export function stepKindOf(step: WorkflowStep): StepKind {
+  if (step.kind === "action") return step.action === "push" ? "push" : "open_pull_request";
+  if (step.kind === "agent" && step.conversation) return "conversation";
+  return step.kind;
+}
 
 function insertAdvisory(kind: StepKind, steps: ReadonlyArray<WorkflowStep>, index: number) {
   const { agent, push } = workflowPublishingPrerequisites(steps, index);

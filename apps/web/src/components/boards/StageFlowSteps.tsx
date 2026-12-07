@@ -26,8 +26,10 @@ type Models = ReturnType<typeof useWorkflowEditorModels>;
 
 const zoneLabels = { agent: "Agent works", review: "You review", answer: "You answer" } as const;
 
-const zoneKind = (step: WorkflowStep) =>
-  isAutomaticWorkflowStep(step) ? "agent" : step.kind === "review" ? "review" : "answer";
+function zoneKind(step: WorkflowStep) {
+  if (isAutomaticWorkflowStep(step)) return "agent";
+  return step.kind === "review" ? "review" : "answer";
+}
 
 const people = (role: "member" | "maintainer") =>
   role === "member" ? "repository members" : "maintainers";

@@ -96,8 +96,10 @@ export function boardRouteLayout(draft: BoardDraft): BoardRouteLayout {
 
 type StepActor = "agent" | "person" | "action";
 
-const actorOf = (step: WorkflowStep): StepActor =>
-  step.kind === "action" ? "action" : isAutomaticWorkflowStep(step) ? "agent" : "person";
+function actorOf(step: WorkflowStep): StepActor {
+  if (step.kind === "action") return "action";
+  return isAutomaticWorkflowStep(step) ? "agent" : "person";
+}
 
 export const stepStrip = (stage: BoardStage) =>
   stage.steps.map((step) => ({ stepId: step.id, actor: actorOf(step) }));
