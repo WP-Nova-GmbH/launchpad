@@ -2,7 +2,6 @@ import {
   changedBoard,
   changedIntake,
   discardBoardDraft,
-  intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
   openIntakeEditor,
@@ -56,7 +55,7 @@ export function useBoardSave({
   const [notice, setNotice] = useState("");
   const [savedFirst, setSavedFirst] = useState(false);
   const intakeProblem =
-    intake && !intake.saving && intakeEditorDirty(intake)
+    changedIntake(intake) && !intake.saving
       ? intakeFormProblem(intake.draft, intakeGrantAvailable(intake.draft.grantId))
       : null;
   const save = async () => {
@@ -79,7 +78,7 @@ export function useBoardSave({
     );
     const { snapshot } = result;
     if (snapshot) store.update(() => snapshot);
-    void store.refresh();
+    if (result.board?.kind !== "stale") void store.refresh();
     const failed = result.board?.kind === "stale" || result.board?.kind === "refused";
     setSavedFirst(result.board?.kind === "saved");
     if (failed || result.intake?.kind === "refused") return;

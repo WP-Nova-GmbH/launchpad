@@ -2,17 +2,16 @@ import type { BoardSnapshot, SaveBoard, SaveBoardIntake } from "@t3tools/contrac
 import {
   boardDraftOf,
   normalizedBoardDraft,
-  sameBoardDraft,
   sameBoardStage,
   stageDisplayName,
   type BoardDraft,
 } from "./draft.ts";
-import type { BoardEditor, BoardSaveOutcome } from "./editorState.ts";
+import { changedBoard, type BoardEditor, type BoardSaveOutcome } from "./editorState.ts";
 import {
+  changedIntake,
   completeIntakeForm,
   intakeFormOf,
   intakeFormProblem,
-  sameIntakeForm,
   type BoardIntakeEditor,
   type IntakeSaveOutcome,
 } from "./intakeDraft.ts";
@@ -32,12 +31,6 @@ interface BoardSettingsSave {
 
 const BOARD_SAVE_FAILED = "Could not save the board. Try again.";
 const INTAKE_SAVE_FAILED = "Could not save intake. Try again.";
-
-export const changedBoard = (editor: BoardEditor | undefined): editor is BoardEditor =>
-  !!editor && !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft);
-
-export const changedIntake = (editor: BoardIntakeEditor | undefined): editor is BoardIntakeEditor =>
-  !!editor && !sameIntakeForm(editor.baseline, editor.draft);
 
 async function saveDefinition(calls: BoardSettingsCalls, editor: BoardEditor) {
   try {

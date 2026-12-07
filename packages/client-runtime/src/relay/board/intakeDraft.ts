@@ -53,8 +53,11 @@ export const sameIntakeForm = (left: IntakeForm, right: IntakeForm) =>
   left.labelIds.length === right.labelIds.length &&
   left.labelIds.every((labelId, index) => right.labelIds[index] === labelId);
 
-export const intakeEditorDirty = (editor: BoardIntakeEditor | undefined) =>
-  !!editor && (editor.saving || !sameIntakeForm(editor.baseline, editor.draft));
+export const changedIntake = (editor: BoardIntakeEditor | undefined): editor is BoardIntakeEditor =>
+  !!editor && !sameIntakeForm(editor.baseline, editor.draft);
+
+export const intakeEditorDirty = (editor: BoardIntakeEditor | undefined): boolean =>
+  !!editor && (editor.saving || changedIntake(editor));
 
 export function openIntakeEditor(
   editor: BoardIntakeEditor | undefined,

@@ -1,6 +1,7 @@
 import {
   boardDraftProblem,
   boardEditorDirty,
+  changedBoard,
   reloadBoardEditor,
   setBaseBranch,
   type BoardDraft,
@@ -120,7 +121,7 @@ export function BoardEditor(props: BoardEditorProps) {
   const edit = (next: BoardDraft) =>
     change((current) => ({ ...current, draft: next, error: null }));
   const saveProblem = saveProblemOf(
-    { problem: boardDirty && !entry.saving ? problem : null, changed: boardDirty },
+    { problem: !entry.saving && changedBoard(entry) ? problem : null, changed: boardDirty },
     saveState.intakeProblem,
     { problem: actions.showProblem, intake: actions.showIntake },
   );

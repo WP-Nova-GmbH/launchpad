@@ -26,8 +26,11 @@ export const boardEditorKey = (scope: {
   readonly repositoryId: string;
 }) => `${scope.organizationId}/${scope.repositoryId}`;
 
-export const boardEditorDirty = (editor: BoardEditor | undefined) =>
-  !!editor && (editor.saving || !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft));
+export const changedBoard = (editor: BoardEditor | undefined): editor is BoardEditor =>
+  !!editor && !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft);
+
+export const boardEditorDirty = (editor: BoardEditor | undefined): boolean =>
+  !!editor && (editor.saving || changedBoard(editor));
 
 export const hasUnsavedBoardWork = (state: BoardEditorState) =>
   Object.values(state.editors).some(boardEditorDirty) ||
