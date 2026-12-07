@@ -66,6 +66,8 @@ export function makeThreadVmBackupStore(sql: PgClient) {
           AND t.environment_id = b.environment_id AND t.generation = p.generation
           AND t.operation_id IS NULL
           AND v.activity='idle' AND v.observed_at>=clock_timestamp()-interval '2 minutes'
+          AND (EXISTS(SELECT 1 FROM relay_thread_native_checkpoints n WHERE n.thread_id=a.thread_id)
+            OR EXISTS(SELECT 1 FROM relay_thread_history h WHERE h.thread_id=a.thread_id AND h.event_json->>'type'='thread.session-set'))
           AND NOT EXISTS(SELECT 1 FROM relay_thread_commands q WHERE q.thread_id=a.thread_id AND q.receipt_json IS NULL)
           AND NOT EXISTS(SELECT 1 FROM relay_thread_execution_admissions e WHERE e.thread_id=a.thread_id AND NOT e.completed
             AND NOT(e.environment_id=t.environment_id AND e.generation=t.generation AND jsonb_exists(v.inactive_work_ids,e.work_id)))

@@ -176,6 +176,7 @@ import { ThreadArtifactObjectStorage, ThreadArtifactObjectError } from "./Thread
 import type { SandboxInfo } from "e2b";
 import { makeThreadPlacementStore } from "./ThreadPlacementStore.ts";
 import { makeThreadMoveProgressStore } from "./ThreadMoveProgressStore.ts";
+import { mirrorStartedSession } from "./testUtils/startedSession.ts";
 
 // Opt-in real Postgres coverage. The runner must create a dedicated disposable database.
 const decodeClientCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommand);
@@ -3200,6 +3201,7 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
             ),
           ).toContain(f.input.allocationId);
           const backup = makeThreadVmBackupStore(f.sql);
+          yield* mirrorStartedSession(f.sql, f.input.threadId);
           const backupOperationId = yield* backup.enqueueDue(f.input.hostId);
           expect(backupOperationId).not.toBeNull();
           const source = makeThreadVmBackupSourceStore(f.sql, yield* ThreadArtifactObjectStorage),
@@ -3957,9 +3959,37 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
             revision,
             activity: "idle",
           });
+          yield* mirrorStartedSession(f.sql, f.input.threadId);
           yield* backups.enqueueDue(f.input.hostId);
           expect(yield* read(f.input.ownerUserId)).toMatchObject({ backupPhase: "pending" });
         }),
+    );
+
+    it.effect("backs up an idle VM only once its thread has a conversation to save", () =>
+      Effect.gen(function* () {
+        const f = yield* initialSetupFixture;
+        yield* f.prepare;
+        yield* f.setup.begin({
+          allocationId: f.input.allocationId,
+          environmentId: f.environmentId,
+        });
+        yield* f.setup.finish({
+          allocationId: f.input.allocationId,
+          environmentId: f.environmentId,
+          receiptSha256: "a".repeat(64),
+        });
+        const activity = makeThreadVmActivityStore(f.sql);
+        const revision = yield* activity.beginInspection(f.input.allocationId);
+        yield* activity.finishInspection({
+          allocationId: f.input.allocationId,
+          revision,
+          activity: "idle",
+        });
+        const backups = makeThreadVmBackupStore(f.sql);
+        expect(yield* backups.enqueueDue(f.input.hostId)).toBeNull();
+        yield* mirrorStartedSession(f.sql, f.input.threadId);
+        expect(yield* backups.enqueueDue(f.input.hostId)).not.toBeNull();
+      }),
     );
 
     it.effect("suggests only an owned, fresh-idle VM for quota replacement", () =>

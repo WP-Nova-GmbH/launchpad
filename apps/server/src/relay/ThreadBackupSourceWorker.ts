@@ -62,21 +62,22 @@ export const makeThreadBackupSourceWorker = Effect.fn("ThreadBackupSourceWorker.
     }
     if (backup.nativeCheckpointOperationId || backup.phase !== "pending") return;
     if (!tracked) return yield* fail("VM backup requires a tracked workload boundary.");
-    const point = yield* recovery
-      .capture({ ...input, previousOperationId: owner.operationId })
+    const cancel = transport
+      .cancel(input, { operationId: backup.operationId })
       .pipe(
-        Effect.catchTag("ThreadVmQueuedWork", () =>
-          transport
-            .cancel(input, { operationId: backup.operationId })
-            .pipe(
-              Effect.flatMap((ack) =>
-                matches(ack) && ack.canActivate && ack.nativeCheckpointOperationId === null
-                  ? Effect.succeed(undefined)
-                  : fail("Relay acknowledged another backup cancellation."),
-              ),
-            ),
+        Effect.flatMap((ack) =>
+          matches(ack) && ack.canActivate && ack.nativeCheckpointOperationId === null
+            ? Effect.succeed(undefined)
+            : fail("Relay acknowledged another backup cancellation."),
         ),
       );
+    const conversation =
+      yield* sql`SELECT 1 FROM provider_session_runtime WHERE thread_id=${threadId}
+      UNION ALL SELECT 1 FROM projection_turns WHERE thread_id=${threadId} LIMIT 1`;
+    if (!conversation.length) return yield* cancel;
+    const point = yield* recovery
+      .capture({ ...input, previousOperationId: owner.operationId })
+      .pipe(Effect.catchTag("ThreadVmQueuedWork", () => cancel));
     if (!point) return;
     const ack = yield* transport.freeze(input, { operationId: backup.operationId, ...point });
     if (!matches(ack) || ack.nativeCheckpointOperationId !== point.nativeCheckpointOperationId)
