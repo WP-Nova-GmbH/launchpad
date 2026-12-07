@@ -292,10 +292,15 @@ function StaleBoard({
       variant="warning"
       actions={
         <>
-          <Button size="sm" onClick={() => onReload(true)}>
+          <Button size="sm" disabled={entry.saving} onClick={() => onReload(true)}>
             Reload and keep my edits
           </Button>
-          <Button size="sm" variant="outline" onClick={() => onReload(false)}>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={entry.saving}
+            onClick={() => onReload(false)}
+          >
             Reload and discard my edits
           </Button>
         </>
