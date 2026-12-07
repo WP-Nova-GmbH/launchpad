@@ -61,7 +61,13 @@ export function createClosedCards(
     async refresh(openCardIds: ReadonlyArray<string>) {
       open = new Set(openCardIds);
       if (!state.loaded) return;
-      const newest = stillClosed((await readPage(undefined).catch(() => null))?.cards ?? []);
+      const page = await readPage(undefined).catch(() => null);
+      const newest = stillClosed(page?.cards ?? []);
+      const shown = new Set(state.cards.map(({ cardId }) => cardId));
+      if (page && !page.cards.some(({ cardId }) => shown.has(cardId))) {
+        publish({ ...state, cards: newest, nextCursor: page.nextCursor });
+        return;
+      }
       const fresh = new Set(newest.map(({ cardId }) => cardId));
       publish({
         ...state,

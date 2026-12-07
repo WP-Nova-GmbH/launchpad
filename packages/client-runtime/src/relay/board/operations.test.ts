@@ -316,4 +316,19 @@ describe("closed cards", () => {
     await more;
     expect(shown()).toEqual(["1"]);
   });
+
+  it("starts over from the newest page when more cards closed than it holds", async () => {
+    const { closed, replies, page, shown } = answeredOutOfOrder();
+    const first = closed.loadMore();
+    replies[0].resolve(page(["old"]));
+    await first;
+    const refreshed = closed.refresh([]);
+    replies[1].resolve(page(["new-1", "new-2"], "b"));
+    await refreshed;
+    expect(closed.getSnapshot().nextCursor).toBe("b");
+    const more = closed.loadMore();
+    replies[2].resolve(page(["new-3", "old"]));
+    await more;
+    expect(shown()).toEqual(["new-1", "new-2", "new-3", "old"]);
+  });
 });
