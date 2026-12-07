@@ -14,7 +14,7 @@ import { useLocation } from "@tanstack/react-router";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import { BoardEditor } from "./BoardEditor";
 import type { SelectSettings, SettingsSelection } from "./BoardMap";
-import { BoardIntakeSettings } from "./BoardIntakeSettings";
+import { BoardIntakeSettings, useIntakeSources } from "./BoardIntakeSettings";
 import type { BoardCall } from "./boardHooks";
 
 export const BOARD_INTAKE_TARGET = "board-intake-settings";
@@ -55,6 +55,7 @@ export function BoardSettings({
   onTargetHandled: () => void;
 }) {
   const intakeHeading = useIntakeTarget(scope, onTargetHandled);
+  const intakeSources = useIntakeSources(scope);
   const { board } = snapshot;
   if (!board) return null;
   return (
@@ -73,12 +74,15 @@ export function BoardSettings({
         cards={snapshot.cards}
         selection={selection}
         onSelect={onSelect}
+        intakeGrantAvailable={(grantId) =>
+          !intakeSources.snapshot ||
+          intakeSources.grants.some(({ grant }) => grant.grantId === grantId)
+        }
         renderIntake={(landing) => (
           <BoardIntakeSettings
             frame={{ scope, landing, heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading } }}
-            call={call}
-            store={store}
             board={board}
+            sources={intakeSources}
           />
         )}
       />

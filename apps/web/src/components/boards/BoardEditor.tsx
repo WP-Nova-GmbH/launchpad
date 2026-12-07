@@ -1,17 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  boardDraftOf,
   boardDraftProblem,
   boardEditorAtom,
   boardEditorDirty,
   boardEditorKey,
-  boardRequestError,
-  isBoardConflict,
-  normalizedBoardDraft,
   openBoardEditor,
   reloadBoardEditor,
   setBaseBranch,
-  settleBoardSave,
   updateBoardEditors,
   type BoardDraft,
   type BoardDraftProblem,
@@ -20,7 +15,7 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
-import { useEffect, useId, type ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
@@ -28,6 +23,7 @@ import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
+import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
 import { BoardMap, INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
@@ -55,55 +51,6 @@ export function useBoardEditorEntry(scope: WorkflowScope, board: Board | null) {
   return { entry, change };
 }
 
-type EditorChange = ReturnType<typeof useBoardEditorEntry>["change"];
-
-async function saveBoardDraft({
-  scope,
-  call,
-  store,
-  entry,
-  change,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  entry: BoardEditorEntry;
-  change: EditorChange;
-}) {
-  const { repositoryId } = scope;
-  change((current) => ({ ...current, saving: true, error: null }));
-  try {
-    const saved = await call((client, token) =>
-      client.saveBoard({
-        clerkToken: token,
-        repositoryId,
-        payload: {
-          expectedRevision: entry.baseline.revision,
-          definition: normalizedBoardDraft(entry.draft),
-        },
-      }),
-    );
-    const savedBoard = saved.board;
-    if (savedBoard)
-      change((current) => settleBoardSave(current, { kind: "saved", board: savedBoard }));
-    store.update(() => saved);
-    void store.refresh();
-  } catch (cause) {
-    const error = boardRequestError(cause, "Could not save the board. Try again.");
-    if (!isBoardConflict(cause)) {
-      change((current) => settleBoardSave(current, { kind: "refused", error }));
-      return;
-    }
-    const latest = await call((client, token) =>
-      client.readBoard({ clerkToken: token, repositoryId }),
-    ).then(
-      (snapshot) => snapshot.board,
-      () => null,
-    );
-    change((current) => settleBoardSave(current, { kind: "stale", latest, error }));
-  }
-}
-
 const draftProblem = (draft: BoardDraft, models: VmModels) =>
   boardDraftProblem(
     draft,
@@ -117,9 +64,6 @@ const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
   const stage = stageField(stageId, "select");
   return stepId ? [`step:${stepId}:model`, `step:${stepId}:title`, stage] : [stage];
 };
-
-const showProblemLabel = ({ stepId, field }: BoardDraftProblem) =>
-  field === "baseBranch" ? "Show base branch" : stepId ? "Show step" : "Show stage";
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
 
@@ -151,6 +95,36 @@ function selectionActions(
   return { selected: resolvedSelection(draft, selection), select, showProblem };
 }
 
+function saveProblemOf(
+  boardProblem: BoardDraftProblem | null,
+  intakeProblem: string | null,
+  showProblem: (problem: BoardDraftProblem) => void,
+  showIntake: () => void,
+): SaveProblem | null {
+  if (boardProblem)
+    return {
+      message: boardProblem.message,
+      show: boardProblem.stageId || boardProblem.field ? () => showProblem(boardProblem) : null,
+    };
+  return intakeProblem ? { message: intakeProblem, show: showIntake } : null;
+}
+
+type BoardEditorProps = {
+  scope: WorkflowScope;
+  call: BoardCall;
+  store: PolledStore<BoardSnapshot>;
+  board: Board;
+  cards: ReadonlyArray<BoardCardSummary>;
+  selection: SettingsSelection;
+  onSelect: SelectSettings;
+  intakeGrantAvailable: (grantId: string) => boolean;
+  renderIntake: (landing: {
+    draft: BoardDraft;
+    disabled: boolean;
+    onChange: (draft: BoardDraft) => void;
+  }) => ReactNode;
+};
+
 export function BoardEditor({
   scope,
   call,
@@ -159,32 +133,36 @@ export function BoardEditor({
   cards,
   selection,
   onSelect,
+  intakeGrantAvailable,
   renderIntake,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  board: Board;
-  cards: ReadonlyArray<BoardCardSummary>;
-  selection: SettingsSelection;
-  onSelect: SelectSettings;
-  renderIntake: (landing: {
-    draft: BoardDraft;
-    disabled: boolean;
-    onChange: (draft: BoardDraft) => void;
-  }) => ReactNode;
-}) {
+}: BoardEditorProps) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
+  const saveState = useBoardSave({
+    scope,
+    call,
+    store,
+    board,
+    entry,
+    change,
+    intakeGrantAvailable,
+  });
   if (!entry) return <Spinner />;
-  const { draft, saving } = entry;
+  const { draft } = entry;
+  const { saving } = saveState;
   const problem = draftProblem(draft, vmModels);
-  const shownProblem = boardEditorDirty(entry) && !entry.latest && !entry.error ? problem : null;
+  const boardDirty = boardEditorDirty(entry);
+  const shownProblem = boardDirty && !entry.latest && !entry.error ? problem : null;
   const actions = selectionActions(draft, selection, onSelect, fields);
   const edit = (next: BoardDraft) =>
     change((current) => ({ ...current, draft: next, error: null }));
-  const intakeSelected = actions.selected.node === INTAKE_NODE;
+  const saveProblem = saveProblemOf(
+    boardDirty && !entry.saving ? problem : null,
+    saveState.intakeProblem,
+    actions.showProblem,
+    () => void onSelect({ node: INTAKE_NODE }),
+  );
   const shared = { draft, cards, disabled: saving, fields, onChange: edit };
   return (
     <div className="flex flex-col gap-4">
@@ -203,17 +181,16 @@ export function BoardEditor({
           onSelect={(node) => onSelect({ node })}
         />
       </div>
-      {intakeSelected ? renderIntake({ draft, disabled: saving, onChange: edit }) : null}
       <BoardForm
-        save={() => void saveBoardDraft({ scope, call, store, entry, change })}
         entry={entry}
         change={change}
         vmModels={vmModels}
-        problem={problem}
-        shownProblem={shownProblem}
-        onShowProblem={actions.showProblem}
+        saveState={saveState}
+        problem={saveProblem}
       >
-        {intakeSelected ? null : (
+        {actions.selected.node === INTAKE_NODE ? (
+          renderIntake({ draft, disabled: saving, onChange: edit })
+        ) : (
           <StagePanel
             {...shared}
             organizationId={scope.organizationId}
@@ -229,53 +206,43 @@ export function BoardEditor({
 }
 
 function BoardForm({
-  save,
   entry,
   change,
   vmModels,
+  saveState,
   problem,
-  shownProblem,
-  onShowProblem,
   children,
 }: {
-  save: () => void;
   entry: BoardEditorEntry;
-  change: EditorChange;
+  change: ReturnType<typeof useBoardEditorEntry>["change"];
   vmModels: VmModels;
-  problem: BoardDraftProblem | null;
-  shownProblem: BoardDraftProblem | null;
-  onShowProblem: (problem: BoardDraftProblem) => void;
+  saveState: ReturnType<typeof useBoardSave>;
+  problem: SaveProblem | null;
   children: ReactNode;
 }) {
-  const problemId = useId();
-  const { saving } = entry;
-  const dirty = boardEditorDirty(entry);
+  const { saving, parts } = saveState;
   return (
     <form
       noValidate
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!saving && !problem && dirty) save();
+        if (!saving && !problem && parts.length > 0) void saveState.save();
       }}
     >
-      <EditorStatus
+      <StaleBoard
         entry={entry}
-        problem={shownProblem}
-        problemId={problemId}
-        onShowProblem={onShowProblem}
         onReload={(keep) => change((current) => reloadBoardEditor(current, keep))}
       />
       <VmModelsError models={vmModels} />
       {children}
-      <EditorActions
-        dirty={dirty}
+      <BoardSaveBar
+        parts={parts}
         saving={saving}
-        blocked={problem !== null}
-        describedBy={shownProblem ? problemId : undefined}
-        onDiscard={() =>
-          change((current) => ({ ...current, draft: boardDraftOf(current.baseline), error: null }))
-        }
+        problem={problem}
+        error={saveState.error}
+        notice={saveState.notice}
+        onDiscard={saveState.discard}
       />
     </form>
   );
@@ -329,87 +296,31 @@ function StagePanel({
   );
 }
 
-function EditorActions({
-  dirty,
-  saving,
-  blocked,
-  describedBy,
-  onDiscard,
-}: {
-  dirty: boolean;
-  saving: boolean;
-  blocked: boolean;
-  describedBy: string | undefined;
-  onDiscard: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
-      <Button type="button" variant="outline" disabled={!dirty || saving} onClick={onDiscard}>
-        Discard changes
-      </Button>
-      <Button type="submit" disabled={!dirty || saving || blocked} aria-describedby={describedBy}>
-        {saving ? "Saving…" : "Save board"}
-      </Button>
-    </div>
-  );
-}
-
-function EditorStatus({
+function StaleBoard({
   entry,
-  problem,
-  problemId,
-  onShowProblem,
   onReload,
 }: {
   entry: BoardEditorEntry;
-  problem: BoardDraftProblem | null;
-  problemId: string;
-  onShowProblem: (problem: BoardDraftProblem) => void;
   onReload: (keepEdits: boolean) => void;
 }) {
-  if (entry.latest)
-    return (
-      <WorkflowAlert
-        title="This board changed since you started editing"
-        variant="warning"
-        actions={
-          <>
-            <Button type="button" size="sm" onClick={() => onReload(true)}>
-              Reload and keep my edits
-            </Button>
-            <Button type="button" size="sm" variant="outline" onClick={() => onReload(false)}>
-              Reload and discard my edits
-            </Button>
-          </>
-        }
-      >
-        Keeping your edits puts them on top of the latest board, so saving again replaces the other
-        changes with yours.
-      </WorkflowAlert>
-    );
-  if (entry.error)
-    return <WorkflowAlert title="Could not save the board">{entry.error}</WorkflowAlert>;
-  if (problem)
-    return (
-      <WorkflowAlert
-        title="Fix this before saving"
-        variant="warning"
-        announce={false}
-        actions={
-          problem.stageId || problem.field ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onShowProblem(problem)}
-            >
-              {showProblemLabel(problem)}
-            </Button>
-          ) : null
-        }
-      >
-        <span id={problemId}>{problem.message}</span>
-      </WorkflowAlert>
-    );
-  return null;
+  if (!entry.latest) return null;
+  return (
+    <WorkflowAlert
+      title="This board changed since you started editing"
+      variant="warning"
+      actions={
+        <>
+          <Button size="sm" onClick={() => onReload(true)}>
+            Reload and keep my edits
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => onReload(false)}>
+            Reload and discard my edits
+          </Button>
+        </>
+      }
+    >
+      Keeping your edits puts them on top of the latest board, so saving again replaces the other
+      changes with yours.
+    </WorkflowAlert>
+  );
 }
