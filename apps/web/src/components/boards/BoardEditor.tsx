@@ -21,7 +21,6 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
-import type { WorkflowVmModelCatalog } from "@t3tools/contracts/workflows";
 import { useEffect, useId, useState } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { workflowVmModelState } from "../settings/workflowModels";
@@ -35,23 +34,7 @@ import type { BoardCall } from "./boardHooks";
 import { StageEditor, stageDefinition } from "./StageEditor";
 import { StageList } from "./StageList";
 import { useFieldFocus, type RegisterField } from "./useFieldFocus";
-
-function useVmModels(call: BoardCall, repositoryId: WorkflowScope["repositoryId"]) {
-  const [models, setModels] = useState<WorkflowVmModelCatalog | null>(null);
-  useEffect(() => {
-    let current = true;
-    call((client, token) => client.readVmModels({ clerkToken: token, repositoryId })).then(
-      (catalog) => {
-        if (current) setModels(catalog);
-      },
-      () => undefined,
-    );
-    return () => {
-      current = false;
-    };
-  }, [call, repositoryId]);
-  return models;
-}
+import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
 
 export function useBoardEditorEntry(scope: WorkflowScope, board: Board | null) {
   const key = boardEditorKey(scope);
@@ -121,11 +104,12 @@ async function saveBoardDraft({
   }
 }
 
-const draftProblem = (draft: BoardDraft, vmModels: WorkflowVmModelCatalog | null) =>
-  boardDraftProblem(
-    draft,
-    (stage) =>
-      workflowVmModelState(stageDefinition(stage, draft.baseBranch), vmModels).issues[0] ?? null,
+const draftProblem = (draft: BoardDraft, models: VmModels) =>
+  boardDraftProblem(draft, (stage) =>
+    models.loading
+      ? null
+      : (workflowVmModelState(stageDefinition(stage, draft.baseBranch), models.catalog).issues[0] ??
+        null),
   );
 
 const problemFields = ({ stageId, stepId }: BoardDraftProblem) =>
@@ -184,6 +168,7 @@ export function BoardEditor({
         onShowProblem={showProblem}
         onReload={(keep) => change((current) => reloadBoardEditor(current, keep))}
       />
+      <VmModelsError models={vmModels} />
       <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <StageList
           draft={draft}
@@ -202,7 +187,7 @@ export function BoardEditor({
               draft={draft}
               stage={selected}
               selectedStepId={selection.stepId}
-              vmModels={vmModels}
+              vmModels={vmModels.catalog}
               disabled={saving}
               registerField={registerField}
               onSelectStep={(stepId) => setSelection({ stageId: selected.stageId, stepId })}
