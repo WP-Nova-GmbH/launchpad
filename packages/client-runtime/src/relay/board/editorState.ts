@@ -83,8 +83,13 @@ export function reloadBoardEditor(editor: BoardEditor, keepEdits: boolean): Boar
   };
 }
 
-export const discardBoardDraft = (editor: BoardEditor, board: Board) =>
-  openBoardEditor(undefined, board.revision > editor.baseline.revision ? board : editor.baseline);
+export function discardBoardDraft(editor: BoardEditor, board: Board) {
+  const newest = [board, editor.latest].reduce<Board>(
+    (left, right) => (right && right.revision > left.revision ? right : left),
+    editor.baseline,
+  );
+  return openBoardEditor(undefined, newest);
+}
 
 function accountEditors(registry: AtomRegistry.AtomRegistry, accountId: string) {
   const state = registry.get(boardEditorAtom);

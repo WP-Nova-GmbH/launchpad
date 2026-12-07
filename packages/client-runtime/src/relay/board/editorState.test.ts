@@ -102,10 +102,11 @@ describe("board editor state", () => {
       draft: renameStage(board, "todo", "Backlog"),
     };
     const stale = settleBoardSave(edited, { kind: "stale", latest: newer, error: "Changed" });
-    const discarded = discardBoardDraft(stale, newer);
+    const discarded = discardBoardDraft(stale, board);
     expect(discarded).toMatchObject({ baseline: newer, latest: null, error: null });
     expect(boardEditorDirty(discarded)).toBe(false);
     expect(discardBoardDraft(edited, board).draft.stages[0]?.name).toBe("Todo");
     expect(discardBoardDraft({ ...edited, baseline: newer }, board).baseline).toBe(newer);
+    expect(discardBoardDraft(edited, newer).baseline).toBe(newer);
   });
 });
