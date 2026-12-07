@@ -5,7 +5,11 @@ import {
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
+import {
+  BOARD_SNAPSHOT_CARD_LIMIT,
+  type Board,
+  type BoardSnapshot,
+} from "@t3tools/contracts/boards";
 import { useLocation } from "@tanstack/react-router";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import { BoardEditor } from "./BoardEditor";
@@ -51,9 +55,17 @@ export function BoardSettings({
   return (
     <div className="flex flex-col gap-8">
       <section aria-labelledby="board-stages-settings" className="flex flex-col gap-3">
-        <h2 id="board-stages-settings" className="text-base font-semibold">
-          Stages
-        </h2>
+        <div className="space-y-1">
+          <h2 id="board-stages-settings" className="text-base font-semibold">
+            Stages
+          </h2>
+          {snapshot.truncated ? (
+            <p className="text-sm text-muted-foreground">
+              Card counts here cover only the first {BOARD_SNAPSHOT_CARD_LIMIT} open cards. If a
+              stage you remove still holds cards, saving is refused.
+            </p>
+          ) : null}
+        </div>
         <BoardEditor scope={scope} call={call} store={store} board={board} cards={snapshot.cards} />
       </section>
       <section aria-labelledby={BOARD_INTAKE_TARGET} className="flex flex-col gap-3">
