@@ -26,9 +26,15 @@ function FlowCard({
   );
 }
 
+function labelNote(count: number) {
+  if (count === 1) return null;
+  return count === 0 ? "Any labels" : "all of these";
+}
+
 function MatchFacts({ form, names }: { form: IntakeForm; names: IntakeNames }) {
   const team = form.teamId ? (names.team ?? "Selected team") : "Not chosen";
   const status = form.stateId ? (names.state ?? "Selected status") : "Not chosen";
+  const note = labelNote(form.labelIds.length);
   return (
     <section className={styles.zone} data-kind="match" aria-label="It matches when">
       <span className={styles.zoneLabel} aria-hidden>
@@ -55,11 +61,7 @@ function MatchFacts({ form, names }: { form: IntakeForm; names: IntakeNames }) {
                 {names.labels.get(labelId) ?? "Label"}
               </Badge>
             ))}
-            {form.labelIds.length === 1 ? null : (
-              <span className="text-muted-foreground">
-                {form.labelIds.length === 0 ? "Any labels" : "all of these"}
-              </span>
-            )}
+            {note ? <span className="text-muted-foreground">{note}</span> : null}
           </dd>
         </div>
       </dl>
