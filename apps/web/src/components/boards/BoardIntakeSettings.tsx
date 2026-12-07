@@ -295,18 +295,21 @@ function IntakeFooter({
   canSave: boolean;
   onDiscard: () => void;
 }) {
-  const backfill = board.intake?.backfill;
+  const backfill = board.intake?.enabled ? board.intake.backfill : null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-      <p role="status" className="text-xs text-muted-foreground">
-        {saved
-          ? "Intake saved."
-          : backfill
-            ? backfill.outcome === "done"
-              ? `The last catch-up created ${backfill.cards} cards.`
-              : `The last catch-up failed: ${backfill.detail}`
-            : null}
-      </p>
+      <div role="status" className="grid gap-0.5 text-xs">
+        {saved ? <p className="text-muted-foreground">Intake saved.</p> : null}
+        {backfill ? (
+          <p
+            className={
+              backfill.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground"
+            }
+          >
+            {backfill.detail}
+          </p>
+        ) : null}
+      </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" variant="outline" disabled={!dirty || saving} onClick={onDiscard}>
           Discard changes
