@@ -200,8 +200,8 @@ function IntakeHandle({
       data-dragging={isDragging || undefined}
       aria-hidden
       style={{
-        left: end.arc ? end.x : end.x - 10,
-        top: end.arc ? end.y - 10 : end.y,
+        left: end.arc ? end.x : end.x - 18,
+        top: end.arc ? end.y - 18 : end.y,
         transform: CSS.Translate.toString(transform),
       }}
       {...listeners}

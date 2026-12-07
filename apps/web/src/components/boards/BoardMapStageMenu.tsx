@@ -109,7 +109,8 @@ export function BoardMapStageMenu({ stageId, ...props }: StageMenuProps & { stag
             <span>Remove stage</span>
             {blocked ? (
               <span id={reasonId} className="text-muted-foreground text-xs">
-                Still holds {cardCount(openCards)}. Move them to another stage first.
+                Still holds {cardCount(openCards)}. Move {openCards === 1 ? "it" : "them"} to
+                another stage first.
               </span>
             ) : null}
           </span>

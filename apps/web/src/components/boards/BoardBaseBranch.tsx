@@ -34,7 +34,7 @@ export function BoardBaseBranch({
           onValueChange={(value) => onChange(value === "specific" ? (baseBranch ?? "") : null)}
         >
           <SelectTrigger
-            size="xs"
+            size="compact"
             aria-labelledby={id}
             ref={(node) => registerField("baseBranch:mode", node)}
           >
@@ -49,7 +49,7 @@ export function BoardBaseBranch({
       {specific ? (
         <div className="w-48">
           <Input
-            size="sm"
+            size="compact"
             ref={(node) => registerField("baseBranch", node)}
             value={baseBranch}
             disabled={disabled}
