@@ -2,7 +2,7 @@ import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
 import {
   addStage,
-  boardDraftError,
+  boardDraftProblem,
   boardDraftOf,
   moveStage,
   nextStageName,
@@ -28,6 +28,8 @@ const draft = boardDraftOf(
 );
 const routesOf = (value: typeof draft, stageId: string) =>
   value.stages.find((current) => current.stageId === stageId);
+const boardDraftError = (value: typeof draft) => boardDraftProblem(value)?.message ?? null;
+const workIssue = { stepId: "work", title: "Work", detail: "No VM model." };
 
 describe("board draft", () => {
   it("adds holding stages with unique names, up to the stage limit", () => {
@@ -59,7 +61,11 @@ describe("board draft", () => {
     const single = boardDraftOf(testBoard([stage("only")]));
     expect(removeStage(single, "only")).toBe(single);
     const stranded = removeStage(removeStage(draft, "review"), "done");
-    expect(boardDraftError(stranded)).toBe('"Implement" needs at least one route.');
+    expect(boardDraftProblem(stranded)).toEqual({
+      message: '"Implement" needs at least one route.',
+      stageId: "implement",
+      stepId: null,
+    });
   });
 
   it("reorders stages and keeps each stage's routes in board order", () => {
@@ -118,12 +124,22 @@ describe("board draft", () => {
     expect(boardDraftError(draft)).toBeNull();
     expect(boardDraftError(renameStage(draft, "review", "IMPLEMENT"))).toContain("unique name");
     expect(boardDraftError(renameStage(draft, "review", " implement "))).toContain("unique name");
-    expect(boardDraftError(renameStage(draft, "review", "  "))).toBe("Each stage needs a name.");
+    expect(boardDraftProblem(renameStage(draft, "review", "  "))).toMatchObject({
+      message: "Stage 3 needs a name.",
+      stageId: "review",
+    });
+    expect(boardDraftProblem(renameStage(draft, "done", " review "))).toMatchObject({
+      stageId: "done",
+    });
     expect(
-      boardDraftError(draft, (current) => (current.stageId === "review" ? "No VM model." : null)),
-    ).toBe('"Review": No VM model.');
-    expect(boardDraftError(draft, () => "Never for holding stages")).toBe(
-      '"Implement": Never for holding stages',
+      boardDraftProblem(draft, (current) => (current.stageId === "review" ? workIssue : null)),
+    ).toEqual({
+      message: '"Review", step "Work": No VM model.',
+      stageId: "review",
+      stepId: "work",
+    });
+    expect(boardDraftProblem(draft, () => ({ ...workIssue, title: " " }))?.message).toBe(
+      '"Implement", step "Untitled step": No VM model.',
     );
   });
 

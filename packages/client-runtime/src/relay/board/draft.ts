@@ -1,6 +1,7 @@
 import {
   BOARD_MAX_STAGES,
   boardDefinitionError,
+  boardStageError,
   type Board,
   type BoardStage,
 } from "@t3tools/contracts/boards";
@@ -147,19 +148,61 @@ export const setBaseBranch = (draft: BoardDraft, baseBranch: string | null): Boa
   baseBranch,
 });
 
-export function boardDraftError(
+export interface BoardDraftProblem {
+  readonly message: string;
+  readonly stageId: string | null;
+  readonly stepId: string | null;
+}
+
+export interface BoardStepIssue {
+  readonly stepId: string;
+  readonly title: string;
+  readonly detail: string;
+}
+
+const atStage = (stage: BoardStage, message: string, stepId: string | null = null) => ({
+  message,
+  stageId: stage.stageId,
+  stepId,
+});
+
+function stageNameProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem | null {
+  const names = new Set<string>();
+  for (const [index, stage] of stages.entries()) {
+    if (!stage.name) return atStage(stage, `Stage ${index + 1} needs a name.`);
+    const key = stage.name.toLowerCase();
+    if (names.has(key))
+      return atStage(stage, `Each stage needs a unique name; "${stage.name}" is used twice.`);
+    names.add(key);
+  }
+  return null;
+}
+
+export function boardDraftProblem(
   draft: BoardDraft,
-  stepIssue: (stage: BoardStage) => string | null = () => null,
-): string | null {
-  const blank = draft.stages.find((stage) => stage.name.trim() === "");
-  if (blank) return "Each stage needs a name.";
-  if (draft.baseBranch !== null && !draft.baseBranch.trim()) return "Enter a base branch name.";
-  const definitionError = boardDefinitionError(normalizedBoardDraft(draft));
-  if (definitionError) return definitionError;
-  for (const stage of draft.stages) {
-    if (stage.steps.length === 0) continue;
-    const issue = stepIssue(stage);
-    if (issue) return `"${stage.name}": ${issue}`;
+  stepIssue: (stage: BoardStage) => BoardStepIssue | null = () => null,
+): BoardDraftProblem | null {
+  const normalized = normalizedBoardDraft(draft);
+  const { stages } = normalized;
+  const nameProblem = stageNameProblem(stages);
+  if (nameProblem) return nameProblem;
+  if (draft.baseBranch !== null && !draft.baseBranch.trim())
+    return { message: "Enter a base branch name.", stageId: null, stepId: null };
+  const ids = new Set(stages.map((stage) => stage.stageId));
+  for (const stage of stages) {
+    const error = boardStageError(stage, ids);
+    if (error) return atStage(stage, error);
+  }
+  const definitionError = boardDefinitionError(normalized);
+  if (definitionError) return { message: definitionError, stageId: null, stepId: null };
+  for (const stage of stages) {
+    const issue = stage.steps.length > 0 ? stepIssue(stage) : null;
+    if (issue)
+      return atStage(
+        stage,
+        `"${stage.name}", step "${issue.title.trim() || "Untitled step"}": ${issue.detail}`,
+        issue.stepId,
+      );
   }
   return null;
 }

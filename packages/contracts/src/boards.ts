@@ -61,13 +61,13 @@ export function boardDefinitionError(definition: {
   }
   if (!ids.has(definition.landingStageId)) return "The landing stage is not on this board.";
   for (const stage of stages) {
-    const error = stageError(stage, ids);
+    const error = boardStageError(stage, ids);
     if (error) return error;
   }
   return null;
 }
 
-function stageError(stage: BoardStage, stageIds: ReadonlySet<string>): string | null {
+export function boardStageError(stage: BoardStage, stageIds: ReadonlySet<string>): string | null {
   const name = `"${stage.name}"`;
   if (stage.steps.length === 0)
     return stage.routes.length > 0 || stage.defaultRoute !== null

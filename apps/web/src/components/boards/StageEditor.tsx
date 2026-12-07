@@ -14,7 +14,7 @@ import {
 } from "@t3tools/contracts/workflows";
 import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon } from "lucide-react";
-import { useId, useState } from "react";
+import { useId } from "react";
 import { cn, randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
@@ -24,6 +24,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
+import type { RegisterField } from "./useFieldFocus";
 
 type StepKind = "agent" | "conversation" | "input" | "review" | "push" | "open_pull_request";
 
@@ -99,18 +100,23 @@ export function StageEditor({
   organizationId,
   draft,
   stage,
+  selectedStepId,
   vmModels,
   disabled,
+  registerField,
+  onSelectStep: setSelectedStepId,
   onChange,
 }: {
   organizationId: string;
   draft: BoardDraft;
   stage: BoardStage;
+  selectedStepId: string | null;
   vmModels: WorkflowVmModelCatalog | null;
   disabled: boolean;
+  registerField: RegisterField;
+  onSelectStep: (stepId: string | null) => void;
   onChange: (draft: BoardDraft) => void;
 }) {
-  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const definition = stageDefinition(stage, draft.baseBranch);
   const models = useWorkflowEditorModels(definition, vmModels);
   const selected = stage.steps.find((step) => step.id === selectedStepId);
@@ -144,7 +150,7 @@ export function StageEditor({
             disabled={disabled}
             close={() => setSelectedStepId(null)}
             insertPushBranch={() => insert("push", stage.steps.indexOf(selected))}
-            registerField={() => undefined}
+            registerField={(field, node) => registerField(`step:${selected.id}:${field}`, node)}
             change={setSteps}
             onRequestRemove={(step) => {
               setSteps(stage.steps.filter((entry) => entry.id !== step.id));

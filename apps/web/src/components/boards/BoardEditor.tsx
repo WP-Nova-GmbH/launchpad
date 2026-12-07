@@ -1,32 +1,28 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  addStage,
-  boardDraftError,
   boardDraftOf,
+  boardDraftProblem,
   boardEditorAtom,
   boardEditorDirty,
   boardEditorKey,
   boardRequestError,
   isBoardConflict,
-  moveStage,
   normalizedBoardDraft,
   openBoardEditor,
   reloadBoardEditor,
-  removeStage,
   setBaseBranch,
   setLandingStage,
   settleBoardSave,
   updateBoardEditors,
   type BoardDraft,
+  type BoardDraftProblem,
   type BoardEditor as BoardEditorEntry,
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import { BOARD_MAX_STAGES, type Board, type BoardSnapshot } from "@t3tools/contracts/boards";
+import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
 import type { WorkflowVmModelCatalog } from "@t3tools/contracts/workflows";
-import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import { cn, randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
@@ -37,6 +33,8 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { WorkflowVmBaseBranch } from "../workflows/WorkflowVmBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { StageEditor, stageDefinition } from "./StageEditor";
+import { StageList } from "./StageList";
+import { useFieldFocus, type RegisterField } from "./useFieldFocus";
 
 function useVmModels(call: BoardCall, repositoryId: WorkflowScope["repositoryId"]) {
   const [models, setModels] = useState<WorkflowVmModelCatalog | null>(null);
@@ -123,6 +121,20 @@ async function saveBoardDraft({
   }
 }
 
+const draftProblem = (draft: BoardDraft, vmModels: WorkflowVmModelCatalog | null) =>
+  boardDraftProblem(
+    draft,
+    (stage) =>
+      workflowVmModelState(stageDefinition(stage, draft.baseBranch), vmModels).issues[0] ?? null,
+  );
+
+const problemFields = ({ stageId, stepId }: BoardDraftProblem) =>
+  stepId
+    ? [`step:${stepId}:model`, `step:${stepId}:title`, `stage:${stageId}:select`]
+    : [`stage:${stageId}:select`];
+
+type Selection = { readonly stageId: string | null; readonly stepId: string | null };
+
 export function BoardEditor({
   scope,
   call,
@@ -136,21 +148,25 @@ export function BoardEditor({
 }) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
-  const [selectedStageId, setSelectedStageId] = useState<string | null>(null);
+  const [selection, setSelection] = useState<Selection>({ stageId: null, stepId: null });
+  const { registerField, requestFocus } = useFieldFocus();
+  const problemId = useId();
   if (!entry) return <Spinner />;
   const { draft, saving } = entry;
   const selected =
-    draft.stages.find((stage) => stage.stageId === selectedStageId) ?? draft.stages[0];
+    draft.stages.find((stage) => stage.stageId === selection.stageId) ?? draft.stages[0];
   const edit = (next: BoardDraft) =>
     change((current) => ({ ...current, draft: next, error: null }));
-  const problem = boardDraftError(draft, (stage) => {
-    const { issues } = workflowVmModelState(stageDefinition(stage, draft.baseBranch), vmModels);
-    return issues[0]?.detail ?? null;
-  });
+  const problem = draftProblem(draft, vmModels);
   const dirty = boardEditorDirty(entry);
+  const shownProblem = dirty && !entry.latest && !entry.error ? problem : null;
   const save = () => {
     if (saving || problem || !dirty) return;
     void saveBoardDraft({ scope, call, store, entry, change });
+  };
+  const showProblem = (shown: BoardDraftProblem) => {
+    setSelection({ stageId: shown.stageId, stepId: shown.stepId });
+    requestFocus(...problemFields(shown));
   };
   return (
     <form
@@ -163,16 +179,19 @@ export function BoardEditor({
     >
       <EditorStatus
         entry={entry}
-        problem={problem}
-        dirty={dirty}
+        problem={shownProblem}
+        problemId={problemId}
+        onShowProblem={showProblem}
         onReload={(keep) => change((current) => reloadBoardEditor(current, keep))}
       />
       <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <StageList
           draft={draft}
           selectedStageId={selected?.stageId ?? null}
+          problemStageId={shownProblem?.stageId ?? null}
           disabled={saving}
-          onSelect={setSelectedStageId}
+          registerField={registerField}
+          onSelect={(stageId) => setSelection({ stageId, stepId: null })}
           onChange={edit}
         />
         {selected ? (
@@ -182,18 +201,27 @@ export function BoardEditor({
               organizationId={scope.organizationId}
               draft={draft}
               stage={selected}
+              selectedStepId={selection.stepId}
               vmModels={vmModels}
               disabled={saving}
+              registerField={registerField}
+              onSelectStep={(stepId) => setSelection({ stageId: selected.stageId, stepId })}
               onChange={edit}
             />
           </div>
         ) : null}
       </div>
-      <BoardWideSettings draft={draft} disabled={saving} onChange={edit} />
+      <BoardWideSettings
+        draft={draft}
+        disabled={saving}
+        registerField={registerField}
+        onChange={edit}
+      />
       <EditorActions
         dirty={dirty}
         saving={saving}
         blocked={problem !== null}
+        describedBy={shownProblem ? problemId : undefined}
         onDiscard={() =>
           change((current) => ({ ...current, draft: boardDraftOf(current.baseline), error: null }))
         }
@@ -206,11 +234,13 @@ function EditorActions({
   dirty,
   saving,
   blocked,
+  describedBy,
   onDiscard,
 }: {
   dirty: boolean;
   saving: boolean;
   blocked: boolean;
+  describedBy: string | undefined;
   onDiscard: () => void;
 }) {
   return (
@@ -218,7 +248,7 @@ function EditorActions({
       <Button type="button" variant="outline" disabled={!dirty || saving} onClick={onDiscard}>
         Discard changes
       </Button>
-      <Button type="submit" disabled={!dirty || saving || blocked}>
+      <Button type="submit" disabled={!dirty || saving || blocked} aria-describedby={describedBy}>
         {saving ? "Saving…" : "Save board"}
       </Button>
     </div>
@@ -228,12 +258,14 @@ function EditorActions({
 function EditorStatus({
   entry,
   problem,
-  dirty,
+  problemId,
+  onShowProblem,
   onReload,
 }: {
   entry: BoardEditorEntry;
-  problem: string | null;
-  dirty: boolean;
+  problem: BoardDraftProblem | null;
+  problemId: string;
+  onShowProblem: (problem: BoardDraftProblem) => void;
   onReload: (keepEdits: boolean) => void;
 }) {
   if (entry.latest)
@@ -258,143 +290,40 @@ function EditorStatus({
     );
   if (entry.error)
     return <WorkflowAlert title="Could not save the board">{entry.error}</WorkflowAlert>;
-  if (problem && dirty)
+  if (problem)
     return (
-      <WorkflowAlert title="Fix this before saving" variant="warning" announce={false}>
-        {problem}
+      <WorkflowAlert
+        title="Fix this before saving"
+        variant="warning"
+        announce={false}
+        actions={
+          problem.stageId ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onShowProblem(problem)}
+            >
+              {problem.stepId ? "Show step" : "Show stage"}
+            </Button>
+          ) : null
+        }
+      >
+        <span id={problemId}>{problem.message}</span>
       </WorkflowAlert>
     );
   return null;
 }
 
-function StageList({
-  draft,
-  selectedStageId,
-  disabled,
-  onSelect,
-  onChange,
-}: {
-  draft: BoardDraft;
-  selectedStageId: string | null;
-  disabled: boolean;
-  onSelect: (stageId: string) => void;
-  onChange: (draft: BoardDraft) => void;
-}) {
-  return (
-    <section aria-labelledby="board-stages" className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-center justify-between gap-2">
-        <h2 id="board-stages" className="text-sm font-medium">
-          Stages
-        </h2>
-        <Button
-          type="button"
-          size="xs"
-          variant="outline"
-          disabled={disabled || draft.stages.length >= BOARD_MAX_STAGES}
-          onClick={() => {
-            const stageId = randomUUID();
-            onChange(addStage(draft, stageId));
-            onSelect(stageId);
-          }}
-        >
-          <PlusIcon aria-hidden />
-          Add stage
-        </Button>
-      </div>
-      <ol className="flex flex-col gap-1">
-        {draft.stages.map((stage, index) => (
-          <StageListItem
-            key={stage.stageId}
-            draft={draft}
-            stage={stage}
-            index={index}
-            selected={stage.stageId === selectedStageId}
-            disabled={disabled}
-            onSelect={onSelect}
-            onChange={onChange}
-          />
-        ))}
-      </ol>
-    </section>
-  );
-}
-
-function StageListItem({
-  draft,
-  stage,
-  index,
-  selected,
-  disabled,
-  onSelect,
-  onChange,
-}: {
-  draft: BoardDraft;
-  stage: BoardDraft["stages"][number];
-  index: number;
-  selected: boolean;
-  disabled: boolean;
-  onSelect: (stageId: string) => void;
-  onChange: (draft: BoardDraft) => void;
-}) {
-  return (
-    <li
-      className={cn(
-        "flex items-center gap-1 rounded-md border ps-2.5",
-        selected && "border-ring bg-accent",
-      )}
-    >
-      <button
-        type="button"
-        aria-pressed={selected}
-        onClick={() => onSelect(stage.stageId)}
-        className="min-w-0 flex-1 cursor-pointer truncate py-1.5 text-left text-sm outline-none focus-visible:underline"
-      >
-        {stage.name || "Untitled stage"}
-        <span className="ms-2 text-xs text-muted-foreground">
-          {stage.steps.length === 0 ? "Holding" : `${stage.steps.length} steps`}
-        </span>
-      </button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={`Move ${stage.name} earlier`}
-        disabled={disabled || index === 0}
-        onClick={() => onChange(moveStage(draft, stage.stageId, -1))}
-      >
-        <ArrowUpIcon aria-hidden />
-      </Button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost"
-        aria-label={`Move ${stage.name} later`}
-        disabled={disabled || index === draft.stages.length - 1}
-        onClick={() => onChange(moveStage(draft, stage.stageId, 1))}
-      >
-        <ArrowDownIcon aria-hidden />
-      </Button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost-destructive"
-        aria-label={`Remove ${stage.name}`}
-        disabled={disabled || draft.stages.length === 1}
-        onClick={() => onChange(removeStage(draft, stage.stageId))}
-      >
-        <Trash2Icon aria-hidden />
-      </Button>
-    </li>
-  );
-}
-
 function BoardWideSettings({
   draft,
   disabled,
+  registerField,
   onChange,
 }: {
   draft: BoardDraft;
   disabled: boolean;
+  registerField: RegisterField;
   onChange: (draft: BoardDraft) => void;
 }) {
   const id = useId();
@@ -433,7 +362,7 @@ function BoardWideSettings({
         id={`${id}-branch`}
         baseBranch={draft.baseBranch}
         disabled={disabled}
-        registerField={() => undefined}
+        registerField={registerField}
         onChange={(branch) => onChange(setBaseBranch(draft, branch))}
       />
     </section>
