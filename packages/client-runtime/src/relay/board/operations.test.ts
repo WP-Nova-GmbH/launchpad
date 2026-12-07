@@ -1,4 +1,4 @@
-import type { BoardCard, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { BoardCard, BoardSnapshot, ClosedCardPage } from "@t3tools/contracts/boards";
 import { WorkflowConflictError, WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { ManagedRelayRequestFailedError } from "../managedRelay.ts";
@@ -268,5 +268,52 @@ describe("closed cards", () => {
     expect(readPage.mock.calls).toEqual([[undefined], ["a"], [undefined], [undefined]]);
     expect(closed.getSnapshot()).toMatchObject({ nextCursor: null, error: null });
     expect(closed.getSnapshot().cards.map(({ cardId }) => cardId)).toEqual(["2", "4", "1"]);
+  });
+
+  const answeredOutOfOrder = () => {
+    const replies = [
+      deferred<ClosedCardPage>(),
+      deferred<ClosedCardPage>(),
+      deferred<ClosedCardPage>(),
+    ] as const;
+    const waiting = [...replies];
+    const closed = createClosedCards(
+      () => waiting.shift()?.promise ?? Promise.reject(new Error("No more reads")),
+      () => "Could not load closed cards.",
+    );
+    const page = (cardIds: ReadonlyArray<string>, nextCursor: string | null = null) => ({
+      cards: cardIds.map((cardId) => ({ ...moved, cardId })),
+      nextCursor,
+    });
+    const shown = () => closed.getSnapshot().cards.map(({ cardId }) => cardId);
+    return { closed, replies, page, shown };
+  };
+
+  it("lets a refresh that answers late neither hide a closed card nor show a reopened one", async () => {
+    const { closed, replies, page, shown } = answeredOutOfOrder();
+    const first = closed.loadMore();
+    replies[0].resolve(page(["1", "r"]));
+    await first;
+    const older = closed.refresh(["x"]);
+    const newer = closed.refresh(["r"]);
+    replies[2].resolve(page(["x", "1"]));
+    await newer;
+    replies[1].resolve(page(["r", "1"]));
+    await older;
+    expect(shown()).toEqual(["1", "x"]);
+  });
+
+  it("leaves out a reopened card from a page that was already loading", async () => {
+    const { closed, replies, page, shown } = answeredOutOfOrder();
+    const first = closed.loadMore();
+    replies[0].resolve(page(["1"], "a"));
+    await first;
+    const more = closed.loadMore();
+    const refreshed = closed.refresh(["r"]);
+    replies[2].resolve(page(["1"], "a"));
+    await refreshed;
+    replies[1].resolve(page(["r"]));
+    await more;
+    expect(shown()).toEqual(["1"]);
   });
 });

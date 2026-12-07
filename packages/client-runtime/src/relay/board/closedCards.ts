@@ -21,6 +21,9 @@ export function createClosedCards(
   failure: (cause: unknown) => string,
 ) {
   let state = initial;
+  let open = new Set<string>();
+  const stillClosed = (cards: ReadonlyArray<BoardCard>) =>
+    cards.filter(({ cardId }) => !open.has(cardId));
   const listeners = new Set<() => void>();
   const publish = (next: ClosedCardsState) => {
     state = next;
@@ -42,7 +45,10 @@ export function createClosedCards(
         const page = await readPage(cursor);
         const seen = new Set(state.cards.map((card) => card.cardId));
         publish({
-          cards: [...state.cards, ...page.cards.filter((card) => !seen.has(card.cardId))],
+          cards: [
+            ...state.cards,
+            ...stillClosed(page.cards).filter((card) => !seen.has(card.cardId)),
+          ],
           nextCursor: page.nextCursor,
           loaded: true,
           pending: false,
@@ -53,12 +59,13 @@ export function createClosedCards(
       }
     },
     async refresh(openCardIds: ReadonlyArray<string>) {
+      open = new Set(openCardIds);
       if (!state.loaded) return;
-      const newest = (await readPage(undefined).catch(() => null))?.cards ?? [];
-      const replaced = new Set([...openCardIds, ...newest.map(({ cardId }) => cardId)]);
+      const newest = stillClosed((await readPage(undefined).catch(() => null))?.cards ?? []);
+      const fresh = new Set(newest.map(({ cardId }) => cardId));
       publish({
         ...state,
-        cards: [...newest, ...state.cards.filter(({ cardId }) => !replaced.has(cardId))],
+        cards: [...newest, ...stillClosed(state.cards).filter(({ cardId }) => !fresh.has(cardId))],
       });
     },
   };
