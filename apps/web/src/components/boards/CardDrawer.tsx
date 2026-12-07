@@ -18,6 +18,8 @@ import type { RelayOrganizationMember } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
 import { ExternalLinkIcon, OctagonAlertIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
+import { useClientSettings } from "../../hooks/useSettings";
+import { formatAbsoluteTimestamp } from "../../timestampFormat";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
@@ -222,6 +224,7 @@ function VisitHistory({
   visits: ReadonlyArray<StageVisit>;
   members: ReadonlyMap<string, RelayOrganizationMember>;
 }) {
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   return (
     <section aria-labelledby="card-history" className="flex flex-col gap-2">
       <h3 id="card-history" className="text-sm font-medium">
@@ -233,7 +236,7 @@ function VisitHistory({
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <span className="font-medium">{visit.stageName}</span>
               <time dateTime={visit.enteredAt} className="text-xs text-muted-foreground">
-                {new Date(visit.enteredAt).toLocaleString()}
+                {formatAbsoluteTimestamp(visit.enteredAt, timestampFormat)}
               </time>
             </div>
             <p className="text-muted-foreground wrap-anywhere">{entryText(visit, members)}</p>
