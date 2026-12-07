@@ -250,10 +250,7 @@ export function BoardCardScreen(props: Props) {
       >
         {!call ? <BoardSignIn message="Sign in to Launchpad to see this card." /> : null}
         {error ? (
-          <ErrorBanner
-            title={value ? "Could not refresh this card" : "Could not load this card"}
-            message={error}
-          >
+          <ErrorBanner {...(value ? { title: "Could not refresh this card" } : {})} message={error}>
             <MaterialButton label="Retry" onPress={() => void refresh()} />
           </ErrorBanner>
         ) : null}

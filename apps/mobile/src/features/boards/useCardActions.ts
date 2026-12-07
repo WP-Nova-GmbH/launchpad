@@ -27,6 +27,9 @@ interface ChangeOutcomes {
   readonly success: string;
 }
 
+const cardName = (card: BoardCardSummary) =>
+  card.issue.identifier || card.issue.title || "the card";
+
 async function settleChange(outcomes: ChangeOutcomes, change: () => Promise<BoardChange>) {
   try {
     const outcome = await change();
@@ -72,7 +75,7 @@ export function useCardActions(
     if (!call || !store) return;
     const outcomes = {
       failure: "Could not move the card",
-      success: `Moved ${card.issue.identifier} to ${stage.name}.`,
+      success: `Moved ${cardName(card)} to ${stage.name}.`,
     };
     void settle(store, outcomes, () =>
       moveBoardCard(
@@ -90,7 +93,7 @@ export function useCardActions(
     const cancels = moveCancellation(card);
     if (!cancels) return send(card, stage, false);
     Alert.alert(
-      `Move ${card.issue.identifier} to ${stage.name}?`,
+      `Move ${cardName(card)} to ${stage.name}?`,
       `Moving this card cancels ${moveCancellationLabels[cancels]}. The card's history keeps what has been done so far.`,
       [
         { text: "Keep it here", style: "cancel" },
