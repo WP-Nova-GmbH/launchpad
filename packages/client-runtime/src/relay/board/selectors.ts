@@ -38,6 +38,7 @@ export type BoardJobState =
   | "waiting_vm"
   | "running"
   | "needs_you"
+  | "cancelling"
   | "done"
   | "failed"
   | "cancelled";
@@ -46,6 +47,7 @@ export const boardJobStateLabels: Record<BoardJobState, string> = {
   waiting_vm: "Waiting for a VM",
   running: "Running",
   needs_you: "Needs you",
+  cancelling: "Cancelling",
   done: "Done",
   failed: "Failed",
   cancelled: "Cancelled",
@@ -64,11 +66,19 @@ export const boardJobEnded = (job: Pick<BoardCardJob, "status"> | null) =>
 
 export function boardJobState(job: BoardCardJob | null): BoardJobState | null {
   if (!job) return null;
-  if (job.status === "done" || job.status === "failed" || job.status === "cancelled")
+  if (
+    job.status === "done" ||
+    job.status === "failed" ||
+    job.status === "cancelled" ||
+    job.status === "cancelling"
+  )
     return job.status;
   if (job.needsAttention) return "needs_you";
   return waitingStatuses.has(job.status) ? "waiting_vm" : "running";
 }
+
+export const cardJobState = (card: Pick<BoardCardSummary, "job" | "stop">) =>
+  card.stop ? null : boardJobState(card.job);
 
 export const cardStopLabels: Record<CardStop["reason"], string> = {
   job_failed: "The stage's job failed",

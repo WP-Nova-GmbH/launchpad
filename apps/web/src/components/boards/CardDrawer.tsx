@@ -170,8 +170,8 @@ function CurrentState({
       ) : null}
       {summary?.job ? (
         <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-muted-foreground">Current job</span>
-          <BoardJobBadge job={summary.job} />
+          <span className="text-muted-foreground">{summary.stop ? "Last job" : "Current job"}</span>
+          <BoardJobBadge card={summary} />
           <Link
             to="/workflows/$repositoryId/jobs/$jobId"
             params={{ repositoryId: scope.repositoryId, jobId: summary.job.jobId }}

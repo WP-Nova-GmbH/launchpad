@@ -4,6 +4,7 @@ import {
   boardJobState,
   boardLanes,
   canRunStageAgain,
+  cardJobState,
   cardRouteTrail,
   handoffNotePreview,
   intakeNotice,
@@ -68,6 +69,12 @@ describe("card job state", () => {
     expect(boardJobState(job("done"))).toBe("done");
     expect(boardJobState(job("failed"))).toBe("failed");
     expect(boardJobState(job("cancelled"))).toBe("cancelled");
+    expect(boardJobState(job("cancelling", true))).toBe("cancelling");
+  });
+
+  it("leaves the job state to the stop once a card has stopped", () => {
+    expect(cardJobState(card("1", "implement", { job: job("done") }))).toBe("done");
+    expect(cardJobState(card("1", "implement", { job: job("done"), stop: failed }))).toBeNull();
   });
 });
 

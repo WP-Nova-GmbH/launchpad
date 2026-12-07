@@ -1,8 +1,8 @@
 import { useDraggable } from "@dnd-kit/core";
 import {
-  boardJobState,
   boardJobStateLabels,
   canRunStageAgain,
+  cardJobState,
   cardRouteTrail,
   cardStopLabels,
   type BoardJobState,
@@ -35,13 +35,14 @@ const jobBadgeVariants = {
   waiting_vm: "outline",
   running: "info",
   needs_you: "warning",
+  cancelling: "secondary",
   done: "success",
   failed: "error",
   cancelled: "secondary",
 } as const satisfies Record<BoardJobState, string>;
 
-export function BoardJobBadge({ job }: { job: BoardCardSummary["job"] }) {
-  const state = boardJobState(job);
+export function BoardJobBadge({ card }: { card: Pick<BoardCardSummary, "job" | "stop"> }) {
+  const state = cardJobState(card);
   if (!state) return null;
   return (
     <Badge variant={jobBadgeVariants[state]} size="sm">
@@ -199,7 +200,7 @@ export function BoardCardTile({
       <CardStopLine stop={card.stop} />
       <div className="flex min-w-0 items-center justify-between gap-2">
         <RouteTrailView trail={routeTrail} />
-        <BoardJobBadge job={card.job} />
+        <BoardJobBadge card={card} />
       </div>
     </li>
   );
