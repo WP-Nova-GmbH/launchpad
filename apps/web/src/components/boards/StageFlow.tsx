@@ -1,10 +1,7 @@
 import {
   describeStage,
   renameStage,
-  setDefaultRoute,
-  setStageRoutes,
   setStageSteps,
-  type BoardDraft,
   type BoardDraftProblem,
 } from "@t3tools/client-runtime/relay/board";
 import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
@@ -16,12 +13,10 @@ import {
 import { useId } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Badge } from "../ui/badge";
-import { Checkbox } from "../ui/checkbox";
-import { Label } from "../ui/label";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
 import { BoardMapStageMenu, cardCount, type StageMenuProps } from "./BoardMapStageMenu";
 import styles from "./stageFlow.module.css";
+import { StageExits } from "./StageExits";
 import { FlowSteps } from "./StageFlowSteps";
 import { newStep, stageDefinition, type StepKind } from "./stageSteps";
 import type { RegisterField } from "./useFieldFocus";
@@ -205,9 +200,9 @@ export function StageFlow({
           {stage.steps.length >= WORKFLOW_MAX_STEPS ? (
             <p className={styles.limit}>A stage holds {WORKFLOW_MAX_STEPS} steps at most.</p>
           ) : null}
-          <div className={styles.exits}>
-            <StageRoutes draft={draft} stage={stage} disabled={disabled} onChange={onChange} />
-          </div>
+          {stage.steps.length > 0 ? (
+            <StageExits draft={draft} stage={stage} disabled={disabled} onChange={onChange} />
+          ) : null}
         </div>
       </section>
       <StageInspector
@@ -223,79 +218,5 @@ export function StageFlow({
         onSelectStep={onSelectStep}
       />
     </div>
-  );
-}
-
-function StageRoutes({
-  draft,
-  stage,
-  disabled,
-  onChange,
-}: {
-  draft: BoardDraft;
-  stage: BoardStage;
-  disabled: boolean;
-  onChange: (draft: BoardDraft) => void;
-}) {
-  const id = useId();
-  const others = draft.stages.filter((other) => other.stageId !== stage.stageId);
-  const holding = stage.steps.length === 0;
-  const names = new Map(draft.stages.map((entry) => [entry.stageId, entry.name]));
-  return (
-    <fieldset className="flex flex-col gap-2" disabled={disabled || holding}>
-      <legend className="text-sm font-medium">Routes</legend>
-      <p className="text-xs text-muted-foreground">
-        {holding
-          ? "Add a step to let agents send cards on. People can move cards to any stage."
-          : "Where an agent may send a card next. People can still move cards to any stage."}
-      </p>
-      <div className="flex flex-col gap-1.5">
-        {others.map((other) => (
-          <label key={other.stageId} className="flex cursor-pointer items-center gap-2 text-sm">
-            <Checkbox
-              checked={!holding && stage.routes.includes(other.stageId)}
-              disabled={disabled || holding}
-              onCheckedChange={(checked) =>
-                onChange(
-                  setStageRoutes(
-                    draft,
-                    stage.stageId,
-                    checked
-                      ? [...stage.routes, other.stageId]
-                      : stage.routes.filter((route) => route !== other.stageId),
-                  ),
-                )
-              }
-            />
-            {other.name || "Untitled stage"}
-          </label>
-        ))}
-      </div>
-      {!holding && stage.routes.length > 0 ? (
-        <div className="grid gap-1.5">
-          <Label id={`${id}-default`}>Default route</Label>
-          <Select
-            value={stage.defaultRoute ?? ""}
-            onValueChange={(value) => {
-              if (typeof value === "string" && value)
-                onChange(setDefaultRoute(draft, stage.stageId, value));
-            }}
-          >
-            <SelectTrigger aria-labelledby={`${id}-default`}>
-              <SelectValue>
-                {names.get(stage.defaultRoute ?? "") ?? "Choose a default route"}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectPopup>
-              {stage.routes.map((route) => (
-                <SelectItem key={route} value={route}>
-                  {names.get(route) ?? route}
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
-        </div>
-      ) : null}
-    </fieldset>
   );
 }

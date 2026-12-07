@@ -295,7 +295,6 @@
   background: var(--popover);
   color: var(--muted-foreground);
   font-size: 13px;
-  margin-bottom: 16px;
 }
 
 .limit {
@@ -310,6 +309,64 @@
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--popover);
+}
+
+.routes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.route,
+.addRoute {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--background);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.route svg,
+.addRoute svg {
+  width: 13px;
+  height: 13px;
+}
+
+.route[data-default] {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+}
+
+.route[data-default] > svg {
+  color: var(--primary);
+}
+
+.addRoute {
+  border-style: dashed;
+  color: var(--muted-foreground);
+}
+
+.route:hover:not(:disabled),
+.addRoute:hover:not(:disabled) {
+  border-color: var(--ring);
+}
+
+.route:focus-visible,
+.addRoute:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.route:disabled,
+.addRoute:disabled {
+  cursor: default;
+  opacity: 0.5;
 }
 
 .inspectorEmpty {
