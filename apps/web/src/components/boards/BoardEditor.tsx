@@ -92,7 +92,13 @@ function selectionActions(
     if (!shown.stageId) return focus();
     void select({ stageId: shown.stageId, stepId: shown.stepId }).then(focus);
   };
-  return { selected: resolvedSelection(draft, selection), select, showProblem };
+  const selected = resolvedSelection(draft, selection);
+  const returnFocus = (...nodes: ReadonlyArray<HTMLElement>) =>
+    fields.requestFocus(
+      ...nodes,
+      selected.stageId ? stageField(selected.stageId, "select") : INTAKE_NODE,
+    );
+  return { selected, select, showProblem, returnFocus };
 }
 
 function saveProblemOf(
@@ -187,6 +193,7 @@ export function BoardEditor({
         vmModels={vmModels}
         saveState={saveState}
         problem={saveProblem}
+        returnFocus={actions.returnFocus}
       >
         {actions.selected.node === INTAKE_NODE ? (
           renderIntake({ draft, disabled: saving, onChange: edit })
@@ -211,6 +218,7 @@ function BoardForm({
   vmModels,
   saveState,
   problem,
+  returnFocus,
   children,
 }: {
   entry: BoardEditorEntry;
@@ -218,6 +226,7 @@ function BoardForm({
   vmModels: VmModels;
   saveState: ReturnType<typeof useBoardSave>;
   problem: SaveProblem | null;
+  returnFocus: (...nodes: ReadonlyArray<HTMLElement>) => void;
   children: ReactNode;
 }) {
   const { saving, parts } = saveState;
@@ -227,7 +236,13 @@ function BoardForm({
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!saving && !problem && parts.length > 0) void saveState.save();
+        if (saving || problem || parts.length === 0) return;
+        const doc = event.currentTarget.ownerDocument;
+        const focused = doc.activeElement;
+        void saveState.save().then(() => {
+          if (doc.activeElement !== doc.body) return;
+          returnFocus(...(focused instanceof HTMLElement ? [focused] : []));
+        });
       }}
     >
       <StaleBoard
@@ -242,7 +257,10 @@ function BoardForm({
         problem={problem}
         error={saveState.error}
         notice={saveState.notice}
-        onDiscard={saveState.discard}
+        onDiscard={() => {
+          saveState.discard();
+          returnFocus();
+        }}
       />
     </form>
   );

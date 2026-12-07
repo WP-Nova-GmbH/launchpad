@@ -171,11 +171,13 @@ export function IntakeNode({
   intake,
   landingName,
   selected,
+  register,
   onSelect,
 }: {
   intake: Board["intake"];
   landingName: string;
   selected: boolean;
+  register: (node: HTMLButtonElement | null) => void;
   onSelect: () => void;
 }) {
   const id = useId();
@@ -189,6 +191,7 @@ export function IntakeNode({
         aria-label="Linear intake"
         aria-describedby={id}
         aria-pressed={selected}
+        ref={register}
         onClick={onSelect}
       >
         <span className={styles.title}>

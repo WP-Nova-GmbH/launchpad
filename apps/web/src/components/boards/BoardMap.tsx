@@ -275,6 +275,7 @@ function MapNodes({
         intake={intake}
         landingName={names.get(draft.landingStageId) || "the first stage"}
         selected={selectedNode === INTAKE_NODE}
+        register={(node) => fields.registerField(INTAKE_NODE, node)}
         onSelect={() => void onSelect(INTAKE_NODE)}
       />
       <SortableContext
