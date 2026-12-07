@@ -1,9 +1,10 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import {
-  boardJobState,
   boardJobStateLabels,
   boardStage,
   canRunStageAgain,
+  cardAction,
+  cardJobState,
   cardStopLabels,
   moveTargets,
 } from "@t3tools/client-runtime/relay/board";
@@ -62,20 +63,25 @@ function CurrentState({
 }) {
   const { card } = detail;
   const stage = snapshot ? boardStage(snapshot, card.stageId) : undefined;
-  const job = summary?.job ?? null;
-  const jobState = boardJobState(job);
+  const current = summary ?? { ...card, job: null };
+  const { job, stop } = current;
+  const jobState = cardJobState(current);
+  const action = card.state === "open" ? cardAction(current) : null;
   const editable = card.state === "open" && !!summary;
   return (
     <>
-      {card.stop ? (
-        <ErrorBanner title={cardStopLabels[card.stop.reason]} message={card.stop.detail} />
+      {action ? (
+        <Text accessibilityRole="header" className="px-1 text-lg font-t3-bold text-foreground">
+          {action}
+        </Text>
       ) : null}
+      {stop ? <ErrorBanner title={cardStopLabels[stop.reason]} message={stop.detail} /> : null}
       <SettingsSection>
-        {job && jobState ? (
+        {job ? (
           <SettingsRow
             icon="arrow.triangle.branch"
-            label="Current job"
-            value={boardJobStateLabels[jobState]}
+            label={stop ? "Last job" : "Current job"}
+            {...(jobState ? { value: boardJobStateLabels[jobState] } : {})}
             valuePosition="trailing"
             onPress={() => onOpenJob(job.jobId)}
           />

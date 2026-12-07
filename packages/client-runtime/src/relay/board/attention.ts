@@ -1,4 +1,5 @@
 import type { BoardAttentionCard, BoardAttentionList, CardStop } from "@t3tools/contracts/boards";
+import { WAITING_FOR_YOU } from "./selectors.ts";
 
 export const attentionStopReasons: Record<CardStop["reason"], string> = {
   job_failed: "Failed",
@@ -11,7 +12,7 @@ export function attentionReason(card: Pick<BoardAttentionCard, "stopReason" | "j
   if (card.stopReason) return attentionStopReasons[card.stopReason];
   if (card.jobStatus === "awaiting_review") return "Review waiting";
   if (card.jobStatus === "awaiting_input") return "Input waiting";
-  return "Waiting for you";
+  return WAITING_FOR_YOU;
 }
 
 export interface AttentionStageGroup {

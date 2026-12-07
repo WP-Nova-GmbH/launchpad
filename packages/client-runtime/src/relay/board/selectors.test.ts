@@ -4,6 +4,7 @@ import {
   boardJobState,
   boardLanes,
   canRunStageAgain,
+  cardAction,
   cardJobState,
   cardRouteTrail,
   handoffNotePreview,
@@ -75,6 +76,19 @@ describe("card job state", () => {
   it("leaves the job state to the stop once a card has stopped", () => {
     expect(cardJobState(card("1", "implement", { job: job("done") }))).toBe("done");
     expect(cardJobState(card("1", "implement", { job: job("done"), stop: failed }))).toBeNull();
+  });
+
+  it("names what a person has to do for a card", () => {
+    const action = (overrides: Parameters<typeof card>[2]) =>
+      cardAction(card("1", "implement", overrides));
+    expect(action({ job: job("awaiting_review") })).toBe("Answer the Review");
+    expect(action({ job: job("awaiting_input") })).toBe("Answer the Input");
+    expect(action({ job: job("paused", true) })).toBe("Waiting for you");
+    expect(action({ job: job("awaiting_review"), stop: failed })).toBe("Decide what to do");
+    expect(action({ job: null, stop: failed })).toBe("Decide what to do");
+    expect(action({ job: job("running") })).toBeNull();
+    expect(action({ job: job("failed", true) })).toBeNull();
+    expect(action({ job: null })).toBeNull();
   });
 });
 
