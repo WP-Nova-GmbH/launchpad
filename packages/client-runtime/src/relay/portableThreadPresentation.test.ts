@@ -196,6 +196,23 @@ describe("portable navigation", () => {
       }),
     ).toHaveLength(2);
   });
+  it("hides a moved source copy that never received its relay routing", () => {
+    const source = { ...shell("mac"), relayRouting: undefined };
+    const current = shell("vm");
+    expect(select([source, current])).toHaveLength(2);
+    expect(
+      select([source, current], {
+        ...placement,
+        previousLocations: [{ environmentId: "other", generation: 1 }],
+      }),
+    ).toHaveLength(2);
+    expect(
+      select([source, current], {
+        ...placement,
+        previousLocations: [{ environmentId: "mac", generation: 1 }],
+      }),
+    ).toEqual([current]);
+  });
   it("orders same-generation placement responses across writers and retains the generation guard", () => {
     const registry = AtomRegistry.make();
     try {

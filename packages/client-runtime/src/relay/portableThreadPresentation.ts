@@ -176,16 +176,19 @@ export function isPortableThreadSourceLocation(
   placement: RelayPortableThreadPlacement,
   relayUrl: string,
 ): boolean {
+  if (shell.id !== placement.threadId) return false;
   const route = shell.relayRouting;
-  return (
-    shell.id === placement.threadId &&
-    !!route &&
-    (placement.previousLocations?.some(
+  const movedAwayFrom = (generation?: number) =>
+    placement.previousLocations?.some(
       (source) =>
-        source.environmentId === shell.environmentId && source.generation === route.generation,
-    ) === true ||
-      (normalizeSecureRelayUrl(route.relayUrl) === normalizeSecureRelayUrl(relayUrl) &&
-        route.generation <= placement.generation + (placement.operationId === null ? 0 : 1)))
+        source.environmentId === shell.environmentId &&
+        (generation === undefined || source.generation === generation),
+    ) === true;
+  if (!route) return movedAwayFrom();
+  return (
+    movedAwayFrom(route.generation) ||
+    (normalizeSecureRelayUrl(route.relayUrl) === normalizeSecureRelayUrl(relayUrl) &&
+      route.generation <= placement.generation + (placement.operationId === null ? 0 : 1))
   );
 }
 
