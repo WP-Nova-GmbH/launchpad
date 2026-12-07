@@ -1,8 +1,4 @@
-import * as NodeDns from "node:dns";
-import type * as NodeNet from "node:net";
-import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import type { ClaudeVmGatewayErrorCode } from "@t3tools/contracts/relay";
-import { isPrivateNetworkHost } from "@t3tools/shared/hostClassification";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -27,36 +23,6 @@ export class ClaudeGatewayHttp extends Context.Service<
     ) => Effect.Effect<ClaudeVmGatewayErrorCode | null>;
   }
 >()("relay/ClaudeGatewayHttp") {}
-
-type ResolveAll = (
-  hostname: string,
-  options: NodeDns.LookupAllOptions,
-  callback: (error: NodeJS.ErrnoException | null, addresses: NodeDns.LookupAddress[]) => void,
-) => void;
-
-const systemResolveAll: ResolveAll = (hostname, options, callback) =>
-  NodeDns.lookup(hostname, options, callback);
-
-export const makeGuardedLookup =
-  (resolveAll: ResolveAll = systemResolveAll): NodeNet.LookupFunction =>
-  (hostname, options, callback) =>
-    resolveAll(hostname, { ...options, all: true }, (error, addresses) => {
-      if (error) return callback(error, []);
-      const [first] = addresses;
-      if (!first || addresses.some((entry) => isPrivateNetworkHost(entry.address)))
-        return callback(
-          Object.assign(new Error("The gateway resolves to a private network address."), {
-            code: "EPRIVATEADDRESS",
-          }),
-          [],
-        );
-      if (options.all) return callback(null, addresses);
-      callback(null, first.address, first.family);
-    });
-
-export const guardedNodeHttpClientLayer = NodeHttpClient.layerNodeHttpNoAgent.pipe(
-  Layer.provide(NodeHttpClient.layerAgentOptions({ lookup: makeGuardedLookup() })),
-);
 
 const readBoundedBody = (response: HttpClientResponse.HttpClientResponse) =>
   response.stream.pipe(
@@ -92,8 +58,6 @@ export const make = Effect.gen(function* () {
           HttpClientRequest.bodyJsonUnsafe(request.body),
         ),
       );
-      if (response.status >= 300 && response.status < 400)
-        return { kind: "redirect" } satisfies ClaudeGatewayProbeOutcome;
       const body = yield* readBoundedBody(response);
       return {
         kind: "response",
@@ -109,7 +73,7 @@ export const make = Effect.gen(function* () {
       }),
       Effect.orElseSucceed((): ClaudeGatewayProbeOutcome => ({ kind: "network" })),
       Effect.provideService(FetchHttpClient.RequestInit, {
-        redirect: "error",
+        redirect: "manual",
         credentials: "omit",
       }),
       Effect.map(classifyClaudeGatewayProbe),
@@ -118,9 +82,6 @@ export const make = Effect.gen(function* () {
   return ClaudeGatewayHttp.of({ probe });
 });
 
-export const layerNode = Layer.effect(ClaudeGatewayHttp, make).pipe(
-  Layer.provide(guardedNodeHttpClientLayer),
-);
 export const layerFetch = Layer.effect(ClaudeGatewayHttp, make).pipe(
   Layer.provide(FetchHttpClient.layer),
 );

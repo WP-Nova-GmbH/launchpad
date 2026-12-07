@@ -1,5 +1,5 @@
 import type { RelayClaudeVmGateway } from "@t3tools/contracts/relay";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it } from "vite-plus/test";
 import { newestClaudeVmGateway } from "./claudeVmGateway";
 
 const gateway = (

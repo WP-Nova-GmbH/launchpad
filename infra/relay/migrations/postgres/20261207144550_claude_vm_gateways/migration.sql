@@ -9,8 +9,8 @@ CREATE TABLE "relay_claude_vm_gateways" (
 	"checked_at" varchar(64),
 	"updated_at" varchar(64) NOT NULL,
 	CONSTRAINT "relay_claude_vm_gateways_status" CHECK ("status" IN ('disconnected','connected','failing')),
-	CONSTRAINT "relay_claude_vm_gateways_configured" CHECK (("status" = 'disconnected') = ("base_url" IS NULL AND "token_sealed" IS NULL AND "token_hint" IS NULL)),
-	CONSTRAINT "relay_claude_vm_gateways_error" CHECK (("error_code" IS NOT NULL) = ("status" = 'failing'))
+	CONSTRAINT "relay_claude_vm_gateways_configured" CHECK (num_nulls("base_url", "token_sealed", "token_hint") = CASE WHEN "status" = 'disconnected' THEN 3 ELSE 0 END),
+	CONSTRAINT "relay_claude_vm_gateways_error" CHECK (CASE WHEN "status" = 'failing' THEN "error_code" IS NOT NULL AND "error_code" IN ('token_rejected','unreachable','unexpected_response') ELSE "error_code" IS NULL END)
 );
 --> statement-breakpoint
 ALTER TABLE "relay_claude_vm_gateways" ADD CONSTRAINT "relay_claude_vm_gateways_zFBPKNN5wAo1_fkey" FOREIGN KEY ("organization_id") REFERENCES "relay_organizations"("organization_id") ON DELETE CASCADE;

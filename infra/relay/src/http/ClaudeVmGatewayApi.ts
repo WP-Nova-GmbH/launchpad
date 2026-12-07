@@ -1,5 +1,6 @@
 import {
   ClaudeVmGatewayError,
+  claudeGatewayHostChanged,
   RelayApi,
   RelayAuthInvalidError,
   RelayClientPrincipal,
@@ -10,6 +11,7 @@ import {
   RelayTenancyNotFoundError,
   type RelayClaudeVmGatewayConnect,
   type RelayClaudeVmGatewayUpdate,
+  type RelayOrgRole,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -66,10 +68,10 @@ export const makeClaudeVmGatewayActions = (input: {
     return current;
   });
 
-  const status = (organizationId: string, isAdmin: boolean) =>
+  const status = (organizationId: string, role: RelayOrgRole) =>
     store
       .read(organizationId)
-      .pipe(Effect.map((state) => (isAdmin ? state : { ...state, tokenHint: null })));
+      .pipe(Effect.map((state) => (role === "admin" ? state : { ...state, tokenHint: null })));
 
   const connect = Effect.fn("claude_vm_gateway.action.connect")(function* (
     actor: ClaudeVmGatewayActor,
@@ -91,6 +93,12 @@ export const makeClaudeVmGatewayActions = (input: {
     const requestedUrl =
       payload.baseUrl === undefined ? null : yield* normalisedUrl(payload.baseUrl);
     const current = yield* stored(actor.organizationId, payload.expectedEpoch);
+    if (
+      requestedUrl &&
+      payload.token === undefined &&
+      claudeGatewayHostChanged(current.baseUrl, requestedUrl)
+    )
+      return yield* refuse("token_required");
     const baseUrl = requestedUrl ?? current.baseUrl;
     yield* requireWorking(baseUrl, payload.token ?? current.token);
     const token = payload.token === undefined ? null : yield* seal(payload.token);
@@ -139,10 +147,7 @@ export const claudeVmGatewayApi = HttpApiBuilder.group(RelayApi, "claudeVmGatewa
           Effect.gen(function* () {
             const { userId } = yield* RelayClientPrincipal;
             const membership = yield* resolveMembership({ userId });
-            return yield* actions.status(
-              membership.organization.organizationId,
-              membership.role === "admin",
-            );
+            return yield* actions.status(membership.organization.organizationId, membership.role);
           }),
         ),
       )

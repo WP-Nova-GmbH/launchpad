@@ -156,18 +156,29 @@ describe.skipIf(!databaseUrl)("Claude VM gateway store (PostgreSQL)", () => {
     withDatabase((request) =>
       request((store, sql) =>
         Effect.gen(function* () {
-          const insert = (status: string, errorCode: string | null, url: string | null) =>
+          const configured = [baseUrl, "sealed", "1234"] as const;
+          const insert = (
+            status: string,
+            errorCode: string | null,
+            [url, sealed, hint]: readonly [string | null, string | null, string | null],
+          ) =>
             sql`INSERT INTO relay_claude_vm_gateways(organization_id,status,error_code,base_url,token_sealed,token_hint,updated_at)
-              VALUES(${organizationId},${status},${errorCode},${url},${url && "sealed"},${url && "1234"},'now')`;
-          for (const [status, errorCode, url] of [
-            ["paused", null, baseUrl],
-            ["connected", null, null],
-            ["disconnected", null, baseUrl],
-            ["failing", null, baseUrl],
-            ["connected", "unreachable", baseUrl],
+              VALUES(${organizationId},${status},${errorCode},${url},${sealed},${hint},'now')`;
+          for (const [status, errorCode, columns] of [
+            ["paused", null, configured],
+            ["connected", null, [null, null, null]],
+            ["connected", null, [baseUrl, null, "1234"]],
+            ["failing", "unreachable", [null, "sealed", "1234"]],
+            ["disconnected", null, configured],
+            ["disconnected", null, [null, null, "1234"]],
+            ["failing", null, configured],
+            ["failing", "teapot", configured],
+            ["connected", "unreachable", configured],
           ] as const)
-            expect(Exit.isFailure(yield* Effect.exit(insert(status, errorCode, url)))).toBe(true);
-          yield* insert("failing", "unreachable", baseUrl);
+            expect(Exit.isFailure(yield* Effect.exit(insert(status, errorCode, columns)))).toBe(
+              true,
+            );
+          yield* insert("failing", "unreachable", configured);
           yield* sql`DELETE FROM relay_claude_vm_gateways`;
           yield* store.connect(admin, baseUrl, sealedToken("tok-1234"));
           yield* sql`DELETE FROM relay_organizations WHERE organization_id=${organizationId}`;

@@ -1,4 +1,9 @@
-import { ClaudeVmGatewayError, type RelayClaudeVmGateway } from "@t3tools/contracts/relay";
+import {
+  CLAUDE_GATEWAY_TOKEN_MIN_LENGTH,
+  ClaudeVmGatewayError,
+  claudeGatewayHostChanged,
+  type RelayClaudeVmGateway,
+} from "@t3tools/contracts/relay";
 import { EllipsisIcon, RefreshCwIcon } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useClaudeVmGateway, type ClaudeVmGatewayState } from "../../cloud/claudeVmGateway";
@@ -79,7 +84,10 @@ function GatewayForm({
   const url = baseUrl.trim();
   const secret = token.trim();
   const urlChanged = url.length > 0 && url !== gateway.baseUrl;
-  const canSave = !state.busy && (configured ? urlChanged || secret.length > 0 : url && secret);
+  const hostChanged =
+    configured && urlChanged && claudeGatewayHostChanged(gateway.baseUrl ?? "", url);
+  const canSave =
+    !state.busy && (configured && !hostChanged ? urlChanged || secret.length > 0 : url && secret);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!canSave) return;
@@ -120,10 +128,13 @@ function GatewayForm({
             type="password"
             autoComplete="off"
             className="w-64"
+            minLength={CLAUDE_GATEWAY_TOKEN_MIN_LENGTH}
             placeholder={
-              gateway.tokenHint
-                ? `Saved token ••••${gateway.tokenHint}, enter a new value to replace`
-                : "Gateway token"
+              hostChanged
+                ? "Enter the token again for the new host"
+                : gateway.tokenHint
+                  ? `Saved token ••••${gateway.tokenHint}, enter a new value to replace`
+                  : "Gateway token"
             }
             aria-label="Claude gateway token"
             value={token}
@@ -209,8 +220,8 @@ export function ClaudeVmGatewaySettings({
   readonly isAdmin: boolean;
 }) {
   const state = useClaudeVmGateway(organizationId);
-  const [confirming, setConfirming] = useState(false);
   const gateway = state.gateway;
+  const [confirmingEpoch, setConfirmingEpoch] = useState<number | null>(null);
   const setting = searchableSetting("organization-claude-vms");
   return (
     <>
@@ -230,7 +241,7 @@ export function ClaudeVmGatewaySettings({
             <GatewayControls
               state={state}
               isAdmin={isAdmin}
-              onDisconnect={() => setConfirming(true)}
+              onDisconnect={() => setConfirmingEpoch(gateway?.epoch ?? null)}
             />
           }
         />
@@ -241,7 +252,12 @@ export function ClaudeVmGatewaySettings({
         {isAdmin ? null : <Notice tone="muted">Only organization admins can change this.</Notice>}
       </SettingsSection>
 
-      <AlertDialog open={isAdmin && confirming} onOpenChange={setConfirming}>
+      <AlertDialog
+        open={isAdmin && confirmingEpoch === gateway?.epoch}
+        onOpenChange={(open) => {
+          if (!open) setConfirmingEpoch(null);
+        }}
+      >
         <AlertDialogPopup>
           <AlertDialogHeader>
             <AlertDialogTitle>Disconnect the Claude gateway?</AlertDialogTitle>
@@ -255,7 +271,7 @@ export function ClaudeVmGatewaySettings({
               variant="destructive"
               disabled={state.busy}
               onClick={() => {
-                setConfirming(false);
+                setConfirmingEpoch(null);
                 void state.disconnect();
               }}
             >

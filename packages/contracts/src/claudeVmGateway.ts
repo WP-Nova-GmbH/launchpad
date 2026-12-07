@@ -8,6 +8,7 @@ export const ClaudeVmGatewayFailureReason = Schema.Literals([
   "already_connected",
   "not_connected",
   "stale",
+  "token_required",
   "token_rejected",
   "unreachable",
   "unexpected_response",
@@ -22,6 +23,7 @@ const failureMessages = {
   already_connected: "A Claude gateway is already connected. Reload to see it.",
   not_connected: "No Claude gateway is connected.",
   stale: "Someone else changed the Claude gateway. Reload and try again.",
+  token_required: "Enter the token again to move the gateway to a new host.",
   token_rejected: "The gateway rejected this token.",
   unreachable: "The gateway could not be reached over HTTPS. Check the address.",
   unexpected_response:
@@ -55,8 +57,26 @@ export const RelayClaudeVmGateway = Schema.Struct({
 });
 export type RelayClaudeVmGateway = typeof RelayClaudeVmGateway.Type;
 
+export const CLAUDE_GATEWAY_TOKEN_MIN_LENGTH = 16;
+
 const GatewayBaseUrl = TrimmedNonEmptyString.check(Schema.isMaxLength(2048));
-const GatewayToken = TrimmedNonEmptyString.check(Schema.isMaxLength(4096));
+const GatewayToken = TrimmedNonEmptyString.check(
+  Schema.isMinLength(CLAUDE_GATEWAY_TOKEN_MIN_LENGTH),
+  Schema.isMaxLength(4096),
+);
+
+const originOf = (url: string) => {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return null;
+  }
+};
+
+export const claudeGatewayHostChanged = (savedBaseUrl: string, nextBaseUrl: string) => {
+  const saved = originOf(savedBaseUrl);
+  return saved === null || saved !== originOf(nextBaseUrl);
+};
 
 export const RelayClaudeVmGatewayConnect = Schema.Struct({
   baseUrl: GatewayBaseUrl,

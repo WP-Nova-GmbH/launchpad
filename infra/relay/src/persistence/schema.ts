@@ -374,11 +374,11 @@ export const relayClaudeVmGateways = pgTable(
     ),
     check(
       "relay_claude_vm_gateways_configured",
-      sql`(${table.status} = 'disconnected') = (${table.baseUrl} IS NULL AND ${table.tokenSealed} IS NULL AND ${table.tokenHint} IS NULL)`,
+      sql`num_nulls(${table.baseUrl}, ${table.tokenSealed}, ${table.tokenHint}) = CASE WHEN ${table.status} = 'disconnected' THEN 3 ELSE 0 END`,
     ),
     check(
       "relay_claude_vm_gateways_error",
-      sql`(${table.errorCode} IS NOT NULL) = (${table.status} = 'failing')`,
+      sql`CASE WHEN ${table.status} = 'failing' THEN ${table.errorCode} IS NOT NULL AND ${table.errorCode} IN ('token_rejected','unreachable','unexpected_response') ELSE ${table.errorCode} IS NULL END`,
     ),
   ],
 );

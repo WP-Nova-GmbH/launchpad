@@ -9,8 +9,10 @@ export const CLAUDE_GATEWAY_PROBE_BODY_LIMIT_BYTES = 64 * 1024;
 const isIpLiteral = (hostname: string) =>
   hostname.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname);
 
-const isReservedHost = (hostname: string) =>
-  isPrivateNetworkHost(hostname) || hostname === "internal" || hostname.endsWith(".internal");
+const isReservedHost = (hostname: string) => {
+  const host = hostname.replace(/\.$/, "");
+  return isPrivateNetworkHost(host) || host.endsWith(".internal");
+};
 
 const parseUrl = (value: string) => {
   try {
@@ -53,7 +55,7 @@ export const claudeGatewayProbeRequest = (baseUrl: string, token: string) => ({
 
 export type ClaudeGatewayProbeOutcome =
   | { readonly kind: "response"; readonly status: number; readonly body: string }
-  | { readonly kind: "redirect" | "network" | "timeout" };
+  | { readonly kind: "network" | "timeout" };
 
 const decodeAnthropicBody = Schema.decodeUnknownOption(
   Schema.fromJsonString(

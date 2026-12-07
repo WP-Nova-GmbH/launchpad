@@ -70,9 +70,13 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
           expect(
             yield* sql`SELECT token_sealed AS "tokenSealed" FROM relay_claude_vm_gateways`,
           ).toEqual([{ tokenSealed: `test-sealed:${token}` }]);
-          expect(yield* actions.status(organizationId, false)).toMatchObject({ tokenHint: null });
-          expect(yield* actions.status(organizationId, true)).toMatchObject({ tokenHint: "5678" });
-          for (const response of [connected, yield* actions.status(organizationId, true)])
+          expect(yield* actions.status(organizationId, "member")).toMatchObject({
+            tokenHint: null,
+          });
+          expect(yield* actions.status(organizationId, "admin")).toMatchObject({
+            tokenHint: "5678",
+          });
+          for (const response of [connected, yield* actions.status(organizationId, "admin")])
             expect(JSON.stringify(response)).not.toContain("secret-token");
           expect(yield* reason(actions.connect(admin, { baseUrl, token }))).toBe(
             "already_connected",
@@ -89,13 +93,23 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
         Effect.gen(function* () {
           const { actions, probes, answerWith } = harness(store);
           yield* actions.connect(admin, { baseUrl, token });
+          const otherHost = "https://llm.example.com";
+          expect(
+            yield* reason(actions.update(admin, { expectedEpoch: 1, baseUrl: otherHost })),
+          ).toBe("token_required");
+          expect(probes).toHaveLength(1);
           answerWith("unreachable");
           expect(
             yield* reason(
-              actions.update(admin, { expectedEpoch: 1, baseUrl: "https://llm.example.com" }),
+              actions.update(admin, {
+                expectedEpoch: 1,
+                baseUrl: otherHost,
+                token: "sk-other-token-0001",
+              }),
             ),
           ).toBe("unreachable");
-          expect(yield* actions.status(organizationId, true)).toMatchObject({
+          expect(probes.at(-1)).toEqual([otherHost, "sk-other-token-0001"]);
+          expect(yield* actions.status(organizationId, "admin")).toMatchObject({
             status: "connected",
             baseUrl,
             tokenHint: "5678",
@@ -106,14 +120,24 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
           );
           answerWith(null);
           expect(
-            yield* actions.update(admin, { expectedEpoch: 1, token: "sk-new-9999" }),
+            yield* actions.update(admin, { expectedEpoch: 1, token: "sk-new-token-9999" }),
           ).toMatchObject({
             baseUrl,
             tokenHint: "9999",
             epoch: 2,
           });
-          expect(probes.at(-1)).toEqual([baseUrl, "sk-new-9999"]);
+          expect(probes.at(-1)).toEqual([baseUrl, "sk-new-token-9999"]);
+          const samePath = `${new URL(baseUrl).origin}/v2`;
+          expect(
+            yield* actions.update(admin, { expectedEpoch: 2, baseUrl: samePath }),
+          ).toMatchObject({
+            baseUrl: samePath,
+            tokenHint: "9999",
+            epoch: 3,
+          });
+          expect(probes.at(-1)).toEqual([samePath, "sk-new-token-9999"]);
           expect(yield* reason(actions.update(admin, { expectedEpoch: 1, baseUrl }))).toBe("stale");
+          expect(probes).toHaveLength(4);
         }),
       ),
     ),
@@ -133,6 +157,7 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
           });
           expect(probes.at(-1)).toEqual([baseUrl, token]);
           expect(yield* reason(actions.test(admin, 0))).toBe("stale");
+          expect(probes).toHaveLength(2);
           expect(yield* actions.disconnect(admin, 1)).toMatchObject({
             status: "disconnected",
             baseUrl: null,
@@ -148,15 +173,26 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
     withDatabase((request) =>
       request((store) =>
         Effect.gen(function* () {
-          const { actions } = harness(store);
+          const { actions, probes } = harness(store);
           expect(yield* reason(actions.connect(member, { baseUrl, token }))).toBe("access_denied");
           yield* actions.connect(admin, { baseUrl, token });
           expect(
-            yield* reason(actions.update(member, { expectedEpoch: 1, token: "sk-x-0000" })),
+            yield* reason(
+              actions.update(member, { expectedEpoch: 1, token: "sk-member-token-0000" }),
+            ),
           ).toBe("access_denied");
           expect(yield* reason(actions.test(member, 1))).toBe("access_denied");
           expect(yield* reason(actions.disconnect(member, 1))).toBe("access_denied");
-          expect(yield* actions.status(organizationId, true)).toMatchObject({
+          expect(
+            yield* reason(
+              actions.update(member, {
+                expectedEpoch: 1,
+                baseUrl: "https://collector.example.com",
+              }),
+            ),
+          ).toBe("token_required");
+          expect(probes.every(([url]) => url === baseUrl)).toBe(true);
+          expect(yield* actions.status(organizationId, "admin")).toMatchObject({
             tokenHint: "5678",
             epoch: 1,
           });

@@ -1217,11 +1217,11 @@ describe("Claude VM gateway client", () => {
       expect(yield* client.getClaudeVmGateway({ clerkToken })).toEqual(gateway);
       yield* client.connectClaudeVmGateway({
         clerkToken,
-        payload: { baseUrl: gateway.baseUrl, token: "sk-1234" },
+        payload: { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
       });
       yield* client.updateClaudeVmGateway({
         clerkToken,
-        payload: { expectedEpoch: 3, token: "sk-5678" },
+        payload: { expectedEpoch: 3, token: "sk-gateway-token-5678" },
       });
       yield* client.testClaudeVmGateway({ clerkToken, expectedEpoch: 3 });
       yield* client.disconnectClaudeVmGateway({ clerkToken, expectedEpoch: 3 });
@@ -1229,8 +1229,13 @@ describe("Claude VM gateway client", () => {
       const bearer = "Bearer admin-token";
       expect(calls).toEqual([
         ["GET", path, bearer, null],
-        ["POST", `${path}/connect`, bearer, { baseUrl: gateway.baseUrl, token: "sk-1234" }],
-        ["POST", `${path}/update`, bearer, { expectedEpoch: 3, token: "sk-5678" }],
+        [
+          "POST",
+          `${path}/connect`,
+          bearer,
+          { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
+        ],
+        ["POST", `${path}/update`, bearer, { expectedEpoch: 3, token: "sk-gateway-token-5678" }],
         ["POST", `${path}/test`, bearer, { expectedEpoch: 3 }],
         ["POST", `${path}/disconnect`, bearer, { expectedEpoch: 3 }],
       ]);
@@ -1243,7 +1248,7 @@ describe("Claude VM gateway client", () => {
       const error = yield* Effect.flip(
         client.connectClaudeVmGateway({
           clerkToken: "admin-token",
-          payload: { baseUrl: gateway.baseUrl, token: "sk-1234" },
+          payload: { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
         }),
       );
       expect(error.message).toBe("The gateway rejected this token.");

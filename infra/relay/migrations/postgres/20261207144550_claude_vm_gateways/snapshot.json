@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "d58091dc-07a8-433d-ab2c-877682eb518d",
+  "id": "f1b5e1fb-04c3-4b0a-89ab-5e5f9dbbc1f0",
   "prevIds": ["c63ca191-e6dd-4c4b-8d29-7e14f9cc9740"],
   "ddl": [
     {
@@ -19295,14 +19295,14 @@
       "table": "relay_claude_vm_gateways"
     },
     {
-      "value": "(\"status\" = 'disconnected') = (\"base_url\" IS NULL AND \"token_sealed\" IS NULL AND \"token_hint\" IS NULL)",
+      "value": "num_nulls(\"base_url\", \"token_sealed\", \"token_hint\") = CASE WHEN \"status\" = 'disconnected' THEN 3 ELSE 0 END",
       "name": "relay_claude_vm_gateways_configured",
       "entityType": "checks",
       "schema": "public",
       "table": "relay_claude_vm_gateways"
     },
     {
-      "value": "(\"error_code\" IS NOT NULL) = (\"status\" = 'failing')",
+      "value": "CASE WHEN \"status\" = 'failing' THEN \"error_code\" IS NOT NULL AND \"error_code\" IN ('token_rejected','unreachable','unexpected_response') ELSE \"error_code\" IS NULL END",
       "name": "relay_claude_vm_gateways_error",
       "entityType": "checks",
       "schema": "public",

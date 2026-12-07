@@ -29,6 +29,8 @@ describe("parseClaudeGatewayBaseUrl", () => {
     "https://localhost:8443",
     "https://gateway.local",
     "https://gateway.internal",
+    "https://metadata.google.internal./",
+    "https://internal",
     "https://gateway",
     "not a url",
   ])("refuses %s", (input) => {
@@ -53,7 +55,7 @@ describe("classifyClaudeGatewayProbe", () => {
   it("maps rejected tokens, unreachable gateways and wrong addresses", () => {
     expect(classifyClaudeGatewayProbe(response(401, anthropicError))).toBe("token_rejected");
     expect(classifyClaudeGatewayProbe(response(403, "<html>denied</html>"))).toBe("token_rejected");
-    for (const kind of ["redirect", "network", "timeout"] as const)
+    for (const kind of ["network", "timeout"] as const)
       expect(classifyClaudeGatewayProbe({ kind })).toBe("unreachable");
     expect(classifyClaudeGatewayProbe(response(302, ""))).toBe("unreachable");
     for (const outcome of [
