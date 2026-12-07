@@ -223,7 +223,8 @@ route. New cards start in the landing stage: drag the intake arrow onto another 
 **Linear intake** and choose **Lands in**.
 
 Changes to stages and intake wait in a bar at the bottom until you choose **Save**, which stores
-them all. If someone saves the board while you edit, reload and choose whether to keep your edits.
+them all. Unfinished intake settings stay unsaved while Save stores your stage changes. If someone
+saves the board while you edit, reload and choose whether to keep your edits.
 
 **Linear intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
 any labels it must have, and optionally an In Progress status the issue moves to when an agent

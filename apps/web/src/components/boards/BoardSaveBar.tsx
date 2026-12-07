@@ -25,6 +25,7 @@ import { useId, useState } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { Button } from "../ui/button";
 import type { BoardCall } from "./boardHooks";
+import type { SaveProblem } from "./saveProblem";
 
 export function changeIntakeEditor(
   scope: WorkflowScope,
@@ -72,16 +73,21 @@ export function useBoardSave({
     state.accountId === scope.accountId ? state.intake[boardEditorKey(scope)] : undefined;
   const [notice, setNotice] = useState("");
   const [savedFirst, setSavedFirst] = useState(false);
+  const intakeProblem =
+    intake && !intake.saving && intakeEditorDirty(intake)
+      ? intakeFormProblem(intake.draft, intakeGrantAvailable(intake.draft.grantId))
+      : null;
   const save = async () => {
     setNotice("");
+    const sentIntake = intakeProblem ? undefined : intake;
     if (changedBoard(entry)) change((current) => ({ ...current, saving: true, error: null }));
-    if (changedIntake(intake))
+    if (changedIntake(sentIntake))
       changeIntakeEditor(scope, (current) => ({ ...current, saving: true, error: null }));
     const result = await saveBoardSettings(settingsCalls(call, scope.repositoryId), {
       revision: board.revision,
       grantId: intake?.draft.grantId ?? "",
       board: entry,
-      intake,
+      intake: sentIntake,
     });
     change((current) =>
       result.board ? settleBoardSave(current, result.board) : { ...current, saving: false },
@@ -94,7 +100,10 @@ export function useBoardSave({
     void store.refresh();
     const failed = result.board?.kind === "stale" || result.board?.kind === "refused";
     setSavedFirst(result.board?.kind === "saved");
-    if (!failed && result.intake?.kind !== "refused") setNotice("Changes saved.");
+    if (failed || result.intake?.kind === "refused") return;
+    setNotice(
+      intakeProblem ? "Board changes saved. Linear intake is still unsaved." : "Changes saved.",
+    );
   };
   const discard = () => {
     change((current) => discardBoardDraft(current, board));
@@ -107,10 +116,7 @@ export function useBoardSave({
   return {
     parts: unsavedBoardParts(entry, intake),
     saving: !!entry?.saving || !!intake?.saving,
-    intakeProblem:
-      intake && !intake.saving && intakeEditorDirty(intake)
-        ? intakeFormProblem(intake.draft, intakeGrantAvailable(intake.draft.grantId))
-        : null,
+    intakeProblem,
     error:
       boardError ??
       (intakeError && savedFirst
@@ -121,8 +127,6 @@ export function useBoardSave({
     discard,
   };
 }
-
-export type SaveProblem = { readonly message: string; readonly show: (() => void) | null };
 
 export function BoardSaveBar({
   parts,
@@ -171,7 +175,7 @@ export function BoardSaveBar({
             </Button>
             <Button
               type="submit"
-              disabled={saving || problem !== null}
+              disabled={saving || problem?.blocksSave}
               aria-describedby={problem ? problemId : undefined}
             >
               {saving ? "Saving…" : "Save"}

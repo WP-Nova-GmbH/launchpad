@@ -24,12 +24,13 @@ import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
-import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
+import { BoardSaveBar, useBoardSave } from "./BoardSaveBar";
 import { intakeField } from "./IntakePickers";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
+import { saveProblemOf, type SaveProblem } from "./saveProblem";
 import { StageFlow } from "./StageFlow";
 import { stageDefinition } from "./stageSteps";
 import {
@@ -105,22 +106,6 @@ function selectionActions(
   return { selected, select, showProblem, showIntake, returnFocus };
 }
 
-function saveProblemOf(
-  boardProblem: BoardDraftProblem | null,
-  intakeProblem: ReturnType<typeof useBoardSave>["intakeProblem"],
-  showProblem: (problem: BoardDraftProblem) => void,
-  showIntake: (field: keyof IntakeForm) => void,
-): SaveProblem | null {
-  if (boardProblem)
-    return {
-      message: boardProblem.message,
-      show: boardProblem.stageId || boardProblem.field ? () => showProblem(boardProblem) : null,
-    };
-  return intakeProblem
-    ? { message: intakeProblem.message, show: () => showIntake(intakeProblem.field) }
-    : null;
-}
-
 type BoardEditorProps = {
   scope: WorkflowScope;
   call: BoardCall;
@@ -154,10 +139,9 @@ export function BoardEditor(props: BoardEditorProps) {
   const edit = (next: BoardDraft) =>
     change((current) => ({ ...current, draft: next, error: null }));
   const saveProblem = saveProblemOf(
-    boardDirty && !entry.saving ? problem : null,
+    { problem: boardDirty && !entry.saving ? problem : null, changed: boardDirty },
     saveState.intakeProblem,
-    actions.showProblem,
-    actions.showIntake,
+    { problem: actions.showProblem, intake: actions.showIntake },
   );
   const shared = { draft, cards, disabled: saving, fields, onChange: edit };
   return (
@@ -227,7 +211,7 @@ function BoardForm({
       className="flex flex-col gap-4"
       onSubmit={(event) => {
         event.preventDefault();
-        if (saving || problem || parts.length === 0) return;
+        if (saving || problem?.blocksSave || parts.length === 0) return;
         const doc = event.currentTarget.ownerDocument;
         const focused = doc.activeElement;
         void saveState.save().then(() => {
