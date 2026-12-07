@@ -196,6 +196,12 @@
   font-weight: 600;
 }
 
+.mark {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
 .name,
 .summary {
   min-width: 0;

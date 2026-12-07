@@ -1,11 +1,13 @@
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import {
+  intakeFormOf,
   setLandingStage,
   stageDisplayName,
   type BoardDraft,
   type IntakeForm,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
+import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources, WorkflowSourceSelection } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import { XIcon } from "lucide-react";
@@ -217,6 +219,14 @@ export function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNa
     inProgress: nameOf(inProgress?.state, inProgressStateId),
     labels: new Map(chosen?.labels.map((label) => [label.id, label.name]) ?? []),
   };
+}
+
+export function useIntakeMatch(scope: WorkflowScope, board: Board) {
+  const form = intakeFormOf(board, "");
+  const names = useIntakeNames(scope, form);
+  return [names.team, names.state, ...form.labelIds.map((labelId) => names.labels.get(labelId))]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 function IntakeLabels({

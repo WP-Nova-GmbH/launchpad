@@ -24,6 +24,7 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
+import { useIntakeMatch } from "./IntakePickers";
 import { BoardMap, INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
@@ -131,29 +132,13 @@ type BoardEditorProps = {
   }) => ReactNode;
 };
 
-export function BoardEditor({
-  scope,
-  call,
-  store,
-  board,
-  cards,
-  selection,
-  onSelect,
-  intakeGrantAvailable,
-  renderIntake,
-}: BoardEditorProps) {
+export function BoardEditor(props: BoardEditorProps) {
+  const { scope, call, board, cards, selection, onSelect, renderIntake } = props;
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
-  const saveState = useBoardSave({
-    scope,
-    call,
-    store,
-    board,
-    entry,
-    change,
-    intakeGrantAvailable,
-  });
+  const intakeMatch = useIntakeMatch(scope, board);
+  const saveState = useBoardSave({ ...props, entry, change });
   if (!entry) return <Spinner />;
   const { draft } = entry;
   const { saving } = saveState;
@@ -182,6 +167,7 @@ export function BoardEditor({
         <BoardMap
           {...shared}
           intake={board.intake}
+          intakeMatch={intakeMatch}
           selectedNode={actions.selected.node}
           problemStageId={shownProblem?.stageId ?? null}
           onSelect={(node) => onSelect({ node })}

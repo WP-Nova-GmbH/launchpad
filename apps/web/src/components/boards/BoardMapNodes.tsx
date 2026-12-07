@@ -10,6 +10,7 @@ import {
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useId } from "react";
 import { randomUUID } from "../../lib/utils";
+import { LinearIcon } from "../Icons";
 import { Badge } from "../ui/badge";
 import styles from "./boardMap.module.css";
 import {
@@ -167,14 +168,19 @@ function intakeStatus(intake: Board["intake"]) {
   return intake.enabled ? "On" : "Off";
 }
 
+const statusVariant = (intake: Board["intake"]) =>
+  intake?.needsGrant ? "warning" : intake?.enabled ? "success" : "outline";
+
 export function IntakeNode({
   intake,
+  match,
   landingName,
   selected,
   register,
   onSelect,
 }: {
   intake: Board["intake"];
+  match: string;
   landingName: string;
   selected: boolean;
   register: (node: HTMLButtonElement | null) => void;
@@ -195,13 +201,20 @@ export function IntakeNode({
         onClick={onSelect}
       >
         <span className={styles.title}>
+          <LinearIcon aria-hidden className={styles.mark} />
           <span className={styles.name}>Linear intake</span>
         </span>
-        <span className={styles.summary}>{status}</span>
-        <span className={styles.summary}>Cards land in {landingName}</span>
+        <span className={styles.summary}>{match || status}</span>
+        <span className={styles.footer}>
+          {match ? (
+            <Badge variant={statusVariant(intake)} size="sm">
+              {status}
+            </Badge>
+          ) : null}
+        </span>
       </button>
       <span id={id} className="sr-only">
-        {status}. New cards land in {landingName}.
+        {status}. {match ? `Matches ${match}. ` : null}New cards land in {landingName}.
       </span>
     </li>
   );

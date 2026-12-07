@@ -245,6 +245,7 @@ function useMapDrag(draft: BoardDraft, onChange: (draft: BoardDraft) => void) {
 type BoardMapProps = {
   draft: BoardDraft;
   intake: Board["intake"];
+  intakeMatch: string;
   cards: ReadonlyArray<BoardCardSummary>;
   selectedNode: string;
   problemStageId: string | null;
@@ -257,6 +258,7 @@ type BoardMapProps = {
 function MapNodes({
   draft,
   intake,
+  intakeMatch,
   cards,
   selectedNode,
   problemStageId,
@@ -273,6 +275,7 @@ function MapNodes({
     <ol aria-label="Board map" className={styles.nodes} style={{ top, left: EDGE, gap: NODE_GAP }}>
       <IntakeNode
         intake={intake}
+        match={intakeMatch}
         landingName={names.get(draft.landingStageId) || "the first stage"}
         selected={selectedNode === INTAKE_NODE}
         register={(node) => fields.registerField(INTAKE_NODE, node)}
