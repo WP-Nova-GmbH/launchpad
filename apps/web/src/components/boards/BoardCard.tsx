@@ -9,8 +9,14 @@ import {
   type RouteTrail,
   type TrailTone,
 } from "@t3tools/client-runtime/relay/board";
-import type { BoardCardSummary, BoardCardTrail, BoardStage } from "@t3tools/contracts/boards";
+import type {
+  BoardCardSummary,
+  BoardCardTrail,
+  BoardStage,
+  CardStop,
+} from "@t3tools/contracts/boards";
 import { EllipsisIcon, OctagonAlertIcon } from "lucide-react";
+import { useId } from "react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -58,15 +64,25 @@ const toneWords: Record<TrailTone, string> = {
   stop: "stopped",
 };
 
+const routeDescription = (trail: RouteTrail) =>
+  `Route: ${trail.steps.map((step) => `${step.stageName}, ${toneWords[step.tone]}`).join("; ")}`;
+
+const cardDescription = (stop: CardStop | null, trail: RouteTrail) =>
+  [stop ? `${cardStopLabels[stop.reason]}: ${stop.detail}` : null, routeDescription(trail)]
+    .filter(Boolean)
+    .join(". ");
+
 export function RouteTrailView({ trail }: { trail: RouteTrail }) {
-  const description = trail.steps
-    .map((step) => `${step.stageName}, ${toneWords[step.tone]}`)
-    .join("; ");
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <span className="flex min-w-0 items-center gap-1" aria-label={`Route: ${description}`} />
+          <span
+            role="img"
+            tabIndex={0}
+            aria-label={routeDescription(trail)}
+            className="relative z-10 flex min-w-0 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
         }
       >
         {trail.earlier > 0 ? (
@@ -97,12 +113,17 @@ export function RouteTrailView({ trail }: { trail: RouteTrail }) {
   );
 }
 
-export function CardStopLine({ stop }: { stop: BoardCardSummary["stop"] }) {
+export function CardStopLine({ stop }: { stop: CardStop | null }) {
   if (!stop) return null;
   return (
     <Tooltip>
       <TooltipTrigger
-        render={<p className="flex items-start gap-1.5 text-xs text-destructive-foreground" />}
+        render={
+          <span
+            tabIndex={0}
+            className="relative z-10 flex items-start gap-1.5 self-start rounded-sm text-xs text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        }
       >
         <OctagonAlertIcon aria-hidden className="mt-px size-3.5 shrink-0" />
         <span className="min-w-0">{cardStopLabels[stop.reason]}</span>
@@ -140,6 +161,7 @@ export function BoardCardTile({
   });
   const routeTrail = cardRouteTrail(card, stage?.name ?? "", trail);
   const runAgain = canRunStageAgain(card, stage);
+  const descriptionId = useId();
   return (
     <li
       ref={setNodeRef}
@@ -154,11 +176,15 @@ export function BoardCardTile({
         <button
           type="button"
           onClick={onOpen}
+          aria-describedby={descriptionId}
           className="min-w-0 flex-1 cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"
         >
           <span className="block text-xs text-muted-foreground">{card.issue.identifier}</span>
           <span className="line-clamp-2 text-sm font-medium">{card.issue.title}</span>
         </button>
+        <span id={descriptionId} hidden>
+          {cardDescription(card.stop, routeTrail)}
+        </span>
         {readOnly ? null : (
           <CardMenu
             card={card}
