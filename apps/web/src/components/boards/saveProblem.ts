@@ -1,7 +1,7 @@
 import type {
   BoardDraftProblem,
   IntakeForm,
-  intakeFormProblem,
+  IntakeFormProblem,
 } from "@t3tools/client-runtime/relay/board";
 
 export type SaveProblem = {
@@ -12,7 +12,7 @@ export type SaveProblem = {
 
 export function saveProblemOf(
   board: { readonly problem: BoardDraftProblem | null; readonly changed: boolean },
-  intakeProblem: ReturnType<typeof intakeFormProblem>,
+  intakeProblem: IntakeFormProblem | null,
   show: {
     readonly problem: (problem: BoardDraftProblem) => void;
     readonly intake: (field: keyof IntakeForm) => void;

@@ -28,10 +28,12 @@ export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
 export const completeIntakeForm = (form: IntakeForm): BoardIntakeSettings | null =>
   form.grantId && form.teamId && form.stateId ? form : null;
 
+export type IntakeFormProblem = { readonly message: string; readonly field: keyof IntakeForm };
+
 export function intakeFormProblem(
   form: IntakeForm,
   grantAvailable: boolean,
-): { readonly message: string; readonly field: keyof IntakeForm } | null {
+): IntakeFormProblem | null {
   if (!form.grantId || (form.enabled && !grantAvailable))
     return { message: "Choose a Linear workspace.", field: "grantId" };
   if (!form.teamId) return { message: "Choose a team.", field: "teamId" };
