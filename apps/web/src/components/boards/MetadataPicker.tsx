@@ -64,6 +64,18 @@ function useMetadataPage(
   });
 }
 
+type MetadataSource = {
+  scope: WorkflowScope;
+  grantId: string;
+  teamId?: string | undefined;
+  kind: MetadataKind;
+  value: string;
+  selectedName?: string | undefined;
+  excludedIds?: ReadonlyArray<string> | undefined;
+  refreshSource: () => Promise<void>;
+  onReconnectRequired: () => void;
+};
+
 function useMetadataOptions({
   scope,
   grantId,
@@ -71,18 +83,10 @@ function useMetadataOptions({
   kind,
   value,
   selectedName,
+  excludedIds,
   refreshSource,
   onReconnectRequired,
-}: {
-  scope: WorkflowScope;
-  grantId: string;
-  teamId: string | undefined;
-  kind: MetadataKind;
-  value: string;
-  selectedName: string | undefined;
-  refreshSource: () => Promise<void>;
-  onReconnectRequired: () => void;
-}) {
+}: MetadataSource) {
   const [cursor, setCursor] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const {
@@ -103,6 +107,10 @@ function useMetadataOptions({
   const savedOption = kind === "teams" ? "Saved team" : "Saved status";
   const name = selectedName ?? page?.items.find((item) => item.id === value)?.name;
   const items = page?.items ?? [];
+  const listed =
+    page && value && !items.some((item) => item.id === value)
+      ? [{ id: value, name: name ?? savedOption }, ...items]
+      : items;
   const loadOptions = async () => {
     searchInput.current?.focus({ preventScroll: true });
     if (recheckSource) await refreshSource();
@@ -124,63 +132,32 @@ function useMetadataOptions({
     recheckSource,
     savedOption,
     name,
-    options:
-      page && value && !items.some((item) => item.id === value)
-        ? [{ id: value, name: name ?? savedOption }, ...items]
-        : items,
+    options: excludedIds ? listed.filter((item) => !excludedIds.includes(item.id)) : listed,
     searchInput,
     loadOptions,
   };
 }
 
 export function MetadataPicker({
-  scope,
-  grantId,
-  teamId,
-  kind,
   label,
   placeholder,
-  value,
   addedIds,
-  excludedIds,
-  selectedName,
   onChoose,
   disabled = false,
   checkingAccess,
-  refreshSource,
-  onReconnectRequired,
-}: {
-  scope: WorkflowScope;
-  grantId: string;
-  teamId?: string;
-  kind: MetadataKind;
+  ...source
+}: MetadataSource & {
   label: string;
   placeholder?: string;
-  value: string;
   addedIds?: ReadonlyArray<string>;
-  excludedIds?: ReadonlyArray<string>;
-  selectedName?: string | undefined;
   onChoose: (id: string) => void;
   disabled?: boolean;
   checkingAccess: boolean;
-  refreshSource: () => Promise<void>;
-  onReconnectRequired: () => void;
 }) {
   const [query, setQuery] = useState("");
-  const metadata = useMetadataOptions({
-    scope,
-    grantId,
-    teamId,
-    kind,
-    value,
-    selectedName,
-    refreshSource,
-    onReconnectRequired,
-  });
-  const { name, savedOption } = metadata;
-  const options = excludedIds
-    ? metadata.options.filter((item) => !excludedIds.includes(item.id))
-    : metadata.options;
+  const metadata = useMetadataOptions(source);
+  const { kind, value } = source;
+  const { options, name, savedOption } = metadata;
   const addingLabels = kind === "labels";
   return (
     <div className={addingLabels ? "min-w-0" : "grid min-w-0 gap-1"}>

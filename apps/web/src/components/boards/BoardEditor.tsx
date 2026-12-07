@@ -119,6 +119,8 @@ const problemFields = ({ stageId, stepId }: BoardDraftProblem) =>
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
 
+type FieldFocus = ReturnType<typeof useFieldFocus>;
+
 export function BoardEditor({
   scope,
   call,
@@ -135,12 +137,10 @@ export function BoardEditor({
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const [selection, setSelection] = useState<Selection>({ stageId: null, stepId: null });
-  const { registerField, requestFocus } = useFieldFocus();
+  const fields = useFieldFocus();
   const problemId = useId();
   if (!entry) return <Spinner />;
   const { draft, saving } = entry;
-  const selected =
-    draft.stages.find((stage) => stage.stageId === selection.stageId) ?? draft.stages[0];
   const edit = (next: BoardDraft) =>
     change((current) => ({ ...current, draft: next, error: null }));
   const problem = draftProblem(draft, vmModels);
@@ -152,7 +152,7 @@ export function BoardEditor({
   };
   const showProblem = (shown: BoardDraftProblem) => {
     setSelection({ stageId: shown.stageId, stepId: shown.stepId });
-    requestFocus(...problemFields(shown));
+    fields.requestFocus(...problemFields(shown));
   };
   return (
     <form
@@ -171,40 +171,22 @@ export function BoardEditor({
         onReload={(keep) => change((current) => reloadBoardEditor(current, keep))}
       />
       <VmModelsError models={vmModels} />
-      <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
-        <StageList
-          draft={draft}
-          openCards={openCardCounts(cards)}
-          selectedStageId={selected?.stageId ?? null}
-          problemStageId={shownProblem?.stageId ?? null}
-          disabled={saving}
-          registerField={registerField}
-          requestFocus={requestFocus}
-          onSelect={(stageId) => setSelection({ stageId, stepId: null })}
-          onChange={edit}
-        />
-        {selected ? (
-          <div className="min-w-0 rounded-xl border p-4">
-            <StageEditor
-              key={selected.stageId}
-              organizationId={scope.organizationId}
-              draft={draft}
-              stage={selected}
-              selectedStepId={selection.stepId}
-              vmModels={vmModels.catalog}
-              disabled={saving}
-              registerField={registerField}
-              requestFocus={requestFocus}
-              onSelectStep={(stepId) => setSelection({ stageId: selected.stageId, stepId })}
-              onChange={edit}
-            />
-          </div>
-        ) : null}
-      </div>
+      <EditorStages
+        organizationId={scope.organizationId}
+        draft={draft}
+        cards={cards}
+        vmModels={vmModels}
+        selection={selection}
+        problemStageId={shownProblem?.stageId ?? null}
+        disabled={saving}
+        fields={fields}
+        onSelect={setSelection}
+        onChange={edit}
+      />
       <BoardWideSettings
         draft={draft}
         disabled={saving}
-        registerField={registerField}
+        registerField={fields.registerField}
         onChange={edit}
       />
       <EditorActions
@@ -217,6 +199,65 @@ export function BoardEditor({
         }
       />
     </form>
+  );
+}
+
+function EditorStages({
+  organizationId,
+  draft,
+  cards,
+  vmModels,
+  selection,
+  problemStageId,
+  disabled,
+  fields: { registerField, requestFocus },
+  onSelect,
+  onChange,
+}: {
+  organizationId: string;
+  draft: BoardDraft;
+  cards: ReadonlyArray<BoardCardSummary>;
+  vmModels: VmModels;
+  selection: Selection;
+  problemStageId: string | null;
+  disabled: boolean;
+  fields: FieldFocus;
+  onSelect: (selection: Selection) => void;
+  onChange: (draft: BoardDraft) => void;
+}) {
+  const selected =
+    draft.stages.find((stage) => stage.stageId === selection.stageId) ?? draft.stages[0];
+  return (
+    <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
+      <StageList
+        draft={draft}
+        openCards={openCardCounts(cards)}
+        selectedStageId={selected?.stageId ?? null}
+        problemStageId={problemStageId}
+        disabled={disabled}
+        registerField={registerField}
+        requestFocus={requestFocus}
+        onSelect={(stageId) => onSelect({ stageId, stepId: null })}
+        onChange={onChange}
+      />
+      {selected ? (
+        <div className="min-w-0 rounded-xl border p-4">
+          <StageEditor
+            key={selected.stageId}
+            organizationId={organizationId}
+            draft={draft}
+            stage={selected}
+            selectedStepId={selection.stepId}
+            vmModels={vmModels.catalog}
+            disabled={disabled}
+            registerField={registerField}
+            requestFocus={requestFocus}
+            onSelectStep={(stepId) => onSelect({ stageId: selected.stageId, stepId })}
+            onChange={onChange}
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

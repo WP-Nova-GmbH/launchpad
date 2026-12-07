@@ -96,6 +96,47 @@ const stepKindLabel = (step: WorkflowStep) =>
         ? "Human input"
         : "Review";
 
+function stageStepActions({
+  draft,
+  stage,
+  requestFocus,
+  onSelectStep,
+  onChange,
+}: {
+  draft: BoardDraft;
+  stage: BoardStage;
+  requestFocus: RequestFocus;
+  onSelectStep: (stepId: string | null) => void;
+  onChange: (draft: BoardDraft) => void;
+}) {
+  const setSteps = (steps: ReadonlyArray<WorkflowStep>) =>
+    onChange(setStageSteps(draft, stage.stageId, steps));
+  const insert = (kind: StepKind, index = stage.steps.length) => {
+    if (stage.steps.length >= WORKFLOW_MAX_STEPS) return;
+    const step = newStep(kind, randomUUID());
+    setSteps([...stage.steps.slice(0, index), step, ...stage.steps.slice(index)]);
+    onSelectStep(step.id);
+  };
+  const remove = (step: WorkflowStep) => {
+    const index = stage.steps.indexOf(step);
+    const next = stage.steps[index + 1] ?? stage.steps[index - 1] ?? null;
+    setSteps(stage.steps.filter((entry) => entry.id !== step.id));
+    onSelectStep(next?.id ?? null);
+    requestFocus(...(next ? [`step:${next.id}:title`] : []), `stage:${stage.stageId}:add-step`);
+    return true;
+  };
+  const move = (step: WorkflowStep, offset: -1 | 1) => {
+    const index = stage.steps.indexOf(step);
+    const target = index + offset;
+    if (index < 0 || target < 0 || target >= stage.steps.length) return false;
+    const steps = stage.steps.filter((entry) => entry.id !== step.id);
+    steps.splice(target, 0, step);
+    setSteps(steps);
+    return false;
+  };
+  return { setSteps, insert, remove, move };
+}
+
 export function StageEditor({
   organizationId,
   draft,
@@ -105,7 +146,7 @@ export function StageEditor({
   disabled,
   registerField,
   requestFocus,
-  onSelectStep: setSelectedStepId,
+  onSelectStep,
   onChange,
 }: {
   organizationId: string;
@@ -122,22 +163,7 @@ export function StageEditor({
   const definition = stageDefinition(stage, draft.baseBranch);
   const models = useWorkflowEditorModels(definition, vmModels);
   const selected = stage.steps.find((step) => step.id === selectedStepId);
-  const setSteps = (steps: ReadonlyArray<WorkflowStep>) =>
-    onChange(setStageSteps(draft, stage.stageId, steps));
-  const insert = (kind: StepKind, index = stage.steps.length) => {
-    if (stage.steps.length >= WORKFLOW_MAX_STEPS) return;
-    const step = newStep(kind, randomUUID());
-    setSteps([...stage.steps.slice(0, index), step, ...stage.steps.slice(index)]);
-    setSelectedStepId(step.id);
-  };
-  const remove = (step: WorkflowStep) => {
-    const index = stage.steps.indexOf(step);
-    const next = stage.steps[index + 1] ?? stage.steps[index - 1] ?? null;
-    setSteps(stage.steps.filter((entry) => entry.id !== step.id));
-    setSelectedStepId(next?.id ?? null);
-    requestFocus(...(next ? [`step:${next.id}:title`] : []), `stage:${stage.stageId}:add-step`);
-    return true;
-  };
+  const steps = stageStepActions({ draft, stage, requestFocus, onSelectStep, onChange });
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <StageIdentity draft={draft} stage={stage} disabled={disabled} onChange={onChange} />
@@ -146,8 +172,8 @@ export function StageEditor({
         selectedStepId={selectedStepId}
         disabled={disabled}
         registerAddStep={(node) => registerField(`stage:${stage.stageId}:add-step`, node)}
-        onSelect={setSelectedStepId}
-        onInsert={(kind) => insert(kind)}
+        onSelect={onSelectStep}
+        onInsert={(kind) => steps.insert(kind)}
       />
       {selected ? (
         <div className="rounded-lg border">
@@ -159,20 +185,12 @@ export function StageEditor({
             models={models}
             vmModels={vmModels}
             disabled={disabled}
-            close={() => setSelectedStepId(null)}
-            insertPushBranch={() => insert("push", stage.steps.indexOf(selected))}
+            close={() => onSelectStep(null)}
+            insertPushBranch={() => steps.insert("push", stage.steps.indexOf(selected))}
             registerField={(field, node) => registerField(`step:${selected.id}:${field}`, node)}
-            change={setSteps}
-            onRequestRemove={remove}
-            onRequestMove={(step, offset) => {
-              const index = stage.steps.indexOf(step);
-              const target = index + offset;
-              if (index < 0 || target < 0 || target >= stage.steps.length) return false;
-              const steps = stage.steps.filter((entry) => entry.id !== step.id);
-              steps.splice(target, 0, step);
-              setSteps(steps);
-              return false;
-            }}
+            change={steps.setSteps}
+            onRequestRemove={steps.remove}
+            onRequestMove={steps.move}
           />
         </div>
       ) : null}
