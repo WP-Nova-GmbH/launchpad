@@ -123,6 +123,21 @@ describe("saving board settings", () => {
     ).toEqual({ board: null, intake: null, snapshot: null });
   });
 
+  it("keeps the intake the relay saved, not the form that was sent", async () => {
+    const calls = relay();
+    const answer = relay().saveIntake;
+    calls.saveIntake.mockImplementationOnce((payload) =>
+      answer({ ...payload, intake: { ...payload.intake, labelIds: ["agent", "ready"] } }),
+    );
+    const result = await saveBoardSettings(calls, {
+      revision: 3,
+      grantId: "grant",
+      board: boardEditor(),
+      intake: intakeEditor({ ...filledIntake, labelIds: ["ready", "agent"] }),
+    });
+    expect(result.intake).toMatchObject({ kind: "saved", saved: { labelIds: ["agent", "ready"] } });
+  });
+
   it("stops before intake when the stages are refused or were changed by someone else", async () => {
     const input = {
       revision: 3,
@@ -230,6 +245,18 @@ describe("unsaved board parts", () => {
         undefined,
       ),
     ).toEqual(["Board"]);
+    expect(
+      unsavedBoardParts(
+        boardEditor((draft) => setBaseBranch(draft, "main")),
+        undefined,
+      ),
+    ).toEqual(["Board"]);
+    expect(
+      unsavedBoardParts(
+        boardEditor((draft) => renameStage(draft, "implement", "  ")),
+        undefined,
+      ),
+    ).toEqual(["Untitled stage"]);
   });
 
   it("ignores routes left on a stage without steps, which are not saved", () => {
@@ -239,5 +266,13 @@ describe("unsaved board parts", () => {
         undefined,
       ),
     ).toEqual([]);
+    expect(
+      unsavedBoardParts(
+        boardEditor((draft) =>
+          renameStage(setStageRoutes(draft, "todo", ["done"]), "implement", "Build"),
+        ),
+        undefined,
+      ),
+    ).toEqual(["Build"]);
   });
 });
