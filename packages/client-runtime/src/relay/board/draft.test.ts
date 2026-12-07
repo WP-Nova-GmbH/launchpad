@@ -109,6 +109,7 @@ describe("board draft", () => {
   it("rejects what the relay would reject, plus the caller's step checks", () => {
     expect(boardDraftError(draft)).toBeNull();
     expect(boardDraftError(renameStage(draft, "review", "IMPLEMENT"))).toContain("unique name");
+    expect(boardDraftError(renameStage(draft, "review", " implement "))).toContain("unique name");
     expect(boardDraftError(renameStage(draft, "review", "  "))).toBe("Each stage needs a name.");
     expect(
       boardDraftError(draft, (current) => (current.stageId === "review" ? "No VM model." : null)),

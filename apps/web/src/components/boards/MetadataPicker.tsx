@@ -142,6 +142,7 @@ export function MetadataPicker({
   placeholder,
   value,
   addedIds,
+  excludedIds,
   selectedName,
   onChoose,
   disabled = false,
@@ -157,6 +158,7 @@ export function MetadataPicker({
   placeholder?: string;
   value: string;
   addedIds?: ReadonlyArray<string>;
+  excludedIds?: ReadonlyArray<string>;
   selectedName?: string | undefined;
   onChoose: (id: string) => void;
   disabled?: boolean;
@@ -175,7 +177,10 @@ export function MetadataPicker({
     refreshSource,
     onReconnectRequired,
   });
-  const { options, name, savedOption } = metadata;
+  const { name, savedOption } = metadata;
+  const options = excludedIds
+    ? metadata.options.filter((item) => !excludedIds.includes(item.id))
+    : metadata.options;
   const addingLabels = kind === "labels";
   return (
     <div className={addingLabels ? "min-w-0" : "grid min-w-0 gap-1"}>

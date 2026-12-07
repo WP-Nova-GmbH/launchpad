@@ -154,7 +154,7 @@ export function boardDraftError(
   const blank = draft.stages.find((stage) => stage.name.trim() === "");
   if (blank) return "Each stage needs a name.";
   if (draft.baseBranch !== null && !draft.baseBranch.trim()) return "Enter a base branch name.";
-  const definitionError = boardDefinitionError(draft);
+  const definitionError = boardDefinitionError(normalizedBoardDraft(draft));
   if (definitionError) return definitionError;
   for (const stage of draft.stages) {
     if (stage.steps.length === 0) continue;

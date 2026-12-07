@@ -12,7 +12,7 @@ import {
   type WorkflowStep,
   type WorkflowVmModelCatalog,
 } from "@t3tools/contracts/workflows";
-import type { BoardStage } from "@t3tools/contracts/boards";
+import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { cn, randomUUID } from "../../lib/utils";
@@ -168,6 +168,8 @@ export function StageEditor({
   );
 }
 
+const DESCRIPTION_COUNTER_FROM = BOARD_STAGE_DESCRIPTION_LIMIT - 100;
+
 function StageIdentity({
   draft,
   stage,
@@ -180,6 +182,7 @@ function StageIdentity({
   onChange: (draft: BoardDraft) => void;
 }) {
   const id = useId();
+  const counted = stage.description.length >= DESCRIPTION_COUNTER_FROM;
   return (
     <>
       <div className="grid gap-1.5">
@@ -197,9 +200,19 @@ function StageIdentity({
         <Textarea
           id={`${id}-description`}
           value={stage.description}
+          maxLength={BOARD_STAGE_DESCRIPTION_LIMIT}
+          aria-describedby={counted ? `${id}-description-count` : undefined}
           disabled={disabled}
           onChange={(event) => onChange(describeStage(draft, stage.stageId, event.target.value))}
         />
+        {counted ? (
+          <p
+            id={`${id}-description-count`}
+            className="justify-self-end text-xs text-muted-foreground tabular-nums"
+          >
+            {stage.description.length}/{BOARD_STAGE_DESCRIPTION_LIMIT} characters
+          </p>
+        ) : null}
       </div>
     </>
   );

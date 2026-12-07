@@ -119,7 +119,11 @@ function TeamPickers({
         kind="states"
         label="Intake status"
         value={form.stateId}
-        onChoose={(stateId) => edit({ stateId })}
+        onChoose={(stateId) =>
+          edit(
+            stateId === form.inProgressStateId ? { stateId, inProgressStateId: null } : { stateId },
+          )
+        }
       />
       <IntakeLabels
         form={form}
@@ -214,6 +218,7 @@ function InProgressStatus({
         label="In Progress status (optional)"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
+        excludedIds={[form.stateId]}
         onChoose={(inProgressStateId) => edit({ inProgressStateId })}
       />
       <p className="text-xs text-muted-foreground">
