@@ -2,9 +2,8 @@ import {
   changedBoard,
   changedIntake,
   discardBoardDraft,
-  intakeFormOf,
+  discardIntakeDraft,
   intakeFormProblem,
-  openIntakeEditor,
   saveBoardSettings,
   settleBoardSave,
   settleIntakeSave,
@@ -88,9 +87,7 @@ export function useBoardSave({
   };
   const discard = () => {
     change((current) => discardBoardDraft(current, board));
-    changeIntake((current) =>
-      openIntakeEditor(undefined, intakeFormOf(board, current.baseline.grantId)),
-    );
+    changeIntake((current) => discardIntakeDraft(current, board));
   };
   const intakeError = intake?.error ?? null;
   const boardError = entry?.latest ? null : (entry?.error ?? null);

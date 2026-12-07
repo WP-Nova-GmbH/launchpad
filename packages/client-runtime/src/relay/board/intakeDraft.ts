@@ -73,6 +73,9 @@ export function openIntakeEditor(
   };
 }
 
+export const discardIntakeDraft = (editor: BoardIntakeEditor, board: Board) =>
+  openIntakeEditor(undefined, intakeFormOf(board, editor.baseline.grantId));
+
 export type IntakeSaveOutcome =
   | { readonly kind: "saved"; readonly saved: IntakeForm }
   | { readonly kind: "refused"; readonly error: string };
