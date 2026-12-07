@@ -16,7 +16,7 @@ import type {
   CardStop,
 } from "@t3tools/contracts/boards";
 import { EllipsisIcon, OctagonAlertIcon } from "lucide-react";
-import { useId } from "react";
+import { useId, useLayoutEffect, useRef } from "react";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -134,6 +134,35 @@ export function CardStopLine({ stop }: { stop: CardStop | null }) {
   );
 }
 
+export function createCardFocus() {
+  let leftCardId: string | null = null;
+  return {
+    leave: (cardId: string) => {
+      leftCardId = cardId;
+    },
+    arrive: (cardId: string) => {
+      if (leftCardId !== cardId) return false;
+      leftCardId = null;
+      return true;
+    },
+  };
+}
+
+export type CardFocus = ReturnType<typeof createCardFocus>;
+
+function useFocusFollowsCard(cardId: string, focus: CardFocus | undefined) {
+  const openRef = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const tile = openRef.current?.closest("li");
+    if (!focus || !tile) return;
+    if (focus.arrive(cardId)) openRef.current?.focus();
+    return () => {
+      if (tile.contains(tile.ownerDocument.activeElement)) focus.leave(cardId);
+    };
+  }, [cardId, focus]);
+  return openRef;
+}
+
 export function BoardCardTile({
   card,
   stage,
@@ -141,6 +170,7 @@ export function BoardCardTile({
   trail,
   pending,
   readOnly,
+  focus,
   onOpen,
   onMove,
   onRunAgain,
@@ -151,6 +181,7 @@ export function BoardCardTile({
   trail: BoardCardTrail | undefined;
   pending: boolean;
   readOnly: boolean;
+  focus?: CardFocus;
   onOpen: () => void;
   onMove: (stage: BoardStage) => void;
   onRunAgain: () => void;
@@ -163,6 +194,7 @@ export function BoardCardTile({
   const routeTrail = cardRouteTrail(card, stage?.name ?? "", trail);
   const runAgain = canRunStageAgain(card, stage);
   const descriptionId = useId();
+  const openRef = useFocusFollowsCard(card.cardId, focus);
   return (
     <li
       ref={setNodeRef}
@@ -175,6 +207,7 @@ export function BoardCardTile({
     >
       <div className="flex items-start justify-between gap-2">
         <button
+          ref={openRef}
           type="button"
           onClick={onOpen}
           aria-describedby={descriptionId}

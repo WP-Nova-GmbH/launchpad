@@ -5,8 +5,10 @@ import {
   useDroppable,
   useSensor,
   useSensors,
+  type Announcements,
   type DragEndEvent,
   type DragStartEvent,
+  type UniqueIdentifier,
 } from "@dnd-kit/core";
 import { boardLanes, type BoardLane } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
@@ -14,7 +16,28 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
-import { BoardCardPreview, BoardCardTile } from "./BoardCard";
+import { BoardCardPreview, BoardCardTile, createCardFocus } from "./BoardCard";
+
+function dragAnnouncements(snapshot: BoardSnapshot): Announcements {
+  const card = (id: UniqueIdentifier) =>
+    snapshot.cards.find(({ cardId }) => cardId === id)?.issue.identifier ?? "The card";
+  const stage = (id: UniqueIdentifier | undefined) =>
+    snapshot.board?.stages.find(({ stageId }) => stageId === id)?.name;
+  return {
+    onDragStart: ({ active }) => `Picked up ${card(active.id)}.`,
+    onDragOver: ({ active, over }) => {
+      const name = stage(over?.id);
+      return name
+        ? `${card(active.id)} is over ${name}.`
+        : `${card(active.id)} is no longer over a stage.`;
+    },
+    onDragEnd: ({ active, over }) => {
+      const name = stage(over?.id);
+      return name ? `Dropped ${card(active.id)} on ${name}.` : `Dropped ${card(active.id)}.`;
+    },
+    onDragCancel: ({ active }) => `Stopped dragging ${card(active.id)}.`,
+  };
+}
 
 export function BoardLanes({
   snapshot,
@@ -31,6 +54,7 @@ export function BoardLanes({
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [focus] = useState(createCardFocus);
   const lanes = boardLanes(snapshot);
   const stages = snapshot.board?.stages ?? [];
   const dragging = snapshot.cards.find(({ cardId }) => cardId === draggingId);
@@ -44,6 +68,7 @@ export function BoardLanes({
   return (
     <DndContext
       sensors={sensors}
+      accessibility={{ announcements: dragAnnouncements(snapshot) }}
       onDragStart={pick}
       onDragEnd={drop}
       onDragCancel={() => setDraggingId(null)}
@@ -60,6 +85,7 @@ export function BoardLanes({
                 trail={snapshot.trails?.[card.cardId]}
                 pending={pendingCardIds.has(card.cardId)}
                 readOnly={false}
+                focus={focus}
                 onOpen={() => onOpen(card)}
                 onMove={(stage) => onMove(card, stage)}
                 onRunAgain={() => onRunAgain(card)}
