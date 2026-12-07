@@ -300,7 +300,7 @@ describe("closed cards", () => {
     await newer;
     replies[1].resolve(page(["r", "1"]));
     await older;
-    expect(shown()).toEqual(["1", "x"]);
+    expect(shown()).toEqual(["x", "1"]);
   });
 
   it("leaves out a reopened card from a page that was already loading", async () => {
@@ -330,5 +330,35 @@ describe("closed cards", () => {
     replies[2].resolve(page(["new-3", "old"]));
     await more;
     expect(shown()).toEqual(["new-1", "new-2", "new-3", "old"]);
+  });
+
+  it("keeps a restart when a refresh from before it answers late", async () => {
+    const { closed, replies, page, shown } = answeredOutOfOrder();
+    const first = closed.loadMore();
+    replies[0].resolve(page(["old"]));
+    await first;
+    const older = closed.refresh(["a"]);
+    const newer = closed.refresh([]);
+    replies[2].resolve(page(["new-1", "new-2"], "b"));
+    await newer;
+    replies[1].resolve(page(["old"]));
+    await older;
+    expect(shown()).toEqual(["new-1", "new-2"]);
+    expect(closed.getSnapshot().nextCursor).toBe("b");
+  });
+
+  it("drops a Show more page that was asked for before a restart", async () => {
+    const { closed, replies, page, shown } = answeredOutOfOrder();
+    const first = closed.loadMore();
+    replies[0].resolve(page(["old-1"], "a"));
+    await first;
+    const more = closed.loadMore();
+    const refreshed = closed.refresh([]);
+    replies[2].resolve(page(["new-1", "new-2"], "b"));
+    await refreshed;
+    replies[1].resolve(page(["old-2"]));
+    await more;
+    expect(shown()).toEqual(["new-1", "new-2"]);
+    expect(closed.getSnapshot()).toMatchObject({ nextCursor: "b", pending: false });
   });
 });

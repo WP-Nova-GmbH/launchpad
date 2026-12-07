@@ -22,6 +22,8 @@ export function createClosedCards(
 ) {
   let state = initial;
   let open = new Set<string>();
+  let refreshes = 0;
+  let restarts = 0;
   const stillClosed = (cards: ReadonlyArray<BoardCard>) =>
     cards.filter(({ cardId }) => !open.has(cardId));
   const listeners = new Set<() => void>();
@@ -40,9 +42,11 @@ export function createClosedCards(
     async loadMore() {
       if (state.pending || (state.loaded && state.nextCursor === null)) return;
       const cursor = state.nextCursor ?? undefined;
+      const list = restarts;
       publish({ ...state, pending: true, error: null });
       try {
         const page = await readPage(cursor);
+        if (list !== restarts) return publish({ ...state, pending: false });
         const seen = new Set(state.cards.map((card) => card.cardId));
         publish({
           cards: [
@@ -61,10 +65,13 @@ export function createClosedCards(
     async refresh(openCardIds: ReadonlyArray<string>) {
       open = new Set(openCardIds);
       if (!state.loaded) return;
+      const ticket = ++refreshes;
       const page = await readPage(undefined).catch(() => null);
-      const newest = stillClosed(page?.cards ?? []);
+      if (ticket !== refreshes) return;
+      const newest = page?.cards ?? [];
       const shown = new Set(state.cards.map(({ cardId }) => cardId));
-      if (page && !page.cards.some(({ cardId }) => shown.has(cardId))) {
+      if (page && !newest.some(({ cardId }) => shown.has(cardId))) {
+        restarts += 1;
         publish({ ...state, cards: newest, nextCursor: page.nextCursor });
         return;
       }
