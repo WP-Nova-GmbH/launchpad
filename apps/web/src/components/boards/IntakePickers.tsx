@@ -248,7 +248,13 @@ function IntakeLabels({
               aria-label={`Remove ${names.get(labelId) ?? "label"}`}
               className="cursor-pointer"
               disabled={disabled}
-              onClick={() => onRemove(labelId)}
+              onClick={(event) => {
+                const row = [
+                  ...(event.currentTarget.closest("div")?.querySelectorAll("button") ?? []),
+                ];
+                row[row.indexOf(event.currentTarget) + 1]?.focus();
+                onRemove(labelId);
+              }}
             >
               <XIcon aria-hidden />
             </button>
