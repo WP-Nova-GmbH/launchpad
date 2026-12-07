@@ -10,7 +10,7 @@ import {
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
 import type { RelayRepositoryId } from "@t3tools/contracts/relay";
 import { useState } from "react";
-import { Alert } from "react-native";
+import { AccessibilityInfo, Alert } from "react-native";
 import type { BoardCall } from "./boardRelay";
 
 export interface CardNotice {
@@ -19,53 +19,76 @@ export interface CardNotice {
   readonly message: string;
 }
 
+const STALE_CARD_NOTICE =
+  "It changed while you were looking at it and now shows the latest version.";
+
+interface ChangeOutcomes {
+  readonly failure: string;
+  readonly success: string;
+}
+
+async function settleChange(outcomes: ChangeOutcomes, change: () => Promise<BoardChange>) {
+  try {
+    const outcome = await change();
+    if (outcome.kind === "changed") return { notice: null, announcement: outcomes.success };
+    const notice: CardNotice = {
+      tone: "warning",
+      title: "This card changed",
+      message: STALE_CARD_NOTICE,
+    };
+    return { notice, announcement: `${notice.title}. ${notice.message}` };
+  } catch (cause) {
+    const notice: CardNotice = {
+      tone: "error",
+      title: outcomes.failure,
+      message: boardRequestError(cause, "Check your connection and try again."),
+    };
+    return { notice, announcement: `${notice.title}. ${notice.message}` };
+  }
+}
+
 export function useCardActions(
   call: BoardCall | null,
   store: PolledStore<BoardSnapshot> | null,
   repositoryId: RelayRepositoryId,
-  onSettled: () => void,
+  refreshCard: () => Promise<void> | undefined,
 ) {
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<CardNotice | null>(null);
-  const settle = async (failure: string, change: () => Promise<BoardChange>) => {
+  const settle = async (
+    board: PolledStore<BoardSnapshot>,
+    outcomes: ChangeOutcomes,
+    change: () => Promise<BoardChange>,
+  ) => {
     setPending(true);
     setNotice(null);
-    try {
-      const outcome = await change();
-      if (outcome.kind === "stale")
-        setNotice({
-          tone: "warning",
-          title: "This card changed",
-          message: "It changed while you were looking at it and now shows the latest version.",
-        });
-    } catch (cause) {
-      setNotice({
-        tone: "error",
-        title: failure,
-        message: boardRequestError(cause, "Check your connection and try again."),
-      });
-    } finally {
-      setPending(false);
-      onSettled();
-    }
+    const settled = await settleChange(outcomes, change);
+    setNotice(settled.notice);
+    await Promise.all([board.refresh(), refreshCard()]);
+    setPending(false);
+    AccessibilityInfo.announceForAccessibility(settled.announcement);
   };
-  const send = (card: BoardCardSummary, stageId: string, cancelRunningJob: boolean) => {
+  const send = (card: BoardCardSummary, stage: BoardStage, cancelRunningJob: boolean) => {
     if (!call || !store) return;
-    void settle("Could not move the card", () =>
+    const outcomes = {
+      failure: "Could not move the card",
+      success: `Moved ${card.issue.identifier} to ${stage.name}.`,
+    };
+    void settle(store, outcomes, () =>
       moveBoardCard(
         store,
         (payload) =>
           call((client, clerkToken) =>
             client.moveBoardCard({ clerkToken, repositoryId, cardId: card.cardId, payload }),
           ),
-        { card, stageId, cancelRunningJob },
+        { card, stageId: stage.stageId, cancelRunningJob },
       ),
     );
   };
   const requestMove = (card: BoardCardSummary, stage: BoardStage) => {
     if (pending || card.stageId === stage.stageId) return;
     const cancels = moveCancellation(card);
-    if (!cancels) return send(card, stage.stageId, false);
+    if (!cancels) return send(card, stage, false);
     Alert.alert(
       `Move ${card.issue.identifier} to ${stage.name}?`,
       `Moving this card cancels ${moveCancellationLabels[cancels]}. The card's history keeps what has been done so far.`,
@@ -74,14 +97,18 @@ export function useCardActions(
         {
           text: "Cancel and move",
           style: "destructive",
-          onPress: () => send(card, stage.stageId, true),
+          onPress: () => send(card, stage, true),
         },
       ],
     );
   };
   const runAgain = (card: BoardCardSummary) => {
     if (pending || !call || !store) return;
-    void settle("Could not run the stage again", () =>
+    const outcomes = {
+      failure: "Could not run the stage again",
+      success: "This stage is running again.",
+    };
+    void settle(store, outcomes, () =>
       runBoardStageAgain(
         store,
         (payload) =>

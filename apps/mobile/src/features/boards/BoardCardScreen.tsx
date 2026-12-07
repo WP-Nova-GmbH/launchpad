@@ -190,7 +190,7 @@ function useBoardCard(repositoryId: RelayRepositoryId, cardId: string) {
     boardError: board?.error ?? null,
     refreshing,
     refresh,
-    refreshCard: () => void stores?.card.refresh(),
+    refreshCard: () => stores?.card.refresh(),
   };
 }
 
