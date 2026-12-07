@@ -12,30 +12,6 @@ import { threadVmControls } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
-import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
-
-export function DraftPrivateVmEnvironmentFilesDialog(
-  props: Omit<Parameters<typeof PrivateVmEnvironmentFiles>[0], "actionLabel" | "cancelLabel">,
-) {
-  return (
-    <Dialog
-      open
-      onOpenChange={(open) => {
-        if (!open) props.onCancel();
-      }}
-    >
-      <DialogPopup showCloseButton={false}>
-        <DialogHeader>
-          <DialogTitle>New private VM</DialogTitle>
-          <DialogDescription>Starts when you send your first message.</DialogDescription>
-        </DialogHeader>
-        <div className="px-6 pb-6">
-          <PrivateVmEnvironmentFiles {...props} actionLabel="Use private VM" />
-        </div>
-      </DialogPopup>
-    </Dialog>
-  );
-}
 
 export function PrivateVmEnvironmentFiles({
   environmentId,
@@ -47,6 +23,8 @@ export function PrivateVmEnvironmentFiles({
   cancelLabel = "Cancel",
   disabled,
   reselect = false,
+  autoConfirm = true,
+  blockedReason = null,
   onCancel,
   onConfirm,
 }: {
@@ -61,6 +39,8 @@ export function PrivateVmEnvironmentFiles({
   cancelLabel?: string;
   disabled?: boolean;
   reselect?: boolean;
+  autoConfirm?: boolean;
+  blockedReason?: string | null;
   onCancel: () => void;
   /**
    * A first move continues automatically when the checkout has no ignored .env files.
@@ -100,7 +80,7 @@ export function PrivateVmEnvironmentFiles({
       }
       const next = result.value;
       // Nothing to choose: continue as if the user confirmed an empty choice.
-      if (next.files.length === 0 && !reselect) {
+      if (next.files.length === 0 && !reselect && autoConfirm) {
         if (active) confirm(next);
         return;
       }
@@ -123,6 +103,7 @@ export function PrivateVmEnvironmentFiles({
       active = false;
     };
   }, [
+    autoConfirm,
     environmentId,
     initialSelection,
     listFiles,
@@ -207,6 +188,11 @@ export function PrivateVmEnvironmentFiles({
       ) : (
         <p className="text-sm text-muted-foreground">There are no ignored .env files to choose.</p>
       )}
+      {blockedReason !== null ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {blockedReason}
+        </p>
+      ) : null}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" size="sm" variant="ghost" onClick={onCancel}>
           {cancelLabel}
@@ -223,7 +209,12 @@ export function PrivateVmEnvironmentFiles({
               Retry file check
             </Button>
             {failure?.canMoveWithoutFiles ? (
-              <Button type="button" size="sm" disabled={disabled} onClick={() => onConfirm(null)}>
+              <Button
+                type="button"
+                size="sm"
+                disabled={disabled || blockedReason !== null}
+                onClick={() => onConfirm(null)}
+              >
                 {reselect ? "Continue without ignored .env files" : "Continue without .env files"}
               </Button>
             ) : null}
@@ -232,7 +223,7 @@ export function PrivateVmEnvironmentFiles({
           <Button
             type="button"
             size="sm"
-            disabled={disabled || listing === undefined}
+            disabled={disabled || blockedReason !== null || listing === undefined}
             onClick={() => {
               if (!listing) return;
               if (projectId) void vmEnvironmentFileMemory.write(environmentId, projectId, selected);

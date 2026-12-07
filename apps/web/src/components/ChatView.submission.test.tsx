@@ -304,7 +304,7 @@ vi.mock("./ChatView.logic", async (original) => ({
 
 import ChatView from "./ChatView";
 import { BranchToolbar } from "./BranchToolbar";
-import { DraftPrivateVmEnvironmentFilesDialog } from "./chat/PrivateVmEnvironmentFiles";
+import { NewPrivateVmDialog } from "./chat/NewPrivateVmDialog";
 import * as newPrivateVmEligibility from "../cloud/newPrivateVmEligibility";
 import * as attachmentUploadQueue from "../lib/attachmentUploadQueue";
 import { readPrivateVmLaunch } from "../lib/privateVmLaunch";
@@ -780,7 +780,7 @@ for (const change of [
     await act(() => picker.props.onClick());
     const options = () => renderer!.root.findAllByProps({ role: "option" });
     await act(() => options()[1]!.props.onClick());
-    const fileDialog = () => renderer!.root.findByType(DraftPrivateVmEnvironmentFilesDialog);
+    const fileDialog = () => renderer!.root.findByType(NewPrivateVmDialog);
     const confirmFiles = (files: readonly string[]) =>
       act(() =>
         fileDialog().props.onConfirm({

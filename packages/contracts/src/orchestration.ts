@@ -1005,7 +1005,7 @@ export type ThreadVmMoveEnvironmentFilesResult = typeof ThreadVmMoveEnvironmentF
 export const THREAD_VM_MOVE_CHOOSE_FILES_AGAIN = "Choose files again to continue.";
 export const threadVmMoveNeedsFileChoice = (detail: string | null | undefined) =>
   detail?.endsWith(THREAD_VM_MOVE_CHOOSE_FILES_AGAIN) === true;
-const ThreadVmStartBranch = Schema.String.check(
+export const ThreadVmStartBranch = Schema.String.check(
   Schema.isMinLength(1),
   Schema.isMaxLength(255),
   Schema.makeFilter(

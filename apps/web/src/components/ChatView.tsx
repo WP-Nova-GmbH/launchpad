@@ -4,7 +4,7 @@ import {
 } from "@t3tools/client-runtime/organizationSkillMentions";
 import { ThreadVmControlsProvider, ThreadVmNotice } from "./chat/ThreadVmControls";
 import { usePrivateVmStartup, PrivateVmStartupPanel } from "./chat/usePrivateVmLaunch";
-import { DraftPrivateVmEnvironmentFilesDialog } from "./chat/PrivateVmEnvironmentFiles";
+import { NewPrivateVmDialog } from "./chat/NewPrivateVmDialog";
 import { useNewPrivateVmEligibility } from "../cloud/newPrivateVmEligibility";
 import {
   readPrivateVmLaunch,
@@ -48,6 +48,7 @@ import {
   type ResolvedKeybindingsConfig,
   type ScopedThreadRef,
   type ThreadVmMoveEnvironmentFilesResult,
+  type ThreadVmStartFrom,
   type ThreadId,
   type ThreadLinkedPullRequest,
   type TurnId,
@@ -2586,6 +2587,7 @@ export default function ChatView(props: ChatViewProps) {
     scope: string;
     /** `null` starts the VM without copying ignored files. */
     selection: ThreadVmMoveEnvironmentFilesResult | null;
+    startFrom: ThreadVmStartFrom | undefined;
   } | null>(null);
   const privateVmFileSelectionRef = useRef<typeof privateVmFileSelection>(null);
   const setPrivateVmFileSelection = useCallback((selection: typeof privateVmFileSelection) => {
@@ -11176,18 +11178,22 @@ export default function ChatView(props: ChatViewProps) {
             draftId &&
             activeProject &&
             privateVmFilePicker === privateVmFileScope ? (
-              <DraftPrivateVmEnvironmentFilesDialog
+              <NewPrivateVmDialog
                 key={privateVmFileScope}
                 environmentId={environmentId}
                 target={{ projectId: activeProject.id }}
+                cwd={activeProject.workspaceRoot}
                 sourceLabel={privateVmSourceLabel}
+                localBranch={gitStatusQuery.data?.refName ?? null}
+                uncommittedChanges={gitStatusQuery.data?.workingTree.files.length ?? 0}
+                initialStartFrom={privateVmFileSelection?.startFrom}
                 {...(privateVmFileSelection?.selection
                   ? { initialSelection: privateVmFileSelection.selection }
                   : {})}
                 disabled={privateVmDisabledReason !== null}
                 onCancel={() => setPrivateVmFilePicker(null)}
-                onConfirm={(selection) => {
-                  setPrivateVmFileSelection({ scope: privateVmFileScope, selection });
+                onConfirm={(selection, startFrom) => {
+                  setPrivateVmFileSelection({ scope: privateVmFileScope, selection, startFrom });
                   setPrivateVmFilePicker(null);
                   setDraftThreadContext(draftId, {
                     environmentSelection: "manual",

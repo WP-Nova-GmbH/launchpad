@@ -1,0 +1,127 @@
+import type { VcsRef } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  defaultBaseBranch,
+  initialPrivateVmStart,
+  primaryRemoteName,
+  remoteBranchExists,
+  remoteBranchNames,
+  resolvePrivateVmStart,
+  type PrivateVmStartRemote,
+} from "./PrivateVmStartFrom.logic";
+
+const remoteRef = (remoteName: string, branch: string, isDefault = false): VcsRef => ({
+  name: `${remoteName}/${branch}`,
+  isRemote: true,
+  remoteName,
+  current: false,
+  isDefault,
+  worktreePath: null,
+});
+
+const ready = (
+  newBranchTaken: boolean | null = false,
+): Extract<PrivateVmStartRemote, { kind: "ready" }> => ({
+  kind: "ready",
+  name: "origin",
+  defaultBase: "main",
+  newBranchTaken,
+});
+
+describe("remote branches", () => {
+  const refs = [
+    remoteRef("fork", "experiment"),
+    remoteRef("origin", "fix/relay-timeout"),
+    remoteRef("origin", "main", true),
+  ];
+
+  it("lists the branches of one remote, preferring origin", () => {
+    expect(primaryRemoteName(refs)).toBe("origin");
+    expect(primaryRemoteName([remoteRef("upstream", "main")])).toBe("upstream");
+    expect(primaryRemoteName([])).toBeNull();
+    expect(remoteBranchNames(refs, "origin")).toEqual(["fix/relay-timeout", "main"]);
+  });
+
+  it("starts new branches from the remote's default branch", () => {
+    expect(defaultBaseBranch(refs, "origin")).toBe("main");
+    expect(defaultBaseBranch([remoteRef("upstream", "trunk")], "upstream")).toBe("trunk");
+    expect(defaultBaseBranch([], "origin")).toBeNull();
+  });
+
+  it("matches a taken name on the chosen remote only", () => {
+    expect(remoteBranchExists(refs, "origin", "fix/relay-timeout")).toBe(true);
+    expect(remoteBranchExists(refs, "origin", "fix")).toBe(false);
+    expect(remoteBranchExists(refs, "origin", "experiment")).toBe(false);
+  });
+});
+
+describe("resolvePrivateVmStart", () => {
+  it("restores each stored choice", () => {
+    const suggested = "t3code/1a2b3c4d";
+    expect(initialPrivateVmStart(undefined, suggested)).toMatchObject({
+      choice: "local",
+      newBranch: suggested,
+    });
+    expect(
+      initialPrivateVmStart({ remoteBranch: "main", newBranch: "fix/a" }, suggested),
+    ).toMatchObject({ choice: "new", newBranch: "fix/a", base: "main" });
+    expect(initialPrivateVmStart({ remoteBranch: "fix/b" }, suggested)).toMatchObject({
+      choice: "existing",
+      newBranch: suggested,
+      existing: "fix/b",
+    });
+  });
+
+  it("starts from the local checkout without waiting for branches", () => {
+    const local = initialPrivateVmStart(undefined, "t3code/1a2b3c4d");
+    expect(resolvePrivateVmStart(local, { kind: "loading" })).toEqual({
+      startFrom: undefined,
+      blockedReason: null,
+    });
+  });
+
+  it("starts a new branch from the default base unless another is chosen", () => {
+    const state = initialPrivateVmStart({ remoteBranch: "main", newBranch: " fix/a " }, "");
+    expect(resolvePrivateVmStart({ ...state, base: null }, ready())).toEqual({
+      startFrom: { remoteBranch: "main", newBranch: "fix/a" },
+      blockedReason: null,
+    });
+    expect(resolvePrivateVmStart({ ...state, base: "release" }, ready())).toEqual({
+      startFrom: { remoteBranch: "release", newBranch: "fix/a" },
+      blockedReason: null,
+    });
+  });
+
+  it.each([
+    ["", ready(), "Enter a name for the new branch."],
+    ["fix..a", ready(), "Enter a valid Git branch name."],
+    ["-fix", ready(), "Enter a valid Git branch name."],
+    ["fix a", ready(), "Enter a valid Git branch name."],
+    ["fix/a", ready(null), "Checking the branch name…"],
+    ["fix/a", ready(true), "origin/fix/a already exists. Pick it under An existing branch."],
+    ["fix/a", { kind: "loading" }, "Looking for pushed branches…"],
+    ["fix/a", { kind: "unavailable", reason: "No remote." }, "No remote."],
+  ] as const)("blocks the new branch %j with a reason", (name, remote, reason) => {
+    const state = initialPrivateVmStart({ remoteBranch: "main", newBranch: name }, "");
+    expect(resolvePrivateVmStart(state, remote)).toEqual({ blockedReason: reason });
+  });
+
+  it("blocks a new branch with no base to start from", () => {
+    const state = initialPrivateVmStart({ remoteBranch: "main", newBranch: "fix/a" }, "");
+    expect(
+      resolvePrivateVmStart({ ...state, base: null }, { ...ready(), defaultBase: null }),
+    ).toEqual({ blockedReason: "Choose a branch to start from." });
+  });
+
+  it("works on an existing branch once one is picked", () => {
+    const state = initialPrivateVmStart({ remoteBranch: "fix/b" }, "t3code/1a2b3c4d");
+    expect(resolvePrivateVmStart(state, ready())).toEqual({
+      startFrom: { remoteBranch: "fix/b" },
+      blockedReason: null,
+    });
+    expect(resolvePrivateVmStart({ ...state, existing: null }, ready())).toEqual({
+      blockedReason: "Choose a branch to work on.",
+    });
+  });
+});
