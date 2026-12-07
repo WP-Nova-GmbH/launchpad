@@ -301,6 +301,7 @@ function StageRoutes({
           <label key={other.stageId} className="flex cursor-pointer items-center gap-2 text-sm">
             <Checkbox
               checked={stage.routes.includes(other.stageId)}
+              disabled={disabled || holding}
               onCheckedChange={(checked) =>
                 onChange(
                   setStageRoutes(
