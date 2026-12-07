@@ -21,6 +21,7 @@ import { WorkflowPageFrame } from "../workflows/WorkflowPageFrame";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
+import type { SelectSettings, SettingsSelection } from "./BoardMap";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
 import { CardDrawer } from "./CardDrawer";
@@ -46,7 +47,12 @@ import { RetryButton } from "./RetryButton";
 import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
-type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
+type BoardSearch = {
+  cardId?: string;
+  view?: Exclude<BoardView, "board">;
+  node?: string;
+  step?: string;
+};
 type GoOptions = { replace?: boolean; hash?: string; resetScroll?: boolean; state?: HistoryState };
 
 function useBoardRoute(
@@ -81,7 +87,16 @@ function useBoardRoute(
     openedOnBoard && router.history.canGoBack()
       ? router.history.back()
       : go(view === "board" ? {} : { view }, { replace: true });
-  return { cardId: search.cardId, view, go, openCard, closeCard };
+  const select: SelectSettings = ({ node, step }) =>
+    navigate({
+      to: "/workflows/$repositoryId",
+      params: { repositoryId },
+      search: { view: "settings", ...(node ? { node } : {}), ...(step ? { step } : {}) },
+      replace: true,
+      resetScroll: false,
+    });
+  const selection: SettingsSelection = { node: search.node, step: search.step };
+  return { cardId: search.cardId, view, selection, go, select, openCard, closeCard };
 }
 
 export function BoardPage({
@@ -106,8 +121,9 @@ export function BoardPage({
   const closed = useClosedCards(scope, call);
   const reload = useBoardReload(store, route.view === "board" ? closed : null, snapshot);
   const lanes = route.view === "board" && snapshot?.board !== null;
+  const full = lanes || (route.view === "settings" && !!snapshot?.board);
   return (
-    <WorkflowPageFrame width={lanes ? "full" : "wide"} contentClassName="gap-3 md:pt-3">
+    <WorkflowPageFrame width={full ? "full" : "wide"} contentClassName="gap-3 md:pt-3">
       <BoardHeader
         entry={entry}
         repositories={repositories}
@@ -242,9 +258,9 @@ function BoardContent({
         call={call}
         store={store}
         snapshot={snapshot}
-        onTargetHandled={() =>
-          route.go({ view: "settings" }, { replace: true, resetScroll: false })
-        }
+        selection={route.selection}
+        onSelect={route.select}
+        onTargetHandled={() => void route.select({ node: "intake" })}
       />
     );
   return (
@@ -252,7 +268,9 @@ function BoardContent({
       <BoardNotices
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
-        onSettings={() => route.go({ view: "settings" }, { hash: BOARD_INTAKE_TARGET })}
+        onSettings={() =>
+          route.go({ view: "settings", node: "intake" }, { hash: BOARD_INTAKE_TARGET })
+        }
       />
       <BoardLanes
         snapshot={snapshot}
