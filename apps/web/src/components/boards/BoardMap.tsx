@@ -15,6 +15,7 @@ import {
   boardRouteLayout,
   placeStage,
   setLandingStage,
+  stageDisplayName,
   type BoardDraft,
   type BoardMapRoute,
   type BoardRouteLayout,
@@ -276,7 +277,7 @@ function MapNodes({
       <IntakeNode
         intake={intake}
         match={intakeMatch}
-        landingName={names.get(draft.landingStageId) || "the first stage"}
+        landingName={stageDisplayName(names.get(draft.landingStageId) ?? "")}
         selected={selectedNode === INTAKE_NODE}
         register={(node) => fields.registerField(INTAKE_NODE, node)}
         onSelect={() => void onSelect(INTAKE_NODE)}

@@ -1,3 +1,4 @@
+import { stepDisplayName } from "@t3tools/client-runtime/relay/board";
 import { workflowPublishingPrerequisites, type WorkflowStep } from "@t3tools/contracts/workflows";
 import {
   AlertCircleIcon,
@@ -115,7 +116,7 @@ function InsertStepOptions({
         <p className="font-medium text-sm">Add a step</p>
         <p id={contextId} className="wrap-anywhere text-muted-foreground text-xs">
           {previous
-            ? `After step ${index}: ${previous.title.trim() || "Untitled step"}`
+            ? `After step ${index}: ${stepDisplayName(previous.title)}`
             : "As the first step"}
         </p>
       </div>

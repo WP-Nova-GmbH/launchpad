@@ -15,7 +15,7 @@ import { useId } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
-import { BoardMapStageMenu, cardCount, type StageMenuProps } from "./BoardMapStageMenu";
+import { BoardMapStageMenu, cardCount, stageField, type StageMenuProps } from "./BoardMapStageMenu";
 import styles from "./stageFlow.module.css";
 import { StageExits } from "./StageExits";
 import { FlowSteps } from "./StageFlowSteps";
@@ -40,7 +40,10 @@ function stageStepActions(stage: BoardStage, menu: StageMenuProps, onSelectStep:
     const next = stage.steps[index + 1] ?? stage.steps[index - 1] ?? null;
     setSteps(stage.steps.filter((entry) => entry.id !== step.id));
     void onSelectStep(next?.id ?? null).then(() =>
-      requestFocus(...(next ? [`step:${next.id}:title`] : []), `stage:${stage.stageId}:add-step`),
+      requestFocus(
+        ...(next ? [`step:${next.id}:title`] : []),
+        stageField(stage.stageId, "add-step"),
+      ),
     );
     return true;
   };
@@ -190,7 +193,7 @@ export function StageFlow({
             warningFor={warningFor}
             models={models}
             disabled={disabled}
-            registerAddStep={(node) => registerField(`stage:${stage.stageId}:add-step`, node)}
+            registerAddStep={(node) => registerField(stageField(stage.stageId, "add-step"), node)}
             onSelectStep={(stepId) => void onSelectStep(stepId)}
             onInsert={steps.insert}
             onReorder={steps.setSteps}

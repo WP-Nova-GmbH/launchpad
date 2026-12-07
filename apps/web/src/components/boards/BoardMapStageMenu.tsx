@@ -15,7 +15,8 @@ import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 export const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "cards"}`;
 
-export const stageField = (stageId: string, name: "select" | "menu") => `stage:${stageId}:${name}`;
+export const stageField = (stageId: string, name: "select" | "menu" | "add-step") =>
+  `stage:${stageId}:${name}`;
 
 export const ADD_STAGE_FIELD = "add-stage";
 

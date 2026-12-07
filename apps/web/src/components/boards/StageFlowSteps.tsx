@@ -8,6 +8,7 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
+import { stepDisplayName } from "@t3tools/client-runtime/relay/board";
 import {
   isAutomaticWorkflowStep,
   WORKFLOW_MAX_STEPS,
@@ -70,7 +71,7 @@ function StepNode({
   } = useSortable({ id: step.id, disabled });
   const kind = stepKindOf(step);
   const Icon = stepKindIcons[kind];
-  const title = step.title.trim() || "Untitled step";
+  const title = stepDisplayName(step.title);
   return (
     <div
       ref={setNodeRef}
@@ -159,9 +160,7 @@ export function FlowSteps(props: FlowStepsProps) {
         steps={steps}
         afterId={step?.id ?? null}
         disabled={full}
-        label={
-          step ? `Add a step after ${step.title.trim() || "Untitled step"}` : "Add a first step"
-        }
+        label={step ? `Add a step after ${stepDisplayName(step.title)}` : "Add a first step"}
         triggerRef={step ? undefined : registerAddStep}
         onInsert={onInsert}
       />

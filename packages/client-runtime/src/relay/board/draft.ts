@@ -30,6 +30,8 @@ const comparedDraft = (draft: BoardDraft) => ({
 
 export const stageDisplayName = (name: string) => name.trim() || "Untitled stage";
 
+export const stepDisplayName = (title: string) => title.trim() || "Untitled step";
+
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
   Equal.equals(comparedDraft(left), comparedDraft(right));
 
@@ -221,7 +223,7 @@ export function boardDraftProblem(
     if (issue)
       return atStage(
         stage,
-        `"${stage.name}", step "${issue.title.trim() || "Untitled step"}": ${issue.detail}`,
+        `"${stageDisplayName(stage.name)}", step "${stepDisplayName(issue.title)}": ${issue.detail}`,
         issue.stepId,
       );
   }
