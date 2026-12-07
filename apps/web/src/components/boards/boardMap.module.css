@@ -1,13 +1,17 @@
-.map {
-  overflow-x: auto;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background-color: var(--background);
+.dotGrid {
   background-image: radial-gradient(
     color-mix(in srgb, var(--muted-foreground) 26%, transparent) 0.8px,
     transparent 0.8px
   );
   background-size: 18px 18px;
+}
+
+.map {
+  composes: dotGrid;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background-color: var(--background);
 }
 
 .canvas {
@@ -97,7 +101,7 @@
   width: 100%;
   height: 100%;
   border: 1px dashed var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   color: var(--muted-foreground);
   font-size: 13px;
   cursor: pointer;
@@ -150,7 +154,7 @@
   height: 100%;
   padding: 8px 10px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: var(--radius-lg);
   background: var(--card);
   color: var(--card-foreground);
   text-align: left;
@@ -217,7 +221,7 @@
 .summary {
   margin-top: 2px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .problem {
@@ -267,7 +271,7 @@
   flex-wrap: wrap;
   gap: 4px 14px;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(--text-xs);
 }
 
 .swatch {
