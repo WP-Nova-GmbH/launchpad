@@ -9,6 +9,20 @@ import { expandHomePath } from "../../pathExpansion.ts";
 
 const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 
+export const CLAUDE_VM_EXECUTABLE = "/opt/launchpad/node/bin/claude";
+export const CLAUDE_VM_HOME = "/home/user/.claude";
+
+export const resolveClaudeInstanceSettings = (
+  config: ClaudeSettings,
+  enabled: boolean,
+  vmWorkloads: boolean,
+): ClaudeSettings => ({
+  ...config,
+  enabled,
+  binaryPath: vmWorkloads ? CLAUDE_VM_EXECUTABLE : expandHomePath(config.binaryPath),
+  homePath: vmWorkloads ? CLAUDE_VM_HOME : config.homePath,
+});
+
 /**
  * Resolve the Claude config directory the CLI would use: the instance's
  * `homePath` (exported as `CLAUDE_CONFIG_DIR`), then an inherited

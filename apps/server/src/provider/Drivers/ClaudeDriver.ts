@@ -26,7 +26,7 @@ import { ChildProcessSpawner } from "effect/unstable/process";
 import { makeClaudeTextGeneration } from "../../textGeneration/ClaudeTextGeneration.ts";
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import { ServerConfig } from "../../config.ts";
-import { expandHomePath } from "../../pathExpansion.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import { ServerSettingsService } from "../../serverSettings.ts";
 import { ProviderDriverError } from "../Errors.ts";
 import { makeClaudeAdapter } from "../Layers/ClaudeAdapter.ts";
@@ -70,7 +70,7 @@ import {
   makeClaudeContinuationGroupKey,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
-import { makeClaudeEnvironment } from "./ClaudeHome.ts";
+import { makeClaudeEnvironment, resolveClaudeInstanceSettings } from "./ClaudeHome.ts";
 import { discoverClaudeSkills } from "./ClaudeSkills.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -133,11 +133,11 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         driverKind: DRIVER_KIND,
         instanceId,
       });
-      const effectiveConfig = {
-        ...config,
+      const effectiveConfig = resolveClaudeInstanceSettings(
+        config,
         enabled,
-        binaryPath: expandHomePath(config.binaryPath),
-      } satisfies ClaudeSettings;
+        yield* VmWorkloadTracking,
+      );
       // Claude Code reads `.credentials.json` from CLAUDE_CONFIG_DIR when set
       // and from `~/.claude` otherwise; the organization's sign-in goes
       // wherever this instance will look.

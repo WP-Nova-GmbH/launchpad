@@ -74,6 +74,40 @@ fs.writeFileSync("/opt/launchpad/node/bin/codex", shim, { mode: 0o755 });
 JAVASCRIPT
 codex --version
 
+npm install --global --no-audit --no-fund --ignore-scripts @anthropic-ai/claude-code@2.1.337
+npm cache clean --force
+node --input-type=module - "$node_arch" <<'CLAUDE_JAVASCRIPT'
+import fs from "node:fs";
+import path from "node:path";
+import { createRequire } from "node:module";
+import { createHash } from "node:crypto";
+const root = "/opt/launchpad/node/lib/node_modules/@anthropic-ai/claude-code";
+const require = createRequire(root + "/package.json");
+const [nodeArch] = process.argv.slice(2);
+const pkg = require.resolve(`@anthropic-ai/claude-code-linux-${nodeArch}/package.json`);
+if (JSON.parse(fs.readFileSync(root + "/package.json")).version !== "2.1.337" ||
+    JSON.parse(fs.readFileSync(pkg)).version !== "2.1.337")
+  throw Error("Unexpected native package");
+const executable = fs.realpathSync(path.join(path.dirname(pkg), "claude"));
+if (!executable.startsWith("/opt/launchpad/node/lib/node_modules/") || !/^[a-zA-Z0-9@/._-]+$/.test(executable))
+  throw Error("Unexpected native executable");
+if (fs.statSync(executable).nlink !== 1)
+  throw Error("Native executable must not be hardlinked");
+fs.writeFileSync("/opt/launchpad/claude-native.json", JSON.stringify({
+  version: "2.1.337", executable,
+  sha256: createHash("sha256").update(fs.readFileSync(executable)).digest("hex"),
+}), { mode: 0o644 });
+fs.unlinkSync("/opt/launchpad/node/bin/claude");
+const shim = [
+  "#!/bin/sh",
+  "export DISABLE_AUTOUPDATER=1",
+  'exec ' + executable + ' "$@"',
+  "",
+].join("\n");
+fs.writeFileSync("/opt/launchpad/node/bin/claude", shim, { mode: 0o755 });
+CLAUDE_JAVASCRIPT
+claude --version
+
 # Same pinned connector asset as packages/shared/src/relayClient.ts.
 curl --fail --silent --show-error --location "https://github.com/cloudflare/cloudflared/releases/download/2026.5.2/cloudflared-linux-$runner_arch" -o /opt/launchpad/bin/cloudflared
 printf '%s  /opt/launchpad/bin/cloudflared\n' "$cloudflared_sha256" | sha256sum --check --strict
@@ -103,8 +137,9 @@ chmod 0700 /home/launchpad-workflow
 # The isolated Agent can read its skill paths, but cannot replace the staged files.
 install -d -m0710 -o user -g launchpad-workflow /var/lib/launchpad/organization-skills
 install -d -m0700 -o launchpad-workflow -g launchpad-workflow /home/launchpad-workflow/.codex
-mkdir -p /workspace /home/user/.launchpad /home/user/.codex
-chown user:user /workspace /home/user/.launchpad /home/user/.codex
+install -d -m0700 -o launchpad-workflow -g launchpad-workflow /home/launchpad-workflow/.claude
+mkdir -p /workspace /home/user/.launchpad /home/user/.codex /home/user/.claude
+chown user:user /workspace /home/user/.launchpad /home/user/.codex /home/user/.claude
 ln -s /opt/launchpad/server/t3 /opt/launchpad/bin/launchpad-server
 install -m0644 /opt/launchpad-package/install.sh /opt/launchpad/install.sh
 install -m0755 /opt/launchpad-package/activity.py /opt/launchpad/bin/launchpad-activity
@@ -119,7 +154,7 @@ mkdir -p /etc/systemd/system/multi-user.target.wants
 ln -s /etc/systemd/system/launchpad-workloads.service /etc/systemd/system/multi-user.target.wants/launchpad-workloads.service
 
 # envd command sessions need not inherit the image PATH.
-for tool in node npm npx pnpm pnpx codex; do
+for tool in node npm npx pnpm pnpx codex claude; do
   ln -s /opt/launchpad/node/bin/$tool /usr/bin/$tool
 done
 for tool in launchpad-server launchpad-workload launchpad-activity cloudflared; do
@@ -139,6 +174,7 @@ runuser -u user -- env PATH="$PATH" HOME=/home/user bash -euc '
   cd /workspace
   test "$(id -u)" = 1000
   launchpad-server --version
+  claude --version
   test -r /opt/launchpad/server/client/index.html
   make --version
   c++ --version

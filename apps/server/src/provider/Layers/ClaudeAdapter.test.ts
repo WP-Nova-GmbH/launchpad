@@ -60,6 +60,7 @@ import { ProviderAdapterProcessError, ProviderAdapterValidationError } from "../
 import type { ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import type { ProviderSessionStartOptions } from "../Services/ProviderAdapter.ts";
 import type { ClaudeScopedLimitNames } from "./claudeUsageLimits.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import { makeClaudeAdapter, type ClaudeAdapterLiveOptions } from "./ClaudeAdapter.ts";
 vi.mock("node:child_process", { spy: true });
 
@@ -91,6 +92,7 @@ function makeHarness(config?: {
   readonly environment?: ClaudeAdapterLiveOptions["environment"];
   readonly getSessionMessages?: ClaudeAdapterLiveOptions["getSessionMessages"];
   readonly forkSession?: ClaudeAdapterLiveOptions["forkSession"];
+  readonly vmWorkloads?: boolean;
 }) {
   const query = new FakeClaudeQuery();
   const queries = [query];
@@ -131,7 +133,9 @@ function makeHarness(config?: {
       ClaudeAdapter,
       Effect.gen(function* () {
         const claudeConfig = decodeClaudeSettings(config?.claudeConfig ?? {});
-        return yield* makeClaudeAdapter(claudeConfig, adapterOptions);
+        return yield* makeClaudeAdapter(claudeConfig, adapterOptions).pipe(
+          Effect.provideService(VmWorkloadTracking, config?.vmWorkloads === true),
+        );
       }),
     ).pipe(
       Layer.provideMerge(
@@ -4685,6 +4689,23 @@ describe("ClaudeAdapterLive", () => {
         session_id: "session",
         uuid: "mrnf",
       } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "ENOSPC",
+        lost: ["transcript", "global_config"],
+        transcript_session_ids: ["session"],
+        session_id: "session",
+        uuid: "swl-transcript",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "EDQUOT",
+        lost: ["global_config"],
+        session_id: "session",
+        uuid: "swl-config",
+      } as unknown as SDKMessage);
       // session_state_changed maps to the matching session states.
       for (const [state, uuid] of [
         ["running", "ssc-run"],
@@ -4714,8 +4735,6 @@ describe("ClaudeAdapterLive", () => {
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
 
       const warnings = runtimeEvents.filter((event) => event.type === "runtime.warning");
-      // Exactly four warnings: the fallback notice, high-priority notification,
-      // warning-level informational note, and the refusal. Nothing else.
       assert.deepEqual(
         warnings.map((event) => event.payload.message),
         [
@@ -4723,6 +4742,8 @@ describe("ClaudeAdapterLive", () => {
           "context window nearly full",
           "Stop hook prevented continuation",
           "The request was declined by the API.",
+          "Claude could not save part of this conversation because the disk is full. Resuming it may miss messages.",
+          "Claude could not save its settings because the disk is full.",
         ],
       );
       const sessionStates = runtimeEvents
@@ -6533,6 +6554,35 @@ describe("ClaudeAdapterLive", () => {
       );
       yield* Stream.runHead(adapter.streamEvents);
       yield* Effect.promise(() => grepPermissionPromise);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("resumes the same Claude session after an idle VM stop", () => {
+    const harness = makeHarness({ vmWorkloads: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const first = yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      const sessionId = harness.getLastCreateQueryInput()?.options.sessionId;
+      assert.ok(sessionId);
+      assert.equal(
+        yield* adapter.stopIdleVmSession!(RESUME_THREAD_ID, "pause-idle", (signal) => signal),
+        true,
+      );
+      assert.equal(yield* adapter.hasSession(RESUME_THREAD_ID), false);
+      yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        resumeCursor: first.resumeCursor,
+        runtimeMode: "full-access",
+      });
+      assert.equal(harness.getLastCreateQueryInput()?.options.resume, sessionId);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

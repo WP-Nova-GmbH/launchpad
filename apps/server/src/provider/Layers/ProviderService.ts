@@ -74,6 +74,7 @@ import {
   ProviderSessionStartInput,
   ProviderStopSessionInput,
   ProviderUploadFeedbackInput,
+  defaultInstanceIdForDriver,
   ThreadId,
   TurnId,
   ThreadPromptQueue,
@@ -3921,8 +3922,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       });
       if (!routed.isActive) return !input.recoverOnly;
       if (
-        routed.instanceId !== "codex" ||
-        routed.adapter.provider !== "codex" ||
+        routed.instanceId !== defaultInstanceIdForDriver(routed.adapter.provider) ||
         !routed.adapter.stopIdleVmSession
       )
         return false;

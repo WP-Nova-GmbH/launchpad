@@ -18,6 +18,7 @@ import {
   CLAUDE_CAPABILITIES_PROBE_SETTING_SOURCES,
   probeClaudeCapabilities,
 } from "./ClaudeProvider.ts";
+import { spawnTrackedClaudeProbe } from "./ClaudeVmProcess.ts";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", { spy: true });
 
@@ -50,6 +51,18 @@ it("isolates Claude capability probes without dropping workspace setting sources
   assert.equal(options.env?.FORCE_CODE_TERMINAL, undefined);
   assert.equal(options.env?.CLAUDE_CODE_AUTO_CONNECT_IDE, "0");
   assert.equal(options.env?.CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL, "1");
+  assert.equal(options.spawnClaudeCodeProcess, undefined);
+});
+
+it("spawns VM capability probes as tracked provider workloads", () => {
+  const options = buildClaudeCapabilitiesProbeQueryOptions({
+    executablePath: "/opt/launchpad/node/bin/claude",
+    abortController: new AbortController(),
+    environment: {},
+    cwd: "/workspace",
+    vmWorkloads: true,
+  });
+  assert.equal(options.spawnClaudeCodeProcess, spawnTrackedClaudeProbe);
 });
 
 it.layer(NodeServices.layer)("Claude capability probe SDK boundary", (it) => {

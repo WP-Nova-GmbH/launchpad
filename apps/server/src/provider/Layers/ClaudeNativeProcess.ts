@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { ProviderAdapterProcessError } from "../Errors.ts";
+import { claudeSpawnCommand } from "./ClaudeVmProcess.ts";
 
 export interface ClaudeNativeProcess {
   readonly spawn: (options: SpawnOptions) => SpawnedProcess;
@@ -23,8 +24,10 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
   options?: {
     readonly spawn?: (options: SpawnOptions) => NodeChildProcess.ChildProcessWithoutNullStreams;
     readonly stderr?: (text: string) => void;
+    readonly vmWorkloads?: boolean;
   },
 ) {
+  const processOnly = options?.vmWorkloads === true;
   const platform = yield* HostProcessPlatform;
   const exited = yield* Deferred.make<void>();
   let child: NodeChildProcess.ChildProcessWithoutNullStreams | undefined;
@@ -44,7 +47,7 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
   const signalGroup = (signal: NodeJS.Signals) =>
     Effect.try({
       try: () => {
-        process.kill(-Number(child!.pid), signal);
+        process.kill(processOnly ? Number(child!.pid) : -Number(child!.pid), signal);
       },
       catch: failure,
     });
@@ -91,18 +94,20 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
           yield* waitForExit;
         }
       } else yield* waitForExit;
-      const absent = yield* Effect.try({
-        try: () => {
-          try {
-            process.kill(-Number(child!.pid), 0);
-            return false;
-          } catch (cause) {
-            if (missingProcess(cause)) return true;
-            throw cause;
-          }
-        },
-        catch: failure,
-      });
+      const absent =
+        processOnly ||
+        (yield* Effect.try({
+          try: () => {
+            try {
+              process.kill(-Number(child!.pid), 0);
+              return false;
+            } catch (cause) {
+              if (missingProcess(cause)) return true;
+              throw cause;
+            }
+          },
+          catch: failure,
+        }));
       if (!absent) return yield* failure("The owned native process group is still present.");
     }
     if (running()) return yield* failure("The original native child is still running.");
@@ -112,12 +117,13 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
     spawn: (input) => {
       if (sealed || attempted) throw new Error("Claude native acquisition is already closed.");
       attempted = true;
+      const launch = claudeSpawnCommand(input, processOnly);
       child = options?.spawn
-        ? options.spawn(input)
-        : NodeChildProcess.spawn(input.command, input.args, {
-            cwd: input.cwd,
-            env: input.env,
-            signal: input.signal,
+        ? options.spawn(launch)
+        : NodeChildProcess.spawn(launch.command, launch.args, {
+            cwd: launch.cwd,
+            env: launch.env,
+            signal: launch.signal,
             stdio: ["pipe", "pipe", "pipe"],
             windowsHide: true,
             detached: platform !== "win32",

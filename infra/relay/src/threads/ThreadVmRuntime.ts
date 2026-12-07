@@ -326,7 +326,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     sql,
     yield* ThreadArtifactObjectStorage,
     makeE2BThreadVmRestoreImport(settings.compute),
-    makeE2BThreadVmServer(settings.compute),
+    makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
     settings.hostId,
     makeE2BThreadVmRestoreCleanup(settings.compute),
   ).runOne();
@@ -334,7 +334,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     sql,
     yield* ThreadArtifactObjectStorage,
     makeE2BThreadVmRestoreImport(settings.compute),
-    makeE2BThreadVmServer(settings.compute),
+    makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
     settings.hostId,
   ).runOne();
   const workflowEnabled = settings.workflowExecutionEnabled === true;
@@ -422,7 +422,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
   );
   const startup = makeThreadVmServerWorker(
     sql,
-    makeE2BThreadVmServer(settings.compute),
+    makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
     settings.hostId,
     "organization_workflow",
   );
@@ -433,7 +433,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     const started = yield* startup.runOne();
     const moveStarted = yield* makeThreadVmMoveServerWorker(
       sql,
-      makeE2BThreadVmServer(settings.compute),
+      makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
       settings.hostId,
     ).runOne();
     if (!provisioned && !enrolled && !prepared && !started && !moveStarted) return;

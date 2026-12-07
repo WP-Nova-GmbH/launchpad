@@ -13,6 +13,8 @@ import { validateTurnDelivery } from "../turnDelivery.ts";
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
 import { makeClaudeNativeProcess, type ClaudeNativeProcess } from "./ClaudeNativeProcess.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
+import { stopIdleClaudeVmSession } from "./ClaudeVmIdle.ts";
 import {
   type CanUseTool,
   query,
@@ -473,7 +475,7 @@ interface ClaudeSessionContext {
 
 interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly setModel: (model?: string) => Promise<void>;
-  readonly setPermissionMode: (mode: PermissionMode) => Promise<void>;
+  readonly setPermissionMode: (mode: PermissionMode) => Promise<unknown>;
   readonly setMaxThinkingTokens: (maxThinkingTokens: number | null) => Promise<void>;
   readonly close: () => void;
   readonly return?: () => Promise<IteratorResult<SDKMessage, void>>;
@@ -2106,6 +2108,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverConfig = yield* ServerConfig;
   const crypto = yield* Crypto.Crypto;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const vmWorkloads = yield* VmWorkloadTracking;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
   );
@@ -4081,6 +4084,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           message,
         );
         return;
+      case "session_writes_lost":
+        yield* emitRuntimeWarning(
+          context,
+          message.lost.includes("transcript")
+            ? "Claude could not save part of this conversation because the disk is full. Resuming it may miss messages."
+            : "Claude could not save its settings because the disk is full.",
+          message,
+        );
+        return;
       default: {
         // Exhaustiveness guard: every subtype in the SDK's typed union is
         // handled above, so `message` narrows to never here — a new SDK
@@ -5067,7 +5079,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         serverConfig.attachmentsDir,
       ];
       const nativeProcess = yield* (
-        options?.createNativeProcess?.(threadId) ?? makeClaudeNativeProcess(threadId)
+        options?.createNativeProcess?.(threadId) ??
+          makeClaudeNativeProcess(threadId, { vmWorkloads })
       );
       acquiredProcesses.set(runtimeEpisode, { threadId, process: nativeProcess, promptQueue });
       const queryOptions: ClaudeQueryOptions = {
@@ -5910,6 +5923,26 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     respondToRequest,
     respondToUserInput,
     stopSession,
+    stopIdleVmSession: (threadId, _operationId, admit, _backgroundRevision, recoverOnly) => {
+      const context = sessions.get(threadId);
+      return stopIdleClaudeVmSession({
+        session: context,
+        vmWorkloads,
+        admit,
+        recoverOnly,
+        stop: context ? stopSessionInternal(context) : Effect.void,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapterProcessError({
+              provider: PROVIDER,
+              threadId,
+              detail: "The idle Claude VM session could not be confirmed stopped.",
+              cause,
+            }),
+        ),
+      );
+    },
     listSessions,
     hasSession,
     stopAll,

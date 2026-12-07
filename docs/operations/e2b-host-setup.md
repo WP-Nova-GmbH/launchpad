@@ -200,7 +200,7 @@ uses the Linux host's native architecture, including inside Lima, and produces
 `launchpad-amd64` on x86 Linux or `launchpad-arm64` on ARM64.
 
 The runner includes the packaged server and web client, native dependencies,
-resource monitor, Git, GitHub CLI, Python, Node, pnpm and Codex. Tool versions and
+resource monitor, Git, GitHub CLI, Python, Node, pnpm, Codex and Claude Code. Tool versions and
 checksums live in [`template/install.sh`](../../infra/e2b/template/install.sh).
 The guest receives the release archive rather than the Launchpad monorepo.
 The standard runner has 2 vCPUs and 4 GiB RAM. Native project disk configuration

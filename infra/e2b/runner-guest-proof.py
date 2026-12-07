@@ -66,7 +66,7 @@ def immutable_image_file(name):
  return path
 # Inspect the finalized image, after E2B's post-Dockerfile configuration has run.
 for name in ('/opt/launchpad/bin/launchpad-workload','/opt/launchpad/bin/launchpad-activity',
-             '/opt/launchpad/node/bin/codex','/opt/launchpad/node/bin/node',
+             '/opt/launchpad/node/bin/codex','/opt/launchpad/node/bin/claude','/opt/launchpad/node/bin/node',
              '/opt/launchpad/bin/cloudflared','/opt/launchpad/server/t3',
              '/opt/launchpad/install.sh'):
  immutable_image_file(name)
@@ -79,6 +79,11 @@ import hashlib
 assert hashlib.sha256(pathlib.Path('/opt/launchpad/install.sh').read_bytes()).hexdigest()==os.environ['LAUNCHPAD_INSTALLER_SHA256']
 assert hashlib.sha256(pathlib.Path('/opt/launchpad/bin/launchpad-workload').read_bytes()).hexdigest()==os.environ['LAUNCHPAD_WORKLOAD_SHA256']
 assert hashlib.sha256(pathlib.Path('/etc/systemd/system/launchpad-workloads.service').read_bytes()).hexdigest()==os.environ['LAUNCHPAD_WORKLOAD_SERVICE_SHA256']
+claude_native=json.loads(immutable_image_file('/opt/launchpad/claude-native.json').read_text())
+assert claude_native['version']=='2.1.337'
+claude_executable=immutable_image_file(claude_native['executable'])
+assert claude_executable.lstat().st_nlink==1, f'Hardlinked image file: {claude_executable}'
+assert hashlib.sha256(claude_executable.read_bytes()).hexdigest()==claude_native['sha256']
 assert pathlib.Path('/workspace').is_dir() and os.access('/workspace',os.W_OK)
 assert not pathlib.Path('/run/e2b/team-api-key').exists()
 assert not any(os.environ.get(k) for k in ('E2B_API_KEY','CLERK_SECRET_KEY','DATABASE_URL'))
@@ -92,15 +97,17 @@ free_bytes=fs.f_bavail*fs.f_frsize
 assert 0 < resources['minUsableDiskMb'] <= resources['minFreeDiskMb']
 assert free_bytes >= resources['minUsableDiskMb']*1024*1024, f'Runner did not retain its requested free disk space: {free_bytes} bytes'
 versions={}
-for exe in ['launchpad-server','node','codex','pnpm','git','gh','cloudflared']:
+for exe in ['launchpad-server','node','codex','claude','pnpm','git','gh','cloudflared']:
  p=subprocess.run([exe,'--version'],capture_output=True,text=True,check=True,timeout=15)
  versions[exe]=p.stdout.strip().splitlines()[0]
 assert versions['node']=='v26.8.2'
 assert versions['codex']=='codex-cli 0.159.3'
+assert versions['claude']=='2.1.337 (Claude Code)'
 assert versions['pnpm']=='11.10.0'
 assert versions['cloudflared'].startswith('cloudflared version 2026.5.2 ')
 # SDK commands need not inherit template ENV; the server also resolves tools on PATH.
 for tool, expected in [('node','/opt/launchpad/node/bin/node'),('codex','/opt/launchpad/node/bin/codex'),
+                       ('claude','/opt/launchpad/node/bin/claude'),
                        ('cloudflared','/opt/launchpad/bin/cloudflared')]:
  assert pathlib.Path(shutil.which(tool)).resolve()==pathlib.Path(expected), f'Unexpected tool on PATH: {tool}'
 verify_native_tools()

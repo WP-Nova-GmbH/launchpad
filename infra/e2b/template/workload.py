@@ -726,6 +726,8 @@ def workflow_setup_control(args):
 COORDINATORS = ROOT.parent / 'launchpad-coordinators'
 COORDINATOR_STATE = Path('/run/launchpad-coordinators')
 SERVER = Path('/opt/launchpad/server/t3')
+CLAUDE_MANAGED_SETTINGS = Path('/etc/claude-code/managed-settings.json')
+RELAY_ORIGIN = re.compile(r'https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?\Z')
 
 
 def immutable(path, directory=False):
@@ -805,6 +807,28 @@ def coordinator_admission(scope, require_restore_binding=False):
         raise RuntimeError('Workflow restore has no native coordinator binding')
 
 
+def claude_managed_settings(origin):
+    if not RELAY_ORIGIN.match(origin):
+        raise ValueError('LAUNCHPAD_RELAY_ORIGIN must be an https origin without credentials, path or query')
+    return {
+        'env': {
+            'ANTHROPIC_BASE_URL': origin + '/v1/vm-inference/claude',
+            'DISABLE_AUTOUPDATER': '1',
+            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+        },
+        'apiKeyHelper': str(SERVER) + ' __thread-vm-claude-pass',
+        'allowedProviders': ['customEndpoint'],
+        'skipWebFetchPreflight': True,
+    }
+
+
+def write_claude_managed_settings(origin):
+    settings = claude_managed_settings(origin)
+    CLAUDE_MANAGED_SETTINGS.parent.mkdir(mode=0o755, exist_ok=True)
+    immutable(CLAUDE_MANAGED_SETTINGS.parent, True)
+    sync_json(CLAUDE_MANAGED_SETTINGS, settings, 0o644)
+
+
 def workflow_guest():
     try:
         immutable(WORKFLOW_MARKER)
@@ -825,6 +849,7 @@ def exec_coordinator(command, workflow=False):
     os.setgid(owner.pw_gid)
     os.setuid(owner.pw_uid)
     os.environ.pop('LAUNCHPAD_COORDINATOR_SCOPE', None)
+    os.environ.pop('LAUNCHPAD_RELAY_ORIGIN', None)
     os.environ.pop('LAUNCHPAD_WORKFLOW_GUEST', None)
     if workflow:
         os.environ['LAUNCHPAD_WORKFLOW_GUEST'] = '1'
@@ -878,6 +903,8 @@ def run_coordinator(receipt, mode):
     if workflow and mode == 'move':
         raise ValueError('Invalid workflow coordinator launch')
     scope = coordinator_scope(json.loads(os.environ['LAUNCHPAD_COORDINATOR_SCOPE']))
+    if not workflow:
+        write_claude_managed_settings(os.environ.get('LAUNCHPAD_RELAY_ORIGIN', ''))
     with coordinator_locked():
         coordinator_admission(scope, require_restore_binding=workflow and mode == 'restore')
         immutable(SERVER)
