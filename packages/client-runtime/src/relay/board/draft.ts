@@ -158,6 +158,7 @@ export interface BoardDraftProblem {
   readonly message: string;
   readonly stageId: string | null;
   readonly stepId: string | null;
+  readonly field?: "baseBranch";
 }
 
 export interface BoardStepIssue {
@@ -193,7 +194,12 @@ export function boardDraftProblem(
   const nameProblem = stageNameProblem(stages);
   if (nameProblem) return nameProblem;
   if (draft.baseBranch !== null && !draft.baseBranch.trim())
-    return { message: "Enter a base branch name.", stageId: null, stepId: null };
+    return {
+      message: "Enter a base branch name.",
+      stageId: null,
+      stepId: null,
+      field: "baseBranch",
+    };
   const ids = new Set(stages.map((stage) => stage.stageId));
   for (const stage of stages) {
     const error = boardStageError(stage, ids);

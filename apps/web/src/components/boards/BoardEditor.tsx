@@ -112,10 +112,15 @@ const draftProblem = (draft: BoardDraft, models: VmModels) =>
         .issues[0] ?? null,
   );
 
-const problemFields = ({ stageId, stepId }: BoardDraftProblem) =>
-  stepId
-    ? [`step:${stepId}:model`, `step:${stepId}:title`, `stage:${stageId}:select`]
-    : [`stage:${stageId}:select`];
+const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) =>
+  field === "baseBranch"
+    ? ["baseBranch", "baseBranch:specific"]
+    : stepId
+      ? [`step:${stepId}:model`, `step:${stepId}:title`, `stage:${stageId}:select`]
+      : [`stage:${stageId}:select`];
+
+const showProblemLabel = ({ stepId, field }: BoardDraftProblem) =>
+  field === "baseBranch" ? "Show base branch" : stepId ? "Show step" : "Show stage";
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
 
@@ -151,7 +156,7 @@ export function BoardEditor({
     void saveBoardDraft({ scope, call, store, entry, change });
   };
   const showProblem = (shown: BoardDraftProblem) => {
-    setSelection({ stageId: shown.stageId, stepId: shown.stepId });
+    if (shown.stageId) setSelection({ stageId: shown.stageId, stepId: shown.stepId });
     fields.requestFocus(...problemFields(shown));
   };
   return (
@@ -328,14 +333,14 @@ function EditorStatus({
         variant="warning"
         announce={false}
         actions={
-          problem.stageId ? (
+          problem.stageId || problem.field ? (
             <Button
               type="button"
               size="sm"
               variant="outline"
               onClick={() => onShowProblem(problem)}
             >
-              {problem.stepId ? "Show step" : "Show stage"}
+              {showProblemLabel(problem)}
             </Button>
           ) : null
         }

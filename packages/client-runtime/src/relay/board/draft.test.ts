@@ -148,6 +148,7 @@ describe("board draft", () => {
     expect(setLandingStage(draft, "missing")).toBe(draft);
     expect(normalizedBoardDraft(setBaseBranch(draft, "  main ")).baseBranch).toBe("main");
     expect(boardDraftError(setBaseBranch(draft, "  "))).toBe("Enter a base branch name.");
+    expect(boardDraftProblem(setBaseBranch(draft, "  "))).toMatchObject({ field: "baseBranch" });
     expect(boardDraftError(setBaseBranch(draft, null))).toBeNull();
     expect(normalizedBoardDraft(renameStage(draft, "todo", " Backlog ")).stages[0]?.name).toBe(
       "Backlog",
