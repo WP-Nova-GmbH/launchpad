@@ -4548,10 +4548,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 "checkpointConversation",
                 "A settled native Codex conversation and retained history are required.",
               );
-            if (routed.adapter.provider !== "codex")
+            const claude = routed.adapter.provider === "claudeAgent";
+            if (routed.adapter.provider !== "codex" && (!claude || workflow || !routed.isActive))
               return yield* toValidationError(
                 "checkpointConversation",
-                "Portable recovery requires a native Codex session.",
+                "Portable recovery requires a native Codex or settled Claude session.",
               );
             const session = routed.isActive
               ? (yield* routed.adapter.listSessions()).find((s) => s.threadId === input.threadId)
@@ -4562,34 +4563,36 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 "checkpointConversation",
                 "The native source binding is unavailable.",
               );
-            const cursor = yield* decodeCheckpointCursor(
-              session?.resumeCursor ?? binding.resumeCursor,
-            );
-            if (workflow && cursor.threadId !== workflow.nativeThreadId)
-              return yield* toValidationError(
-                "checkpointConversation",
-                "The workflow native conversation changed.",
+            if (!claude) {
+              const cursor = yield* decodeCheckpointCursor(
+                session?.resumeCursor ?? binding.resumeCursor,
               );
-            if (
-              !routed.isActive &&
-              (binding.status !== "stopped" ||
-                !Predicate.hasProperty(binding.runtimePayload, "stoppedRuntimeEventsDrained") ||
-                binding.runtimePayload.stoppedRuntimeEventsDrained !== true ||
-                !readContinuation(binding.runtimePayload)?.runtimeEpisode)
-            )
-              return yield* toValidationError(
-                "checkpointConversation",
-                "The original native writer has not been confirmed closed.",
-              );
-            if (session)
-              yield* upsertSessionBinding(
-                {
-                  ...session,
-                  providerInstanceId: routed.instanceId,
-                  resumeCursor: { ...cursor, resumePolicy: "require-existing" },
-                },
-                input.threadId,
-              );
+              if (workflow && cursor.threadId !== workflow.nativeThreadId)
+                return yield* toValidationError(
+                  "checkpointConversation",
+                  "The workflow native conversation changed.",
+                );
+              if (
+                !routed.isActive &&
+                (binding.status !== "stopped" ||
+                  !Predicate.hasProperty(binding.runtimePayload, "stoppedRuntimeEventsDrained") ||
+                  binding.runtimePayload.stoppedRuntimeEventsDrained !== true ||
+                  !readContinuation(binding.runtimePayload)?.runtimeEpisode)
+              )
+                return yield* toValidationError(
+                  "checkpointConversation",
+                  "The original native writer has not been confirmed closed.",
+                );
+              if (session)
+                yield* upsertSessionBinding(
+                  {
+                    ...session,
+                    providerInstanceId: routed.instanceId,
+                    resumeCursor: { ...cursor, resumePolicy: "require-existing" },
+                  },
+                  input.threadId,
+                );
+            }
             const referencedFiles = yield* checkpointAttachmentPaths(
               checkpointEvents.value,
               input.threadId,

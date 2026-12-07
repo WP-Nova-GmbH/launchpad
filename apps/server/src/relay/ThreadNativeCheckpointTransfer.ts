@@ -3,12 +3,14 @@ import type { OrchestrationEventStoreShape } from "../persistence/Services/Orche
 import { makeThreadHistoryArchive, inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import { checkpointPublicationOperationId } from "./ThreadCheckpointIntent.ts";
 import { importCodexConversation } from "../provider/Drivers/CodexConversationTransfer.ts";
+import { verifyClaudeArchive } from "../provider/Drivers/ClaudeConversationTransfer.ts";
 import { nativeCheckpointFiles } from "@t3tools/shared/nativeCheckpointFiles";
 import * as NodeCrypto from "node:crypto";
 import {
-  CodexConversationManifest,
+  NativeConversationManifest,
   ThreadNativeCheckpointArchiveManifest,
   ThreadTransferArtifactManifest,
+  nativeConversationId,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -32,7 +34,7 @@ import {
 const historyCodec = Schema.fromJsonString(ThreadHistoryArchiveManifest);
 const decodeHistory = Schema.decodeEffect(historyCodec);
 const encodeHistory = Schema.encodeEffect(historyCodec);
-const decodeNative = Schema.decodeEffect(Schema.fromJsonString(CodexConversationManifest));
+const decodeNative = Schema.decodeEffect(Schema.fromJsonString(NativeConversationManifest));
 const decodeHeaderValue = Schema.decodeEffect(ThreadNativeCheckpointArchiveManifest);
 const decodeChunks = Schema.decodeUnknownEffect(ThreadTransferArtifactManifest);
 const decodeHeader = Schema.decodeEffect(
@@ -41,7 +43,7 @@ const decodeHeader = Schema.decodeEffect(
 const encodeHeader = Schema.encodeEffect(
   Schema.fromJsonString(ThreadNativeCheckpointArchiveManifest),
 );
-const encodeNative = Schema.encodeSync(Schema.fromJsonString(CodexConversationManifest));
+const encodeNative = Schema.encodeSync(Schema.fromJsonString(NativeConversationManifest));
 const fail = (message: string) => new ThreadNativeCheckpointError({ message });
 const hash = (bytes: Uint8Array) => NodeCrypto.createHash("sha256").update(bytes).digest("hex");
 type Header = ThreadNativeCheckpointArchiveManifest;
@@ -162,10 +164,10 @@ export function makeThreadNativeCheckpointTransfer(
     if (hash(bytes) !== point.manifestSha256)
       return yield* fail("Native checkpoint manifest changed.");
     const native = yield* decodeNative(new TextDecoder().decode(bytes));
-    if (native.threadId !== point.nativeThreadId)
+    if (nativeConversationId(native) !== point.nativeThreadId)
       return yield* fail("Native checkpoint identity changed.");
     const directories: Header["directories"][number][] = [];
-    for (const name of ["files", "native-rollouts"] as const)
+    for (const name of ["files", "native-rollouts", "sidecar"] as const)
       if (yield* fs.exists(path.join(source, name))) directories.push(name);
     let header = yield* decodeHeaderValue({
       format: "launchpad-native-checkpoint-v1",
@@ -209,11 +211,15 @@ export function makeThreadNativeCheckpointTransfer(
       // A correct digest can preserve malformed native history. Exercise the strict
       // installer in disposable storage before publishing the immutable candidate.
       const validationRoot = path.join(directory, "validate-native");
-      yield* importCodexConversation({
-        manifest: header.native,
-        rolloutPath: path.join(copy, "rollout.jsonl"),
-        destinationRoot: validationRoot,
-        codexVersion: header.native.codexVersion,
+      const native = header.native;
+      yield* Effect.gen(function* () {
+        if (native.format === "claude-session-v1") return yield* verifyClaudeArchive(native, copy);
+        yield* importCodexConversation({
+          manifest: native,
+          rolloutPath: path.join(copy, "rollout.jsonl"),
+          destinationRoot: validationRoot,
+          codexVersion: native.codexVersion,
+        });
       }).pipe(
         Effect.ensuring(
           fs.remove(validationRoot, { recursive: true, force: true }).pipe(Effect.ignore),

@@ -7358,6 +7358,9 @@ retirementRouting.layer("workflow original runtime cancellation", (it) => {
 const nativeCheckpointAdapter = makeFakeCodexAdapter();
 let nativeCheckpointExports = 0;
 const nativeIdForCheckpoint = "01900000-0000-7000-8000-000000000001";
+const claudeCheckpointAdapter = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+const claudeCheckpointExports: Array<string> = [];
+const claudeSessionForCheckpoint = "2222aaaa-3333-4444-8555-666677778888";
 
 const nativeCheckpointFacade = makeProviderServiceLayer({
   nativeHistory: true,
@@ -7381,6 +7384,24 @@ const nativeCheckpointFacade = makeProviderServiceLayer({
             NodeFS.writeFileSync(NodePath.join(directory, "rollout.jsonl"), "retained native turn");
             return { directory, nativeThreadId: nativeIdForCheckpoint };
           }).pipe(Effect.tap(() => nativeCheckpointAdapter.adapter.stopSession(input.threadId))),
+      },
+    ],
+    [
+      claudeAgentInstanceId,
+      {
+        ...claudeCheckpointAdapter.adapter,
+        checkpointConversation: (input) =>
+          Effect.sync(() => {
+            claudeCheckpointExports.push(input.threadId);
+            const directory = NodePath.join(input.artifactRoot, "claude");
+            NodeFS.mkdirSync(directory, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "manifest.json"),
+              `{"sessionId":"${claudeSessionForCheckpoint}"}`,
+            );
+            NodeFS.writeFileSync(NodePath.join(directory, "session.jsonl"), "settled turn\n");
+            return { directory, nativeThreadId: claudeSessionForCheckpoint };
+          }),
       },
     ],
   ]),
@@ -8390,6 +8411,46 @@ nativeCheckpointFacade.layer("ProviderService native checkpoint", (it) => {
       yield* provider.checkpointConversation!({ threadId, turnId: TurnId.make("ordinary-turn") });
       assert.equal(nativeCheckpointExports, exportsBefore);
       assert.equal(yield* nativeCheckpointAdapter.adapter.hasSession(threadId), true);
+    }),
+  );
+  it.effect("a settled Claude turn saves its native checkpoint and keeps the session", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService,
+        sql = yield* SqlClient.SqlClient,
+        directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("claude-native-checkpoint");
+      yield* checkpointHistoryFixture(threadId);
+      const resumeCursor = {
+        threadId,
+        resume: claudeSessionForCheckpoint,
+        turnCount: 1,
+        turnStartMessageIds: ["u1"],
+      };
+      yield* provider.startSession(threadId, {
+        threadId,
+        providerInstanceId: claudeAgentInstanceId,
+        runtimeMode: "full-access",
+        cwd: fixtureCwd("claude-native"),
+        resumeCursor,
+      });
+      yield* sql`INSERT INTO thread_execution_fences (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
+        VALUES (${threadId}, 'https://relay.invalid', 'environment', 'project', 1, 'enroll', 'active')`;
+      yield* provider.checkpointConversation!({ threadId, turnId: TurnId.make("claude-turn-1") });
+      assert.deepEqual(claudeCheckpointExports, [threadId]);
+      assert.equal(yield* claudeCheckpointAdapter.adapter.hasSession(threadId), true);
+      assert.deepEqual(
+        Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor,
+        resumeCursor,
+      );
+      const points = yield* sql<{
+        nativeThreadId: string;
+      }>`SELECT native_thread_id AS "nativeThreadId" FROM thread_native_checkpoints WHERE thread_id = ${threadId}`;
+      assert.deepEqual(points, [{ nativeThreadId: claudeSessionForCheckpoint }]);
+      yield* provider.stopSession({ threadId });
+      yield* Effect.flip(
+        provider.checkpointConversation!({ threadId, turnId: TurnId.make("claude-turn-2") }),
+      );
+      assert.deepEqual(claudeCheckpointExports, [threadId]);
     }),
   );
   it.effect("an attachment failure retains native state and retries without reopening Codex", () =>

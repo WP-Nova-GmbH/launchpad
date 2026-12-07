@@ -4,9 +4,10 @@ import { makeThreadCheckpointObjects } from "./ThreadCheckpointObjects.ts";
 import { sha256 } from "@noble/hashes/sha2";
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import {
-  CodexConversationManifest,
+  NativeConversationManifest,
   ThreadNativeCheckpointArchiveManifest,
   ThreadNativeCheckpointPublicationReceipt,
+  nativeConversationId,
 } from "@t3tools/contracts/relay";
 import { nativeCheckpointFiles } from "@t3tools/shared/nativeCheckpointFiles";
 import * as Crypto from "effect/Crypto";
@@ -20,8 +21,8 @@ import { makeThreadArtifactStore } from "./ThreadArtifactStore.ts";
 const decodeHeader = Schema.decodeEffect(
   Schema.fromJsonString(ThreadNativeCheckpointArchiveManifest),
 );
-const decodeNative = Schema.decodeEffect(Schema.fromJsonString(CodexConversationManifest));
-const encodeNative = Schema.encodeSync(Schema.fromJsonString(CodexConversationManifest));
+const decodeNative = Schema.decodeEffect(Schema.fromJsonString(NativeConversationManifest));
+const encodeNative = Schema.encodeSync(Schema.fromJsonString(NativeConversationManifest));
 const encodeDigestEntry = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 const decodeOperationId = Schema.decodeEffect(
   ThreadNativeCheckpointPublicationReceipt.fields.operationId,
@@ -190,7 +191,7 @@ export function makeThreadNativeCheckpointStore(
           const receipt = yield* decodeReceipt({
             ...header,
             recoveryHistory: header.recoveryHistory ?? null,
-            nativeThreadId: native.threadId,
+            nativeThreadId: nativeConversationId(native),
             captureOperationId: header.captureOperationId ?? null,
             manifestArtifactId: artifact.artifactId,
             manifestSha256: artifact.sha256,
@@ -245,7 +246,7 @@ export function makeThreadNativeCheckpointStore(
                   !pauseCapture.length) ||
                 (watermark?.sourceSequence ?? -1) < header.sourceSequence ||
                 (previous &&
-                  (previous.nativeThreadId !== native.threadId ||
+                  (previous.nativeThreadId !== nativeConversationId(native) ||
                     previous.generation > header.generation ||
                     (previous.generation === header.generation &&
                       (previous.sourceSequence > header.sourceSequence ||

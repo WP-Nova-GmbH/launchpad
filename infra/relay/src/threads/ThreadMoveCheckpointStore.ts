@@ -11,8 +11,9 @@ import {
 } from "@t3tools/contracts/threadTransfer";
 import {
   ThreadAttachmentManifest,
-  CodexConversationManifest,
+  NativeConversationManifest,
   RelayThreadVmRepositoryUpload,
+  nativeConversationId,
 } from "@t3tools/contracts/relay";
 import { collectThreadAttachmentReferences } from "@t3tools/shared/threadAttachmentReferences";
 import {
@@ -44,7 +45,7 @@ const encodeHistory = Schema.encodeSync(
 const encodeWorkspace = Schema.encodeSync(
   Schema.fromJsonString(ThreadTransferArchiveManifest.fields.workspace),
 );
-const encodeNative = Schema.encodeSync(Schema.fromJsonString(CodexConversationManifest));
+const encodeNative = Schema.encodeSync(Schema.fromJsonString(NativeConversationManifest));
 const hash = (text: string) =>
   Array.from(sha256(new TextEncoder().encode(text)), (b) => b.toString(16).padStart(2, "0")).join(
     "",
@@ -134,12 +135,17 @@ export function makeThreadMoveCheckpointStore(
             const native = nativeCheckpointFiles({
               native: header.native,
               nativeManifestSha256: hash(encodeNative(header.native)),
-              directories: [
-                ...(header.native.files?.length ? ["files" as const] : []),
-                ...(header.native.format === "codex-rollout-v3"
-                  ? ["native-rollouts" as const]
-                  : []),
-              ],
+              directories:
+                header.native.format === "claude-session-v1"
+                  ? header.native.files.length
+                    ? ["sidecar" as const]
+                    : []
+                  : [
+                      ...(header.native.files?.length ? ["files" as const] : []),
+                      ...(header.native.format === "codex-rollout-v3"
+                        ? ["native-rollouts" as const]
+                        : []),
+                    ],
             });
             if (!native) return yield* conflict("Move native dependency set is invalid.");
             for (const [name, descriptor] of native.files)
@@ -378,7 +384,7 @@ export function makeThreadMoveCheckpointStore(
                     sourceEnvironmentId: h.environmentId,
                     generation: h.generation,
                     sourceSequence: h.sourceSequence,
-                    nativeThreadId: header.native.threadId,
+                    nativeThreadId: nativeConversationId(header.native),
                   },
                 });
                 nativeCheckpointOperationId = point.operationId;

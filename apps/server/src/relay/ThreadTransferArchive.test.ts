@@ -391,7 +391,11 @@ it.layer(layer)("whole thread transfer archive", (it) => {
         expect(
           yield* f.fs.readFileString(f.path.join(saved.directory, "attachments", attachmentName)),
         ).toBe("notes");
-        const file = saved.manifest.native?.files?.find((file) => file.sourcePath === image);
+        const native = saved.manifest.native;
+        const file =
+          native?.format === "claude-session-v1"
+            ? undefined
+            : native?.files?.find((file) => file.sourcePath === image);
         expect(file).toBeDefined();
         expect(
           Array.from(

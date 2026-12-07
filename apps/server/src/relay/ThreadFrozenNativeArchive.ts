@@ -1,5 +1,5 @@
 import {
-  CodexConversationManifest,
+  NativeConversationManifest,
   ThreadNativeCheckpointArchiveManifest,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
@@ -13,7 +13,7 @@ import {
   ThreadNativeCheckpointError,
 } from "./ThreadNativeCheckpoint.ts";
 import { verifyNativeCheckpointArchive } from "./ThreadNativeCheckpointTransfer.ts";
-const decodeNative = Schema.decodeEffect(Schema.fromJsonString(CodexConversationManifest));
+const decodeNative = Schema.decodeEffect(Schema.fromJsonString(NativeConversationManifest));
 const decodeDirectories = Schema.decodeUnknownEffect(
   ThreadNativeCheckpointArchiveManifest.fields.directories,
 );

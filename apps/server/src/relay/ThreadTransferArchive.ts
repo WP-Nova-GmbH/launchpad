@@ -17,8 +17,8 @@ import { ProviderSessionRuntimeRepository } from "../persistence/ProviderSession
 import type { OrchestrationEventStoreShape } from "../persistence/Services/OrchestrationEventStore.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { makeCheckoutCapture } from "../persistence/CheckoutCapture.ts";
+import type { NativeConversationManifest } from "@t3tools/contracts/relay";
 import {
-  CodexConversationManifest,
   exportCodexConversation,
   importCodexConversation,
 } from "../provider/Drivers/CodexConversationTransfer.ts";
@@ -249,7 +249,7 @@ export function makeThreadTransferArchive(
           attachmentFiles.set(path.join(attachmentRoot, name), file.sha256);
         }
       }
-      let native: CodexConversationManifest | null = null;
+      let native: NativeConversationManifest | null = null;
       let nativeSources: ReadonlyArray<{ readonly rolloutPath: string; readonly sha256: string }> =
         [];
       let verifyFrozenNative:
@@ -300,9 +300,11 @@ export function makeThreadTransferArchive(
                   ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
                   : {}),
                 requiredFiles:
-                  native?.files
-                    ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
-                    .map((file) => file.sourcePath) ?? [],
+                  native?.format === "claude-session-v1"
+                    ? []
+                    : (native?.files
+                        ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
+                        .map((file) => file.sourcePath) ?? []),
               }
             : {}),
         });
@@ -361,7 +363,9 @@ export function makeThreadTransferArchive(
       for (const source of nativeSources)
         if ((yield* workspaceFileHash(source.rolloutPath)).sha256 !== source.sha256)
           return yield* fail("A native history dependency changed during the thread export.");
-      for (const file of verifyFrozenNative ? [] : (native?.files ?? [])) {
+      for (const file of verifyFrozenNative || native?.format === "claude-session-v1"
+        ? []
+        : (native?.files ?? [])) {
         if (
           (yield* fs.realPath(file.sourcePath)) !== file.sourcePath ||
           (yield* workspaceFileHash(file.sourcePath)).sha256 !== file.sha256
@@ -497,6 +501,8 @@ export const stageThreadTransferArchive = Effect.fn("stageThreadTransferArchive"
         destinationRoot: directory,
         ...(input.fetchBase ? { fetchBase: input.fetchBase } : {}),
       });
+      if (manifest.native?.format === "claude-session-v1")
+        return yield* fail("Claude conversations cannot move between environments yet.");
       const native = manifest.native
         ? yield* importCodexConversation({
             manifest: manifest.native,

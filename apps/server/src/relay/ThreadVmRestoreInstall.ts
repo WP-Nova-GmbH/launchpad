@@ -349,6 +349,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
                 expected: point,
               })
             : null;
+        if (native?.header.native.format === "claude-session-v1") return yield* fail();
         if (
           native &&
           point &&

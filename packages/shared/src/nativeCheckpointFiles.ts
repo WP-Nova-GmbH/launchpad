@@ -1,11 +1,45 @@
-import type { ThreadNativeCheckpointArchiveManifest as Header } from "@t3tools/contracts/relay";
+import {
+  claudeSidecarArchiveName,
+  type ClaudeSessionManifest,
+  type CodexConversationManifest,
+  type ThreadNativeCheckpointArchiveManifest as Header,
+} from "@t3tools/contracts/relay";
+
+type CheckpointHeader = Pick<Header, "native" | "nativeManifestSha256" | "directories">;
+type ExpectedFile = { readonly sha256: string; readonly sizeBytes?: number };
 
 /** The only files a retained native conversation may contain; credentials never belong here. */
-export function nativeCheckpointFiles(
-  header: Pick<Header, "native" | "nativeManifestSha256" | "directories">,
-) {
-  const native = header.native,
-    files = native.files ?? [];
+export function nativeCheckpointFiles(header: CheckpointHeader) {
+  const native = header.native;
+  return native.format === "claude-session-v1"
+    ? claudeCheckpointFiles(header, native)
+    : codexCheckpointFiles(header, native);
+}
+
+function claudeCheckpointFiles(header: CheckpointHeader, native: ClaudeSessionManifest) {
+  const files = native.files;
+  const declared = new Set<string>(header.directories);
+  if (
+    new Set(files.map((f) => f.name)).size !== files.length ||
+    files.reduce((n, f) => n + f.sizeBytes, native.sizeBytes) > 256 * 1024 * 1024 ||
+    declared.size !== header.directories.length ||
+    [...declared].some((directory) => directory !== "sidecar") ||
+    (files.length > 0 && !declared.has("sidecar"))
+  )
+    return null;
+  const expected = new Map<string, ExpectedFile>([
+    ["manifest.json", { sha256: header.nativeManifestSha256 }],
+    ["session.jsonl", { sha256: native.sha256, sizeBytes: native.sizeBytes }],
+    ...files.map((file): [string, ExpectedFile] => [
+      `sidecar/${claudeSidecarArchiveName(file.name)}`,
+      file,
+    ]),
+  ]);
+  return { files: expected, directories: declared };
+}
+
+function codexCheckpointFiles(header: CheckpointHeader, native: CodexConversationManifest) {
+  const files = native.files ?? [];
   if (
     new Set(files.map((f) => f.name)).size !== files.length ||
     new Set(files.map((f) => f.sourcePath)).size !== files.length ||
@@ -13,7 +47,7 @@ export function nativeCheckpointFiles(
     (native.format === "codex-rollout-v1" ? files.length > 0 : native.files === undefined)
   )
     return null;
-  const expected = new Map<string, { readonly sha256: string; readonly sizeBytes?: number }>([
+  const expected = new Map<string, ExpectedFile>([
     ["manifest.json", { sha256: header.nativeManifestSha256 }],
     ["rollout.jsonl", { sha256: native.sha256 }],
     ...files.map((file): [string, { sha256: string; sizeBytes: number }] => [
@@ -53,6 +87,7 @@ export function nativeCheckpointFiles(
   const declared = new Set<string>(header.directories);
   if (
     declared.size !== header.directories.length ||
+    declared.has("sidecar") ||
     (files.length > 0 && !declared.has("files")) ||
     ([...expected.keys()].some((key) => key.startsWith("native-rollouts/")) &&
       !declared.has("native-rollouts"))

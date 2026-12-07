@@ -5,7 +5,7 @@ import {
   OrchestrationCommandReceiptStatus,
   ThreadVmMoveEnvironmentFilePaths,
 } from "./orchestration.ts";
-import { CodexConversationManifest } from "./codexConversation.ts";
+import { NativeConversationManifest } from "./claudeConversation.ts";
 import { ThreadAttachmentManifest } from "./threadVm.ts";
 
 import { ThreadHistoryArchiveManifest } from "./threadHistory.ts";
@@ -75,7 +75,7 @@ export const ThreadTransferArchiveManifest = Schema.Struct({
   history: ThreadHistoryArchiveManifest,
   workspace: ThreadWorkspaceManifest,
   attachments: ThreadAttachmentManifest,
-  native: Schema.NullOr(CodexConversationManifest),
+  native: Schema.NullOr(NativeConversationManifest),
 });
 export type ThreadTransferArchiveManifest = typeof ThreadTransferArchiveManifest.Type;
 

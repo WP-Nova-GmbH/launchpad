@@ -97,6 +97,7 @@ import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { resolveClaudeSdkExecutablePath } from "../Drivers/ClaudeExecutable.ts";
+import { exportClaudeConversation } from "../Drivers/ClaudeConversationTransfer.ts";
 import { claudeSignedOutMessage, makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
 import { planClaudeSkillDispatch } from "../Drivers/ClaudeSkillDispatch.ts";
 import {
@@ -5828,6 +5829,40 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     yield* Deferred.succeed(pending.answers, answers);
   });
 
+  const checkpointConversation: NonNullable<ClaudeAdapterShape["checkpointConversation"]> =
+    Effect.fn("ClaudeAdapter.checkpointConversation")(function* (input) {
+      const context = yield* requireSession(input.threadId);
+      const sessionId = context.resumeSessionId;
+      if (input.stoppedSource || context.turnState || !sessionId || !context.session.cwd)
+        return yield* new ProviderAdapterValidationError({
+          provider: PROVIDER,
+          operation: "checkpointConversation",
+          issue: "Only a settled Claude turn can save its conversation.",
+        });
+      yield* updateResumeCursor(context);
+      const archive = yield* exportClaudeConversation({
+        environment: claudeEnvironment,
+        sessionId,
+        sourceCwd: context.session.cwd,
+        resumeCursor: context.session.resumeCursor,
+        artifactRoot: input.artifactRoot,
+      }).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapterProcessError({
+              provider: PROVIDER,
+              threadId: input.threadId,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      );
+      return { directory: archive.directory, nativeThreadId: archive.manifest.sessionId };
+    });
+
   const stopSession: ClaudeAdapterShape["stopSession"] = (threadId, runtimeEpisode) =>
     Effect.gen(function* () {
       const context = runtimeEpisode
@@ -5920,6 +5955,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     interruptTurn,
     readThread,
     rollbackThread,
+    checkpointConversation,
     respondToRequest,
     respondToUserInput,
     stopSession,

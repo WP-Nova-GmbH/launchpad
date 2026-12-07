@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as NodeCrypto from "node:crypto";
 import * as NodeOS from "node:os";
 import { describe, expect, it } from "@effect/vitest";
 import {
@@ -20,6 +21,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
 import * as ProjectionSnapshotQuery from "../orchestration/Services/ProjectionSnapshotQuery.ts";
+import { installClaudeConversation } from "../provider/Drivers/ClaudeConversationInstall.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentSessionScanner from "./AgentSessionScanner.ts";
 
@@ -236,6 +238,43 @@ it.layer(NodeServices.layer)("AgentSessionScanner", (it) => {
             git: null,
           },
         ]);
+      }),
+    );
+
+    it.effect("attributes a transferred Claude session to its destination checkout", () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const claudeHomePath = yield* makeTempDir("t3code-claude-home-");
+        const codexHomePath = yield* makeTempDir("t3code-codex-home-");
+        const destination = yield* fileSystem.realPath(yield* makeTempDir("t3code-destination-"));
+        const archive = yield* makeTempDir("t3code-claude-archive-");
+        const sessionId = "2222aaaa-3333-4444-8555-666677778888";
+        const session = `${encodeTranscriptRecord({ type: "user", cwd: "/source/checkout", sessionId, uuid: "u1" })}\n`;
+        yield* fileSystem.writeFileString(path.join(archive, "session.jsonl"), session);
+        yield* installClaudeConversation({
+          manifest: {
+            format: "claude-session-v1",
+            sessionId,
+            sourceCwd: "/source/checkout",
+            claudeVersion: null,
+            sha256: NodeCrypto.createHash("sha256").update(session).digest("hex"),
+            sizeBytes: session.length,
+            files: [],
+            resume: {},
+            history: { messageCount: 1, lastMessageUuid: "u1" },
+          },
+          archiveDirectory: archive,
+          environment: { CLAUDE_CONFIG_DIR: claudeHomePath },
+          destinationCwd: destination,
+          stateDir: archive,
+          threadId: "thread-1",
+          operationId: "operation-1",
+        });
+
+        const result = yield* runScan({ claudeHomePath, codexHomePath });
+
+        expect(result.candidates.map((candidate) => candidate.path)).toEqual([destination]);
       }),
     );
 

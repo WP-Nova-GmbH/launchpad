@@ -14,7 +14,7 @@ import { ThreadTransferArchiveManifest } from "@t3tools/contracts/threadTransfer
 import {
   ThreadTransferChunkManifest,
   ThreadTransferPackedManifest,
-  type CodexConversationManifest,
+  type NativeConversationManifest,
   type ThreadAttachmentManifest,
 } from "@t3tools/contracts/relay";
 import { makeThreadPlacementStore } from "../ThreadPlacementStore.ts";
@@ -49,7 +49,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   sourceEnvironmentId: string;
   operationId?: string;
   history: ReadonlyArray<OrchestrationEvent>;
-  native?: CodexConversationManifest;
+  native?: NativeConversationManifest;
   attachments?: ThreadAttachmentManifest;
   extraFiles?: ReadonlyMap<string, Uint8Array>;
   omit?: string;

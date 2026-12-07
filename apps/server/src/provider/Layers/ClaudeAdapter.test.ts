@@ -62,6 +62,8 @@ import type { ProviderSessionStartOptions } from "../Services/ProviderAdapter.ts
 import type { ClaudeScopedLimitNames } from "./claudeUsageLimits.ts";
 import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import { makeClaudeAdapter, type ClaudeAdapterLiveOptions } from "./ClaudeAdapter.ts";
+import { claudeProjectDirName } from "../Drivers/ClaudeProjectDir.ts";
+import { ClaudeSessionManifest } from "@t3tools/contracts/relay";
 vi.mock("node:child_process", { spy: true });
 
 const fakeNativeProcess = () =>
@@ -261,6 +263,30 @@ function claudeHistoryMessage(input: {
     message: input.type === "system" ? content : { content },
   };
 }
+
+const decodeClaudeManifest = Schema.decodeEffect(Schema.fromJsonString(ClaudeSessionManifest));
+const claudeSessionTranscript = (cwd: string) =>
+  [
+    { parentUuid: null, type: "user", uuid: "u1", message: { role: "user", content: "first" } },
+    {
+      parentUuid: "u1",
+      type: "assistant",
+      uuid: "a1",
+      message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+    },
+  ]
+    .map((record) =>
+      JSON.stringify({
+        ...record,
+        isSidechain: false,
+        userType: "external",
+        cwd,
+        sessionId: CLAUDE_ORIGINAL_SESSION_ID,
+        version: "2.1.337",
+        timestamp: "2026-12-07T10:00:00.000Z",
+      }),
+    )
+    .join("\n") + "\n";
 
 const sendCompletedClaudeTurn = (
   adapter: ClaudeAdapterShape,
@@ -554,6 +580,65 @@ describe("ClaudeAdapterLive", () => {
         NodePath.join(NodeOS.homedir(), ".claude-work"),
       );
     }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("saves a settled Claude turn's conversation and refuses one still running", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-checkpoint-")),
+    );
+    const cwd = NodePath.join(root, "workspace");
+    const configDir = NodePath.join(root, "config");
+    const project = NodePath.join(configDir, "projects", claudeProjectDirName(cwd, {}));
+    NodeFS.mkdirSync(cwd);
+    NodeFS.mkdirSync(project, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(project, `${CLAUDE_ORIGINAL_SESSION_ID}.jsonl`),
+      claudeSessionTranscript(cwd),
+    );
+    const harness = makeHarness({ claudeConfig: { homePath: configDir } });
+    const input = {
+      threadId: THREAD_ID,
+      artifactRoot: NodePath.join(root, "out"),
+      referencedFiles: [],
+    };
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access", cwd });
+      yield* sendCompletedClaudeTurn(adapter, harness, THREAD_ID, "first");
+      const second = yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "second",
+        attachments: [],
+      });
+      const refused = yield* Effect.flip(adapter.checkpointConversation!(input));
+      assert.equal(refused._tag, "ProviderAdapterValidationError");
+      const completed = yield* Stream.filter(
+        adapter.streamEvents,
+        (event) => event.type === "turn.completed",
+      ).pipe(Stream.runHead, Effect.forkChild);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: CLAUDE_ORIGINAL_SESSION_ID,
+        uuid: `result-${second.turnId}`,
+      } as unknown as SDKMessage);
+      yield* Fiber.join(completed);
+      const saved = yield* adapter.checkpointConversation!(input);
+      assert.equal(saved.nativeThreadId, CLAUDE_ORIGINAL_SESSION_ID);
+      const manifest = yield* decodeClaudeManifest(
+        NodeFS.readFileSync(NodePath.join(saved.directory, "manifest.json"), "utf8"),
+      );
+      assert.equal(manifest.sourceCwd, cwd);
+      assert.equal(manifest.resume.turnCount, 2);
+      assert.deepEqual(manifest.history, { messageCount: 2, lastMessageUuid: "a1" });
+      assert.equal(yield* adapter.hasSession(THREAD_ID), true);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );
