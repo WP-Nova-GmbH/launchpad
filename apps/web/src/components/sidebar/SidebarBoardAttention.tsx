@@ -5,11 +5,12 @@ import {
   createBoardAttentionStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
-import { Link } from "@tanstack/react-router";
+import { Link, useMatch } from "@tanstack/react-router";
 import { CircleStopIcon, HandIcon } from "lucide-react";
 import { useMemo } from "react";
 import { runtime } from "../../lib/runtime";
 import { usePolled } from "../boards/boardHooks";
+import { cardOpenedOnBoard } from "../boards/boardNavigation";
 import { useSidebar } from "../ui/sidebar";
 
 export function useBoardAttention(session: ManagedRelaySession) {
@@ -31,6 +32,11 @@ export function useBoardAttention(session: ManagedRelaySession) {
 
 export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: string }) {
   const { isMobile, setOpenMobile } = useSidebar();
+  const onThisBoard = useMatch({
+    from: "/workflows/$repositoryId/",
+    shouldThrow: false,
+    select: (match) => match.params.repositoryId === card.repositoryId,
+  });
   const Icon = card.stopReason ? CircleStopIcon : HandIcon;
   return (
     <li>
@@ -39,6 +45,7 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
         to="/workflows/$repositoryId"
         params={{ repositoryId: card.repositoryId }}
         search={{ cardId: card.cardId }}
+        {...(onThisBoard ? { state: cardOpenedOnBoard } : {})}
         activeProps={{ className: "bg-sidebar-row-selected" }}
         className="flex min-w-0 items-start gap-2 rounded-md px-2.5 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"
         onClick={(event) => {

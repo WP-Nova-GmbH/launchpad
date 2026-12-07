@@ -36,3 +36,11 @@ export function currentBoardRepository(
       ?.repository.repositoryId ?? null
   );
 }
+
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    readonly cardOpenedOnBoard?: true;
+  }
+}
+
+export const cardOpenedOnBoard = { cardOpenedOnBoard: true } as const;

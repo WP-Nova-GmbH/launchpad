@@ -2,9 +2,16 @@ import { intakeNotice, type PolledStore } from "@t3tools/client-runtime/relay/bo
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import { BOARD_SNAPSHOT_CARD_LIMIT, type BoardSnapshot } from "@t3tools/contracts/boards";
 import type { RelayOrganizationMember, RelayRepositorySummary } from "@t3tools/contracts/relay";
-import { Link, useNavigate, useSearch } from "@tanstack/react-router";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useRouter,
+  useSearch,
+  type HistoryState,
+} from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
@@ -23,6 +30,7 @@ import {
   useClosedCards,
   type ClosedCardsPager,
 } from "./ClosedCards";
+import { cardOpenedOnBoard } from "./boardNavigation";
 import { NoBoard } from "./CreateBoard";
 import { EarlierRuns } from "./EarlierRuns";
 import {
@@ -38,7 +46,7 @@ import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
 type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
-type GoOptions = { replace?: boolean; hash?: string; resetScroll?: boolean };
+type GoOptions = { replace?: boolean; hash?: string; resetScroll?: boolean; state?: HistoryState };
 
 function useBoardRoute(
   repositoryId: WorkflowScope["repositoryId"],
@@ -46,19 +54,33 @@ function useBoardRoute(
   ready: boolean,
 ) {
   const navigate = useNavigate();
+  const router = useRouter();
   const search = useSearch({ from: "/workflows/$repositoryId/" });
+  const openedOnBoard = useLocation({
+    select: (location) => location.state.cardOpenedOnBoard === true,
+  });
   const view: BoardView =
     search.view === "settings" && !canEdit && ready ? "board" : (search.view ?? "board");
-  const go = (next: BoardSearch, { replace = false, hash, resetScroll = true }: GoOptions = {}) =>
+  const go = (
+    next: BoardSearch,
+    { replace = false, hash, resetScroll = true, state }: GoOptions = {},
+  ) =>
     void navigate({
       to: "/workflows/$repositoryId",
       params: { repositoryId },
       search: next,
       replace,
       resetScroll,
+      ...(state ? { state } : {}),
       ...(hash ? { hash, hashScrollIntoView: false } : {}),
     });
-  return { cardId: search.cardId, view, go };
+  const openCard = (card: { readonly cardId: string }) =>
+    go({ cardId: card.cardId }, { state: cardOpenedOnBoard });
+  const closeCard = () =>
+    openedOnBoard && router.history.canGoBack()
+      ? router.history.back()
+      : go(view === "board" ? {} : { view }, { replace: true });
+  return { cardId: search.cardId, view, go, openCard, closeCard };
 }
 
 export function BoardPage({
@@ -79,19 +101,19 @@ export function BoardPage({
   const actions = useCardActions({ scope, call, store });
   const snapshot = state.value;
   const canEdit = snapshot?.canEdit === true && !!snapshot.board;
-  const { cardId, view, go } = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
+  const route = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
   const closed = useClosedCards(scope, call);
-  const reload = useBoardReload(store, view === "board" ? closed : null, snapshot);
+  const reload = useBoardReload(store, route.view === "board" ? closed : null, snapshot);
   return (
     <>
       <BoardHeader
         entry={entry}
         repositories={repositories}
-        view={view}
+        view={route.view}
         canEdit={canEdit}
         hasBoard={!!snapshot?.board}
         refreshing={reload.refreshing}
-        onView={(next) => go(next === "board" ? {} : { view: next })}
+        onView={(next) => route.go(next === "board" ? {} : { view: next })}
         onRefresh={reload.refresh}
       />
       {state.error ? (
@@ -102,7 +124,7 @@ export function BoardPage({
           onRetry={reload.retry}
         />
       ) : null}
-      {view === "earlier" ? (
+      {route.view === "earlier" ? (
         <div className="max-w-5xl">
           <EarlierRuns key={reload.reloads} scope={scope} call={call} />
         </div>
@@ -113,25 +135,25 @@ export function BoardPage({
           store={store}
           closed={closed}
           snapshot={snapshot}
-          view={view}
+          view={route.view}
           actions={actions}
           organizationAdmin={organizationAdmin}
-          go={go}
+          route={route}
         />
       ) : state.error ? null : (
         <Spinner />
       )}
-      {cardId ? (
+      {route.cardId ? (
         <CardDrawerContainer
-          key={cardId}
+          key={route.cardId}
           scope={scope}
           call={call}
           store={store}
-          cardId={cardId}
+          cardId={route.cardId}
           members={members}
-          pending={actions.pendingCardIds.has(cardId)}
+          pending={actions.pendingCardIds.has(route.cardId)}
           organizationAdmin={organizationAdmin}
-          onClose={() => go(view === "board" ? {} : { view }, { replace: true })}
+          onClose={route.closeCard}
           onMove={actions.requestMove}
           onRunAgain={actions.runAgain}
         />
@@ -199,7 +221,7 @@ function BoardContent({
   view,
   actions,
   organizationAdmin,
-  go,
+  route,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
@@ -209,7 +231,7 @@ function BoardContent({
   view: Exclude<BoardView, "earlier">;
   actions: ReturnType<typeof useCardActions>;
   organizationAdmin: boolean;
-  go: (search: BoardSearch, options?: GoOptions) => void;
+  route: ReturnType<typeof useBoardRoute>;
 }) {
   if (!snapshot.board)
     return (
@@ -225,7 +247,9 @@ function BoardContent({
           call={call}
           store={store}
           snapshot={snapshot}
-          onTargetHandled={() => go({ view: "settings" }, { replace: true, resetScroll: false })}
+          onTargetHandled={() =>
+            route.go({ view: "settings" }, { replace: true, resetScroll: false })
+          }
         />
       </div>
     );
@@ -234,21 +258,17 @@ function BoardContent({
       <BoardNotices
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
-        onSettings={() => go({ view: "settings" }, { hash: BOARD_INTAKE_TARGET })}
+        onSettings={() => route.go({ view: "settings" }, { hash: BOARD_INTAKE_TARGET })}
       />
       <BoardLanes
         snapshot={snapshot}
         pendingCardIds={actions.pendingCardIds}
-        onOpen={(card) => go({ cardId: card.cardId })}
+        onOpen={route.openCard}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
       />
       <div className="max-w-5xl">
-        <ClosedCards
-          closed={closed}
-          openCards={snapshot.cards}
-          onOpen={(card) => go({ cardId: card.cardId })}
-        />
+        <ClosedCards closed={closed} openCards={snapshot.cards} onOpen={route.openCard} />
       </div>
     </>
   );
@@ -448,6 +468,7 @@ function CardDrawerContainer({
   const detail = usePolled(cardStore);
   const snapshot = usePolled(store).value;
   const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
+  const closing = useRef(false);
   useEffect(() => {
     if (revision !== undefined) void cardStore.refresh();
   }, [cardStore, revision]);
@@ -468,7 +489,11 @@ function CardDrawerContainer({
           />
         ) : null
       }
-      onClose={onClose}
+      onClose={() => {
+        if (closing.current) return;
+        closing.current = true;
+        onClose();
+      }}
       onMove={onMove}
       onRunAgain={onRunAgain}
       onRetry={() => void cardStore.refresh()}
