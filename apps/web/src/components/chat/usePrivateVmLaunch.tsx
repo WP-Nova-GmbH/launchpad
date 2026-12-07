@@ -64,6 +64,8 @@ import { Input } from "../ui/input";
 import { CloudIcon, GitBranchIcon } from "lucide-react";
 import { privateVmStartLabel } from "./PrivateVmStartFrom.logic";
 
+const PRIVATE_VM_CONNECTION_GRACE_MS = 120_000;
+
 function commandValue<A, E>(result: AtomCommandResult<A, E>): A {
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
   return result.value;
@@ -234,6 +236,7 @@ export function usePrivateVmStartup({
   const [recoveringDraft, setRecoveringDraft] = useState(false);
   const reattachFiles = useRef(new Map<string, File>());
   const pendingReattachment = useRef<string | null>(null);
+  const destinationRetryingSince = useRef<number | null>(null);
   const openedDestination = useRef<{
     session: typeof session;
     environmentId: EnvironmentIdType;
@@ -608,16 +611,26 @@ export function usePrivateVmStartup({
             }
             if (!isCurrent() || (cancelled() && current.phase !== "open-draft")) return;
             openedDestination.current = { ...destination, session };
+            const retryingSince =
+              destinationConnection?.phase === "reconnecting" && destinationConnection.error
+                ? (destinationRetryingSince.current ??= Date.now())
+                : null;
+            if (retryingSince === null) destinationRetryingSince.current = null;
             if (destinationConnection?.phase !== "connected") {
-              if (
+              const blocked =
                 destinationConnection?.phase === "error" ||
-                destinationConnection?.phase === "unsupported" ||
-                (destinationConnection?.phase === "reconnecting" && destinationConnection.error)
-              ) {
+                destinationConnection?.phase === "unsupported";
+              const gaveUp =
+                retryingSince !== null &&
+                Date.now() - retryingSince > PRIVATE_VM_CONNECTION_GRACE_MS;
+              if (blocked || gaveUp) {
                 openedDestination.current = null;
+                destinationRetryingSince.current = null;
                 await refreshPlacement({ threadId });
                 throw new Error(
-                  destinationConnection.error ?? "Could not connect to the private VM.",
+                  blocked
+                    ? (destinationConnection?.error ?? "Could not connect to the private VM.")
+                    : "The private VM didn’t respond. Retry to keep waiting.",
                 );
               }
               later();

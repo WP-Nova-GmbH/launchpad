@@ -469,17 +469,65 @@ describe("starting a private VM from a draft", () => {
     }
   });
 
-  it("shows recovery controls when the registered VM endpoint fails to reconnect", async () => {
+  it("keeps waiting while a booting VM endpoint is still retrying", async () => {
     writePrivateVmLaunch(threadId, {
       ...launch,
       phase: "send",
       destination: { environmentId: target.environmentId, generation: 2 },
     });
     fixtures.placement = completed;
-    fixtures.connection = { phase: "reconnecting", error: "The VM endpoint is unavailable." };
+    fixtures.connection = { phase: "reconnecting", error: "Could not connect relay environment." };
     await mount();
     expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
-    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/endpoint is unavailable/i);
+    expect(readPrivateVmLaunch(threadId)?.error ?? null).toBeNull();
+
+    fixtures.connection = { phase: "connected" };
+    await updatePlacement(completed);
+    expect(fixtures.actions.startTurn).toHaveBeenCalledOnce();
+    expect(readPrivateVmLaunch(threadId)).toBeNull();
+  });
+
+  it("shows recovery controls once a VM endpoint keeps failing past the grace period", async () => {
+    vi.useFakeTimers();
+    try {
+      writePrivateVmLaunch(threadId, {
+        ...launch,
+        phase: "send",
+        destination: { environmentId: target.environmentId, generation: 2 },
+      });
+      fixtures.placement = completed;
+      fixtures.connection = {
+        phase: "reconnecting",
+        error: "Could not connect relay environment.",
+      };
+      await mount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(110_000);
+      });
+      expect(readPrivateVmLaunch(threadId)?.error ?? null).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
+      expect(readPrivateVmLaunch(threadId)?.error).toMatch(/didn’t respond/);
+      expect(startup.recoveryEnvironmentId).toBe(target.environmentId);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows recovery controls at once when the VM connection is blocked", async () => {
+    writePrivateVmLaunch(threadId, {
+      ...launch,
+      phase: "send",
+      destination: { environmentId: target.environmentId, generation: 2 },
+    });
+    fixtures.placement = completed;
+    fixtures.connection = { phase: "error", error: "The VM credential is invalid." };
+    await mount();
+    expect(fixtures.actions.startTurn).not.toHaveBeenCalled();
+    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/credential is invalid/);
     expect(startup.recoveryEnvironmentId).toBe(target.environmentId);
   });
 
