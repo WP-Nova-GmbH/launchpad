@@ -14,55 +14,15 @@ import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useManagedRelayOrganizationCatalog } from "../../cloud/managedRelayState";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
-import { WorkspacePageHeader } from "../WorkspacePageHeader";
-import { isElectron } from "../../env";
-import { cn } from "../../lib/utils";
 import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { WorkflowJob } from "./WorkflowJob";
 import { BoardPage } from "../boards/BoardPage";
 import { RepositoryLandingChooser } from "../boards/RepositoryLanding";
+import { WorkflowPageFrame } from "./WorkflowPageFrame";
 
 type WorkflowView = "board" | "job";
-
-function WorkflowPageFrame({
-  children,
-  contentClassName,
-  width = "wide",
-}: {
-  children: ReactNode;
-  contentClassName?: string | undefined;
-  width?: Extract<WorkspacePageWidth, "wide" | "full">;
-}) {
-  return (
-    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col md:[--workflow-page-gutter:--spacing(12)] md:[[data-sidebar-state=collapsed]_&]:[--workflow-page-gutter:max(--spacing(12),var(--workspace-titlebar-content-left))]">
-      <WorkspacePageHeader
-        electron={isElectron}
-        className="md:scrollbar-gutter-stable md:overflow-hidden md:[--workspace-gutter-start:0px] md:[--workspace-gutter-end:0px] md:[--workspace-titlebar-content-left:0px]"
-      >
-        <h1
-          className={cn(
-            "text-sm font-medium md:ps-(--workflow-page-gutter)",
-            width === "wide" &&
-              "md:ms-[max(0px,calc((100%_+_var(--workspace-native-controls-inset)_-_var(--container-5xl))/2))]",
-          )}
-        >
-          Workflows
-        </h1>
-      </WorkspacePageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable">
-        <WorkspacePageContainer
-          width={width}
-          className={cn("md:ps-(--workflow-page-gutter)", contentClassName)}
-        >
-          {children}
-        </WorkspacePageContainer>
-      </div>
-    </div>
-  );
-}
 
 function WorkflowPageLoading() {
   return (
@@ -261,15 +221,13 @@ function ConfiguredWorkflowsPage({ view }: { view: WorkflowView }) {
       </WorkflowPageFrame>
     );
   return (
-    <WorkflowPageFrame width="full" contentClassName="gap-3 md:pt-3">
-      <BoardPage
-        key={workflowSessionKey(scope, "board")}
-        scope={scope}
-        entry={entry}
-        repositories={catalog.data.repositories}
-        organizationAdmin={organizationAdmin}
-      />
-    </WorkflowPageFrame>
+    <BoardPage
+      key={workflowSessionKey(scope, "board")}
+      scope={scope}
+      entry={entry}
+      repositories={catalog.data.repositories}
+      organizationAdmin={organizationAdmin}
+    />
   );
 }
 

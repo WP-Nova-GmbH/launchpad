@@ -17,6 +17,7 @@ import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
+import { WorkflowPageFrame } from "../workflows/WorkflowPageFrame";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
@@ -104,8 +105,9 @@ export function BoardPage({
   const route = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
   const closed = useClosedCards(scope, call);
   const reload = useBoardReload(store, route.view === "board" ? closed : null, snapshot);
+  const lanes = route.view === "board" && snapshot?.board !== null;
   return (
-    <>
+    <WorkflowPageFrame width={lanes ? "full" : "wide"} contentClassName="gap-3 md:pt-3">
       <BoardHeader
         entry={entry}
         repositories={repositories}
@@ -125,9 +127,7 @@ export function BoardPage({
         />
       ) : null}
       {route.view === "earlier" ? (
-        <div className="max-w-5xl">
-          <EarlierRuns key={reload.reloads} scope={scope} call={call} />
-        </div>
+        <EarlierRuns key={reload.reloads} scope={scope} call={call} />
       ) : snapshot ? (
         <BoardContent
           scope={scope}
@@ -160,7 +160,7 @@ export function BoardPage({
       ) : null}
       {actions.dialog}
       {canEdit ? <BoardEditorGuard scope={scope} /> : null}
-    </>
+    </WorkflowPageFrame>
   );
 }
 
@@ -234,24 +234,18 @@ function BoardContent({
   route: ReturnType<typeof useBoardRoute>;
 }) {
   if (!snapshot.board)
-    return (
-      <div className="max-w-5xl">
-        <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />
-      </div>
-    );
+    return <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />;
   if (view === "settings")
     return (
-      <div className="max-w-5xl">
-        <BoardSettings
-          scope={scope}
-          call={call}
-          store={store}
-          snapshot={snapshot}
-          onTargetHandled={() =>
-            route.go({ view: "settings" }, { replace: true, resetScroll: false })
-          }
-        />
-      </div>
+      <BoardSettings
+        scope={scope}
+        call={call}
+        store={store}
+        snapshot={snapshot}
+        onTargetHandled={() =>
+          route.go({ view: "settings" }, { replace: true, resetScroll: false })
+        }
+      />
     );
   return (
     <>
