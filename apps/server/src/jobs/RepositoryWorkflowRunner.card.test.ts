@@ -274,24 +274,47 @@ const assertNextJobRuns = Effect.fnUntraced(function* (
   return queue;
 });
 
-it.effect("runs a board card's jobs one at a time on the card's thread, branch and base", () =>
+const cardWithoutActions = Effect.gen(function* () {
+  const h = yield* harness;
+  const store = yield* Store.WorkflowRunStore;
+  const { fence, binding, start } = yield* prepareVmWorkflow(h, steps, "card");
+  yield* fence.activate(binding);
+  const runner = yield* h.newRunner.pipe(
+    Effect.provideService(
+      WorkflowActions,
+      WorkflowActions.of({
+        available: Effect.succeed(true),
+        vmAvailable: Effect.succeed(true),
+        recover: () => Effect.die("No action should start"),
+        execute: () => Effect.die("No action should start"),
+      }),
+    ),
+  );
+  return { h, store, start, runner };
+});
+
+const startPersonTurn = Effect.fnUntraced(function* (h: Effect.Success<typeof harness>) {
+  const idle = (yield* Ref.get(h.currentThread))!;
+  const personTurn = TurnId.make("person-turn");
+  yield* Ref.set(h.currentThread, {
+    ...idle,
+    latestTurn: {
+      turnId: personTurn,
+      state: "running",
+      requestedAt: NOW,
+      startedAt: NOW,
+      completedAt: null,
+      assistantMessageId: null,
+    },
+    session: { ...idle.session!, status: "running", activeTurnId: personTurn },
+  });
+  return idle;
+});
+
+it.effect("refuses a board card's first job on a moved checkout or another card's VM", () =>
   test(
     Effect.gen(function* () {
-      const h = yield* harness;
-      const store = yield* Store.WorkflowRunStore;
-      const { fence, binding, start } = yield* prepareVmWorkflow(h, steps, "card");
-      yield* fence.activate(binding);
-      const runner = yield* h.newRunner.pipe(
-        Effect.provideService(
-          WorkflowActions,
-          WorkflowActions.of({
-            available: Effect.succeed(true),
-            vmAvailable: Effect.succeed(true),
-            recover: () => Effect.die("No action should start"),
-            execute: () => Effect.die("No action should start"),
-          }),
-        ),
-      );
+      const { h, start, runner } = yield* cardWithoutActions;
       yield* Ref.set(h.head, "card-head");
       assert.include(yield* runner.handle(cardJob(start, "job-1")), {
         outcome: "unavailable",
@@ -302,6 +325,15 @@ it.effect("runs a board card's jobs one at a time on the card's thread, branch a
         outcome: "unavailable",
         detail: "This VM belongs to another board card.",
       });
+      assert.equal((yield* runner.handle(cardJob(start, "job-1"))).outcome, "accepted");
+    }),
+  ),
+);
+
+it.effect("runs a board card's jobs one at a time on the card's thread, branch and base", () =>
+  test(
+    Effect.gen(function* () {
+      const { h, store, start, runner } = yield* cardWithoutActions;
       assert.equal((yield* runner.handle(cardJob(start, "job-1"))).outcome, "accepted");
       const [first] = yield* h.starts;
       assert.equal(first!.threadId, "workflow:card");
@@ -325,20 +357,7 @@ it.effect("runs a board card's jobs one at a time on the card's thread, branch a
         progress: { ...job1.progress, status: "done" },
       });
       yield* Ref.set(h.head, "card-head");
-      const idle = (yield* Ref.get(h.currentThread))!;
-      const personTurn = TurnId.make("person-turn");
-      yield* Ref.set(h.currentThread, {
-        ...idle,
-        latestTurn: {
-          turnId: personTurn,
-          state: "running",
-          requestedAt: NOW,
-          startedAt: NOW,
-          completedAt: null,
-          assistantMessageId: null,
-        },
-        session: { ...idle.session!, status: "running", activeTurnId: personTurn },
-      });
+      const idle = yield* startPersonTurn(h);
       assert.include(
         yield* runner.handle(cardJob(start, "job-2", { cardPublishedHead: publishedHead })),
         {
