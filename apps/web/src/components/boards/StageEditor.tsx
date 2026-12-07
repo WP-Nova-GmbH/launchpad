@@ -10,7 +10,6 @@ import {
   WORKFLOW_MAX_STEPS,
   type WorkflowDefinition,
   type WorkflowStep,
-  type WorkflowVmModelCatalog,
 } from "@t3tools/contracts/workflows";
 import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon } from "lucide-react";
@@ -25,6 +24,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
+import type { VmModels } from "./vmModels";
 
 type StepKind = "agent" | "conversation" | "input" | "review" | "push" | "open_pull_request";
 
@@ -153,7 +153,7 @@ export function StageEditor({
   draft: BoardDraft;
   stage: BoardStage;
   selectedStepId: string | null;
-  vmModels: WorkflowVmModelCatalog | null;
+  vmModels: Pick<VmModels, "catalog" | "loading">;
   disabled: boolean;
   registerField: RegisterField;
   requestFocus: RequestFocus;
@@ -161,7 +161,7 @@ export function StageEditor({
   onChange: (draft: BoardDraft) => void;
 }) {
   const definition = stageDefinition(stage, draft.baseBranch);
-  const models = useWorkflowEditorModels(definition, vmModels);
+  const models = useWorkflowEditorModels(definition, vmModels.catalog, vmModels.loading);
   const selected = stage.steps.find((step) => step.id === selectedStepId);
   const steps = stageStepActions({ draft, stage, requestFocus, onSelectStep, onChange });
   return (
@@ -183,7 +183,7 @@ export function StageEditor({
             definition={definition}
             selectedId={selected.id}
             models={models}
-            vmModels={vmModels}
+            vmModels={vmModels.catalog}
             disabled={disabled}
             close={() => onSelectStep(null)}
             insertPushBranch={() => steps.insert("push", stage.steps.indexOf(selected))}

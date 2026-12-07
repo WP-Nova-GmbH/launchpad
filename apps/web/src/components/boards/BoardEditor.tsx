@@ -105,11 +105,11 @@ async function saveBoardDraft({
 }
 
 const draftProblem = (draft: BoardDraft, models: VmModels) =>
-  boardDraftProblem(draft, (stage) =>
-    models.loading
-      ? null
-      : (workflowVmModelState(stageDefinition(stage, draft.baseBranch), models.catalog).issues[0] ??
-        null),
+  boardDraftProblem(
+    draft,
+    (stage) =>
+      workflowVmModelState(stageDefinition(stage, draft.baseBranch), models.catalog, models.loading)
+        .issues[0] ?? null,
   );
 
 const problemFields = ({ stageId, stepId }: BoardDraftProblem) =>
@@ -248,7 +248,7 @@ function EditorStages({
             draft={draft}
             stage={selected}
             selectedStepId={selection.stepId}
-            vmModels={vmModels.catalog}
+            vmModels={vmModels}
             disabled={disabled}
             registerField={registerField}
             requestFocus={requestFocus}

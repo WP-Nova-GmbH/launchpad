@@ -602,12 +602,13 @@ export function WorkflowStepEditor({
 export function useWorkflowEditorModels(
   definition: WorkflowDefinition,
   vmModels: WorkflowVmModelCatalog | null = null,
+  vmModelsLoading = false,
 ) {
   const target = definition.target.kind === "machine" ? definition.target : null;
   const environment = useEnvironment(target?.environmentId ?? null);
   const settings = useEnvironmentSettings(target?.environmentId ?? null);
   const project = useProject(target);
-  if (!target) return workflowVmModelState(definition, vmModels);
+  if (!target) return workflowVmModelState(definition, vmModels, vmModelsLoading);
   return workflowModelState(
     definition,
     environment?.serverConfig?.providers ?? [],

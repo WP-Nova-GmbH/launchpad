@@ -37,7 +37,9 @@ const unverified = (detail: string): ModelIssue => ({ kind: "unverified", detail
 export function workflowVmModelState(
   definition: WorkflowDefinition,
   catalog: WorkflowVmModelCatalog | null,
+  catalogLoading = false,
 ): ReturnType<typeof workflowModelState> {
+  const catalogPending = !catalog && catalogLoading;
   const disabledReason = (instanceId: ProviderInstanceId, model: string): string | null => {
     if (!catalog)
       return "A verified VM model catalog is required to keep this model. Select the managed default before saving, or refresh once the catalog is available.";
@@ -47,7 +49,7 @@ export function workflowVmModelState(
     return null;
   };
   const issues = definition.steps.flatMap((step) => {
-    if (step.kind !== "agent" || !step.modelSelection) return [];
+    if (catalogPending || step.kind !== "agent" || !step.modelSelection) return [];
     const { instanceId, model, options } = step.modelSelection;
     const detail =
       disabledReason(instanceId, model) ??
@@ -59,11 +61,13 @@ export function workflowVmModelState(
   const defaultPresentation: WorkflowModelPresentation = {
     title: "Managed default",
     detail: defaultModel ? `Currently ${defaultModel.name}` : null,
-    issue: !catalog
-      ? unverified("VM model choices could not be loaded. You can save with the managed default.")
-      : !defaultModel
-        ? unavailable("This VM build does not support the managed default Codex model.")
-        : null,
+    issue: catalogPending
+      ? null
+      : !catalog
+        ? unverified("VM model choices could not be loaded. You can save with the managed default.")
+        : !defaultModel
+          ? unavailable("This VM build does not support the managed default Codex model.")
+          : null,
   };
   const describeSelection = (step: AgentStep): WorkflowModelPresentation => {
     if (!step.modelSelection) return defaultPresentation;
@@ -76,11 +80,13 @@ export function workflowVmModelState(
       (options?.length ? "Choose a model without saved options." : null);
     const issue = !managedCodex
       ? unavailable("Workflow VMs use managed Codex models.")
-      : !catalog
-        ? unverified("A verified VM model catalog is required to keep this model.")
-        : detail
-          ? unavailable(detail)
-          : null;
+      : catalogPending
+        ? null
+        : !catalog
+          ? unverified("A verified VM model catalog is required to keep this model.")
+          : detail
+            ? unavailable(detail)
+            : null;
     return { title, detail: managedCodex ? "Managed Codex" : null, issue };
   };
   return {

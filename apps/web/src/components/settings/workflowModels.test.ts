@@ -375,4 +375,25 @@ describe("Agent model picker presentation", () => {
     expect(unverified.defaultDisabledReason(explicit)).toBeNull();
     expect(unverified.describeSelection(first).issue?.kind).toBe("unavailable");
   });
+
+  it("holds VM catalog warnings until the catalog load settles", () => {
+    const managed = {
+      ...first,
+      modelSelection: { instanceId: workflowVmCodexInstanceId, model: "saved-model" },
+    };
+    const vmDefinition: WorkflowDefinition = {
+      ...definition,
+      target: { kind: "vm", baseBranch: null },
+      steps: [managed],
+    };
+    const loading = workflowVmModelState(vmDefinition, null, true);
+    expect(loading.describeSelection(managed).issue).toBeNull();
+    expect(loading.describeDefault(managed).issue).toBeNull();
+    expect(loading.issues).toEqual([]);
+    expect(loading.describeSelection(first).issue?.kind).toBe("unavailable");
+    const failed = workflowVmModelState(vmDefinition, null, false);
+    expect(failed.describeSelection(managed).issue?.kind).toBe("unverified");
+    expect(failed.describeDefault(managed).issue?.kind).toBe("unverified");
+    expect(failed.issues).toHaveLength(1);
+  });
 });

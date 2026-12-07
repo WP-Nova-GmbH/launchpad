@@ -188,7 +188,7 @@ export function WorkflowAgentModelPicker({
       />
     ) : null;
   const resetModel =
-    step.modelSelection && (savedIssue || !hasPicker) && !defaultDisabledReason ? (
+    step.modelSelection && (savedIssue || (!vm && !hasPicker)) && !defaultDisabledReason ? (
       <Button type="button" size="sm" variant="outline" onClick={useDefault}>
         {vm ? "Use managed default" : "Use project default"}
       </Button>
