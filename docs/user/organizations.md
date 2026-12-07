@@ -446,8 +446,12 @@ ask us to raise it when you hit it.
 ## Thread VM policy
 
 To start a new thread in a dedicated VM, choose **Run on → New private VM** before sending
-your first message. Launchpad copies your current checkout, including uncommitted changes and
-the ignored `.env` files you choose, and sends the message when the VM is ready. Cancelling setup keeps your draft.
+your first message, then choose what the VM starts from. **Your local checkout** copies your
+current checkout, including uncommitted changes. **A new branch** starts clean from a pushed
+branch such as `main`, under a name you choose. **An existing branch** continues work on a branch
+that is already pushed. With either branch, uncommitted changes stay on your machine. In all
+three cases, Launchpad also copies the ignored `.env` files you choose and sends the message when
+the VM is ready. Cancelling setup keeps your draft and your choices.
 
 Start a thread with the default Codex provider on your machine, then use **Run on → Private VM**
 to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
