@@ -1,6 +1,7 @@
 import {
   agentRouteChoice,
   reviewRouteOptions,
+  selectedReviewRoute,
   type ReviewRouteOption,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
@@ -83,15 +84,9 @@ export function useReviewRoute(
   const options = loaded?.stage
     ? reviewRouteOptions(loaded.stage, loaded.stages, agentRouteChoice(job?.progress?.steps))
     : [];
-  const chosen = choice?.key === key ? choice.stageId : null;
-  const selected =
-    options.find((option) => option.stageId === chosen)?.stageId ??
-    options.find((option) => option.isDefault)?.stageId ??
-    options[0]?.stageId ??
-    null;
   return {
     options,
-    selected,
+    selected: selectedReviewRoute(options, choice?.key === key ? choice.stageId : null),
     loading: loaded === null,
     unavailable: loaded !== null && options.length === 0,
     choose: (stageId) => setChoice({ key, stageId }),

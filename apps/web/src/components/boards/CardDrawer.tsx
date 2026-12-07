@@ -2,7 +2,9 @@ import {
   boardStage,
   canRunStageAgain,
   cardStopLabels,
+  handoffNotePreview,
   moveTargets,
+  visitEntryLabel,
   visitsNewestFirst,
   type PolledState,
 } from "@t3tools/client-runtime/relay/board";
@@ -27,8 +29,6 @@ import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BoardJobBadge } from "./BoardCard";
 import { memberName } from "./boardHooks";
-
-const NOTE_PREVIEW = 280;
 
 export function CardDrawer({
   scope,
@@ -208,13 +208,6 @@ function CurrentState({
   );
 }
 
-function entryText(visit: StageVisit, members: ReadonlyMap<string, RelayOrganizationMember>) {
-  const { entry } = visit;
-  if (entry.by === "linear") return "Arrived from Linear";
-  if (entry.by === "person") return `Moved by ${memberName(members, entry.userId)}`;
-  return entry.reason ? `Moved by an agent: ${entry.reason}` : "Moved by an agent";
-}
-
 function VisitHistory({
   scope,
   visits,
@@ -239,7 +232,9 @@ function VisitHistory({
                 {formatAbsoluteTimestamp(visit.enteredAt, timestampFormat)}
               </time>
             </div>
-            <p className="text-muted-foreground wrap-anywhere">{entryText(visit, members)}</p>
+            <p className="text-muted-foreground wrap-anywhere">
+              {visitEntryLabel(visit.entry, (userId) => memberName(members, userId))}
+            </p>
             {visit.jobIds.length > 0 ? (
               <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
                 {visit.jobIds.map((jobId, index) => (
@@ -264,14 +259,14 @@ function VisitHistory({
 
 function HandoffNote({ note }: { note: string }) {
   const [expanded, setExpanded] = useState(false);
-  const long = note.length > NOTE_PREVIEW;
+  const preview = handoffNotePreview(note);
   return (
     <div className="rounded-md bg-muted/50 p-2 text-xs">
       <p className="font-medium">Handoff note</p>
       <p className="whitespace-pre-wrap wrap-anywhere text-muted-foreground">
-        {long && !expanded ? `${note.slice(0, NOTE_PREVIEW).trimEnd()}…` : note}
+        {preview && !expanded ? preview : note}
       </p>
-      {long ? (
+      {preview ? (
         <Button variant="link" size="xs" onClick={() => setExpanded((value) => !value)}>
           {expanded ? "Show less" : "Show the whole note"}
         </Button>
