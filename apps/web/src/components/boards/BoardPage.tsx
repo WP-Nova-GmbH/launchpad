@@ -13,7 +13,7 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
-import { BoardSettings } from "./BoardSettings";
+import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
 import { CardDrawer } from "./CardDrawer";
 import { CardWorkspace } from "./CardWorkspace";
@@ -38,6 +38,7 @@ import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
 type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
+type GoOptions = { replace?: boolean; hash?: string };
 
 function useBoardRoute(
   repositoryId: WorkflowScope["repositoryId"],
@@ -48,12 +49,13 @@ function useBoardRoute(
   const search = useSearch({ from: "/workflows/$repositoryId/" });
   const view: BoardView =
     search.view === "settings" && !canEdit && ready ? "board" : (search.view ?? "board");
-  const go = (next: BoardSearch, { replace = false } = {}) =>
+  const go = (next: BoardSearch, { replace = false, hash }: GoOptions = {}) =>
     void navigate({
       to: "/workflows/$repositoryId",
       params: { repositoryId },
       search: next,
       replace,
+      ...(hash ? { hash, hashScrollIntoView: false } : {}),
     });
   return { cardId: search.cardId, view, go };
 }
@@ -206,7 +208,7 @@ function BoardContent({
   view: Exclude<BoardView, "earlier">;
   actions: ReturnType<typeof useCardActions>;
   organizationAdmin: boolean;
-  go: (search: BoardSearch) => void;
+  go: (search: BoardSearch, options?: GoOptions) => void;
 }) {
   if (!snapshot.board)
     return (
@@ -217,7 +219,13 @@ function BoardContent({
   if (view === "settings")
     return (
       <div className="max-w-5xl">
-        <BoardSettings scope={scope} call={call} store={store} snapshot={snapshot} />
+        <BoardSettings
+          scope={scope}
+          call={call}
+          store={store}
+          snapshot={snapshot}
+          onTargetHandled={() => go({ view: "settings" }, { replace: true })}
+        />
       </div>
     );
   return (
@@ -225,7 +233,7 @@ function BoardContent({
       <BoardNotices
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
-        onSettings={() => go({ view: "settings" })}
+        onSettings={() => go({ view: "settings" }, { hash: BOARD_INTAKE_TARGET })}
       />
       <BoardLanes
         snapshot={snapshot}
