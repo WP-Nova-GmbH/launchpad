@@ -15,7 +15,13 @@ import { useId } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Badge } from "../ui/badge";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
-import { BoardMapStageMenu, cardCount, stageField, type StageMenuProps } from "./BoardMapStageMenu";
+import {
+  BoardMapStageMenu,
+  cardCount,
+  stageField,
+  type StageEdit,
+  type StageMenuProps,
+} from "./BoardMapStageMenu";
 import styles from "./stageFlow.module.css";
 import { StageExits } from "./StageExits";
 import { FlowSteps } from "./StageFlowSteps";
@@ -25,8 +31,8 @@ import type { VmModels } from "./vmModels";
 
 type SelectStep = (stepId: string | null) => Promise<void>;
 
-function stageStepActions(stage: BoardStage, menu: StageMenuProps, onSelectStep: SelectStep) {
-  const { draft, requestFocus, onChange } = menu;
+function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: SelectStep) {
+  const { draft, requestFocus, onChange } = edit;
   const setSteps = (steps: ReadonlyArray<WorkflowStep>) =>
     onChange(setStageSteps(draft, stage.stageId, steps));
   const insert = (kind: StepKind, index = stage.steps.length) => {

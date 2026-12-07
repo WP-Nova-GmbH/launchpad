@@ -20,15 +20,18 @@ export const stageField = (stageId: string, name: "select" | "menu" | "add-step"
 
 export const ADD_STAGE_FIELD = "add-stage";
 
-export type StageMenuProps = {
+export type StageEdit = {
   draft: BoardDraft;
-  openCards: number;
   disabled: boolean;
-  selected: boolean;
   registerField: RegisterField;
   requestFocus: RequestFocus;
-  onSelect: (stageId: string) => Promise<void>;
   onChange: (draft: BoardDraft) => void;
+};
+
+export type StageMenuProps = StageEdit & {
+  openCards: number;
+  selected: boolean;
+  onSelect: (stageId: string) => Promise<void>;
 };
 
 function stageMenuActions(
