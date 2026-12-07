@@ -365,7 +365,7 @@ function SharedPromptQueueContent({
       </div>
       {workflowControlled ? (
         <p role="status" className="mt-1 text-xs text-muted-foreground">
-          Use this workflow job’s review or Cancel controls in Organization settings.
+          Review or cancel this job from its card on the board, or from its run in Workflows.
         </p>
       ) : null}
       {setupActive && !preparing ? (
