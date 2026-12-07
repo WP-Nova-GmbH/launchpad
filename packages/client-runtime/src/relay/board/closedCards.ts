@@ -52,5 +52,14 @@ export function createClosedCards(
         publish({ ...state, pending: false, error: failure(cause) });
       }
     },
+    async refresh(openCardIds: ReadonlyArray<string>) {
+      if (!state.loaded) return;
+      const newest = (await readPage(undefined).catch(() => null))?.cards ?? [];
+      const replaced = new Set([...openCardIds, ...newest.map(({ cardId }) => cardId)]);
+      publish({
+        ...state,
+        cards: [...newest, ...state.cards.filter(({ cardId }) => !replaced.has(cardId))],
+      });
+    },
   };
 }

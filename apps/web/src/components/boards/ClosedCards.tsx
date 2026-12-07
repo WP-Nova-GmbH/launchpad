@@ -1,6 +1,6 @@
 import { createClosedBoardCards } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { BoardCard } from "@t3tools/contracts/boards";
+import type { BoardCard, BoardSnapshot } from "@t3tools/contracts/boards";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -10,10 +10,12 @@ import type { BoardCall } from "./boardHooks";
 export function ClosedCards({
   scope,
   call,
+  openCards,
   onOpen,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
+  openCards: BoardSnapshot["cards"];
   onOpen: (card: BoardCard) => void;
 }) {
   const { repositoryId } = scope;
@@ -34,6 +36,10 @@ export function ClosedCards({
   useEffect(() => {
     void closed.loadMore();
   }, [closed]);
+  const openIds = openCards.map(({ cardId }) => cardId).join();
+  useEffect(() => {
+    void closed.refresh(openIds.split(","));
+  }, [closed, openIds]);
   return (
     <section aria-labelledby="closed-cards" className="flex flex-col gap-3">
       <h2 id="closed-cards" className="text-sm font-medium">

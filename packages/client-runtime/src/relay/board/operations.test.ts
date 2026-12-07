@@ -245,4 +245,28 @@ describe("closed cards", () => {
     expect(closed.getSnapshot()).toMatchObject({ nextCursor: null, loaded: true });
     expect(closed.getSnapshot().cards.map(({ cardId }) => cardId)).toEqual(["1", "2"]);
   });
+
+  it("puts newly closed cards first, drops reopened ones and keeps the pages already shown", async () => {
+    const pages = [
+      { cards: [moved, { ...moved, cardId: "2" }], nextCursor: "a" },
+      { cards: [{ ...moved, cardId: "3" }], nextCursor: null },
+      {
+        cards: [
+          { ...moved, cardId: "2" },
+          { ...moved, cardId: "4" },
+        ],
+        nextCursor: "b",
+      },
+    ];
+    const readPage = vi.fn(async () => pages.shift() ?? Promise.reject(new Error("offline")));
+    const closed = createClosedCards(readPage, () => "Could not load closed cards.");
+    await closed.refresh([]);
+    await closed.loadMore();
+    await closed.loadMore();
+    await closed.refresh([]);
+    await closed.refresh(["3"]);
+    expect(readPage.mock.calls).toEqual([[undefined], ["a"], [undefined], [undefined]]);
+    expect(closed.getSnapshot()).toMatchObject({ nextCursor: null, error: null });
+    expect(closed.getSnapshot().cards.map(({ cardId }) => cardId)).toEqual(["2", "4", "1"]);
+  });
 });

@@ -177,7 +177,6 @@ function BoardContent({
     return <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />;
   if (view === "settings")
     return <BoardSettings scope={scope} call={call} store={store} snapshot={snapshot} />;
-  const openCards = snapshot.cards.map(({ cardId }) => cardId).join(",");
   return (
     <>
       <BoardNotices snapshot={snapshot} onSettings={() => go({ view: "settings" })} />
@@ -189,9 +188,10 @@ function BoardContent({
         onRunAgain={actions.runAgain}
       />
       <ClosedCards
-        key={`${reloads}:${openCards}`}
+        key={reloads}
         scope={scope}
         call={call}
+        openCards={snapshot.cards}
         onOpen={(card) => go({ cardId: card.cardId })}
       />
     </>
