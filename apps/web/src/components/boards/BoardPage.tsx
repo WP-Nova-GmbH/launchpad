@@ -465,7 +465,7 @@ function CardDrawerContainer({
   const closing = useRef(false);
   const retrying = useInFlight();
   useEffect(() => {
-    if (revision !== undefined) void cardStore.refresh();
+    if (revision !== undefined) void cardStore.invalidate();
   }, [cardStore, revision]);
   return (
     <CardDrawer
