@@ -58,6 +58,7 @@ import {
 } from "../jobs/WorkflowRunConfiguration.ts";
 import {
   requireWorkflowVmFollowUpActor,
+  requireCardConversation,
   requireWorkflowVmFollowUpWorkspace,
   requireWorkflowVmLiveViewer,
 } from "../jobs/WorkflowVmFollowUpAccess.ts";
@@ -394,7 +395,11 @@ export const checkThreadVmClientAccess = Effect.fn("relay.api.thread_environment
               }
               yield* requireWorkflowVmFollowUpActor(sql, binding, input.userId);
               const { ready } = yield* requireWorkflowVmFollowUpWorkspace(sql, binding, "prepare");
-              const published = yield* readWorkflowVmFollowUpPublishedHead(sql, binding.jobId);
+              const published = yield* readWorkflowVmFollowUpPublishedHead(
+                sql,
+                binding.jobId,
+                binding.cardId,
+              );
               return { ...published, jobId: binding.jobId, ready };
             });
             return {
@@ -629,6 +634,7 @@ export const admitPortableThreadWork = Effect.fn("relay.api.thread_environment.a
                 return yield* tenancyNotFound("thread_not_found");
             }
             const admission = yield* makeThreadPlacementStore(sql).admit(input, binding.jobId);
+            if (admission.newlyAdmitted) yield* requireCardConversation(sql, binding.cardId);
             if (admission.newlyAdmitted && !input.followUpPreparing)
               yield* recordWorkflowVmFollowUpWork(sql, binding);
             return admission;

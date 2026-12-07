@@ -17,7 +17,6 @@ import {
   EventId,
   MessageId,
   sameOrganizationSkills,
-  ThreadId,
   type TurnId,
   DEFAULT_PROVIDER_INTERACTION_MODE,
   type OrchestrationThread,
@@ -34,7 +33,11 @@ import {
   type WorkflowControl,
   type WorkflowControlResult,
 } from "@t3tools/contracts/workflows";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import {
+  LAUNCHPAD_JOB_BRANCH_PREFIX,
+  cardBranchName,
+  jobBranchName,
+} from "@t3tools/shared/workflowStorage";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
@@ -53,7 +56,7 @@ import { RepositoryAccess } from "../auth/RepositoryAccess.ts";
 import type { WorkflowResultCapture } from "./WorkflowResultOutbox.ts";
 import { ownershipReleased } from "./workflowOwnership.ts";
 import { CheckpointStore } from "../checkpointing/CheckpointStore.ts";
-import { GitVcsDriver, isGitHubHttpsRemote } from "../vcs/GitVcsDriver.ts";
+import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { WORKFLOW_CHECKPOINT_READ_TIMEOUT_MS } from "../vcs/WorkflowCheckpointReader.ts";
 import { SetupProcessJournal } from "../terminal/SetupProcessJournal.ts";
 import { capacityRetryTurnId } from "../orchestration/promptQueueDecider.ts";
@@ -84,6 +87,15 @@ import {
   withConversationAnswerSummaries,
 } from "./workflowSequence.ts";
 import { workflowTask } from "./workflowTask.ts";
+import {
+  cardJobAdmission,
+  cardThreadHandover,
+  cardThreadHandoverPending,
+  cardThreadTurnRunning,
+  isLaterCardJob,
+  workflowRunBranch,
+} from "./workflowCard.ts";
+import { agentRouteEntry, personRouteEntry, workflowRoutePrompt } from "./workflowRoute.ts";
 import {
   WORKFLOW_FREE_TEXT_QUESTION,
   parseWorkflowQuestion,
@@ -118,11 +130,6 @@ export interface WorkflowRequest {
     readonly baseBranch: string;
     readonly baseSha: string;
   };
-}
-interface MachineWorkflowCheckout {
-  readonly cwd: string;
-  readonly remoteName: string;
-  readonly remoteUrl: string;
 }
 const sameVmBinding = Schema.toEquivalence(WorkflowVmDispatchBinding);
 export class WorkflowRunnerError extends Schema.TaggedError<WorkflowRunnerError>()(
@@ -167,16 +174,20 @@ function resolvedWorkflowTurnId(thread: OrchestrationThread | null, promptId: st
   return thread?.promptQueue?.finalizedTurnId === turnId ? turnId : null;
 }
 
-/** The part of one turn's assistant messages that holds its Conversation question. */
-function conversationTurnText(thread: OrchestrationThread | null, turnId: string) {
-  return workflowQuestionText(
+function assistantTurnTexts(thread: OrchestrationThread | null, turnId: string) {
+  return (
     thread?.messages
       .filter(
         (message) =>
           message.role === "assistant" && message.turnId === turnId && message.text.trim(),
       )
-      .map((message) => message.text) ?? [],
+      .map((message) => message.text) ?? []
   );
+}
+
+/** The part of one turn's assistant messages that holds its Conversation question. */
+function conversationTurnText(thread: OrchestrationThread | null, turnId: string) {
+  return workflowQuestionText(assistantTurnTexts(thread, turnId));
 }
 
 function workflowPromptCommandId(run: WorkflowRun) {
@@ -190,20 +201,6 @@ const modelCapacityDelays = [30, 60, 120] as const;
 function canReconcileWorkflowTurn(run: WorkflowRun) {
   const status = run.progress.status;
   return status === "preparing" || status === "running" || canRecoverPausedWorkflowTurn(run);
-}
-
-function recordLinearStatus(
-  run: WorkflowRun,
-  phase: NonNullable<WorkflowRun["progress"]["linearStatus"]>["phase"],
-): WorkflowRun {
-  if (
-    run.origin?.kind !== "automation" ||
-    !run.workflow.automation?.statusUpdates ||
-    run.progress.linearStatus?.phase === phase
-  )
-    return run;
-  const revision = run.progress.revision + 1;
-  return { ...run, progress: { ...run.progress, revision, linearStatus: { phase, revision } } };
 }
 
 function canSuperviseWorkflowTurn(run: WorkflowRun, thread: OrchestrationThread | null) {
@@ -277,15 +274,6 @@ export function reconcileWorkflowRun(
     return { ...run, worktreePath };
   const promptId = workflowPromptId(run);
   const turnId = currentWorkflowTurnId(thread, promptId);
-  if (
-    turnId &&
-    activeWorkflowStep(run)?.kind === "agent" &&
-    canReconcileWorkflowTurn(run) &&
-    !thread.promptQueue?.admissions.some(
-      (admission) => admission.messageId === promptId && admission.evidence === "local-command",
-    )
-  )
-    run = recordLinearStatus(run, "in_progress");
   const queueResolved = turnId !== null && thread.promptQueue?.finalizedTurnId === turnId;
   const finalization =
     queueResolved && thread.promptQueue?.finalization?.turnId === turnId
@@ -427,7 +415,6 @@ export const make = Effect.gen(function* () {
   const textGeneration = yield* TextGeneration;
   const crypto = yield* Crypto.Crypto;
   const lock = yield* Semaphore.make(1);
-  const machineStarts = yield* Semaphore.make(1);
   const recovered = yield* Deferred.make<void>();
   const supervised = new Map<string, Scope.Closeable>();
   yield* Effect.addFinalizer(() =>
@@ -661,17 +648,17 @@ export const make = Effect.gen(function* () {
     return scope;
   };
   const requireExecution = (run: WorkflowRun) =>
-    workflowRunOrigin(run).kind === "automation"
-      ? access.requireWorkflowProject({
+    workflowRunOrigin(run).kind === "manual"
+      ? access.requireProject(
+          { user: { userId: run.userId!, displayName: null, imageUrl: null } },
+          run.runtime.projectId,
+        )
+      : access.requireWorkflowProject({
           organizationId: run.workflow.organizationId,
           repositoryId: run.workflow.repositoryId,
           projectId: run.runtime.projectId,
           repositoryCanonicalKey: run.repositoryCanonicalKey,
-        })
-      : access.requireProject(
-          { user: { userId: run.userId!, displayName: null, imageUrl: null } },
-          run.runtime.projectId,
-        );
+        });
   const blockedExecutionDetail =
     "Repository access is unavailable. Cancel this run or restore its repository binding.";
   // Fence new work against policy changes; completion evidence and owned cleanup stay outside.
@@ -715,6 +702,24 @@ export const make = Effect.gen(function* () {
               }),
             ),
     );
+  const takeOverCardThread = Effect.fn("RepositoryWorkflowRunner.takeOverCardThread")(function* (
+    run: WorkflowRun,
+  ) {
+    const queue = (yield* readThread(run))?.promptQueue;
+    for (const command of cardThreadHandover(run, queue, yield* timestamp)) {
+      const acknowledgement = yield* engine.dispatch(command).pipe(Effect.result);
+      if (acknowledgement._tag === "Success") continue;
+      const error = acknowledgement.failure;
+      if (!isOrchestrationCommandRejection(error) && !isPreviouslyRejected(error))
+        return yield* new WorkflowRunnerError({ message: error.message });
+      break;
+    }
+    return run;
+  });
+  const recoverCardThreadHandover = (run: WorkflowRun) =>
+    cardThreadHandoverPending(run) && workflowAllowsPrompt(run, workflowPromptId(run))
+      ? withExecutionAccess(run, takeOverCardThread)
+      : Effect.succeed(run);
   const dispatchPrompt = Effect.fn("RepositoryWorkflowRunner.dispatchPrompt")(function* (
     run: WorkflowRun,
   ) {
@@ -759,6 +764,7 @@ export const make = Effect.gen(function* () {
       )
         detail = "The Agent provider's continuation identity changed.";
       else if (
+        !(isLaterCardJob(run) && !run.sequence?.started) &&
         existing?.session &&
         current &&
         (current.instanceId !== selection.instanceId || current.model !== selection.model) &&
@@ -797,6 +803,7 @@ export const make = Effect.gen(function* () {
             },
           });
         }
+        if (cardThreadHandoverPending(run)) yield* takeOverCardThread(run);
         const pass = workflowSkillPass(run);
         const selection = pass ? yield* skills.stage(pass).pipe(Effect.result) : null;
         if (selection?._tag === "Failure") {
@@ -830,6 +837,7 @@ export const make = Effect.gen(function* () {
               `Job context:\n${task.jobContext}`,
               task.reviewConstraint,
               ...(conversation ? [workflowConversationProtocol(0)] : []),
+              ...workflowRoutePrompt(run, step),
             ];
         const acknowledgement = yield* engine
           .dispatch({
@@ -864,7 +872,7 @@ export const make = Effect.gen(function* () {
             // A Conversation answer is the person's own message, not the workflow's.
             ...(answer
               ? { author: { userId: answer.userId, displayName: null, imageUrl: null } }
-              : workflowRunOrigin(run).kind === "automation"
+              : workflowRunOrigin(run).kind !== "manual"
                 ? {
                     workflowOrigin: {
                       kind: "automation" as const,
@@ -875,7 +883,9 @@ export const make = Effect.gen(function* () {
                   }
                 : { author: { userId: run.userId!, displayName: null, imageUrl: null } }),
             ...(!run.sequence?.started && run.runtime.kind === "vm"
-              ? { bootstrap: { runSetupScript: true } }
+              ? isLaterCardJob(run)
+                ? {}
+                : { bootstrap: { runSetupScript: true } }
               : !run.sequence?.started
                 ? {
                     bootstrap: {
@@ -940,11 +950,7 @@ export const make = Effect.gen(function* () {
     if (!run.worktreePath || !run.progress.checkpoint || run.progress.checkpoint.kind === "input")
       return "The saved result is unavailable. Cancel the job and run it again.";
     if (
-      (yield* readWorkflowHead(
-        git,
-        run.worktreePath,
-        jobBranchName(run.jobId, run.jobBranchPrefix),
-      )) !== run.preparedHead
+      (yield* readWorkflowHead(git, run.worktreePath, workflowRunBranch(run))) !== run.preparedHead
     )
       return "The prepared branch changed after this review was created. Cancel the job and run it again.";
     const cwd = run.worktreePath;
@@ -994,10 +1000,7 @@ export const make = Effect.gen(function* () {
             .pipe(Effect.ignoreCause({ log: true })),
         ),
       );
-    if (
-      (yield* readWorkflowHead(git, cwd, jobBranchName(run.jobId, run.jobBranchPrefix))) !==
-      run.preparedHead
-    )
+    if ((yield* readWorkflowHead(git, cwd, workflowRunBranch(run))) !== run.preparedHead)
       return "The prepared branch changed after this review was created. Cancel the job and run it again.";
     return current.treeId !== reviewedTree
       ? "Prepared files changed after this review was created. Cancel the job and run it again."
@@ -1877,6 +1880,7 @@ export const make = Effect.gen(function* () {
       }
       run = yield* reconcileCancellation(run, recovering);
     }
+    yield* recoverCardThreadHandover(run);
     const thread = yield* readReconciliationThread(run);
     if (
       run.progress.status === "cancelling" &&
@@ -1952,11 +1956,7 @@ export const make = Effect.gen(function* () {
     }
     if (run.progress.status !== "awaiting_review" && next.progress.status === "awaiting_review") {
       const head = next.worktreePath
-        ? yield* readWorkflowHead(
-            git,
-            next.worktreePath,
-            jobBranchName(next.jobId, next.jobBranchPrefix),
-          )
+        ? yield* readWorkflowHead(git, next.worktreePath, workflowRunBranch(next))
         : null;
       next =
         head !== null
@@ -2050,7 +2050,11 @@ export const make = Effect.gen(function* () {
             },
           },
         };
-      } else if (step?.kind === "agent")
+      } else if (step?.kind === "agent") {
+        const routed = result
+          ? agentRouteEntry(next, step.id, assistantTurnTexts(thread, result.turnId))
+          : null;
+        const skipDetails = routed ? (routed.handoffNote ?? null) : (asked?.details ?? null);
         next = advanceWorkflow({
           ...next,
           sequence: {
@@ -2066,25 +2070,15 @@ export const make = Effect.gen(function* () {
                 checkpoint: result,
                 head: next.preparedHead,
                 ...(skipped
-                  ? { endedByAgent: { reason: workflowQuestionSkipReason(asked.details) } }
+                  ? { endedByAgent: { reason: workflowQuestionSkipReason(skipDetails) } }
                   : {}),
+                ...routed,
               },
             ],
           },
         });
+      }
     }
-    const review = next.progress.checkpoint;
-    if (
-      next.progress.status === "awaiting_review" &&
-      activeWorkflowStep(next)?.kind === "review" &&
-      review?.kind === "review" &&
-      review.stepId === next.progress.stepId &&
-      review.generation === next.progress.generation &&
-      !next.manualPause &&
-      !next.progress.approvalPending &&
-      !next.progress.resultSaving
-    )
-      next = recordLinearStatus(next, "ready_for_review");
     if (
       next.sequence?.cursor !== run.sequence?.cursor ||
       next.sequence?.generation !== run.sequence?.generation
@@ -2207,33 +2201,8 @@ export const make = Effect.gen(function* () {
       if (resumed.executionReserved) break;
     }
   });
-  const discoverMachineBase = Effect.fn("RepositoryWorkflowRunner.discoverMachineBase")(function* ({
-    cwd,
-    remoteName,
-    remoteUrl,
-  }: MachineWorkflowCheckout) {
-    yield* git.fetchRemote({
-      cwd,
-      remoteName,
-      ...(isGitHubHttpsRemote(remoteUrl) ? { githubRemoteUrl: remoteUrl } : {}),
-    });
-    const branch = yield* git.resolveDefaultBranchName(cwd, remoteName);
-    if (branch === null) return null;
-    const { commitSha } = yield* git.resolveRemoteTrackingCommit({
-      cwd,
-      refName: branch,
-      fallbackRemoteName: remoteName,
-    });
-    return { branch, commitSha };
-  }, Effect.result);
   const handleControl = Effect.fn("RepositoryWorkflowRunner.handleControl")(
-    function* (
-      request: WorkflowRequest,
-      machine?: {
-        checkout: MachineWorkflowCheckout;
-        base: Effect.Success<ReturnType<typeof discoverMachineBase>>;
-      },
-    ) {
+    function* (request: WorkflowRequest) {
       const vm = request.workflowVm;
       const result = (
         run: WorkflowRun | null,
@@ -2245,9 +2214,7 @@ export const make = Effect.gen(function* () {
         conversationSteps: true,
         ...(vm ? { vmPublishingProtocol: WORKFLOW_VM_PUBLISHING_PROTOCOL } : {}),
         actions: (vm ? vmPublishingSupported : publishingSupported)
-          ? actions.canOpenPullRequest
-            ? ["push", "open_pull_request"]
-            : ["push"]
+          ? ["push", "open_pull_request"]
           : [],
         outcome,
         detail,
@@ -2271,9 +2238,10 @@ export const make = Effect.gen(function* () {
       )
         return result(null, "unavailable", "The VM does not own the workflow thread.");
       if (
+        vm &&
         request.control.operation === "start" &&
-        (request.control.workflow.definition.target.kind !== (vm ? "vm" : "machine") ||
-          request.control.runtime.kind !== (vm ? "vm" : "machine"))
+        (request.control.workflow.definition.target.kind !== "vm" ||
+          request.control.runtime.kind !== "vm")
       )
         return result(null, "unavailable", "Invalid workflow execution binding.");
       let run = yield* store.get(request.jobId);
@@ -2292,13 +2260,15 @@ export const make = Effect.gen(function* () {
         !origin ||
         (run && !sameWorkflowOrigin(workflowRunOrigin(run), origin)) ||
         (run && run.repositoryCanonicalKey !== request.repositoryCanonicalKey) ||
-        (origin.kind === "automation" &&
+        ((origin.kind === "automation" || origin.kind === "board") &&
           (origin.organizationId !== request.control.organizationId ||
             origin.repositoryId !== request.control.repositoryId ||
             (request.control.operation === "start" &&
               origin.workflowId !== request.control.workflow.workflowId)))
       )
         return result(null, "conflict", "The workflow origin or target does not match this job.");
+      if (origin.kind === "board" && !vm)
+        return result(null, "unavailable", "Board stages run only on workflow VMs.");
       if (!["start", "status"].includes(request.control.operation) && !requestedBy)
         return result(null, "conflict", "A human requester is required for this control.");
       // Keep legacy requesters separate from the original execution identity.
@@ -2318,7 +2288,8 @@ export const make = Effect.gen(function* () {
         !run &&
         !savedCancellation &&
         origin.kind === "automation" &&
-        request.control.operation !== "cancel"
+        request.control.operation !== "cancel" &&
+        request.control.operation !== "start"
       )
         yield* access
           .requireWorkflowProject({
@@ -2529,25 +2500,22 @@ export const make = Effect.gen(function* () {
           .pipe(Effect.mapError((error) => new WorkflowRunnerError({ message: error.message })));
       if (request.control.operation === "start") {
         if (run) return result(run);
+        if (!vm) return result(null, "unavailable", "New workflow jobs run only on workflow VMs.");
+        if (origin.kind === "board" && !request.control.routes)
+          return result(null, "invalid_configuration", "A board stage needs its routes.");
         const workflow = request.control.workflow;
         const target = workflow.definition.target;
         const offered = request.control.runtime;
-        const runtime = vm ? { kind: "vm" as const, ...vm.binding } : offered;
+        const runtime = { kind: "vm" as const, ...vm.binding };
         if (
-          !(vm
-            ? offered.kind === "vm" &&
-              offered.threadId === vm.binding.threadId &&
-              target.kind === "vm" &&
-              (target.baseBranch === null || target.baseBranch === vm.baseBranch)
-            : offered.kind === "machine" &&
-              target.kind === "machine" &&
-              offered.environmentId === target.environmentId &&
-              offered.projectId === target.projectId) ||
-          !("projectId" in runtime)
+          offered.kind !== "vm" ||
+          offered.threadId !== vm.binding.threadId ||
+          target.kind !== "vm" ||
+          (target.baseBranch !== null && target.baseBranch !== vm.baseBranch)
         )
           return result(null, "unavailable", "Invalid workflow execution binding.");
         const publishing = workflow.definition.steps.filter((step) => step.kind === "action");
-        if (publishing.length && !(vm ? vmPublishingSupported : publishingSupported))
+        if (publishing.length && !vmPublishingSupported)
           return result(
             null,
             "unavailable",
@@ -2559,32 +2527,21 @@ export const make = Effect.gen(function* () {
           runtime.projectId !== request.control.projectId
         )
           return result(null, "unavailable", "Invalid workflow target binding.");
-        const issueKey = vm && origin.kind === "automation" ? request.control.issueKey : undefined;
-        const subjectIssue = vm && workflowCommitSubjectStartIssue(workflow.definition, issueKey);
+        const issueKey = origin.kind !== "manual" ? request.control.issueKey : undefined;
+        const subjectIssue = workflowCommitSubjectStartIssue(workflow.definition, issueKey);
         if (subjectIssue) return result(null, "invalid_configuration", subjectIssue);
         if (yield* store.isExecuting())
           return result(null, "busy", "Another workflow is executing on this environment.");
-        if (!vm)
-          yield* (
-            origin.kind === "automation"
-              ? access.requireWorkflowProject({
-                  ...request.control,
-                  repositoryCanonicalKey: request.repositoryCanonicalKey,
-                })
-              : access.requireProject(
-                  { user: { userId: origin.userId, displayName: null, imageUrl: null } },
-                  request.control.projectId,
-                )
-          ).pipe(Effect.mapError((error) => new WorkflowRunnerError({ message: error.message })));
+        const cardId = vm.binding.cardId;
+        const card = yield* cardJobAdmission(store, vm.binding, request.jobId, origin);
+        if (card.refusal) return result(null, card.refusal.outcome, card.refusal.detail);
+        const previousCardJobId = card.previousCardJobId;
         const project = yield* query
           .getProjectShellById(request.control.projectId)
           .pipe(Effect.orDie);
-        if (Option.isNone(project) || (vm && project.value.workspaceRoot !== vm.workspaceRoot))
+        if (Option.isNone(project) || project.value.workspaceRoot !== vm.workspaceRoot)
           return result(null, "unavailable", "The selected project no longer exists.");
-        const identity = yield* identities.resolve(
-          project.value.workspaceRoot,
-          machine ? { refresh: true } : undefined,
-        );
+        const identity = yield* identities.resolve(project.value.workspaceRoot);
         if (identity?.canonicalKey !== request.repositoryCanonicalKey)
           return result(
             null,
@@ -2596,22 +2553,6 @@ export const make = Effect.gen(function* () {
             null,
             "unavailable",
             "Publishing requires a remote URL without embedded credentials. Configure runner-held source-control credentials instead.",
-          );
-        if (
-          !vm &&
-          publishing.some((step) => step.action === "open_pull_request") &&
-          (!actions.canOpenPullRequest ||
-            !identity ||
-            !(yield* actions.canOpenPullRequest({
-              cwd: project.value.workspaceRoot,
-              remoteName: identity.locator.remoteName,
-              remoteUrl: identity.locator.remoteUrl,
-            })))
-        )
-          return result(
-            null,
-            "unavailable",
-            "This repository does not support workflow PR publishing.",
           );
         const steps = workflow.definition.steps.map((step) =>
           step.kind === "agent"
@@ -2637,9 +2578,8 @@ export const make = Effect.gen(function* () {
             !selected?.enabled ||
             !selected.installed ||
             selected.availability === "unavailable" ||
-            !(vm
-              ? selected.driver === "codex" && selection.instanceId === "codex"
-              : ["codex", "claudeAgent"].includes(selected.driver))
+            selected.driver !== "codex" ||
+            selection.instanceId !== "codex"
           )
             return result(
               null,
@@ -2690,61 +2630,40 @@ export const make = Effect.gen(function* () {
         if (!modelSelection || !providerContinuation)
           return result(null, "unavailable", "Select a provider for an Agent step.");
         const remote = identity.locator.remoteName;
-        let baseBranch: string;
-        let baseSha: string;
-        if (vm) {
-          const thread = yield* query.getThreadDetailById(vm.binding.threadId).pipe(Effect.orDie);
-          if (
-            Option.isNone(thread) ||
-            thread.value.projectId !== vm.binding.projectId ||
-            thread.value.worktreePath !== null ||
-            thread.value.branch !==
-              jobBranchName(
+        const thread = yield* query.getThreadDetailById(vm.binding.threadId).pipe(Effect.orDie);
+        if (cardId !== undefined && Option.isSome(thread) && cardThreadTurnRunning(thread.value))
+          return result(null, "busy", "A person's turn on this card is still running.");
+        const branch =
+          cardId === undefined
+            ? jobBranchName(
                 request.jobId,
                 publishing.length ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined,
-              ) ||
-            (yield* readWorkflowHead(git, vm.workspaceRoot, thread.value.branch)) !== vm.baseSha
-          )
-            return result(
-              null,
-              "unavailable",
-              "The VM checkout no longer matches its starting commit.",
-            );
-          baseBranch = vm.baseBranch;
-          baseSha = vm.baseSha;
-        } else {
-          const checkout = {
-            cwd: project.value.workspaceRoot,
-            remoteName: remote,
-            remoteUrl: identity.locator.remoteUrl,
-          };
-          if (!machine) return { _tag: "DiscoverMachineBase" as const, checkout };
-          if (
-            machine.checkout.cwd !== checkout.cwd ||
-            machine.checkout.remoteName !== checkout.remoteName ||
-            machine.checkout.remoteUrl !== checkout.remoteUrl
-          )
-            return result(
-              null,
-              "unavailable",
-              "The project's repository changed; select its current checkout.",
-            );
-          if (machine.base._tag === "Failure") return yield* machine.base.failure;
-          if (machine.base.success === null)
-            return result(null, "unavailable", "The remote default branch could not be resolved.");
-          baseBranch = machine.base.success.branch;
-          baseSha = machine.base.success.commitSha;
-        }
+              )
+            : cardBranchName(cardId);
+        if (
+          Option.isNone(thread) ||
+          thread.value.projectId !== vm.binding.projectId ||
+          thread.value.worktreePath !== null ||
+          thread.value.branch !== branch ||
+          (previousCardJobId === undefined
+            ? (yield* readWorkflowHead(git, vm.workspaceRoot, branch)) !== vm.baseSha
+            : (yield* readWorkflowHead(git, vm.workspaceRoot, branch)) === null)
+        )
+          return result(
+            null,
+            "unavailable",
+            "The VM checkout no longer matches its starting commit.",
+          );
         run = {
           jobId: request.jobId,
-          ...(runtime.kind === "machine" || publishing.length
-            ? { jobBranchPrefix: LAUNCHPAD_JOB_BRANCH_PREFIX }
-            : {}),
+          ...(previousCardJobId === undefined ? {} : { previousCardJobId }),
+          ...(publishing.length ? { jobBranchPrefix: LAUNCHPAD_JOB_BRANCH_PREFIX } : {}),
           origin,
           userId: origin.kind === "manual" ? origin.userId : null,
           repositoryCanonicalKey: request.repositoryCanonicalKey,
           instruction: request.instruction,
           ...(issueKey ? { issueKey } : {}),
+          ...(origin.kind === "board" ? { routes: request.control.routes } : {}),
           runtime,
           workflow: {
             ...workflow,
@@ -2760,7 +2679,8 @@ export const make = Effect.gen(function* () {
                 publication: {
                   remoteName: remote,
                   remoteUrl: identity.locator.remoteUrl,
-                  publishedHead: null,
+                  publishedHead:
+                    cardId === undefined ? null : (request.control.cardPublishedHead ?? null),
                   pullRequestUrl: null,
                 },
               }
@@ -2775,31 +2695,24 @@ export const make = Effect.gen(function* () {
             feedback: null,
           },
           modelSelection,
-          baseBranch,
-          baseSha,
+          baseBranch: vm.baseBranch,
+          baseSha: vm.baseSha,
           createdAt: yield* timestamp,
           promptDispatched: false,
           executionReserved: true,
-          worktreePath: vm?.workspaceRoot ?? null,
+          worktreePath: vm.workspaceRoot,
           preparedHead: null,
           approvedBy: null,
           progress: {
             revision: 0,
             status: "preparing",
-            threadId: vm?.binding.threadId ?? ThreadId.make(`workflow:${request.jobId}:agent`),
+            threadId: vm.binding.threadId,
             detail: null,
             checkpoint: null,
           },
         };
         run = advanceWorkflow(run);
-        if (
-          !(yield* access.withFence(
-            Effect.gen(function* () {
-              if (!vm) yield* requireExecution(run!);
-              return yield* store.tryAccept(run!);
-            }),
-          ))
-        ) {
+        if (!(yield* access.withFence(store.tryAccept(run)))) {
           if (yield* store.getCancellation(request.jobId))
             return result(null, "cancelled", "Cancelled before acceptance.");
           const existing = yield* store.get(request.jobId);
@@ -3131,6 +3044,7 @@ export const make = Effect.gen(function* () {
                     generation: sequence.generation,
                     checkpoint: checkpoint.result,
                     head: run.preparedHead,
+                    ...personRouteEntry(run, step!.id, checkpoint.details),
                   },
                 ],
               },
@@ -3139,11 +3053,8 @@ export const make = Effect.gen(function* () {
             if (
               !run.worktreePath ||
               !run.preparedHead ||
-              (yield* readWorkflowHead(
-                git,
-                run.worktreePath,
-                jobBranchName(run.jobId, run.jobBranchPrefix),
-              )) !== run.preparedHead
+              (yield* readWorkflowHead(git, run.worktreePath, workflowRunBranch(run))) !==
+                run.preparedHead
             )
               return result(
                 run,
@@ -3251,28 +3162,12 @@ export const make = Effect.gen(function* () {
       // Cleanup workers wait for exit outside the control mutex.
       return result(yield* reconcileApproval(run));
     },
-    (effect) =>
-      effect.pipe(Effect.tap((result) => ("_tag" in result ? Effect.void : pumpWaiting()))),
+    Effect.tap(() => pumpWaiting()),
   );
   const handle = Effect.fn("RepositoryWorkflowRunner.handle")(
     function* (request: WorkflowRequest) {
       yield* Deferred.await(recovered);
-      const control = Effect.gen(function* () {
-        let response = yield* lock.withPermit(handleControl(request));
-        if ("_tag" in response) {
-          const { checkout } = response;
-          const base = yield* discoverMachineBase(checkout);
-          // Recheck cancellations, ownership, repository binding and capacity
-          // after the network request, before accepting or enqueueing any work.
-          response = yield* lock.withPermit(handleControl(request, { checkout, base }));
-        }
-        if ("_tag" in response)
-          return yield* Effect.die("Machine workflow Git discovery repeated.");
-        return response;
-      });
-      const response = yield* request.control.operation === "start" && !request.workflowVm
-        ? machineStarts.withPermit(control)
-        : control;
+      const response = yield* lock.withPermit(handleControl(request));
       const saving = yield* store.getResultSaving(request.jobId);
       return {
         ...response,

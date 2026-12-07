@@ -583,6 +583,26 @@ it.effect("acknowledges only the exact VM response accepted by the mutation", ()
   }).pipe(Effect.provide(NodeCrypto.layer)),
 );
 
+it.effect("refuses an approval route on a job that is not a board stage", () =>
+  Effect.gen(function* () {
+    const h = yield* manualApiHarness;
+    const refused = yield* Effect.flip(
+      h.respond({
+        operation: "approve",
+        checkpointId: "review",
+        expectedRevision: 5,
+        routeStageId: "done",
+      }),
+    );
+    assert.deepInclude(refused, {
+      _tag: "WorkflowInvalidError",
+      message: "Only a board stage's review can choose a route.",
+    });
+    assert.isNull((yield* Ref.get(h.row)).pendingControl);
+    assert.strictEqual(yield* Ref.get(h.writes), 0);
+  }).pipe(Effect.provide(NodeCrypto.layer)),
+);
+
 it.effect("matches pending VM review retries by the selected skills", () =>
   Effect.gen(function* () {
     const h = yield* manualApiHarness;

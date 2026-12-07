@@ -3,20 +3,25 @@ import * as Schema from "effect/Schema";
 import { EnvironmentId, ProjectId } from "./baseSchemas.ts";
 import {
   WorkflowDefinition,
-  WorkflowCatalog,
+  RepositoryWorkflowJob,
   WorkflowControl,
   WorkflowAgentMessageQuery,
   WorkflowInvalidError,
   WorkflowJobPageQuery,
   WorkflowRuntime,
   RespondToWorkflowJob,
+  WORKFLOW_HANDOFF_NOTE_LIMIT,
+  WORKFLOW_MAX_STAGE_ROUTES,
+  WORKFLOW_ROUTE_REASON_LIMIT,
+  WorkflowStageRoutes,
+  WorkflowStepProgress,
   resolveWorkflowCommitSubject,
   workflowAgentPromptId,
   workflowUsesConversationSteps,
   workflowZones,
   type WorkflowStep,
 } from "./workflows.ts";
-const decodeCatalog = Schema.decodeUnknownSync(WorkflowCatalog);
+const decodeProgress = Schema.decodeUnknownSync(WorkflowStepProgress);
 const isDefinition = Schema.is(WorkflowDefinition);
 const isResponse = Schema.is(RespondToWorkflowJob);
 const isRuntime = Schema.is(WorkflowRuntime);
@@ -298,15 +303,107 @@ it("distinguishes older and newer Agent message cursors at the relay boundary", 
   }
 });
 
-it("decodes older workflow catalog responses without inventing automation capability", () => {
-  const old = decodeCatalog({ workflows: [] });
-  expect(old.automationSupported).toBeUndefined();
-  expect(old.automationSummaries).toBeUndefined();
-  expect(
-    decodeCatalog({
-      workflows: [],
-      automationSupported: true,
-      automationSummaries: [],
-    }).automationSupported,
-  ).toBe(true);
+it("still reads Machine and automation job records written before boards", () => {
+  const decode = Schema.decodeUnknownSync(RepositoryWorkflowJob);
+  const machine = { kind: "machine", environmentId: "env", projectId: "project" };
+  const job = decode({
+    jobId: "job",
+    repositoryId: "repo",
+    workflowId: "flow",
+    origin: {
+      kind: "automation",
+      organizationId: "org",
+      repositoryId: "repo",
+      workflowId: "flow",
+      source: {
+        provider: "linear",
+        applicationId: "app",
+        workspaceId: "workspace",
+        connectionId: "connection",
+        grantId: "grant",
+      },
+      occurrenceId: "linear:event",
+    },
+    runtime: machine,
+    instruction: "ENG-1: Fix it",
+    status: "done",
+    detail: null,
+    workflow: {
+      workflowId: "flow",
+      organizationId: "org",
+      repositoryId: "repo",
+      revision: 2,
+      archived: false,
+      createdAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      automation: { enabled: true, trigger: null },
+      definition: { ...definition([agent]), target: machine },
+    },
+    progress: {
+      revision: 3,
+      status: "done",
+      threadId: "thread",
+      detail: null,
+      checkpoint: null,
+      linearStatus: { phase: "ready_for_review", revision: 2 },
+    },
+    linearStatusWarning: "Couldn't update the issue status in Linear.",
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  });
+  expect(job.origin?.kind).toBe("automation");
+  expect(job.runtime).toEqual(machine);
+  expect(job.workflow?.definition.target).toEqual(machine);
+  expect(job.workflow).not.toHaveProperty("automation");
+  expect(job.progress).not.toHaveProperty("linearStatus");
+  expect(job).not.toHaveProperty("linearStatusWarning");
+});
+
+describe("board stage contracts", () => {
+  const isProgress = Schema.is(WorkflowStepProgress);
+  const step = { stepId: "work", generation: 2, status: "completed" } as const;
+  const route = (stageId: string) => ({
+    stageId,
+    name: stageId,
+    description: "",
+    isDefault: false,
+  });
+
+  it("carry a route outcome and a handoff note within their limits", () => {
+    const reason = "r".repeat(WORKFLOW_ROUTE_REASON_LIMIT);
+    for (const outcome of [
+      { kind: "none" },
+      { kind: "invalid", reason: "The route block is not valid JSON." },
+      { kind: "chosen", stageId: "review", reason },
+    ])
+      expect(isProgress({ ...step, route: outcome, handoffNote: "Done." })).toBe(true);
+    expect(
+      isProgress({ ...step, route: { kind: "chosen", stageId: "review", reason: `${reason}r` } }),
+    ).toBe(false);
+    expect(isProgress({ ...step, route: { kind: "chosen", stageId: "", reason: "" } })).toBe(false);
+    expect(isProgress({ ...step, route: { kind: "maybe" } })).toBe(false);
+    expect(isProgress({ ...step, handoffNote: "n".repeat(WORKFLOW_HANDOFF_NOTE_LIMIT) })).toBe(
+      true,
+    );
+    expect(isProgress({ ...step, handoffNote: "n".repeat(WORKFLOW_HANDOFF_NOTE_LIMIT + 1) })).toBe(
+      false,
+    );
+    expect(() => decodeProgress({ ...step, handoffNote: "   " })).toThrow();
+  });
+
+  it("need at least one stage route and no more than a board allows", () => {
+    const isRoutes = Schema.is(WorkflowStageRoutes);
+    const many = (count: number) => Array.from({ length: count }, (_, index) => route(`s${index}`));
+    expect(isRoutes(many(1))).toBe(true);
+    expect(isRoutes(many(WORKFLOW_MAX_STAGE_ROUTES))).toBe(true);
+    expect(isRoutes([])).toBe(false);
+    expect(isRoutes(many(WORKFLOW_MAX_STAGE_ROUTES + 1))).toBe(false);
+    expect(isRoutes([{ ...route("review"), description: "d".repeat(501) }])).toBe(false);
+  });
+
+  it("let an approval name a route", () => {
+    const approve = { operation: "approve", checkpointId: "review", expectedRevision: 3 };
+    expect(isResponse({ ...approve, routeStageId: "implement" })).toBe(true);
+    expect(isResponse({ ...approve, routeStageId: "" })).toBe(false);
+  });
 });

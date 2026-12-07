@@ -6,6 +6,7 @@ import {
   type WorkflowResultOrigin,
 } from "@t3tools/client-runtime/relay/workflow-result";
 export type { WorkflowResultOrigin } from "@t3tools/client-runtime/relay/workflow-result";
+import { workflowJobsDestination } from "../../lib/adaptive-navigation";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { View } from "react-native";
 
@@ -27,16 +28,10 @@ export function WorkflowResultReturn({
         icon="chevron.left"
         label="Back to workflow"
         onPress={() =>
-          navigation.navigate("SettingsSheet", {
-            screen: "SettingsContent",
-            params: {
-              screen: "SettingsWorkflowJobs",
-              params: {
-                repositoryId: origin.repositoryId,
-                jobId: origin.jobId,
-              },
-            },
-          })
+          navigation.navigate(
+            "SettingsSheet",
+            workflowJobsDestination(origin.repositoryId, origin.jobId),
+          )
         }
       />
     </View>

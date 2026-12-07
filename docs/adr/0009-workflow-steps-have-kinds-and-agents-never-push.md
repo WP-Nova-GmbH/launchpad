@@ -20,9 +20,8 @@ access does not change workflow publishing approvals or result-bound runner acti
 
 An Agent step with `conversation` set is a Conversation step: after each turn it waits at an
 Input checkpoint for a person's answer, and the answer continues the same step. It is a human
-checkpoint, so the builder shows it as its own human zone. Its questions arrive as a structured
-block in the agent's final message rather than through native question tools, which the
-supervisor answers instead of a person ([ADR-0008](./0008-job-approvals-are-resolved-by-a-supervisor-model.md)).
+checkpoint. Its questions arrive as a structured block in the agent's final message rather than
+through native question tools, which the supervisor answers instead of a person ([ADR-0008](./0008-job-approvals-are-resolved-by-a-supervisor-model.md)).
 Only a person ends the conversation, except that the step may let an agent with no questions at
 all skip it before anyone was asked.
 
@@ -69,9 +68,9 @@ thread. Incompatible changes require cancellation and a new job.
 
 ## Publishing binds to the prepared result
 
-Push commits and publishes the saved result; Open PR cannot implicitly push. The accepted job fixes the repository, remote, base and job branch. A runner-created commit may change HEAD only when its tree still matches the saved checkpoint, so commit hooks cannot upload unreviewed changes. Review and completion verify that authorized HEAD rather than the pre-commit Agent HEAD.
+Push commits and publishes the saved result; Open PR cannot implicitly push. The board card, not the job, owns publishing ([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)): it fixes the repository, remote and base when its VM is created, and every stage publishes to the card's one branch, `launchpad/<cardId>`, and its one pull request. A runner-created commit may change HEAD only when its tree still matches the saved checkpoint, so commit hooks cannot upload unreviewed changes. Review and completion verify that authorized HEAD rather than the pre-commit Agent HEAD.
 
-Publishing receipts survive suffix invalidation during rework. The sequence can run again without forgetting a remote effect: retries observe the intended commit/ref, and all generations bind to one PR. A first PR's stable job marker permits recovery after a lost reply; once recorded, its exact identity remains authoritative even if someone edits the body. Missing, ambiguous or incomplete evidence blocks another creation. Closed/merged PRs require attention rather than replacement.
+Publishing receipts bind to the card and survive suffix invalidation during rework. The sequence can run again, in the same stage or a later one, without forgetting a remote effect: retries observe the intended commit/ref, and all generations and stages bind to one PR. The PR's stable card marker permits recovery after a lost reply; once recorded, its exact identity remains authoritative even if someone edits the body. Missing, ambiguous or incomplete evidence blocks another creation. Closed/merged PRs require attention rather than replacement.
 
 Local command stopping and remote outcome are separate facts. Workflow Git/forge mutations use the native owner boundary with capture before arm, durable command results and full-stop proof. A stopped command may still have published remotely. Lost ownership retains capacity until stopping is proven; a new boot on the same recorded host can prove it, while an app restart or database move cannot. Revisit that proof when VM execution is added. These constraints span native execution, the runner and relay; ordinary chat Git commands keep their existing lifecycle.
 

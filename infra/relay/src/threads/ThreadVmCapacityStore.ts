@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { LinearWorkflowConfiguration } from "../Config.ts";
 import { lockWorkflowVmOrganization } from "./WorkflowVmPolicyLock.ts";
+import { cardVmKeepsRunning } from "../boards/CardVmSql.ts";
 import { hasWorkflowVmFollowUpRequest } from "./WorkflowVmFollowUpState.ts";
 
 export class ThreadVmCapacityConflict extends Schema.TaggedError<ThreadVmCapacityConflict>()(
@@ -218,7 +219,8 @@ export function makeThreadVmCapacityStore(sql: PgClient) {
         t.thread_id,t.environment_id,t.generation,v.inactive_work_ids,
         v.idle_since AS observed_idle_since,
         CASE WHEN l.renewed_at IS NULL THEN l.attempted_at END AS awaiting_lease_confirmation,
-        GREATEST(v.idle_since,(j.record->>'updatedAt')::timestamptz) AS idle_since
+        GREATEST(v.idle_since,(j.record->>'updatedAt')::timestamptz) AS idle_since,
+        EXISTS(SELECT 1 FROM relay_board_card_vms cv WHERE cv.thread_id=t.thread_id) AS card
       FROM relay_thread_vm_capacity c JOIN relay_thread_vm_allocations a USING(allocation_id)
       JOIN relay_thread_vm_activity v USING(allocation_id)
       JOIN relay_thread_vm_bindings b USING(allocation_id)
@@ -261,15 +263,16 @@ export function makeThreadVmCapacityStore(sql: PgClient) {
           WHERE r.allocation_id=a.allocation_id AND r.phase IN ('waiting','resuming'))
         AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_backups x
           WHERE x.allocation_id=a.allocation_id AND x.phase IN ('pending','creating','captured','verifying','cleanup'))
+        AND NOT ${cardVmKeepsRunning(sql)}
     )
     SELECT f.allocation_id AS "allocationId" FROM finished f
     WHERE f.activity='idle' AND f.observed_idle_since IS NOT NULL
       AND f.observed_at >= clock_timestamp()-interval '2 minutes'
-      AND f.idle_since <= clock_timestamp()-interval '10 minutes'
+      AND (f.card OR f.idle_since <= clock_timestamp()-interval '10 minutes')
       AND NOT EXISTS (SELECT 1 FROM relay_thread_execution_admissions e
         WHERE e.thread_id=f.thread_id AND e.generation=f.generation AND NOT e.completed
           AND NOT (e.environment_id=f.environment_id AND jsonb_exists(f.inactive_work_ids,e.work_id)))
-      AND (f.idle_since <= clock_timestamp()-make_interval(mins => f.pause_after_idle_minutes)
+      AND (f.card OR f.idle_since <= clock_timestamp()-make_interval(mins => f.pause_after_idle_minutes)
         OR (NOT EXISTS (SELECT 1 FROM finished pending WHERE pending.allocation_id<>f.allocation_id
           AND pending.awaiting_lease_confirmation>=clock_timestamp()-interval '2 minutes')
         AND EXISTS (SELECT 1 FROM waiting w WHERE w.vm_limit>0 AND (

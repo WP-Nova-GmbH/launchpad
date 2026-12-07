@@ -6,15 +6,17 @@ import {
   workflowJobReadAtom,
 } from "@t3tools/client-runtime/relay/workflow-session";
 import {
-  ArchiveIcon,
-  ArchiveRestoreIcon,
+  boardEditorAtom,
+  boardEditorDirty,
+  hasUnsavedBoardWork,
+  intakeEditorDirty,
+} from "@t3tools/client-runtime/relay/board";
+import {
   ClipboardCheckIcon,
   Clock3Icon,
   FilePenLineIcon,
+  KanbanIcon,
   MessageSquareIcon,
-  PlayIcon,
-  SaveIcon,
-  WorkflowIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -28,34 +30,6 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 
-const requestPresentation = {
-  save: {
-    Icon: SaveIcon,
-    label: "Save",
-    fallback: "Workflow save",
-    detail: "Check the saved version in Workflows.",
-  },
-  archive: {
-    Icon: ArchiveIcon,
-    label: "Archive",
-    fallback: "Workflow archive",
-    detail: "Check whether the workflow moved to Archived workflows.",
-  },
-  restore: {
-    Icon: ArchiveRestoreIcon,
-    label: "Restore",
-    fallback: "Workflow restore",
-    detail: "Check whether the workflow returned to the active list in Workflows.",
-  },
-  run: {
-    Icon: PlayIcon,
-    label: "Run",
-    fallback: "Run submission",
-    detail: "Look for the submission in Runs before starting another.",
-  },
-};
-
-/** Guard the whole window, including workflow drafts held off the current route. */
 export function WorkflowWindowCloseGuard() {
   const [intent, setIntent] = useState<"close" | "quit" | null>(null);
   const [confirmation, setConfirmation] = useState<"closing" | "failed" | null>(null);
@@ -77,10 +51,11 @@ export function WorkflowWindowCloseGuard() {
       event.returnValue = "";
     };
     const syncUnloadListener = () => {
-      const current = hasUnsavedWorkflowWork(
-        appAtomRegistry.get(workflowDraftAtom),
-        appAtomRegistry.get(workflowJobReadAtom),
-      );
+      const current =
+        hasUnsavedWorkflowWork(
+          appAtomRegistry.get(workflowDraftAtom),
+          appAtomRegistry.get(workflowJobReadAtom),
+        ) || hasUnsavedBoardWork(appAtomRegistry.get(boardEditorAtom));
       if (current === unsaved) return;
       unsaved = current;
       desktop?.setUnsavedWorkflowWork?.(current);
@@ -89,6 +64,7 @@ export function WorkflowWindowCloseGuard() {
     };
     const unsubscribeDrafts = appAtomRegistry.subscribe(workflowDraftAtom, syncUnloadListener);
     const unsubscribeReads = appAtomRegistry.subscribe(workflowJobReadAtom, syncUnloadListener);
+    const unsubscribeBoards = appAtomRegistry.subscribe(boardEditorAtom, syncUnloadListener);
     syncUnloadListener();
     const unsubscribeClose = supportsCloseDialog
       ? desktop.onWindowCloseBlocked?.((action = "close") => {
@@ -99,6 +75,7 @@ export function WorkflowWindowCloseGuard() {
       unsubscribeClose?.();
       unsubscribeDrafts();
       unsubscribeReads();
+      unsubscribeBoards();
       window.removeEventListener("beforeunload", vetoUnload);
       if (unsaved) desktop?.setUnsavedWorkflowWork?.(false);
     };
@@ -155,6 +132,18 @@ export function WorkflowWindowCloseGuard() {
   );
 }
 
+function useBoardEdits() {
+  const boards = useAtomValue(boardEditorAtom);
+  return [
+    ...Object.entries(boards.editors)
+      .filter(([, editor]) => boardEditorDirty(editor))
+      .map(([key]) => ({ key: `board:${key}`, title: "Unsaved board edits" })),
+    ...Object.entries(boards.intake)
+      .filter(([, editor]) => intakeEditorDirty(editor))
+      .map(([key]) => ({ key: `intake:${key}`, title: "Unsaved intake settings" })),
+  ];
+}
+
 function WorkflowWindowCloseContent({
   quitting,
   confirmation,
@@ -171,12 +160,11 @@ function WorkflowWindowCloseContent({
   const drafts = useAtomValue(workflowDraftAtom);
   const reads = useAtomValue(workflowJobReadAtom);
   const summary = summarizeWorkflowClose(drafts, reads);
+  const boardEdits = useBoardEdits();
   const unsent = summary.responses.filter((response) => !response.deliveryUnconfirmed);
-  const hasEdits = !!(summary.edits.length || summary.runDrafts.length);
+  const hasEdits = boardEdits.length > 0;
   const hasLocalWork = hasEdits || unsent.length > 0;
-  const hasRequests = !!(
-    summary.requests.length || summary.responses.some((response) => response.deliveryUnconfirmed)
-  );
+  const hasRequests = summary.responses.some((response) => response.deliveryUnconfirmed);
   const action = quitting ? "Quit Launchpad" : "Close window";
   const leaving = quitting ? "Quitting Launchpad" : "Closing this window";
   const title = hasRequests
@@ -197,18 +185,7 @@ function WorkflowWindowCloseContent({
         : "Your workflow work is up to date.";
   const StatusIcon = hasRequests ? Clock3Icon : unsent.length ? MessageSquareIcon : FilePenLineIcon;
   const items = [
-    ...summary.edits.map(({ key, name }) => ({
-      key: `edit:${key}`,
-      Icon: WorkflowIcon,
-      title: name ?? "Untitled workflow",
-      detail: hasRequests || unsent.length ? "Unsaved workflow edits" : null,
-    })),
-    ...summary.runDrafts.map(({ key, workflowName }) => ({
-      key: `instructions:${key}`,
-      Icon: PlayIcon,
-      title: "Unsent run instructions",
-      detail: workflowName,
-    })),
+    ...boardEdits.map(({ key, title }) => ({ key, Icon: KanbanIcon, title, detail: null })),
     ...summary.responses.map((response) => ({
       key: `response:${response.jobKey}:${response.checkpointId}`,
       Icon: response.kind === "review" ? ClipboardCheckIcon : MessageSquareIcon,
@@ -223,18 +200,6 @@ function WorkflowWindowCloseContent({
         ? `Check the checkpoint in Run details${response.workflowName ? ` for ${response.workflowName}` : ""}.`
         : [response.stepTitle, response.workflowName].filter(Boolean).join(" in "),
     })),
-    ...summary.requests.map(({ key, requestId, kind, workflowName, runPosition }) => {
-      const { Icon, label, fallback, detail } = requestPresentation[kind];
-      const attempt = runPosition
-        ? `Unconfirmed run ${runPosition.number} of ${runPosition.total}`
-        : null;
-      return {
-        key: `request:${kind}:${key}:${requestId}`,
-        Icon,
-        title: workflowName ? `${attempt ?? label} for ${workflowName}` : (attempt ?? fallback),
-        detail,
-      };
-    }),
   ];
   return (
     <>

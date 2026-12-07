@@ -5,10 +5,14 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as HttpClient from "effect/unstable/http/HttpClient";
 import type * as HttpClientRequest from "effect/unstable/http/HttpClientRequest";
 import * as HttpClientResponse from "effect/unstable/http/HttpClientResponse";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
+import { initial } from "../jobs/WorkflowActions.test-fixture.ts";
+import { WorkflowRun } from "../jobs/WorkflowRunStore.ts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import type { InstalledThreadVm } from "../relay/ThreadVmEnrollment.ts";
 import { makeThreadVmRepositoryAccess } from "./ThreadVmRepositoryAccess.ts";
 
@@ -49,6 +53,34 @@ const grant = {
 const decodeAccessRequest = Schema.decodeUnknownSync(
   Schema.fromJsonString(Schema.Struct({ userId: Schema.String })),
 );
+const encodeRun = Schema.encodeSync(Schema.fromJsonString(WorkflowRun));
+const saveCardJob = Effect.fnUntraced(function* (jobId: string, status: "running" | "done") {
+  const sql = yield* SqlClient.SqlClient;
+  const template = initial();
+  const run: WorkflowRun = {
+    ...template,
+    jobId,
+    executionReserved: status === "running",
+    runtime: {
+      kind: "vm",
+      jobId,
+      cardId: "card",
+      organizationId: "org",
+      repositoryId: vm.scope.repositoryId,
+      threadId: vm.scope.threadId,
+      allocationId: vm.scope.allocationId,
+      environmentId: vm.environmentId,
+      generation: vm.scope.generation,
+      operationId: vm.operationId,
+      projectId: receipt.projectId,
+    },
+    progress: { ...template.progress, threadId: vm.scope.threadId, status },
+  };
+  yield* sql`INSERT INTO repository_workflow_jobs (job_id, thread_id, status, execution_reserved, record_json)
+    VALUES (${jobId}, ${vm.scope.threadId}, ${status}, ${status === "running" ? 1 : 0}, ${encodeRun(run)})
+    ON CONFLICT(job_id) DO UPDATE SET status = excluded.status,
+      execution_reserved = excluded.execution_reserved, record_json = excluded.record_json`;
+});
 const fixture = () => {
   const calls: string[] = [];
   let response: (request: HttpClientRequest.HttpClientRequest) => Effect.Effect<Response> = () =>
@@ -303,5 +335,45 @@ describe("private VM client access", () => {
       yield* TestClock.adjust("15 seconds");
       assert.equal(f.calls.length, 1);
     }),
+  );
+
+  it.effect("opens a card thread to viewers during each job and to person turns between jobs", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      let conversationJobId = "card-job-1";
+      f.setResponder(() =>
+        Effect.sync(() =>
+          Response.json({
+            ...grant,
+            workflowFollowUp: {
+              jobId: conversationJobId,
+              ready: true,
+              publishedSha: null,
+              publishedBranch: null,
+            },
+          }),
+        ),
+      );
+      const access = yield* makeThreadVmRepositoryAccess(vm, receipt, true).pipe(f.provide);
+      const personTurn = access.workflowFollowUp!.requireActor(owner, true).pipe(Effect.isSuccess);
+      const viewer = access.requireMember(owner).pipe(Effect.isSuccess);
+      const next = TestClock.adjust("5 seconds");
+      yield* saveCardJob("card-job-1", "running");
+      assert.isTrue(yield* viewer);
+      assert.isFalse(yield* personTurn);
+      yield* saveCardJob("card-job-1", "done");
+      yield* next;
+      assert.isFalse(yield* viewer);
+      assert.isTrue(yield* personTurn);
+      yield* saveCardJob("card-job-2", "running");
+      assert.isFalse(yield* personTurn);
+      assert.isTrue(yield* viewer);
+      yield* saveCardJob("card-job-2", "done");
+      yield* next;
+      assert.isFalse(yield* viewer);
+      assert.isFalse(yield* personTurn);
+      conversationJobId = "card-job-2";
+      assert.isTrue(yield* personTurn);
+    }).pipe(Effect.provide(SqlitePersistenceMemory)),
   );
 });

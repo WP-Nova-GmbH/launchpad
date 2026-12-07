@@ -21,6 +21,7 @@ import { PortableThreadCommandStatus } from "./PortableThreadCommandStatus";
 import { ThreadPresence } from "./ThreadPresence";
 import { useThreadPresenceReporter } from "../../state/thread-presence";
 import { SharedPromptQueue, type SharedPromptQueueHandle } from "./SharedPromptQueue";
+import { WorkflowJobNotice } from "./WorkflowJobNotice";
 import { pendingThreadFeedVisibility } from "./pending-thread-feed";
 import { useKeyboardChatComposerInset, useKeyboardScrollToEnd } from "@legendapp/list/keyboard";
 import { resolveProviderSkillsForCwd } from "@t3tools/client-runtime/providerSkills";
@@ -1217,6 +1218,11 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                       : undefined
                   }
                 >
+                  {props.selectedThread.workflowJob ? (
+                    <View className="w-full self-center" style={{ maxWidth: contentMaxWidth }}>
+                      <WorkflowJobNotice job={props.selectedThread.workflowJob} />
+                    </View>
+                  ) : null}
                   <ThreadComposer
                     editorRef={composerEditorRef}
                     draftMessage={props.draftMessage}
@@ -1242,7 +1248,7 @@ export const ThreadDetailScreen = memo(function ThreadDetailScreen(props: Thread
                     // would strand them in the outbox.
                     sendBlockedReason={
                       props.selectedThread?.workflowJob && !activeUserInputRequestId
-                        ? "This thread belongs to a workflow. Use Workflow jobs in Settings."
+                        ? "This thread belongs to a workflow job. Use Open job to review, answer or cancel it."
                         : props.creationState?.kind === "preparing"
                           ? "Starting the task…"
                           : null

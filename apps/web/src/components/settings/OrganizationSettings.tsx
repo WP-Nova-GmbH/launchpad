@@ -41,7 +41,6 @@ import type {
 } from "@t3tools/contracts/relay";
 
 import { GitHubIcon } from "../Icons";
-import { Link } from "@tanstack/react-router";
 import { ConnectionStatusDot } from "../ConnectionStatusDot";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useProjects } from "../../state/entities";
@@ -104,6 +103,7 @@ import { searchableSetting } from "./settingsSearch";
 import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
 import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
 import { EnvFilesButton, EnvFilesImportButton } from "./EnvFilesSettings";
+import { ManageWorkflowsLink } from "../boards/RepositoryLanding";
 
 const ORG_ROLE_LABELS: Readonly<Record<RelayOrgRole, string>> = {
   admin: "Admin",
@@ -609,18 +609,7 @@ function RepositoryRow({
               canonicalKeys={entry.repository.canonicalKeys}
             />
           ) : null}
-          <Button
-            variant="outline"
-            render={
-              <Link
-                to="/workflows/$repositoryId"
-                params={{ repositoryId: entry.repository.repositoryId }}
-                search={{ tab: "workflows" }}
-              />
-            }
-          >
-            Manage workflows
-          </Button>
+          <ManageWorkflowsLink repositoryId={entry.repository.repositoryId} />
         </div>
       </div>
     </SettingsRow>

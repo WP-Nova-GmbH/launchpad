@@ -1531,6 +1531,7 @@ describe("cloudDispatchJobHandler", () => {
     readonly workflowOrigin?: unknown;
     readonly workflowVmBinding?: WorkflowVmDispatchBinding;
     readonly requestedBy?: string;
+    readonly jobId?: string;
   }) =>
     Effect.gen(function* () {
       const now = yield* DateTime.now;
@@ -1547,7 +1548,7 @@ describe("cloudDispatchJobHandler", () => {
           iat,
           exp: iat + 120,
           environmentId: ENVIRONMENT_ID,
-          jobId: "job-1",
+          jobId: options?.jobId ?? "job-1",
           repositoryCanonicalKey: options?.repositoryCanonicalKey ?? REPOSITORY_CANONICAL_KEY,
           baseBranch: "main",
           instruction: "Add a health check endpoint",
@@ -1575,14 +1576,14 @@ describe("cloudDispatchJobHandler", () => {
       Effect.provide(NodeServices.layer),
     );
 
-  it.effect("signs bounded workflow controls only for the guest's exact setup binding", () =>
+  const seedWorkflowVmGuest = (h: DispatchHarness, cardId?: string) =>
     Effect.gen(function* () {
-      const h = yield* makeDispatchHarness();
       const binding = {
         jobId: "job-1",
+        ...(cardId === undefined ? {} : { cardId }),
         organizationId: "org-1",
         repositoryId: "repo-1",
-        threadId: ThreadId.make("workflow:job-1"),
+        threadId: ThreadId.make(`workflow:${cardId ?? "job-1"}`),
         allocationId: "allocation-1",
         environmentId: ENVIRONMENT_ID,
         generation: 1,
@@ -1616,6 +1617,7 @@ describe("cloudDispatchJobHandler", () => {
               createdAt: NOW,
               workflow: {
                 jobId: binding.jobId,
+                ...(cardId === undefined ? {} : { cardId }),
                 organizationId: RelayOrganizationId.make(binding.organizationId),
                 installationId: "github-app",
                 baseBranch: "main",
@@ -1624,7 +1626,7 @@ describe("cloudDispatchJobHandler", () => {
                 operationId,
                 scope,
                 canonicalKey: REPOSITORY_CANONICAL_KEY,
-                branch: "t3-job/job-1",
+                branch: cardId === undefined ? "t3-job/job-1" : `launchpad/${cardId}`,
                 revision,
               },
             },
@@ -1643,6 +1645,13 @@ describe("cloudDispatchJobHandler", () => {
           }),
         ),
       );
+      return { binding, threadId, revision };
+    });
+
+  it.effect("signs bounded workflow controls only for the guest's exact setup binding", () =>
+    Effect.gen(function* () {
+      const h = yield* makeDispatchHarness();
+      const { binding, threadId, revision } = yield* seedWorkflowVmGuest(h);
       const calls: unknown[] = [];
       let workflowResult: WorkflowControlResult = {
         protocol: WORKFLOW_PROTOCOL,
@@ -1895,6 +1904,153 @@ describe("cloudDispatchJobHandler", () => {
           (yield* Effect.flip(cloudDispatchJobHandler(dependencies, { proof }, true)))._tag,
         ).toBe("EnvironmentHttpConflictError");
       }).pipe(provideDispatchHarness),
+  );
+
+  const boardOrigin = {
+    kind: "board",
+    organizationId: "org-1",
+    repositoryId: "repo-1",
+    workflowId: "flow",
+    boardId: "board",
+    cardId: "card",
+    visitId: "visit",
+  } as const;
+  const boardStatus: WorkflowControl = {
+    operation: "status",
+    organizationId: "org-1",
+    repositoryId: "repo-1",
+    projectId: PROJECT_ID,
+  };
+
+  it.effect("verifies board subjects and origins only on the job's workflow VM", () =>
+    Effect.gen(function* () {
+      const origin = boardOrigin;
+      const workflowControl = boardStatus;
+      const calls: unknown[] = [];
+      const missing: WorkflowControlResult = {
+        protocol: WORKFLOW_PROTOCOL,
+        outcome: "missing",
+        detail: null,
+        progress: null,
+      };
+      const withRunner = (harness: DispatchHarness) =>
+        ({
+          ...harness.dependencies,
+          workflowRunner: {
+            handle: (request: import("../jobs/RepositoryWorkflowRunner.ts").WorkflowRequest) => {
+              calls.push(request);
+              return Effect.succeed(missing);
+            },
+          },
+        }) satisfies CloudDispatchJobDependencies;
+      const machine = yield* makeDispatchHarness();
+      yield* machine.dependencies.secrets.set(
+        CLOUD_MACHINE_IDENTITY,
+        encode(
+          yield* encodeCloudMachineIdentityJson({
+            machineId: "machine-1",
+            organizationId: "org-1",
+            role: "agent_executor",
+          }),
+        ),
+      );
+      const onMachine = yield* signDispatchProof({
+        subject: "workflow:job-1",
+        workflowOrigin: origin,
+        workflowControl,
+      });
+      expect(
+        (yield* Effect.flip(
+          cloudDispatchJobHandler(withRunner(machine), { proof: onMachine }, true),
+        ))._tag,
+      ).toBe("EnvironmentHttpUnauthorizedError");
+      const guest = yield* makeDispatchHarness();
+      const { binding } = yield* seedWorkflowVmGuest(guest);
+      for (const options of [
+        { subject: LINKED_CLOUD_USER_ID, workflowOrigin: origin },
+        { subject: "workflow:job-1", workflowOrigin: { ...origin, organizationId: "other" } },
+      ]) {
+        const proof = yield* signDispatchProof({
+          ...options,
+          workflowControl,
+          workflowVmBinding: binding,
+        });
+        expect(
+          (yield* Effect.flip(cloudDispatchJobHandler(withRunner(guest), { proof }, true)))._tag,
+        ).toBe("EnvironmentHttpUnauthorizedError");
+      }
+      expect(calls).toEqual([]);
+      const proof = yield* signDispatchProof({
+        subject: "workflow:job-1",
+        workflowOrigin: origin,
+        workflowControl,
+        workflowVmBinding: binding,
+        requestedBy: "bob",
+      });
+      yield* cloudDispatchJobHandler(withRunner(guest), { proof }, true);
+      expect(calls).toEqual([
+        expect.objectContaining({ origin, requestedBy: "bob", workflowVm: expect.anything() }),
+      ]);
+      expect(calls[0]).not.toHaveProperty("userId");
+    }).pipe(provideDispatchHarness),
+  );
+
+  it.effect("accepts each job of the installed card on a card VM and no other card or job", () =>
+    Effect.gen(function* () {
+      const calls: Array<import("../jobs/RepositoryWorkflowRunner.ts").WorkflowRequest> = [];
+      const guest = yield* makeDispatchHarness();
+      const { binding, revision } = yield* seedWorkflowVmGuest(guest, "card");
+      const dependencies = {
+        ...guest.dependencies,
+        workflowRunner: {
+          handle: (request: import("../jobs/RepositoryWorkflowRunner.ts").WorkflowRequest) => {
+            calls.push(request);
+            return Effect.succeed({
+              protocol: WORKFLOW_PROTOCOL,
+              outcome: "missing" as const,
+              detail: null,
+              progress: null,
+            });
+          },
+        },
+      } satisfies CloudDispatchJobDependencies;
+      const dispatch = (
+        jobId: string,
+        candidate: WorkflowVmDispatchBinding,
+        subject: string = candidate.threadId,
+      ) =>
+        signDispatchProof({
+          jobId,
+          subject,
+          workflowOrigin: boardOrigin,
+          workflowControl: boardStatus,
+          workflowVmBinding: candidate,
+        }).pipe(Effect.flatMap((proof) => cloudDispatchJobHandler(dependencies, { proof }, true)));
+      const { cardId: _cardId, ...classic } = binding;
+      for (const [jobId, candidate, subject] of [
+        ["job-2", { ...binding, jobId: "job-2", cardId: "other-card" }, undefined],
+        ["job-2", { ...classic, jobId: "job-2" }, undefined],
+        ["job-2", { ...binding, jobId: "job-2" }, "workflow:job-2"],
+        ["job-2", { ...binding, jobId: "job-3" }, undefined],
+      ] as const) {
+        expect((yield* Effect.flip(dispatch(jobId, candidate, subject)))._tag).toBe(
+          "EnvironmentHttpUnauthorizedError",
+        );
+      }
+      expect(calls).toEqual([]);
+      for (const jobId of ["job-1", "job-2"]) yield* dispatch(jobId, { ...binding, jobId });
+      expect(calls.map((call) => [call.jobId, call.workflowVm])).toEqual(
+        ["job-1", "job-2"].map((jobId) => [
+          jobId,
+          {
+            binding: { ...binding, jobId },
+            workspaceRoot: WORKSPACE_ROOT,
+            baseBranch: "main",
+            baseSha: revision,
+          },
+        ]),
+      );
+    }).pipe(provideDispatchHarness),
   );
 
   it.effect(

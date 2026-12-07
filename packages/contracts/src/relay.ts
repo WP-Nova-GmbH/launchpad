@@ -38,8 +38,6 @@ import {
   WorkflowVmCapabilities,
 } from "./threadVm.ts";
 import {
-  RepositoryWorkflow,
-  WorkflowCatalog,
   WorkflowAgentMessageQuery,
   RepositoryWorkflowJob,
   RepositoryWorkflowJobSummary,
@@ -47,14 +45,11 @@ import {
   WorkflowJobPage,
   ActiveWorkflowRunPageQuery,
   ActiveWorkflowRunPage,
-  SaveRepositoryWorkflow,
-  RunRepositoryWorkflow,
   RespondToWorkflowJob,
   WorkflowControl,
   WorkflowControlResult,
   WorkflowConflictError,
   WorkflowInvalidError,
-  WorkflowSubmissionPendingError,
   WorkflowVmDispatchBinding,
   WorkflowVmFollowUpPushResult,
   WorkflowRecoveryManifest,
@@ -65,7 +60,23 @@ import {
   WorkflowVmPublishingRestore,
   WorkflowVmFollowUpPublishingRequest,
   WorkflowVmFollowUpPublishingResponse,
+  WorkflowVmModelCatalog,
 } from "./workflows.ts";
+import {
+  BoardAttentionList,
+  BoardCard,
+  BoardCardDetail,
+  BoardCardId,
+  BoardSnapshot,
+  BoardSourceList,
+  ClosedCardPage,
+  ClosedCardPageQuery,
+  CreateBoard,
+  MoveBoardCard,
+  RunBoardStageAgain,
+  SaveBoard,
+  SaveBoardIntake,
+} from "./boards.ts";
 import {
   RepositoryPolicyProof,
   RepositoryPolicyAcknowledgement,
@@ -2164,6 +2175,7 @@ export const RelayThreadVmInitialThread = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type RelayThreadVmInitialThread = typeof RelayThreadVmInitialThread.Type;
+export const CARD_REBUILD_PATCH_MAX_LENGTH = 4_000_000;
 export const RelayThreadVmWorkspaceInput = Schema.Struct({
   operationId: TrimmedNonEmptyString,
   scope: RelayThreadVmCredentialScope,
@@ -2177,6 +2189,15 @@ export const RelayThreadVmSetupInput = Schema.Struct({
   workflow: Schema.optionalKey(
     Schema.Struct({
       jobId: TrimmedNonEmptyString,
+      cardId: Schema.optionalKey(TrimmedNonEmptyString),
+      cardRebuild: Schema.optionalKey(
+        Schema.Struct({
+          resultId: Schema.NullOr(TrimmedNonEmptyString),
+          patch: Schema.NullOr(
+            Schema.String.check(Schema.isMaxLength(CARD_REBUILD_PATCH_MAX_LENGTH)),
+          ),
+        }),
+      ),
       organizationId: RelayOrganizationId,
       installationId: TrimmedNonEmptyString,
       baseBranch: TrimmedNonEmptyString.check(Schema.isMaxLength(255)),
@@ -4660,6 +4681,75 @@ export const RelayWorkflowVmFollowUp = Schema.Union([
 ]);
 export type RelayWorkflowVmFollowUp = typeof RelayWorkflowVmFollowUp.Type;
 
+const RelayBoardsGroup = HttpApiGroup.make("boards")
+  .add(
+    HttpApiEndpoint.get("read", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("create", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: CreateBoard,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.put("save", "/v1/repositories/:repositoryId/board", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: SaveBoard,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.put("saveIntake", "/v1/repositories/:repositoryId/board/intake", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      payload: SaveBoardIntake,
+      success: BoardSnapshot,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("readCard", "/v1/repositories/:repositoryId/board/cards/:cardId", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      success: BoardCardDetail,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("moveCard", "/v1/repositories/:repositoryId/board/cards/:cardId/move", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      payload: MoveBoardCard,
+      success: BoardCard,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.post("runAgain", "/v1/repositories/:repositoryId/board/cards/:cardId/run", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({ repositoryId: RelayRepositoryId, cardId: BoardCardId }),
+      payload: RunBoardStageAgain,
+      success: BoardCard,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("pageClosedCards", "/v1/repositories/:repositoryId/board/cards", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayRepositoryParams,
+      query: ClosedCardPageQuery,
+      success: ClosedCardPage,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("sources", "/v1/board-sources", {
+      headers: RelayBearerRequestHeaders,
+      success: BoardSourceList,
+      error: WorkflowErrors,
+    }),
+    HttpApiEndpoint.get("attention", "/v1/board-attention", {
+      headers: RelayBearerRequestHeaders,
+      success: BoardAttentionList,
+      error: WorkflowErrors,
+    }),
+  )
+  .middleware(RelayClientAuth);
+
 const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
   .add(
     HttpApiEndpoint.get("pageActiveJobs", "/v1/workflow-jobs/active", {
@@ -4668,17 +4758,10 @@ const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
       success: ActiveWorkflowRunPage,
       error: WorkflowErrors,
     }),
-    HttpApiEndpoint.get("list", "/v1/repositories/:repositoryId/workflows", {
+    HttpApiEndpoint.get("readVmModels", "/v1/repositories/:repositoryId/vm-models", {
       headers: RelayBearerRequestHeaders,
       params: RelayRepositoryParams,
-      success: WorkflowCatalog,
-      error: WorkflowErrors,
-    }),
-    HttpApiEndpoint.post("save", "/v1/repositories/:repositoryId/workflows", {
-      headers: RelayBearerRequestHeaders,
-      params: RelayRepositoryParams,
-      payload: SaveRepositoryWorkflow,
-      success: RepositoryWorkflow,
+      success: Schema.NullOr(WorkflowVmModelCatalog),
       error: WorkflowErrors,
     }),
     HttpApiEndpoint.get("listJobs", "/v1/repositories/:repositoryId/workflow-jobs", {
@@ -4693,13 +4776,6 @@ const RelayWorkflowsGroup = HttpApiGroup.make("workflows")
       query: WorkflowJobPageQuery,
       success: WorkflowJobPage,
       error: WorkflowErrors,
-    }),
-    HttpApiEndpoint.post("run", "/v1/repositories/:repositoryId/workflow-jobs", {
-      headers: RelayBearerRequestHeaders,
-      params: RelayRepositoryParams,
-      payload: RunRepositoryWorkflow,
-      success: RepositoryWorkflowJob,
-      error: [...WorkflowErrors, WorkflowSubmissionPendingError],
     }),
     HttpApiEndpoint.get("getJob", "/v1/repositories/:repositoryId/workflow-jobs/:jobId", {
       headers: RelayBearerRequestHeaders,
@@ -5680,6 +5756,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayDpopClientGroup,
     RelayJobsGroup,
     RelayWorkflowsGroup,
+    RelayBoardsGroup,
     RelayWorkflowSourcesGroup,
     RelayServerGroup,
     RelayProjectCatalogServerGroup,

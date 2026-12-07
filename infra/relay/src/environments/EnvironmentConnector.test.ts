@@ -1359,8 +1359,8 @@ describe("EnvironmentConnector.resolveAccess", () => {
     createdAt: "2026-08-19T00:00:00.000Z",
   };
 
-  it.effect("signs automation with a job subject and keeps the human reviewer separate", () => {
-    const origin = {
+  it.effect.each([
+    {
       kind: "automation",
       organizationId: "organization-1",
       repositoryId: "repo-1",
@@ -1373,7 +1373,17 @@ describe("EnvironmentConnector.resolveAccess", () => {
         grantId: "grant",
       },
       occurrenceId: "event",
-    } as const;
+    },
+    {
+      kind: "board",
+      organizationId: "organization-1",
+      repositoryId: "repo-1",
+      workflowId: "flow",
+      boardId: "board",
+      cardId: "card",
+      visitId: "visit",
+    },
+  ] as const)("signs $kind with a job subject and keeps the human reviewer separate", (origin) => {
     const execute = (request: HttpClientRequest.HttpClientRequest) =>
       Effect.sync(() => {
         const envelope = decodeDispatchJobRequestBody(requestBodyText(request));

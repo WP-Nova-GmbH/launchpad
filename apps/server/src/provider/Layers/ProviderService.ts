@@ -114,6 +114,7 @@ import {
   workflowAllowsPrompt,
 } from "../../jobs/workflowSequence.ts";
 import { WorkflowRunStore } from "../../jobs/WorkflowRunStore.ts";
+import { isEarlierCardJob, isLaterCardJob } from "../../jobs/workflowCard.ts";
 import { appendUserInputAttachmentPaths } from "../userInputAttachments.ts";
 import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import * as ServerConfig from "../../config.ts";
@@ -715,6 +716,26 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       );
     return { jobId: run.jobId, ...run.providerContinuation };
   });
+  const priorCardOwner = Effect.fnUntraced(function* (
+    threadId: ThreadId,
+    binding: ProviderSessionDirectory.ProviderRuntimeBinding | undefined,
+    currentJobId?: string,
+  ) {
+    if (!binding) return undefined;
+    const current =
+      currentJobId === undefined
+        ? yield* workflows.getByThread(threadId)
+        : yield* workflows.get(currentJobId);
+    if (!current || current.progress.threadId !== threadId || !isLaterCardJob(current))
+      return undefined;
+    const ownerJobId =
+      readContinuation(binding.runtimePayload)?.workflowJobId ?? current.previousCardJobId;
+    if (ownerJobId === undefined) return undefined;
+    const previous = yield* workflows.get(ownerJobId);
+    return previous && isEarlierCardJob(current, previous) && ownershipReleased(previous)
+      ? previous
+      : undefined;
+  });
   const validateContinuation = Effect.fnUntraced(function* (
     threadId: ThreadId,
     binding: ProviderSessionDirectory.ProviderRuntimeBinding | undefined,
@@ -722,6 +743,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     expected?: ProviderService.WorkflowProviderContinuation,
   ) {
     const policy = yield* workflowPolicy(threadId, binding, expected);
+    if (policy && (yield* priorCardOwner(threadId, binding, policy.jobId))) binding = undefined;
     const metadata = readContinuation(binding?.runtimePayload);
     if (
       policy &&
@@ -751,6 +773,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       threadId: ThreadId,
       binding: ProviderSessionDirectory.ProviderRuntimeBinding,
       policy: ProviderService.WorkflowProviderContinuation,
+      ownerJobId: string,
     ) {
       const invalid = () =>
         toValidationError(
@@ -790,7 +813,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           run.providerContinuation?.driver !== "codex" ||
           run.providerContinuation.continuationKey !== policy.continuationKey ||
           binding.provider !== "codex" ||
-          metadata.workflowJobId !== run.jobId ||
+          metadata.workflowJobId !== ownerJobId ||
           metadata.continuationKey !== policy.continuationKey ||
           vm.scope.threadId !== threadId ||
           vm.scope.allocationId !== run.runtime.allocationId ||
@@ -811,7 +834,7 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           !hasDrainedWorkflowWriter(current) ||
           !continuation ||
           continuation.runtimeEpisode !== metadata.runtimeEpisode ||
-          continuation.workflowJobId !== policy.jobId ||
+          continuation.workflowJobId !== ownerJobId ||
           continuation.continuationKey !== policy.continuationKey ||
           !NodeUtil.isDeepStrictEqual(current.resumeCursor, binding.resumeCursor) ||
           Predicate.hasProperty(current.runtimePayload, "workflowVmCancellation")
@@ -855,7 +878,12 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           owner.runtimeEpisode !== previousEpisode,
       )
     )
-      return yield* recoverStoppedWorkflowVmOwner(threadId, binding, policy);
+      return yield* recoverStoppedWorkflowVmOwner(
+        threadId,
+        binding,
+        policy,
+        (yield* priorCardOwner(threadId, binding, policy.jobId))?.jobId ?? policy.jobId,
+      );
     if (owners.length === 0)
       return yield* toValidationError(
         "provider.continuation",
@@ -928,12 +956,16 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
     // Invalidate old proof before this exact native episode can spawn.
     const vmClaim = workflowGuest && policy !== undefined;
     const previousEpisode = readContinuation(binding?.runtimePayload)?.runtimeEpisode;
+    const freshCardConversation =
+      policy !== undefined &&
+      (yield* priorCardOwner(threadId, binding, policy.jobId)) !== undefined;
     yield* directory.upsert(
       {
         threadId,
         provider: route.driverKind,
         providerInstanceId: route.instanceId,
         runtimeMode,
+        ...(freshCardConversation ? { resumeCursor: null } : {}),
         ...(vmClaim || !binding ? { status: "starting" as const } : {}),
         runtimePayload: {
           ...(vmClaim ? { stoppedRuntimeEventsDrained: false, activeTurnId: null } : {}),
@@ -2348,6 +2380,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           sessionOptions?.workflowContinuation,
         );
         yield* requireRecoverableOwner(threadId, persistedBinding, policy);
+        const freshCardConversation =
+          policy !== undefined &&
+          (yield* priorCardOwner(threadId, persistedBinding, policy.jobId)) !== undefined;
         if (policy && !persistedBinding) {
           const owner = yield* workflows.get(policy.jobId);
           if (owner?.sequence?.completed.some((step) => step.checkpoint !== null))
@@ -2379,12 +2414,14 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               `Thread '${threadId}' cannot switch instances because their provider resume state is incompatible.`,
             );
         }
-        const effectiveResumeCursor =
-          input.resumeCursor ?? (compatibleBinding ? persistedBinding?.resumeCursor : undefined);
+        const effectiveResumeCursor = freshCardConversation
+          ? undefined
+          : (input.resumeCursor ??
+            (compatibleBinding ? persistedBinding?.resumeCursor : undefined));
         const effectiveCwd =
           input.cwd ??
           (compatibleBinding ? readPersistedCwd(persistedBinding?.runtimePayload) : undefined);
-        if (policy && persistedBinding && effectiveResumeCursor == null)
+        if (policy && persistedBinding && !freshCardConversation && effectiveResumeCursor == null)
           return yield* toValidationError(
             "provider.continuation",
             "The saved workflow conversation cannot be resumed. Cancel this job before starting again.",
@@ -2451,10 +2488,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
           acquisitionOwner = rememberSession(threadId, instanceInfo);
           acquisitionOwner.mcpProviderSessionId = credential?.config.providerSessionId;
         }
+        const { resumeCursor: _requestedCursor, ...startInput } = input;
         const session = yield* adapter
           .startSession(
             {
-              ...input,
+              ...(freshCardConversation ? startInput : input),
               providerInstanceId: resolvedInstanceId,
               ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
               ...(effectiveResumeCursor !== undefined
@@ -2462,7 +2500,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 : {}),
             },
             {
-              requireResume: policy !== undefined && persistedBinding !== undefined,
+              requireResume:
+                policy !== undefined && persistedBinding !== undefined && !freshCardConversation,
               beforeStart: beforeRuntimeStart(
                 threadId,
                 persistedBinding,
@@ -3936,14 +3975,16 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       const metadata = readContinuation(binding?.runtimePayload);
       if (Array.from(sessionOwners.get(threadId) ?? []).some((owner) => !owners.includes(owner)))
         return false;
-      if (binding)
+      if (binding) {
+        const owner =
+          metadata?.workflowJobId === jobId ? run : yield* priorCardOwner(threadId, binding, jobId);
         return (
-          !!run.providerContinuation &&
-          metadata?.workflowJobId === jobId &&
-          binding.provider === run.providerContinuation.driver &&
-          metadata.continuationKey === run.providerContinuation.continuationKey &&
+          !!owner?.providerContinuation &&
+          binding.provider === owner.providerContinuation.driver &&
+          metadata?.continuationKey === owner.providerContinuation.continuationKey &&
           verifiedShutdown(metadata)
         );
+      }
       if (owners.length > 0) return false;
       if (
         !run.promptDispatched &&

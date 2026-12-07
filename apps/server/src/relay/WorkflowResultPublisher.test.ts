@@ -129,6 +129,7 @@ const query = (getTurnDiff: CheckpointDiffQuery["Service"]["getTurnDiff"]) =>
   CheckpointDiffQuery.of({
     getTurnDiff,
     getSavedWorkflowCaptureDiff: () => Effect.die("No partial-capture read"),
+    getCardWorkflowResultDiff: () => Effect.die("No card result read"),
     getFullThreadDiff: () => Effect.die("No full-thread read"),
   });
 

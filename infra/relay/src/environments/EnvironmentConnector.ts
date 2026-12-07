@@ -904,24 +904,24 @@ const make = Effect.gen(function* () {
     }),
     dispatchJob: Effect.fn("relay.environment_connector.dispatch_job")(function* (input) {
       const origin = input.workflowOrigin;
+      const jobOrigin = origin?.kind === "manual" ? undefined : origin;
       if (
         (!input.workflowControl && (origin !== undefined || !input.userId)) ||
-        (origin?.kind === "automation" &&
+        (jobOrigin &&
           (!input.workflowControl ||
-            origin.organizationId !== input.workflowControl.organizationId ||
-            origin.repositoryId !== input.workflowControl.repositoryId ||
+            jobOrigin.organizationId !== input.workflowControl.organizationId ||
+            jobOrigin.repositoryId !== input.workflowControl.repositoryId ||
             (input.workflowControl.operation === "start" &&
-              origin.workflowId !== input.workflowControl.workflow.workflowId))) ||
-        (origin?.kind !== "automation" && !input.userId && origin?.kind !== "manual")
+              jobOrigin.workflowId !== input.workflowControl.workflow.workflowId))) ||
+        (!jobOrigin && !input.userId && origin?.kind !== "manual")
       )
         return yield* new EnvironmentMintResponseInvalid({
           environmentId: input.environmentId,
           operation: "dispatch-job",
         });
-      const subject =
-        origin?.kind === "automation"
-          ? `workflow:${input.jobId}`
-          : (input.requestedBy ?? input.userId ?? (origin?.kind === "manual" ? origin.userId : ""));
+      const subject = jobOrigin
+        ? (input.workflowVmBinding?.threadId ?? `workflow:${input.jobId}`)
+        : (input.requestedBy ?? input.userId ?? (origin?.kind === "manual" ? origin.userId : ""));
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,
         "relay.operation": "dispatch-job",

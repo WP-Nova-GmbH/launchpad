@@ -3,11 +3,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { WorkflowEventFacts } from "@t3tools/contracts/workflows";
 import * as Store from "../workflowSources/Store.ts";
-import { normalize, matches, verify } from "./Linear.ts";
-import { issue, revocation, trigger, sign } from "./test-fixture.ts";
+import { normalize, verify } from "./Linear.ts";
+import { issue, revocation, sign } from "./test-fixture.ts";
 const decodeFacts = Schema.decodeEffect(WorkflowEventFacts);
 const time = Date.parse("2026-10-16T12:00:00Z");
-describe("Linear event identity and matching", () => {
+describe("Linear event identity", () => {
   it.effect("pins create facts and ignores transport/subscription copies", () =>
     Effect.gen(function* () {
       const original = issue(time);
@@ -28,7 +28,6 @@ describe("Linear event identity and matching", () => {
         facts: { teamId: "team", stateId: "ready", labelIds: [] },
       });
       expect(a.kind !== "ignored" && a.eventKey).toBe(b.kind !== "ignored" && b.eventKey);
-      if (a.kind === "issue") expect(matches(trigger, a)).toBe(true);
     }),
   );
   it.effect.each([
@@ -40,32 +39,24 @@ describe("Linear event identity and matching", () => {
     Effect.gen(function* () {
       const e = yield* normalize(issue(time, { action: "update", updatedFrom: old }), "native-app");
       expect(e).toMatchObject({ kind: "issue", entered: entry });
-      if (e.kind === "issue") {
-        expect(matches({ ...trigger, event: "entered_status", stateId: "ready" }, e)).toBe(entry);
-        expect(matches(trigger, e)).toBe(false);
-      }
     }),
   );
-  it.effect(
-    "requires all selected labels and rejects team/status mismatch or archived issues",
-    () =>
-      Effect.gen(function* () {
-        const base = issue(time);
-        const e = yield* normalize(
-          { ...base, data: { ...base.data, labelIds: ["b", "a", "a"] } },
-          "native-app",
-        );
-        if (e.kind !== "issue") throw new Error("Expected issue");
-        expect(e.facts.labelIds).toEqual(["a", "b"]);
-        expect(matches({ ...trigger, labelIds: ["a", "b"] }, e)).toBe(true);
-        expect(matches({ ...trigger, labelIds: ["missing"] }, e)).toBe(false);
-        expect(matches({ ...trigger, teamId: "other" }, e)).toBe(false);
-        const archived = yield* normalize(
-          { ...base, data: { ...base.data, archivedAt: base.createdAt } },
-          "native-app",
-        );
-        if (archived.kind === "issue") expect(matches(trigger, archived)).toBe(false);
-      }),
+  it.effect("sorts labels and marks archived issues ineligible", () =>
+    Effect.gen(function* () {
+      const base = issue(time);
+      const e = yield* normalize(
+        { ...base, data: { ...base.data, labelIds: ["b", "a", "a"] } },
+        "native-app",
+      );
+      if (e.kind !== "issue") throw new Error("Expected issue");
+      expect(e.facts.labelIds).toEqual(["a", "b"]);
+      expect(e.eligible).toBe(true);
+      const archived = yield* normalize(
+        { ...base, data: { ...base.data, archivedAt: base.createdAt } },
+        "native-app",
+      );
+      expect(archived).toMatchObject({ kind: "issue", eligible: false });
+    }),
   );
   it.effect("distinguishes real re-entry and other source identity", () =>
     Effect.gen(function* () {
@@ -96,10 +87,39 @@ describe("Linear event identity and matching", () => {
       });
     }),
   );
+  it.effect("keys a removed issue by its id, with or without the rest of its data", () =>
+    Effect.gen(function* () {
+      const sparse = yield* normalize(
+        issue(time, { action: "remove", data: { id: "issue" } }),
+        "native-app",
+      );
+      expect(sparse).toMatchObject({
+        kind: "removal",
+        facts: { issueId: "issue", issueUpdatedAt: Store.iso(time) },
+      });
+      const later = Store.iso(time - 1000);
+      const full = yield* normalize(
+        issue(time, { action: "remove", data: { ...issue(time).data, updatedAt: later } }),
+        "native-app",
+      );
+      expect(full).toMatchObject({ kind: "removal", facts: { issueUpdatedAt: later } });
+      expect(full.kind !== "ignored" && full.eventKey).not.toBe(
+        sparse.kind !== "ignored" && sparse.eventKey,
+      );
+      expect(
+        yield* normalize(issue(time, { action: "remove", data: undefined }), "native-app").pipe(
+          Effect.flip,
+        ),
+      ).toMatchObject({ status: 400 });
+    }),
+  );
   it.effect("classifies irrelevant events before Issue data and binds revocation to the app", () =>
     Effect.gen(function* () {
       expect(
-        yield* normalize(issue(time, { action: "remove", data: undefined }), "native-app"),
+        yield* normalize(
+          issue(time, { type: "Comment", action: "remove", data: undefined }),
+          "native-app",
+        ),
       ).toMatchObject({ kind: "ignored" });
       expect(yield* normalize(revocation(time), "native-app")).toMatchObject({
         kind: "revocation",

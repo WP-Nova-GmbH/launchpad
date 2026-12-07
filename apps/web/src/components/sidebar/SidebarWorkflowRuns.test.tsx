@@ -6,17 +6,23 @@ import {
   Outlet,
   RouterProvider,
 } from "@tanstack/react-router";
+import type { BoardAttentionList } from "@t3tools/contracts/boards";
 import type { ActiveWorkflowRunPage } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
+import * as Data from "effect/Data";
 import { act, type PropsWithChildren } from "react";
 import { create, type ReactTestRenderer, type TestRendererOptions } from "react-test-renderer";
-import { afterEach, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { SidebarWorkflowRuns } from "./SidebarWorkflowRuns";
 
+class AttentionOffline extends Data.TaggedError("AttentionOffline") {}
+
 const read = vi.hoisted(() => vi.fn<() => Effect.Effect<ActiveWorkflowRunPage>>());
+const readAttention = vi.hoisted(() => vi.fn<() => Effect.Effect<BoardAttentionList, Error>>());
 vi.mock("@t3tools/client-runtime/relay", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@t3tools/client-runtime/relay")>()),
   readActiveWorkflowRunsPage: read,
+  readBoardAttention: readAttention,
 }));
 vi.mock("@effect/atom-react", () => {
   const session = { accountId: "account" };
@@ -29,7 +35,12 @@ vi.mock("../ui/sidebar", () => ({
   SidebarGroup: ({ children }: PropsWithChildren) => <section>{children}</section>,
 }));
 
+const noCards: BoardAttentionList = { organizationId: "org", cards: [], truncated: false };
+
 let renderer: ReactTestRenderer | undefined;
+beforeEach(() => {
+  readAttention.mockReturnValue(Effect.succeed(noCards));
+});
 afterEach(async () => {
   await act(() => renderer?.unmount());
   vi.unstubAllGlobals();
@@ -86,7 +97,7 @@ async function sidebarFixture(options?: TestRendererOptions) {
     });
   };
   const links = () => renderer!.root.findAllByType("a");
-  const heading = () => renderer!.root.findByType("button");
+  const heading = () => renderer!.root.findAllByType("button")[0]!;
   const countLabel = () => heading().findAllByType("span")[0]!.children.join("");
   const text = () => JSON.stringify(renderer!.toJSON());
   await router.load();
@@ -170,6 +181,38 @@ it("tracks active runs across repositories, opens the selected run, and remember
   await act(() => heading().props.onClick());
   expect(countLabel()).toBe("Workflow Runs (0)");
   expect(text()).toContain("No active runs");
+});
+
+it("counts cards that need you with classic runs and offers a retry when cards fail to load", async () => {
+  const { mount, countLabel, text, links } = await sidebarFixture();
+  read.mockReturnValue(
+    Effect.succeed({ organizationId: "org", total: 0, jobs: [], nextCursor: null }),
+  );
+  readAttention.mockReturnValue(Effect.fail(new AttentionOffline()));
+  await mount();
+  expect(text()).toContain("Could not load cards that need you.");
+  expect(text()).not.toContain("No active runs");
+  const card = {
+    cardId: "card-1",
+    repositoryId: "repo-a",
+    repositoryName: "Launchpad",
+    issueIdentifier: "WP-9",
+    title: "Ship the board",
+    stageId: "review",
+    stageName: "Review",
+    stagePosition: 1,
+    stopReason: null,
+    jobStatus: "awaiting_review" as const,
+    since: "2026-12-04T10:00:00.000Z",
+  };
+  readAttention.mockReturnValue(Effect.succeed({ ...noCards, cards: [card] }));
+  const retry = renderer!.root
+    .findAllByType("button")
+    .find((button) => button.children.includes("Retry"));
+  await act(async () => retry!.props.onClick());
+  expect(text()).not.toContain("Could not load cards that need you.");
+  expect(countLabel()).toBe("Workflow Runs (1)");
+  expect(links().map((link) => link.props.href)).toEqual(["/workflows/repo-a?cardId=card-1"]);
 });
 
 it.each([true, false])(

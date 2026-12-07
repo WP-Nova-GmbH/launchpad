@@ -21,6 +21,7 @@ import { UserDirectory } from "../tenancy/UserDirectory.ts";
 import { isWorkflowVmThread, readWorkflowVmBinding } from "../jobs/WorkflowVmBinding.ts";
 import {
   requireWorkflowVmFollowUpActor,
+  requireCardConversation,
   requireWorkflowVmFollowUpWorkspace,
 } from "../jobs/WorkflowVmFollowUpAccess.ts";
 import { makeThreadJournalStore } from "../threads/ThreadJournalStore.ts";
@@ -341,6 +342,8 @@ export const stagePortableThreadCommand = Effect.fn("relay.api.thread_commands.s
           yield* sql`SELECT thread_id FROM relay_thread_placements WHERE thread_id=${threadId} FOR UPDATE`;
           const { binding } = yield* readWorkflowVmBinding(sql, current.binding, "active", true);
           yield* requireWorkflowVmFollowUpWorkspace(sql, binding);
+          if (withoutAuthor.type === "thread.prompt.enqueue")
+            yield* requireCardConversation(sql, binding.cardId);
           const entry = yield* makeThreadJournalStore(sql).stage({
             threadId,
             command: withoutAuthor,

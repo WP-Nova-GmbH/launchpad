@@ -6,7 +6,7 @@ export type SettingsSheetTarget =
   | "SettingsArchive"
   | "SettingsAppearance"
   | "SettingsOrganization"
-  | "SettingsWorkflowJobs"
+  | "SettingsNeedsYou"
   | "SettingsThreadVms"
   | "SettingsVmThreads"
   | "SettingsProjectOverview"

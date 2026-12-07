@@ -16,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { readCardRebuildInput } from "../boards/CardVmSql.ts";
 import { withPrivateThreadOwnerAccess } from "../http/privateThreadAccess.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import type { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
@@ -192,6 +193,9 @@ export function makeThreadVmSetupWorker(
         );
         gitToken = Redacted.make(minted.token);
       }
+      const [cardRebuild] = snapshot?.cardId
+        ? yield* readCardRebuildInput(sql, snapshot.cardId, row.allocationId)
+        : [];
       const reply = running.initialState
         ? yield* deliver(
             computeRef,
@@ -207,6 +211,8 @@ export function makeThreadVmSetupWorker(
                       installationId: snapshot.installationId,
                       baseBranch: snapshot.branch,
                       ...(snapshot.workflowPublishing ? { workflowPublishing: true as const } : {}),
+                      ...(snapshot.cardId ? { cardId: snapshot.cardId } : {}),
+                      ...(cardRebuild ? { cardRebuild } : {}),
                     },
                   }
                 : {}),

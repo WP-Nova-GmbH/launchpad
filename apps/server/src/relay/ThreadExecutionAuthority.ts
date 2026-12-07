@@ -35,6 +35,7 @@ import {
 } from "./ThreadExecutionRelay.ts";
 
 const isRelayInternalError = Schema.is(RelayInternalError);
+const isRelayTenancyNotFoundError = Schema.is(RelayTenancyNotFoundError);
 
 function isTemporaryAdmissionFailure(error: unknown) {
   if (Cause.isTimeoutError(error)) return true;
@@ -133,7 +134,10 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
               new ThreadExecutionRelayError({
                 threadId: work.threadId,
                 operation: "admit",
-                detail: "Permission to start this work wasn’t confirmed. It has not been started.",
+                detail:
+                  work.followUpUserId && isRelayTenancyNotFoundError(error)
+                    ? "This conversation isn’t taking new messages right now, so this one was not sent."
+                    : "Permission to start this work wasn’t confirmed. It has not been started.",
                 ...(isTemporaryAdmissionFailure(error) ? { retryableAdmission: true } : {}),
               }),
           ),
@@ -237,7 +241,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
               result.generation === owner.generation &&
               result.environmentId === owner.environmentId,
           ),
-          Effect.catchIf(Schema.is(RelayTenancyNotFoundError), () => Effect.succeed(false)),
+          Effect.catchIf(isRelayTenancyNotFoundError, () => Effect.succeed(false)),
         );
     },
     (effect, owner) =>

@@ -1,5 +1,6 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
+import { lockOpenCardConversation } from "../boards/CardVmSql.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import { requireWorkflowVmViewer } from "./WorkflowVmBinding.ts";
 
@@ -56,4 +57,13 @@ export const requireWorkflowVmLiveViewer = Effect.fnUntraced(function* (
       AND record#>>'{progress,executionReleased}'='true'`;
   if (released) return yield* tenancyNotFound("thread_not_found");
   yield* requireWorkflowVmViewer(sql, scope, userId);
+});
+
+export const requireCardConversation = Effect.fnUntraced(function* (
+  sql: PgClient,
+  cardId: string | undefined,
+) {
+  if (cardId === undefined) return;
+  const [open] = yield* lockOpenCardConversation(sql, cardId);
+  if (!open) return yield* tenancyNotFound("thread_not_found");
 });

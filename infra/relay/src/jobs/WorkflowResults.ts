@@ -8,6 +8,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { recordCardResult } from "../boards/CardVmRecord.ts";
 import { makeThreadArtifactStore } from "../threads/ThreadArtifactStore.ts";
 import { makeThreadArtifactTransfer } from "../threads/ThreadArtifactTransfer.ts";
 import type { makeThreadArtifactObjects } from "../threads/ThreadArtifactObjects.ts";
@@ -249,6 +250,11 @@ export function makeWorkflowResults(
                 if (old && encodeResult(old.result) !== encodeResult(result))
                   return yield* conflict("An Agent result cannot change after capture.");
                 yield* sql`INSERT INTO relay_workflow_saved_results(result_id,job_id,thread_id,turn_id,revision,result,native_checkpoint_operation_id) VALUES(${result.resultId},${binding.jobId},${binding.threadId},${result.turnId},${manifest.revision},${sql.json(result)},${manifest.nativeCheckpointOperationId!}) ON CONFLICT(job_id,turn_id) DO NOTHING`;
+                if (binding.cardId !== undefined)
+                  yield* recordCardResult(sql, binding.cardId, binding.threadId, {
+                    jobId: binding.jobId,
+                    resultId: result.resultId,
+                  });
                 yield* pin(result.patch.artifactId, `workflow-result:${result.resultId}`);
                 // Retain chat files independently of the provider archive and its rotation.
                 yield* sql`INSERT INTO relay_thread_artifact_pins(artifact_id,operation_id)

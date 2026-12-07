@@ -1,5 +1,5 @@
 import * as Crypto from "effect/Crypto";
-import { RelayThreadVmSetupReceipt } from "@t3tools/contracts/relay";
+import { RelayOrganizationId, RelayThreadVmSetupReceipt } from "@t3tools/contracts/relay";
 import { requireThreadVmServerStart } from "./ThreadVmServer.ts";
 import { activateInitialThreadVm } from "./ThreadVmActivation.ts";
 import * as HttpClientResponse from "effect/unstable/http/HttpClientResponse";
@@ -9,6 +9,7 @@ import { CommandId, EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as HttpClient from "effect/unstable/http/HttpClient";
@@ -23,6 +24,7 @@ import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts
 import { ProcessRunner } from "../processRunner.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
+import { cardRebuildDigest } from "./ThreadVmCardRebuild.ts";
 import { THREAD_VM_IDENTITY_SECRET } from "./ThreadVmEnrollment.ts";
 import {
   prepareThreadVmInitialState,
@@ -396,6 +398,123 @@ describe("initial VM thread state", () => {
       );
       assert.lengthOf((yield* f.query.getSnapshot()).threads, 1);
       assert.equal((yield* f.fence.get(receipt.scope.threadId))?.phase, "active");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect.each([
+    { threadId: "workflow:card-1", branch: "launchpad/card-1", cardId: "card-1", accepted: true },
+    { threadId: "workflow:job-1", branch: "launchpad/card-1", cardId: "card-1", accepted: false },
+    { threadId: "workflow:card-1", branch: "launchpad/job-1", cardId: "card-1", accepted: false },
+    { threadId: "workflow:job-1", branch: "t3-job/job-1", cardId: undefined, accepted: true },
+    { threadId: "workflow:card-1", branch: "launchpad/card-1", cardId: undefined, accepted: false },
+  ])(
+    "names a workflow VM's thread and branch from its card ($threadId on $branch)",
+    ({ threadId, branch, cardId, accepted }) =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const scope = { ...input.workspace.scope, threadId: ThreadId.make(threadId) };
+        f.values.set(THREAD_VM_IDENTITY_SECRET, bytes({ ...vm, scope }));
+        const failure = yield* prepareThreadVmInitialState(
+          {
+            ...input,
+            workspace: { ...input.workspace, scope, branch },
+            workflow: {
+              jobId: "job-1",
+              ...(cardId === undefined ? {} : { cardId }),
+              organizationId: RelayOrganizationId.make("org-1"),
+              installationId: "installation",
+              baseBranch: "main",
+            },
+          },
+          workspaceRoot,
+        ).pipe(f.provide, Effect.flip);
+        assert.equal(failure.code, accepted ? "baseline_import_failed" : "identity_changed");
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect.each([
+    {
+      resultId: "result-2",
+      patch: "diff --git a/README.md b/README.md\n",
+      summary: "Rebuilt the workspace from the base commit and the latest saved result",
+    },
+    { resultId: null, patch: null, summary: "Rebuilt the workspace from the base commit" },
+    {
+      resultId: "result-2",
+      patch: null,
+      summary:
+        "Rebuilt the workspace from the base commit. The latest saved result was too large to restore.",
+    },
+  ])("tells the card thread what its rebuilt workspace came from ($summary)", (rebuild) =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const scope = { ...input.workspace.scope, threadId: ThreadId.make("workflow:card-1") };
+      const workspace = { ...input.workspace, scope, branch: "launchpad/card-1" };
+      f.values.set(THREAD_VM_IDENTITY_SECRET, bytes({ ...vm, scope }));
+      f.values.set(
+        THREAD_VM_WORKSPACE_SECRET,
+        bytes({
+          input: workspace,
+          workspaceRoot,
+          createdAt: input.createdAt,
+          state: "ready",
+          errorCode: null,
+          cardRebuildSha256: cardRebuildDigest(rebuild),
+        }),
+      );
+      const workflow = {
+        jobId: "card-job-3",
+        cardId: "card-1",
+        organizationId: RelayOrganizationId.make("org-1"),
+        installationId: "installation",
+        baseBranch: "main",
+      };
+      const setup = (cardRebuild?: { resultId: string | null; patch: string | null }) =>
+        prepareThreadVmInitialState(
+          {
+            ...input,
+            workspace,
+            workflow: { ...workflow, ...(cardRebuild ? { cardRebuild } : {}) },
+          },
+          workspaceRoot,
+          Redacted.make("git-token"),
+        ).pipe(f.provide);
+      assert.equal((yield* setup().pipe(Effect.flip)).code, "identity_changed");
+      const receipt = yield* setup({ resultId: rebuild.resultId, patch: rebuild.patch });
+      const thread = Option.getOrThrow(yield* f.query.getThreadDetailById(scope.threadId));
+      assert.deepEqual(
+        thread.activities.map((activity) => [activity.kind, activity.tone, activity.summary]),
+        [["workspace.rebuilt", "info", rebuild.summary]],
+      );
+      assert.equal(thread.branch, "launchpad/card-1");
+      assert.equal(receipt.revision, input.workspace.revision);
+      assert.equal(receipt.sequence, yield* f.engine.latestSequence);
+      assert.equal((yield* f.fence.get(scope.threadId))?.phase, "frozen");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("refuses a rebuild for a workflow VM that does not belong to a card", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const scope = { ...input.workspace.scope, threadId: ThreadId.make("workflow:job-1") };
+      f.values.set(THREAD_VM_IDENTITY_SECRET, bytes({ ...vm, scope }));
+      const failure = yield* prepareThreadVmInitialState(
+        {
+          ...input,
+          workspace: { ...input.workspace, scope, branch: "t3-job/job-1" },
+          workflow: {
+            jobId: "job-1",
+            cardRebuild: { resultId: null, patch: null },
+            organizationId: RelayOrganizationId.make("org-1"),
+            installationId: "installation",
+            baseBranch: "main",
+          },
+        },
+        workspaceRoot,
+        Redacted.make("git-token"),
+      ).pipe(f.provide, Effect.flip);
+      assert.equal(failure.code, "identity_changed");
+      assert.lengthOf((yield* f.query.getSnapshot()).threads, 0);
     }).pipe(Effect.provide(testLayer)),
   );
 });

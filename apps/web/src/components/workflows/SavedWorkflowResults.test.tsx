@@ -221,7 +221,7 @@ vi.mock("../ui/alert-dialog", () => {
   };
 });
 import { SavedWorkflowResults } from "./SavedWorkflowResults";
-import { WorkflowRequestNotSentError } from "./workflowOperations";
+import { WorkflowRequestNotSentError } from "./workflowState";
 const scope = {
   accountId: "account",
   organizationId: "org",

@@ -57,6 +57,7 @@ export interface WorkflowResultTransport {
 const manifestCodec = Schema.fromJsonString(WorkflowRecoveryManifest);
 const encodeManifest = Schema.encodeSync(manifestCodec);
 const decodeManifest = Schema.decodeUnknownEffect(manifestCodec);
+const decodeRecovery = Schema.decodeUnknownOption(Schema.fromJsonString(WorkflowRunRecovery));
 const isSaveError = Schema.is(WorkflowResultSaveError);
 const isOutputLimit = Schema.is(VcsProcessOutputLimitError);
 const isOutputRead = Schema.is(VcsProcessOutputReadError);
@@ -184,34 +185,37 @@ export function makeWorkflowResultPublisher(
         return yield* fail("The workflow recovery record exceeds its storage limit.", true);
       const state = yield* materialize(intent.stateArtifactId, intent.recordJson);
       let result: WorkflowRecoveryManifest["result"] = null;
+      const recovery = Option.getOrUndefined(decodeRecovery(intent.recordJson));
       if (capture) {
         const query = yield* CheckpointDiffQuery;
+        const cardBase = binding.cardId === undefined ? undefined : recovery?.run.baseSha;
+        if (binding.cardId !== undefined && cardBase === undefined)
+          return yield* fail("The card base commit is unavailable.", true);
         const patch =
-          capture.outcome === "completed"
-            ? yield* query
-                .getTurnDiff({
-                  threadId: ThreadId.make(intent.threadId),
-                  fromTurnCount: capture.turnCount - 1,
-                  toTurnCount: capture.turnCount,
-                  ignoreWhitespace: false,
-                  strictWorkflowReview: true,
-                  expectedTurnId: TurnId.make(capture.turnId),
-                })
-                .pipe(
-                  Effect.flatMap((diff) =>
-                    diff.completeWorkflowReview && diff.targetTurnId === capture.turnId
-                      ? Effect.succeed(diff.diff)
-                      : fail("The captured diff is incomplete.", true),
-                  ),
-                )
-            : yield* query.getSavedWorkflowCaptureDiff(binding, capture);
+          cardBase !== undefined
+            ? yield* query.getCardWorkflowResultDiff(binding, capture, cardBase)
+            : capture.outcome === "completed"
+              ? yield* query
+                  .getTurnDiff({
+                    threadId: ThreadId.make(intent.threadId),
+                    fromTurnCount: capture.turnCount - 1,
+                    toTurnCount: capture.turnCount,
+                    ignoreWhitespace: false,
+                    strictWorkflowReview: true,
+                    expectedTurnId: TurnId.make(capture.turnId),
+                  })
+                  .pipe(
+                    Effect.flatMap((diff) =>
+                      diff.completeWorkflowReview && diff.targetTurnId === capture.turnId
+                        ? Effect.succeed(diff.diff)
+                        : fail("The captured diff is incomplete.", true),
+                    ),
+                  )
+              : yield* query.getSavedWorkflowCaptureDiff(binding, capture);
         if (new TextEncoder().encode(patch).length > WORKFLOW_RESULT_MAX_BYTES)
           return yield* fail("This patch exceeds the 10 MB saved-result limit.", true);
         result = { ...capture, patch: yield* materialize(intent.patchArtifactId, patch) };
       }
-      const recovery = Option.getOrUndefined(
-        Schema.decodeUnknownOption(Schema.fromJsonString(WorkflowRunRecovery))(intent.recordJson),
-      );
       manifest = {
         ...(recovery && ownershipReleased(recovery.run) ? { terminalExecutionReleased: true } : {}),
         format: "workflow-recovery-v1",

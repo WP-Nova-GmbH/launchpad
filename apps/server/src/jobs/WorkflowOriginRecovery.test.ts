@@ -42,6 +42,7 @@ import {
   request,
   control,
   retryRequest,
+  admitMachineRun,
 } from "./RepositoryWorkflowRunner.test-fixture.ts";
 import type { WorkflowRequest } from "./RepositoryWorkflowRunner.ts";
 
@@ -181,9 +182,10 @@ it.effect.each([false, true])(
         const f = yield* signedHarness(publishing);
         for (const input of [control("status"), request()]) {
           const { response, signed } = yield* f.send(input);
-          assert.equal(decodeResponse(response).workflowResult?.protocol, 9);
-          assert.equal(decodeProof(signed).workflowResult?.protocol, 9);
+          assert.equal(decodeResponse(response).workflowResult?.protocol, 10);
+          assert.equal(decodeProof(signed).workflowResult?.protocol, 10);
         }
+        yield* admitMachineRun(f.h, f.runner);
         yield* f.h.complete;
         const review = yield* f.send({ ...control("status"), userId: "bob" });
         assert.equal(
@@ -194,7 +196,7 @@ it.effect.each([false, true])(
           ...control("status"),
           origin: { kind: "manual", userId: "user-1" },
         });
-        assert.equal(modern.response.workflowResult?.protocol, 9);
+        assert.equal(modern.response.workflowResult?.protocol, 10);
       }),
     ),
 );
@@ -215,7 +217,7 @@ it.effect("real signed cancellation persists before acceptance with revoked poli
       assert.equal(missingHuman.response.workflowResult?.outcome, "conflict");
       const cancel = yield* f.send({ ...automated(control("cancel")), requestedBy: "bob" });
       assert.equal(cancel.response.workflowResult?.outcome, "cancelled");
-      assert.equal(cancel.response.workflowResult?.protocol, 9);
+      assert.equal(cancel.response.workflowResult?.protocol, 10);
       assert.isTrue(yield* f.invoke(cancel.proof).pipe(Effect.isFailure));
       const restarted = yield* f.h.newRunner.pipe(
         Effect.provideService(RepositoryAccess, f.auth.access),
@@ -237,7 +239,7 @@ it.effect("recovery observes completion while the real repository policy is unre
         Effect.provideService(RepositoryAccess, auth.access),
         Effect.provideService(Scope.Scope, scope),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* h.complete;
       yield* Scope.close(scope, Exit.void);
       const unready = yield* auth.construct;
@@ -259,7 +261,7 @@ it.effect("policy revocation wins the fence before a recovered preparation retry
         Effect.provideService(RepositoryAccess, auth.access),
         Effect.provideService(Scope.Scope, scope),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* h.failPreparation;
       const paused = (yield* runner.handle(automated(control("status")))).progress!;
       yield* Ref.set(h.retryMode, "before_retry");
@@ -318,7 +320,7 @@ it.effect.each(["cancel-first", "accept-first"] as const)(
         const runner = yield* h.newRunner.pipe(
           Effect.provideService(RepositoryAccess, auth.access),
         );
-        yield* runner.handle(automated(request()));
+        yield* admitMachineRun(h, runner, automated(request()));
         const store = yield* WorkflowRunStore;
         const seed = (yield* store.get("job-1"))!;
         const binding = {
@@ -418,7 +420,7 @@ it.effect("a saved retry receipt reconciles after access removal without redeliv
         Effect.provideService(RepositoryAccess, auth.access),
         Effect.provideService(Scope.Scope, scope),
       );
-      yield* runner.handle(automated(request()));
+      yield* admitMachineRun(h, runner, automated(request()));
       yield* h.failPreparation;
       const paused = (yield* runner.handle(automated(control("status")))).progress!;
       yield* Ref.set(h.retryMode, "after_retry");
@@ -470,7 +472,7 @@ it.effect("new publishing stays unreserved while repository access is missing", 
         }),
       );
       const original = automated(request());
-      yield* runner.handle({
+      yield* admitMachineRun(h, runner, {
         ...original,
         control: {
           ...original.control,
@@ -512,7 +514,11 @@ it.effect.each(["legacy-manual", "altered-automation"] as const)(
         const original = yield* h.newRunner.pipe(
           Effect.provideService(RepositoryAccess, auth.access),
         );
-        yield* original.handle(mode === "legacy-manual" ? request() : automated(request()));
+        yield* admitMachineRun(
+          h,
+          original,
+          mode === "legacy-manual" ? request() : automated(request()),
+        );
         const store = yield* WorkflowRunStore;
         let hide = false;
         const racing = {
@@ -590,7 +596,7 @@ it.effect.each(["initial", "successor", "unavailable-provider"] as const)(
           Effect.provideService(RepositoryAccess, auth.access),
         );
         const start = automated(request());
-        const starting = runner.handle({
+        const starting = admitMachineRun(h, runner, {
           ...start,
           control: {
             ...start.control,
@@ -633,7 +639,7 @@ it.effect.each(["initial", "successor", "unavailable-provider"] as const)(
         assert.equal(stable.progress?.revision, denied.progress?.revision);
         const saved = (yield* store.get("job-1"))!;
         yield* Ref.set(h.providers, providers);
-        assert.equal((yield* runner.handle(request("other-job"))).outcome, "accepted");
+        assert.equal((yield* admitMachineRun(h, runner, request("other-job"))).outcome, "accepted");
         yield* auth.access.apply({ ...auth.policy, revision: 3 }, true);
         yield* runner.handle(automated(control("status")));
         assert.isFalse((yield* store.get("job-1"))!.executionReserved);
@@ -684,7 +690,7 @@ it.effect("accepted enqueue bookkeeping precedes a concurrent policy acknowledge
         Effect.provide(Layer.merge(h.mocks, Layer.succeed(OrchestrationEngineService, gated))),
         Effect.provideService(RepositoryAccess, auth.access),
       );
-      const starting = yield* Effect.forkChild(runner.handle(automated(request())));
+      const starting = yield* Effect.forkChild(admitMachineRun(h, runner, automated(request())));
       yield* Deferred.await(enqueue);
       const applying = yield* Effect.forkChild(
         Effect.gen(function* () {
@@ -728,8 +734,8 @@ it.effect.each([false, true])(
         for (const operation of ["cancel", "status"] as const) {
           const result = yield* f.send({ ...control(operation), userId: "bob" });
           assert.equal(result.response.workflowResult?.outcome, "cancelled");
-          assert.equal(decodeResponse(result.response).workflowResult?.protocol, 9);
-          assert.equal(decodeProof(result.signed).workflowResult?.protocol, 9);
+          assert.equal(decodeResponse(result.response).workflowResult?.protocol, 10);
+          assert.equal(decodeProof(result.signed).workflowResult?.protocol, 10);
           assert.isTrue(yield* f.invoke(result.proof).pipe(Effect.isFailure));
         }
         const wrongOrigin = yield* f.send({
@@ -809,7 +815,9 @@ it.effect.each(["before", "after"] as const)(
           Effect.provideService(RepositoryAccess, auth.access),
         );
         yield* Ref.set(h.promptOutage, outage);
-        assert.isTrue(yield* runner.handle(automated(request())).pipe(Effect.isFailure));
+        assert.isTrue(
+          yield* admitMachineRun(h, runner, automated(request())).pipe(Effect.isFailure),
+        );
         const saved = (yield* store.get("job-1"))!;
         assert.isTrue(saved.executionReserved);
         assert.isFalse(saved.promptDispatched);
@@ -817,7 +825,6 @@ it.effect.each(["before", "after"] as const)(
         const blocked = yield* runner.handle(automated(control("status")));
         assert.equal(blocked.progress?.status, "preparing");
         assert.isTrue((yield* store.get("job-1"))!.executionReserved);
-        assert.equal((yield* runner.handle(request("other-job"))).outcome, "busy");
         assert.lengthOf(yield* h.starts, outage === "before" ? 0 : 1);
         yield* auth.access.apply({ ...auth.policy, revision: 3 }, true);
         yield* runner.handle(automated(control("status")));

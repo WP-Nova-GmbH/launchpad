@@ -25,6 +25,7 @@ import type {
   ThreadTransferEncodingPolicy,
 } from "@t3tools/contracts/relay";
 import { sql } from "drizzle-orm";
+import { relayBoardStages } from "./boardSchema.ts";
 import {
   bigint,
   bigserial,
@@ -139,8 +140,14 @@ export const relayWorkflowVmPublications = pgTable(
     actionId: text("action_id").notNull(),
     record: jsonb("record").notNull(),
     commitObject: text("commit_object"),
+    cardId: varchar("card_id", { length: 64 }),
   },
-  (table) => [primaryKey({ columns: [table.jobId, table.actionId] })],
+  (table) => [
+    primaryKey({ columns: [table.jobId, table.actionId] }),
+    index("idx_workflow_vm_publications_card")
+      .on(table.cardId, table.ordinal)
+      .where(sql`card_id IS NOT NULL`),
+  ],
 );
 
 export const relayWorkflowVmPublishCommands = pgTable(
@@ -900,6 +907,9 @@ export const relayRepositoryWorkflows = pgTable(
     routingGeneration: integer("routing_generation").notNull().default(0),
     effectiveAfter: text("effective_after"),
     targetCapability: jsonb("target_capability"),
+    boardStageId: varchar("board_stage_id", { length: 64 })
+      .unique()
+      .references(() => relayBoardStages.stageId),
   },
   (table) => [
     check(
@@ -964,6 +974,7 @@ export const relayWorkflowJobs = pgTable(
     pendingControl: jsonb("pending_control").$type<{
       userId: string;
       response: typeof RespondToWorkflowJob.Type;
+      authority?: "board";
       responseId?: string;
       checkpointDispatch?: WorkflowCheckpointDispatch;
       supersededCheckpoint?: {
@@ -997,7 +1008,15 @@ export const relayWorkflowJobs = pgTable(
         AND length(trim("record"#>>'{origin,source,connectionId}')) > 0
         AND length(trim("record"#>>'{origin,source,grantId}')) > 0
         AND length(trim("record"#>>'{origin,occurrenceId}')) > 0
-        AND "record"->'requiredProtocol' IN ('8'::jsonb,'9'::jsonb))
+        AND "record"->'requiredProtocol' IN ('8'::jsonb,'9'::jsonb,'10'::jsonb))
+      OR ("record"#>>'{origin,kind}' = 'board' AND "submitter_user_id" IS NULL
+        AND "record"#>>'{origin,organizationId}' = "organization_id"
+        AND "record"#>>'{origin,repositoryId}' = "repository_id"
+        AND "record"#>>'{origin,workflowId}' = "record"->>'workflowId'
+        AND length(trim("record"#>>'{origin,boardId}')) > 0
+        AND length(trim("record"#>>'{origin,cardId}')) > 0
+        AND length(trim("record"#>>'{origin,visitId}')) > 0
+        AND "record"->'requiredProtocol' = '10'::jsonb)
     ) IS TRUE`,
     ),
     index("idx_workflow_jobs_repository").on(table.repositoryId, table.createdAt),
@@ -1959,6 +1978,7 @@ export const relayThreadVmProvisions = pgTable(
       readonly commitSha: string;
       readonly templateBuildId: string;
       readonly workflowPublishing?: true;
+      readonly cardId?: string;
     }>(),
     creationIdentityFenced: boolean("creation_identity_fenced").notNull().default(false),
     ingressRecoveryClaimId: varchar("ingress_recovery_claim_id", { length: 64 }),
@@ -2787,6 +2807,14 @@ export const relayThreadVmPreviews = pgTable(
 );
 
 export { relayThreadCurrentQueues } from "./threadQueueSchema.ts";
+export {
+  relayBoards,
+  relayBoardStages,
+  relayBoardCards,
+  relayBoardStageVisits,
+  relayBoardCardStatusWrites,
+  relayBoardCardVms,
+} from "./boardSchema.ts";
 
 /** Native workflow sources deliberately do not share personal MCP credentials. */
 export const relayWorkflowConnections = pgTable(
@@ -2898,6 +2926,12 @@ export const relayWorkflowOccurrences = pgTable(
     index("workflow_linear_status_occurrence")
       .on(t.applicationId, t.workspaceId, sql`(${t.facts}->>'issueId')`, t.occurredAt)
       .where(sql`${t.facts} ? 'launchpadStatusWrite'`),
+    index("workflow_occurrence_issue_update").on(
+      t.applicationId,
+      t.workspaceId,
+      sql`(${t.facts}->>'issueId')`,
+      sql`(${t.facts}->>'issueUpdatedAt')`,
+    ),
   ],
 );
 export const relayWorkflowLinearStatus = pgTable("relay_workflow_linear_status", {

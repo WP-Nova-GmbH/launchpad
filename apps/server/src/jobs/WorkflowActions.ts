@@ -27,7 +27,8 @@ import {
   type OwnedCommand,
 } from "../processRunner.ts";
 import type { WorkflowRun, WorkflowActionRecord } from "./WorkflowRunStore.ts";
-import { jobBranchName } from "./Layers/JobRunner.ts";
+import { workflowPullMarker } from "@t3tools/shared/workflowStorage";
+import { existingWorkflowPull, workflowRunBranch, workflowRunPullMarker } from "./workflowCard.ts";
 import { workflowPushNeedsLfsUpload } from "./WorkflowPushLfs.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
 import {
@@ -161,11 +162,6 @@ export const readWorkflowHead = Effect.fn("WorkflowCheckout.head")(function* (
 export class WorkflowActions extends Context.Reference<{
   readonly available: Effect.Effect<boolean>;
   readonly vmAvailable?: Effect.Effect<boolean>;
-  readonly canOpenPullRequest?: (input: {
-    readonly cwd: string;
-    readonly remoteName: string;
-    readonly remoteUrl: string;
-  }) => Effect.Effect<boolean>;
   readonly execute: (id: string, io: WorkflowActionIO) => Effect.Effect<void, WorkflowActionError>;
   readonly recover: (io: WorkflowActionIO) => Effect.Effect<boolean, WorkflowActionError>;
 }>("t3/jobs/WorkflowActions", {
@@ -246,17 +242,17 @@ export const make = Effect.gen(function* () {
         return yield* new WorkflowActionError({ message: "This workflow no longer owns its VM." });
     } else {
       yield* (
-        workflowRunOrigin(run).kind === "automation"
-          ? access.requireWorkflowProject({
+        workflowRunOrigin(run).kind === "manual"
+          ? access.requireProject(
+              { user: { userId: run.userId!, displayName: null, imageUrl: null } },
+              run.runtime.projectId,
+            )
+          : access.requireWorkflowProject({
               organizationId: run.workflow.organizationId,
               repositoryId: run.workflow.repositoryId,
               projectId: run.runtime.projectId,
               repositoryCanonicalKey: run.repositoryCanonicalKey,
             })
-          : access.requireProject(
-              { user: { userId: run.userId!, displayName: null, imageUrl: null } },
-              run.runtime.projectId,
-            )
       ).pipe(Effect.mapError(error));
     }
     if (
@@ -535,7 +531,7 @@ export const make = Effect.gen(function* () {
         return yield* new WorkflowActionError({ message: "The publishing action changed." });
       const cwd = run.worktreePath!;
       const { remoteName, remoteUrl } = run.publication!;
-      const branch = jobBranchName(run.jobId, run.jobBranchPrefix);
+      const branch = workflowRunBranch(run);
       const vm = run.runtime.kind === "vm" ? io.vmPublishing : undefined;
       const github = !vm && isGitHubHttpsRemote(remoteUrl);
       const verifyCommand = <A, E>(effect: Effect.Effect<A, E>) =>
@@ -1123,7 +1119,7 @@ export const make = Effect.gen(function* () {
             });
           const { raw } = yield* approvedObject(pushed, head);
           yield* catchUp(pushed, head, raw);
-          const marker = `<!-- launchpad-workflow-job:${run.jobId} -->`;
+          const marker = workflowRunPullMarker(run);
           const pullNumber = (url: string) => {
             const match =
               /^https:\/\/github\.com\/([a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+)\/pull\/([1-9][0-9]*)$/u.exec(
@@ -1153,17 +1149,16 @@ export const make = Effect.gen(function* () {
                 message: "The recorded PR no longer matches this job.",
               });
             }
-            const candidates = yield* protectedGit
-              .listPulls(readToken.token, branch)
-              .pipe(Effect.mapError(error));
-            if (
-              candidates.length > 1 ||
-              candidates.some((pr) => !checkedPull(pr) || !pr.body?.includes(marker))
-            )
+            const existing = existingWorkflowPull(
+              run,
+              yield* protectedGit.listPulls(readToken.token, branch).pipe(Effect.mapError(error)),
+              checkedPull,
+            );
+            if (existing === "conflict")
               return yield* new WorkflowActionError({
                 message: "Existing pull requests for this branch need attention before retrying.",
               });
-            return candidates[0] ?? null;
+            return existing;
           });
           let pull = yield* lookup();
           if (!pull) {
@@ -1323,7 +1318,7 @@ export const make = Effect.gen(function* () {
         if (observed.split(/\s/)[0] !== head)
           return yield* new WorkflowActionError({ message: "The published job branch changed." });
         const provider = yield* prProvider({ cwd, ...publication });
-        const marker = `<!-- launchpad-workflow-job:${run.jobId} -->`;
+        const marker = workflowPullMarker({ jobId: run.jobId });
         const matches = (request: import("@t3tools/contracts").ChangeRequest) => {
           try {
             const url = new URL(request.url);
@@ -1659,11 +1654,6 @@ export const make = Effect.gen(function* () {
     (effect) => effect.pipe(Effect.catchCause((cause) => Effect.fail(error(Cause.squash(cause))))),
   );
   return WorkflowActions.of({
-    canOpenPullRequest: (input) =>
-      prProvider(input).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      ),
     vmAvailable: Effect.gen(function* () {
       const reviewRepo = yield* WorkflowReviewGitDirectory;
       const commandLauncher = native.vmPublishing?.commandLauncher;

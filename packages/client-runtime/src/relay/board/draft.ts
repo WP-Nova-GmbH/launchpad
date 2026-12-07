@@ -1,0 +1,224 @@
+import {
+  BOARD_MAX_STAGES,
+  boardDefinitionError,
+  boardStageError,
+  type Board,
+  type BoardStage,
+} from "@t3tools/contracts/boards";
+import * as Equal from "effect/Equal";
+
+export interface BoardDraft {
+  readonly baseBranch: string | null;
+  readonly landingStageId: string;
+  readonly stages: ReadonlyArray<BoardStage>;
+}
+
+export const boardDraftOf = (board: Board): BoardDraft => ({
+  baseBranch: board.baseBranch,
+  landingStageId: board.landingStageId,
+  stages: board.stages,
+});
+
+const withoutHoldingRoutes = (stage: BoardStage): BoardStage =>
+  stage.steps.length === 0 ? { ...stage, routes: [], defaultRoute: null } : stage;
+
+const comparedDraft = (draft: BoardDraft) => ({
+  baseBranch: draft.baseBranch,
+  landingStageId: draft.landingStageId,
+  stages: draft.stages.map(withoutHoldingRoutes),
+});
+
+export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
+  Equal.equals(comparedDraft(left), comparedDraft(right));
+
+export function nextStageName(draft: BoardDraft) {
+  const taken = new Set(draft.stages.map((stage) => stage.name.toLowerCase()));
+  for (let index = 1; ; index++) {
+    const name = index === 1 ? "New stage" : `New stage ${index}`;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+}
+
+export function addStage(draft: BoardDraft, stageId: string, name = nextStageName(draft)) {
+  if (draft.stages.length >= BOARD_MAX_STAGES) return draft;
+  const stage: BoardStage = {
+    stageId,
+    name,
+    description: "",
+    steps: [],
+    routes: [],
+    defaultRoute: null,
+  };
+  return { ...draft, stages: [...draft.stages, stage] };
+}
+
+const withoutRoute = (stage: BoardStage, stageId: string): BoardStage => {
+  if (!stage.routes.includes(stageId)) return stage;
+  const routes = stage.routes.filter((route) => route !== stageId);
+  const defaultRoute = stage.defaultRoute === stageId ? (routes[0] ?? null) : stage.defaultRoute;
+  return { ...stage, routes, defaultRoute };
+};
+
+export function removeStage(draft: BoardDraft, stageId: string): BoardDraft {
+  const stages = draft.stages.filter((stage) => stage.stageId !== stageId);
+  const [first] = stages;
+  if (!first || stages.length === draft.stages.length) return draft;
+  return {
+    ...draft,
+    landingStageId: draft.landingStageId === stageId ? first.stageId : draft.landingStageId,
+    stages: stages.map((stage) => withoutRoute(stage, stageId)),
+  };
+}
+
+export function moveStage(draft: BoardDraft, stageId: string, offset: -1 | 1): BoardDraft {
+  const from = draft.stages.findIndex((stage) => stage.stageId === stageId);
+  const to = from + offset;
+  const moving = draft.stages[from];
+  if (from < 0 || to < 0 || to >= draft.stages.length || !moving) return draft;
+  const stages = draft.stages.filter((stage) => stage.stageId !== stageId);
+  stages.splice(to, 0, moving);
+  return { ...draft, stages: orderRoutes(stages) };
+}
+
+function orderRoutes(stages: ReadonlyArray<BoardStage>) {
+  const position = new Map(stages.map((stage, index) => [stage.stageId, index]));
+  const byPosition = (left: string, right: string) =>
+    (position.get(left) ?? 0) - (position.get(right) ?? 0);
+  return stages.map((stage) => ({ ...stage, routes: [...stage.routes].sort(byPosition) }));
+}
+
+const changeStage = (
+  draft: BoardDraft,
+  stageId: string,
+  change: (stage: BoardStage) => BoardStage,
+): BoardDraft => ({
+  ...draft,
+  stages: draft.stages.map((stage) => (stage.stageId === stageId ? change(stage) : stage)),
+});
+
+export const renameStage = (draft: BoardDraft, stageId: string, name: string) =>
+  changeStage(draft, stageId, (stage) => ({ ...stage, name }));
+
+export const describeStage = (draft: BoardDraft, stageId: string, description: string) =>
+  changeStage(draft, stageId, (stage) => ({ ...stage, description }));
+
+function neighbourOf(draft: BoardDraft, stageId: string) {
+  const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
+  return (draft.stages[index + 1] ?? draft.stages[index - 1])?.stageId ?? null;
+}
+
+export function setStageSteps(
+  draft: BoardDraft,
+  stageId: string,
+  steps: BoardStage["steps"],
+): BoardDraft {
+  const neighbour = neighbourOf(draft, stageId);
+  return changeStage(draft, stageId, (stage) => {
+    if (steps.length === 0 || stage.steps.length > 0 || stage.routes.length > 0 || !neighbour)
+      return { ...stage, steps };
+    return { ...stage, steps, routes: [neighbour], defaultRoute: neighbour };
+  });
+}
+
+export function setStageRoutes(
+  draft: BoardDraft,
+  stageId: string,
+  routes: ReadonlyArray<string>,
+): BoardDraft {
+  const wanted = new Set(routes);
+  const ordered = draft.stages
+    .map((stage) => stage.stageId)
+    .filter((id) => id !== stageId && wanted.has(id));
+  return changeStage(draft, stageId, (stage) => ({
+    ...stage,
+    routes: ordered,
+    defaultRoute:
+      stage.defaultRoute !== null && ordered.includes(stage.defaultRoute)
+        ? stage.defaultRoute
+        : (ordered[0] ?? null),
+  }));
+}
+
+export const setDefaultRoute = (draft: BoardDraft, stageId: string, routeId: string) =>
+  changeStage(draft, stageId, (stage) =>
+    stage.routes.includes(routeId) ? { ...stage, defaultRoute: routeId } : stage,
+  );
+
+export const setLandingStage = (draft: BoardDraft, stageId: string): BoardDraft =>
+  draft.stages.some((stage) => stage.stageId === stageId)
+    ? { ...draft, landingStageId: stageId }
+    : draft;
+
+export const setBaseBranch = (draft: BoardDraft, baseBranch: string | null): BoardDraft => ({
+  ...draft,
+  baseBranch,
+});
+
+export interface BoardDraftProblem {
+  readonly message: string;
+  readonly stageId: string | null;
+  readonly stepId: string | null;
+}
+
+export interface BoardStepIssue {
+  readonly stepId: string;
+  readonly title: string;
+  readonly detail: string;
+}
+
+const atStage = (stage: BoardStage, message: string, stepId: string | null = null) => ({
+  message,
+  stageId: stage.stageId,
+  stepId,
+});
+
+function stageNameProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem | null {
+  const names = new Set<string>();
+  for (const [index, stage] of stages.entries()) {
+    if (!stage.name) return atStage(stage, `Stage ${index + 1} needs a name.`);
+    const key = stage.name.toLowerCase();
+    if (names.has(key))
+      return atStage(stage, `Each stage needs a unique name; "${stage.name}" is used twice.`);
+    names.add(key);
+  }
+  return null;
+}
+
+export function boardDraftProblem(
+  draft: BoardDraft,
+  stepIssue: (stage: BoardStage) => BoardStepIssue | null = () => null,
+): BoardDraftProblem | null {
+  const normalized = normalizedBoardDraft(draft);
+  const { stages } = normalized;
+  const nameProblem = stageNameProblem(stages);
+  if (nameProblem) return nameProblem;
+  if (draft.baseBranch !== null && !draft.baseBranch.trim())
+    return { message: "Enter a base branch name.", stageId: null, stepId: null };
+  const ids = new Set(stages.map((stage) => stage.stageId));
+  for (const stage of stages) {
+    const error = boardStageError(stage, ids);
+    if (error) return atStage(stage, error);
+  }
+  const definitionError = boardDefinitionError(normalized);
+  if (definitionError) return { message: definitionError, stageId: null, stepId: null };
+  for (const stage of stages) {
+    const issue = stage.steps.length > 0 ? stepIssue(stage) : null;
+    if (issue)
+      return atStage(
+        stage,
+        `"${stage.name}", step "${issue.title.trim() || "Untitled step"}": ${issue.detail}`,
+        issue.stepId,
+      );
+  }
+  return null;
+}
+
+export const normalizedBoardDraft = (draft: BoardDraft): BoardDraft => ({
+  ...draft,
+  baseBranch: draft.baseBranch?.trim() || null,
+  stages: draft.stages.map((stage) => ({
+    ...withoutHoldingRoutes(stage),
+    name: stage.name.trim(),
+    description: stage.description.trim(),
+  })),
+});

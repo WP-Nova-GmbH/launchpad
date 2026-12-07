@@ -1,7 +1,7 @@
 import type { RelayWorkflowVmFollowUp } from "@t3tools/contracts/relay";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { Link, useLocation, useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import {
@@ -22,7 +22,6 @@ import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
 import { WorkflowOutcome } from "./WorkflowOutcome";
 import { useWorkflowClient, workflowError } from "./workflowState";
-import { workflowRunsReturnForJob } from "./workflowRunsNavigation";
 
 const pendingStatus = {
   waiting_capacity: { title: "Waiting for a VM slot", icon: ClockIcon },
@@ -41,6 +40,7 @@ type FollowUpState =
 export function WorkflowVmFollowUpButton({
   scope,
   jobId,
+  cardId,
   title,
   organizationAdmin,
   onWorkspaceUnavailable,
@@ -49,6 +49,7 @@ export function WorkflowVmFollowUpButton({
 }: {
   scope: WorkflowScope;
   jobId: string;
+  cardId?: string | undefined;
   title: string;
   organizationAdmin: boolean;
   onWorkspaceUnavailable?: () => void;
@@ -56,8 +57,6 @@ export function WorkflowVmFollowUpButton({
   runDetailsFallback?: boolean;
 }) {
   const navigate = useNavigate();
-  const runsReturn = useLocation({ select: ({ state }) => state.workflowRunsReturn });
-  const returnContext = workflowRunsReturnForJob(scope, jobId, runsReturn);
   const call = useWorkflowClient(scope);
   const connect = useAtomCommand(connectWorkflowVmFollowUp, { reportFailure: false });
   const request = useRef<symbol | null>(null);
@@ -110,6 +109,7 @@ export function WorkflowVmFollowUpButton({
         jobId,
         threadId: result.threadId,
         workflowVmFollowUpGeneration: result.generation,
+        ...(cardId ? { cardId } : {}),
       };
       setState({ state: "opening" });
       const connection = await connect({ ...result, title, origin });
@@ -118,13 +118,10 @@ export function WorkflowVmFollowUpButton({
       await navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId: result.environmentId, threadId: result.threadId },
-        state: {
-          workflowOrigin: origin,
-          ...(returnContext ? { workflowRunsReturn: returnContext } : {}),
-        },
+        state: { workflowOrigin: origin },
       });
     },
-    [connect, jobId, navigate, onWorkspaceUnavailable, returnContext, scope, title],
+    [cardId, connect, jobId, navigate, onWorkspaceUnavailable, scope, title],
   );
 
   const fail = useCallback(
@@ -200,7 +197,7 @@ export function WorkflowVmFollowUpButton({
       tone = "warning";
       if (organizationAdmin) {
         detail =
-          "Reconnect the run’s original Codex account. Then open this run from Workflows → Runs and select Continue in VM.";
+          "Reconnect the run’s original Codex account. Then open this run again and select Continue in VM.";
       } else {
         heading = "Waiting for Codex reconnection";
         detail = "Ask an organization admin to reconnect the run’s original Codex account.";
@@ -254,7 +251,6 @@ export function WorkflowVmFollowUpButton({
                   <Link
                     to="/workflows/$repositoryId/jobs/$jobId"
                     params={{ repositoryId: scope.repositoryId, jobId }}
-                    state={returnContext ? { workflowRunsReturn: returnContext } : {}}
                   />
                 }
               >

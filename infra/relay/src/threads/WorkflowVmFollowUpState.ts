@@ -3,6 +3,8 @@ import * as Effect from "effect/Effect";
 import { requireWorkflowVmFollowUpActor } from "../jobs/WorkflowVmFollowUpAccess.ts";
 import { tenancyConflict } from "../http/tenancyErrors.ts";
 
+export const CARD_VM_WAKE_ACTOR = "board";
+
 /** Use with placement t and workflow job j in scope. */
 export const workflowVmExecutionReleased = (
   sql: PgClient,
@@ -19,10 +21,17 @@ export const latestWorkflowVmSavedDiskRestore = (sql: PgClient) => sql`
     AND attempt.phase IN ('aborted','completed')
   ORDER BY attempt.created_at DESC,attempt.operation_id DESC LIMIT 1`;
 
+export const cardVmWake = (sql: PgClient) => sql`EXISTS (
+  SELECT 1 FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
+  JOIN relay_workflow_jobs attach ON attach.job_id=cv.attach_job_id
+  WHERE f.actor_user_id IS NULL AND cv.thread_id=t.thread_id AND cv.wake_operation_id=f.operation_id
+    AND card.state='open' AND attach.job_id<>j.job_id AND attach.status='queued'
+    AND attach.pending_control IS NULL AND attach.record->'runtime'='null'::jsonb
+    AND attach.record#>>'{origin,cardId}'=cv.card_id)`;
+
 /** Capacity selection and admission share this test. The resume/restore workers recheck role. */
 export const hasWorkflowVmFollowUpRequest = (sql: PgClient) => sql`EXISTS (
   SELECT 1 FROM relay_workflow_vm_follow_ups f
-  JOIN relay_organization_members m ON m.user_id=f.actor_user_id AND m.organization_id=t.organization_id
   WHERE f.job_id=j.job_id AND f.operation_id=c.operation_id AND f.allocation_id=a.allocation_id
     AND f.generation=t.generation AND f.reclaim_operation_id IS NULL
     AND ${workflowVmExecutionReleased(sql)}
@@ -39,9 +48,11 @@ export const hasWorkflowVmFollowUpRequest = (sql: PgClient) => sql`EXISTS (
                 AND a.compute_ref IS NULL AND c.compute_ref IS NULL AND r.boot_create_started_at IS NULL
                 AND r.boot_receipt IS NULL AND r.boot_recovery_started_at IS NULL
                 AND r.boot_ingress_recovery_claim_id IS NULL)))))
-    AND (m.role='admin' OR EXISTS(SELECT 1 FROM relay_repository_access grant_access
-      WHERE grant_access.user_id=m.user_id AND grant_access.organization_id=t.organization_id
-        AND grant_access.repository_id=t.repository_id))
+    AND (${cardVmWake(sql)} OR EXISTS(SELECT 1 FROM relay_organization_members m
+      WHERE m.user_id=f.actor_user_id AND m.organization_id=t.organization_id
+        AND (m.role='admin' OR EXISTS(SELECT 1 FROM relay_repository_access grant_access
+          WHERE grant_access.user_id=m.user_id AND grant_access.organization_id=t.organization_id
+            AND grant_access.repository_id=t.repository_id))))
 )`;
 
 const readWorkflowVmFollowUpRequest = Effect.fnUntraced(function* (
@@ -49,7 +60,7 @@ const readWorkflowVmFollowUpRequest = Effect.fnUntraced(function* (
   scope: { jobId: string; organizationId: string; repositoryId: string },
   operationId?: string,
 ) {
-  const [request] = yield* sql<{ operationId: string; userId: string }>`SELECT
+  const [request] = yield* sql<{ operationId: string; userId: string | null }>`SELECT
     f.operation_id AS "operationId",f.actor_user_id AS "userId"
     FROM relay_workflow_vm_follow_ups f
     JOIN relay_workflow_jobs j ON j.job_id=f.job_id
@@ -58,7 +69,8 @@ const readWorkflowVmFollowUpRequest = Effect.fnUntraced(function* (
     JOIN relay_thread_placements t ON t.workflow_job_id=j.job_id AND t.organization_id=j.organization_id
       AND t.repository_id=j.repository_id AND t.audience='repository'
     WHERE f.job_id=${scope.jobId} AND j.organization_id=${scope.organizationId} AND j.repository_id=${scope.repositoryId}
-      AND f.generation=t.generation AND f.operation_id IS NOT NULL AND f.actor_user_id IS NOT NULL
+      AND f.generation=t.generation AND f.operation_id IS NOT NULL
+      AND (f.actor_user_id IS NOT NULL OR ${cardVmWake(sql)})
       AND f.reclaim_operation_id IS NULL AND ${workflowVmExecutionReleased(sql)}
       AND NOT EXISTS(SELECT 1 FROM relay_thread_deletions d WHERE d.thread_id=t.thread_id)
       ${operationId === undefined ? sql`` : sql`AND f.operation_id=${operationId}`}
@@ -73,8 +85,11 @@ export const authorizeWorkflowVmFollowUpRequest = Effect.fnUntraced(function* (
 ) {
   const request = yield* readWorkflowVmFollowUpRequest(sql, scope, operationId);
   if (!request) return null;
+  if (request.userId === null)
+    return { operationId: request.operationId, userId: CARD_VM_WAKE_ACTOR };
+  const followUp = { operationId: request.operationId, userId: request.userId };
   return yield* requireWorkflowVmFollowUpActor(sql, scope, request.userId).pipe(
-    Effect.as(request),
+    Effect.as(followUp),
     Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)),
   );
 });

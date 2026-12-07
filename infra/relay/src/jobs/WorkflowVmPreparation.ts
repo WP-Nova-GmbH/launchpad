@@ -1,14 +1,15 @@
-import { ProviderDriverKind, ThreadId, defaultInstanceIdForDriver } from "@t3tools/contracts";
+import { ThreadId } from "@t3tools/contracts";
 import { RelayThreadVmInitialThread } from "@t3tools/contracts/relay";
 import {
-  WORKFLOW_VM_DEFAULT_CODEX_MODEL,
-  WORKFLOW_VM_DEFAULT_CODEX_REASONING_EFFORT,
   isTerminalWorkflowJob,
-  workflowCommitSubjectStartIssue,
   type RepositoryWorkflow,
   type WorkflowQueueReason,
 } from "@t3tools/contracts/workflows";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import {
+  LAUNCHPAD_JOB_BRANCH_PREFIX,
+  cardBranchName,
+  jobBranchName,
+} from "@t3tools/shared/workflowStorage";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,6 +17,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
+import { advanceCardVmJob, cardIsOpen } from "../boards/CardVm.ts";
+import { readCardRebuildSource } from "../boards/CardVmRebuild.ts";
+import { cardVmEstablished, resetUnusedCardPlacement, saveCardVm } from "../boards/CardVmRecord.ts";
+import { cardThreadId } from "../boards/CardVmSql.ts";
 import { RelayConfiguration } from "../Config.ts";
 import { RelayDb } from "../db.ts";
 import { GithubApp } from "../tenancy/GithubApp.ts";
@@ -33,7 +38,7 @@ import {
   WorkflowRunConfigurationError,
 } from "./WorkflowRunConfiguration.ts";
 import { Workflows, WorkflowPersistenceError, type WorkflowJobRecord } from "./Workflows.ts";
-import { vmWorkflowDefinitionIssue } from "./WorkflowTarget.ts";
+import { readVmRunDefinition } from "./WorkflowVmDefinition.ts";
 import { recheckWorkflowVmGitHub, resolveWorkflowVmGitHub } from "./WorkflowVmGithub.ts";
 
 const unavailable = () => new WorkflowRunConfigurationError({ reason: "unavailable" });
@@ -71,6 +76,17 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
           AND a.allocation_id=${job.jobId} AND a.organization_id=${row.organizationId}
           AND a.resource_kind='organization_workflow'`
         : [];
+    const cardId = job.origin?.kind === "board" ? job.origin.cardId : undefined;
+    if (
+      cardId !== undefined &&
+      !preparation &&
+      (job.runtime?.kind === "vm" || (yield* cardVmEstablished(sql, cardId, job.jobId)))
+    ) {
+      const advanced = yield* advanceCardVmJob(row, expectedLease, cardId);
+      if (advanced !== "rebuild") return advanced;
+    }
+    const runtimeThreadId =
+      job.runtime?.kind === "vm" ? job.runtime.threadId : `workflow:${job.jobId}`;
     // Setup failure and its deleting fence commit together. Later cancels cannot change that outcome.
     const checkoutFailed = job.startAttempted === false && preparation?.setupPhase === "failed";
     const createRejected =
@@ -80,11 +96,13 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
     const operation = row.pendingControl?.response.operation;
     const acknowledgedCancellation =
       job.vmCancellationConfirmed === true || job.progress?.status === "cancelling";
-    const cancelPaused =
+    const pausedCancellation =
       preparation?.allocationState === "paused" &&
       preparation.capacityState === "released" &&
       preparation.nativePauseConfirmed &&
       (acknowledgedCancellation || operation === "cancel" || operation === "retry_cancellation");
+    const cancelPaused =
+      pausedCancellation && !(cardId !== undefined && (yield* cardIsOpen(sql, cardId)));
     if (
       job.status === "cancelling" &&
       job.runtime?.kind === "vm" &&
@@ -120,7 +138,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
               expectedLease,
             )).record;
           const [placement] = yield* sql`SELECT thread_id FROM relay_thread_placements
-          WHERE workflow_job_id=${job.jobId} AND generation=1 AND thread_id=${`workflow:${job.jobId}`} FOR NO KEY UPDATE`;
+          WHERE workflow_job_id=${job.jobId} AND generation=1 AND thread_id=${runtimeThreadId} FOR NO KEY UPDATE`;
           if (!placement) return job;
           const [allocation] = yield* sql<{
             state: string;
@@ -129,7 +147,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
           }>`
           SELECT state,compute_ref AS "computeRef",native_paused_generation AS "nativePausedGeneration"
           FROM relay_thread_vm_allocations
-          WHERE allocation_id=${job.jobId} AND thread_id=${`workflow:${job.jobId}`}
+          WHERE allocation_id=${job.jobId} AND thread_id=${runtimeThreadId}
             AND resource_kind='organization_workflow' FOR UPDATE`;
           const [provision] = yield* sql<{
             phase: string;
@@ -361,7 +379,9 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
     if (automatic && settings.workflowExecutionEnabled !== true)
       return yield* blocked("vm_execution_disabled");
     const operationId = job.jobId;
-    const threadId = ThreadId.make(`workflow:${job.jobId}`);
+    const threadId = ThreadId.make(
+      cardId === undefined ? `workflow:${job.jobId}` : cardThreadId(cardId),
+    );
     const identity = {
       jobId: job.jobId,
       organizationId: row.organizationId,
@@ -378,6 +398,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
             AND revision=${row.revision} AND lease_until=${expectedLease}
             AND lease_until::timestamptz>clock_timestamp() FOR NO KEY UPDATE`;
         if (!current) return yield* unavailable();
+        if (cardId !== undefined) yield* resetUnusedCardPlacement(sql, cardId, job.jobId);
         yield* makeThreadPlacementStore(sql).prepareWorkflow({
           ...identity,
           workflowJobId: job.jobId,
@@ -421,57 +442,33 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
         expectedLease,
       )).record;
     });
-    const definition = yield* store.get(job.workflowId);
-    if (!definition || definition.archived || definition.definition.target.kind !== "vm")
-      return job;
-    const subjectIssue = !automatic && workflowCommitSubjectStartIssue(definition.definition);
-    if (subjectIssue)
+    const resolved = yield* readVmRunDefinition(job, automatic, settings.workflowModelCatalog);
+    if (resolved.kind === "missing") return job;
+    if (resolved.kind === "rejected")
       return (yield* store.rejectQueuedVmStart(
         row,
-        definition.revision,
-        subjectIssue,
+        resolved.definition.revision,
+        resolved.issue,
         expectedLease,
       )).record;
-    const publishing = definition.definition.steps.some((step) => step.kind === "action");
-    const modelIssue = vmWorkflowDefinitionIssue(
-      definition.definition.target.baseBranch,
-      definition.definition.steps,
-      settings.workflowModelCatalog ?? null,
-    );
-    if (!settings.workflowModelCatalog || modelIssue)
-      return yield* block(modelIssue ?? "Verify the workflow VM build before starting this run.");
-    const firstAgent = definition.definition.steps.find((step) => step.kind === "agent");
-    const managedDefault = {
-      instanceId: defaultInstanceIdForDriver(ProviderDriverKind.make("codex")),
-      model: WORKFLOW_VM_DEFAULT_CODEX_MODEL,
-      options: [{ id: "reasoningEffort", value: WORKFLOW_VM_DEFAULT_CODEX_REASONING_EFFORT }],
-    };
-    const initialModel = firstAgent?.modelSelection ?? managedDefault;
-    // Generic project creation leaves its default model unset. Freeze each Agent's
-    // effective model here so the guest can start with the admitted selection.
-    const workflow: RepositoryWorkflow = {
-      ...definition,
-      definition: {
-        ...definition.definition,
-        steps: definition.definition.steps.map((step) =>
-          step.kind === "agent" && step.modelSelection === null
-            ? { ...step, modelSelection: managedDefault }
-            : step,
-        ),
-      },
-    };
+    if (resolved.kind === "blocked") return yield* block(resolved.detail);
+    const { definition, workflow, publishing, initialModel, baseBranch } = resolved;
     if (!(yield* capacity.hasWorkflowSlot(settings.hostId, row.organizationId))) return job;
     const app = yield* Effect.serviceOption(GithubApp);
     if (Option.isNone(app)) return yield* block("Configure the organization's GitHub App.");
     const git = yield* resolveWorkflowVmGitHub({
       ...identity,
-      baseBranch: definition.definition.target.baseBranch,
+      baseBranch,
       publishingSteps: definition.definition.steps,
     }).pipe(
       Effect.provideService(GithubApp, app.value),
       Effect.catchTag("WorkflowInvalidError", ({ message }) => block(message)),
     );
     if ("jobId" in git) return git;
+    const card = cardId === undefined ? null : yield* readCardRebuildSource(sql, cardId);
+    if (card?.kind === "wait") return job;
+    const rebuild = card?.kind === "rebuild" ? card : null;
+    const commitSha = rebuild?.baseCommit ?? git.commitSha;
 
     const box = yield* RelaySecretBox;
     const linearWorkflow = Option.getOrUndefined(
@@ -502,8 +499,10 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
           (allocation_id,operation_id,generation,workflow_snapshot)
           VALUES (${job.jobId},${operationId},1,${sql.json({
             ...git,
+            commitSha,
             templateBuildId: settings.templateBuildId,
             ...(publishing ? { workflowPublishing: true } : {}),
+            ...(cardId === undefined ? {} : { cardId }),
           })})`;
         const timestamp = DateTime.formatIso(yield* DateTime.now);
         const initialState = yield* encodeInitialThread({
@@ -513,8 +512,23 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
         });
         yield* sql`INSERT INTO relay_thread_vm_setups (allocation_id,canonical_key,branch,revision,initial_state)
           VALUES (${job.jobId},${git.canonicalKey},
-            ${jobBranchName(job.jobId, publishing ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined)},
-            ${git.commitSha},${initialState})`;
+            ${
+              cardId === undefined
+                ? jobBranchName(job.jobId, publishing ? LAUNCHPAD_JOB_BRANCH_PREFIX : undefined)
+                : cardBranchName(cardId)
+            },
+            ${commitSha},${initialState})`;
+        if (cardId !== undefined)
+          yield* saveCardVm(sql, {
+            cardId,
+            baseCommit: commitSha,
+            createdAt: timestamp,
+            rebuild: rebuild && {
+              allocationId: job.jobId,
+              resultId: rebuild.resultId,
+              patch: rebuild.patch,
+            },
+          });
         yield* store.updateJob(
           { ...row, repositoryCanonicalKey: git.canonicalKey },
           {

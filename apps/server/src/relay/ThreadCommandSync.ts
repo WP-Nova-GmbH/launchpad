@@ -18,6 +18,7 @@ import { stampCommandAuthor } from "../auth/RepositoryAccess.ts";
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import type { OrchestrationCommandReceiptRepositoryShape } from "../persistence/Services/OrchestrationCommandReceipts.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
+import { workflowFollowUpRefusal } from "../persistence/WorkflowThreadOwnership.ts";
 import type { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
 import type { ThreadHistoryOwner } from "./ThreadHistorySync.ts";
 import { OrganizationSkillDelivery } from "./OrganizationSkillDelivery.ts";
@@ -203,7 +204,7 @@ export function makeThreadCommandSync(
       } else if (!(yield* transport.authorizeFollowUp(owner, entry.actor.userId))) {
         receipt = yield* saveReceipt(delivery.commandId, {
           status: "rejected",
-          detail: "This workflow VM follow-up command is no longer authorized.",
+          detail: yield* workflowFollowUpRefusal(sql, threadId),
         });
       }
     }
@@ -245,7 +246,7 @@ export function makeThreadCommandSync(
       ) {
         receipt = yield* saveReceipt(delivery.commandId, {
           status: "rejected",
-          detail: "This workflow VM follow-up command is no longer authorized.",
+          detail: yield* workflowFollowUpRefusal(sql, threadId),
         });
         command = null;
       }

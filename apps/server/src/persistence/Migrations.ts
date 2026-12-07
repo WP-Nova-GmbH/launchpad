@@ -117,6 +117,7 @@ import Migration0094 from "./Migrations/094_WorkflowResults.ts";
 import Migration0095 from "./Migrations/095_RepairModelSelectionOptions.ts";
 import Migration0096 from "./Migrations/096_GitBackedThreadMove.ts";
 import Migration0097 from "./Migrations/097_ThinWorkspaceThreadMove.ts";
+import Migration0098 from "./Migrations/098_WorkflowCardJobs.ts";
 /**
  * Migration loader with all migrations defined inline.
  *
@@ -225,6 +226,7 @@ const migrationEntries = [
   [95, "RepairModelSelectionOptions", Migration0095],
   [96, "GitBackedThreadMove", Migration0096],
   [97, "ThinWorkspaceThreadMove", Migration0097],
+  [98, "WorkflowCardJobs", Migration0098],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

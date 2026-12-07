@@ -52,6 +52,7 @@ import {
   FolderIcon,
   FolderGit2Icon,
   FolderPlusIcon,
+  KanbanIcon,
   LinkIcon,
   MessageSquareIcon,
   MonitorIcon,
@@ -217,6 +218,7 @@ import {
 import type { Project } from "../types";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
+import { currentBoardRepository } from "~/components/boards/boardNavigation";
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 
@@ -2370,10 +2372,27 @@ function OpenCommandPaletteDialog(props: {
       kind: "action",
       value: "action:workflows",
       title: "Open workflows",
-      searchTerms: ["workflow", "automation", "jobs", "human review"],
-      icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
+      searchTerms: [
+        "workflow",
+        "jobs",
+        "human review",
+        "board",
+        "kanban",
+        "stages",
+        "cards",
+        "linear",
+        "issues",
+      ],
+      icon: <KanbanIcon className={ITEM_ICON_CLASS} />,
       run: async () => {
-        await navigate({ to: "/workflows" });
+        const repositoryId = currentBoardRepository(
+          organizationCatalog.data,
+          pathname,
+          contextualProjectRef,
+        );
+        await (repositoryId
+          ? navigate({ to: "/workflows/$repositoryId", params: { repositoryId } })
+          : navigate({ to: "/workflows" }));
       },
     });
 

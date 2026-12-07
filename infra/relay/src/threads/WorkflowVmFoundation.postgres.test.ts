@@ -110,7 +110,7 @@ import { refreshWorkflowJobForClient, respondToWorkflowJob } from "../http/Workf
 import { Workflows, type WorkflowDispatchScope, layer as workflows } from "../jobs/Workflows.ts";
 import { GithubApp, GithubRequestFailed } from "../tenancy/GithubApp.ts";
 import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntime.ts";
-import * as AutomaticOffers from "../workflowEvents/AutomaticOffer.ts";
+import * as AutomaticVmStarts from "../workflowEvents/AutomaticVmStart.ts";
 import { config as relayConfig } from "../workflowSources/test-fixture.ts";
 import {
   admitPortableThreadWork,
@@ -218,7 +218,7 @@ const seed = Effect.fnUntraced(function* (input: {
             },
           }
         : { kind: "manual", userId: ownerUserId },
-      requiredProtocol: 9,
+      requiredProtocol: 10,
       instruction: "Implement",
       status: "preparing",
       detail: null,
@@ -393,7 +393,7 @@ const refreshAutomaticVm = (
 ) =>
   refreshWorkflowJob(f.workflowJobId).pipe(
     Effect.provide(
-      Layer.merge(AutomaticOffers.layer, workflowVmPreparationLayer).pipe(
+      Layer.merge(AutomaticVmStarts.layer, workflowVmPreparationLayer).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
             Layer.mock(EnvironmentConnector)({ dispatchJob }),
@@ -528,6 +528,225 @@ const finishedFollowUp = (
     ),
   };
 };
+
+const seedClassicPublishing = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof activeWorkflow>>,
+) {
+  const canonicalKey = `github.com/acme/classic-${f.workflowJobId}`;
+  const [stored] = yield* f.sql<{ record: RepositoryWorkflowJob }>`SELECT record
+    FROM relay_workflow_jobs WHERE job_id=${f.workflowJobId}`;
+  const saved = stored!.record.workflow!;
+  const workflow = {
+    ...saved,
+    definition: {
+      ...saved.definition,
+      steps: [
+        ...saved.definition.steps,
+        { kind: "review", id: "review", title: "Review", role: "maintainer" },
+        { kind: "action", id: "push", title: "Push", action: "push" },
+      ],
+    },
+  } satisfies RepositoryWorkflowJob["workflow"];
+  yield* f.sql`INSERT INTO relay_organizations VALUES(${f.organizationId},'Test','2026','2026')`;
+  yield* f.sql`INSERT INTO relay_organization_members VALUES(${f.organizationId},${f.ownerUserId},'admin','2026','2026')`;
+  yield* f.sql`INSERT INTO relay_repository_workflows (workflow_id,repository_id,revision,record)
+    VALUES (${workflow.workflowId},${f.repositoryId},2,${f.sql.json({ ...workflow, revision: 2, archived: true })})`;
+  const installationId = `${NodeCrypto.randomInt(1_000_000, 1_000_000_000)}`;
+  yield* f.sql`INSERT INTO relay_github_installations VALUES
+    (${f.organizationId},${installationId},'acme','Organization',${f.ownerUserId},'2026','2026')`;
+  yield* f.sql`INSERT INTO relay_repository_aliases (canonical_key,repository_id,organization_id,created_at)
+    VALUES (${canonicalKey},${f.repositoryId},${f.organizationId},'2026')`;
+  yield* f.sql`UPDATE relay_thread_vm_provisions SET workflow_snapshot=workflow_snapshot ||
+    jsonb_build_object('canonicalKey',${canonicalKey}::text,'installationId',${installationId}::text,
+      'workflowPublishing',true)
+    WHERE allocation_id=${f.allocationId}`;
+  return { workflow, canonicalKey };
+});
+
+const seedClassicReview = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof activeWorkflow>>,
+) {
+  const { workflow, canonicalKey } = yield* seedClassicPublishing(f);
+  const turnId = "agent-turn";
+  const checkpoint = {
+    checkpointId: "review-result",
+    turnId,
+    checkpointRef: "refs/t3/result",
+    checkpointTurnCount: 1,
+  };
+  const tree = "c".repeat(40);
+  const parent = "a".repeat(40);
+  yield* f.sql`INSERT INTO relay_workflow_saved_results
+    (result_id,job_id,thread_id,turn_id,revision,result,native_checkpoint_operation_id)
+    VALUES (${NodeCrypto.randomUUID()},${f.workflowJobId},${f.threadId},${turnId},1,${f.sql.json({
+      resultId: NodeCrypto.randomUUID(),
+      stepId: "agent",
+      turnId,
+      turnCount: 1,
+      outcome: "completed",
+      createdAt: "2026-11-18T13:00:00Z",
+      checkpointRef: checkpoint.checkpointRef,
+      baselineCommitId: parent,
+      commitId: "b".repeat(40),
+      treeId: tree,
+      patch: {
+        artifactId: NodeCrypto.randomUUID(),
+        sha256: "e".repeat(64),
+        sizeBytes: 0,
+      },
+    } satisfies WorkflowSavedResult)},${NodeCrypto.randomUUID()})`;
+  const review: NonNullable<RepositoryWorkflowJob["progress"]> = {
+    status: "awaiting_review",
+    revision: 2,
+    generation: 1,
+    threadId: ThreadId.make(f.threadId),
+    detail: null,
+    stepId: "review",
+    checkpoint,
+  };
+  yield* f.sql`UPDATE relay_workflow_jobs SET status='awaiting_review',
+    repository_canonical_key=${canonicalKey},
+    pending_control=${f.sql.json({
+      userId: f.ownerUserId,
+      response: {
+        operation: "approve",
+        checkpointId: checkpoint.checkpointId,
+        expectedRevision: review.revision,
+      },
+    })},
+    record=record || ${f.sql.json({ status: "awaiting_review", progress: review, workflow })}
+    WHERE job_id=${f.workflowJobId}`;
+  const action: WorkflowVmPublishingRequest["action"] = {
+    actionId: `workflow:${f.workflowJobId}:action:push:1`,
+    stepId: "push",
+    stepGeneration: 1,
+    operation: "push",
+    resultTurnId: turnId,
+    checkpointRef: checkpoint.checkpointRef,
+    tree,
+    parent,
+    commitSha: null,
+    oldRemoteSha: null,
+    pullRequestUrl: null,
+  };
+  return { action, review };
+});
+
+const pushAfterReview = (
+  action: WorkflowVmPublishingRequest["action"],
+  review: NonNullable<RepositoryWorkflowJob["progress"]>,
+) => {
+  const pushAction = {
+    actionId: action.actionId,
+    stepId: "push",
+    generation: 1,
+    operation: "push",
+    state: "running",
+    detail: null,
+    commitSha: null,
+    pullRequestUrl: null,
+    retryable: false,
+  } as const;
+  const pushing = {
+    ...review,
+    status: "running" as const,
+    revision: 3,
+    stepId: "push",
+    checkpoint: null,
+    actions: [pushAction],
+  };
+  return { pushAction, pushing };
+};
+
+const refreshAsMaintainer = (
+  f: Effect.Success<ReturnType<typeof activeWorkflow>>,
+  progressFor: (operation: string) => NonNullable<RepositoryWorkflowJob["progress"]>,
+) =>
+  refreshWorkflowJob(f.workflowJobId).pipe(
+    Effect.provide([
+      workflows,
+      Layer.mock(EnvironmentConnector)({
+        dispatchJob: (input) =>
+          Effect.sync(() => ({
+            accepted: true,
+            workflowResult: {
+              protocol: 10,
+              outcome: "accepted",
+              detail: null,
+              progress: progressFor(input.workflowControl!.operation),
+            },
+          })),
+      }),
+      Layer.mock(Organizations)({
+        getMembershipForUser: ({ userId }) =>
+          Effect.succeed({
+            userId,
+            role: "admin",
+            joinedAt: "now",
+            organization: {
+              organizationId: f.organizationId,
+              name: "Test",
+              createdAt: "now",
+            },
+          }),
+      }),
+      Layer.mock(Repositories)({
+        getById: () =>
+          Effect.succeed({
+            repositoryId: f.repositoryId,
+            organizationId: f.organizationId,
+            name: "Test",
+            canonicalKeys: [],
+            createdAt: "now",
+          }),
+        getAccess: () => Effect.succeed("maintainer"),
+      }),
+    ]),
+  );
+
+const classicVmPublishing = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof activeWorkflow>>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "classic-vm-publish-" });
+  const bot = {
+    name: "launchpad[bot]",
+    email: "launchpad[bot]@users.noreply.github.com",
+  };
+  const credential = { token: "fixture-token", expiresAt: "2099-01-01T00:00:00Z" };
+  const minted: Array<string | undefined> = [];
+  const publishing = (
+    requested: WorkflowVmPublishingRequest["action"],
+    request: WorkflowVmPublishingRequest["request"],
+  ) =>
+    handleWorkflowVmPublishing({
+      ...f.owner,
+      jobId: f.workflowJobId,
+      action: requested,
+      request,
+      vmPublishingProtocol: WORKFLOW_VM_PUBLISHING_PROTOCOL,
+    }).pipe(
+      Effect.provideService(RelayEnvironmentPrincipal, f.principal),
+      Effect.provideService(ThreadArtifactObjectStorage, makeLocalThreadArtifactObjects(fs, root)),
+      Effect.provide(
+        Layer.mock(GithubApp)({
+          gitMetadata: Effect.succeed({
+            status: "ready",
+            appId: "42",
+            appSlug: "launchpad",
+            botUserId: 42,
+            ...bot,
+          }),
+          mintRepositoryToken: (input) =>
+            Effect.sync(() => {
+              minted.push(input.access);
+              return credential;
+            }),
+        }),
+      ),
+    );
+  return { publishing, minted, credential, bot };
+});
 
 describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Postgres)", () => {
   it.layer(services)((it) => {
@@ -1821,7 +2040,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                     return {
                       accepted: true,
                       workflowResult: {
-                        protocol: 9,
+                        protocol: 10,
                         outcome: "accepted" as const,
                         detail: null,
                         progress:
@@ -2920,7 +3139,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               dispatched.push(input.workflowControl!.operation);
               return {
                 accepted: false,
-                workflowResult: { protocol: 9, outcome: "missing", detail: null, progress: null },
+                workflowResult: { protocol: 10, outcome: "missing", detail: null, progress: null },
               };
             }),
           );
@@ -2984,7 +3203,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               return {
                 accepted: false,
                 workflowResult: {
-                  protocol: 9,
+                  protocol: 10,
                   actions: ["push"],
                   outcome: "missing",
                   detail: null,
@@ -3035,14 +3254,14 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   });
                 return {
                   accepted: false,
-                  workflowResult: { protocol: 9, outcome: "busy", detail: null, progress: null },
+                  workflowResult: { protocol: 10, outcome: "busy", detail: null, progress: null },
                 } as const;
               }
               return statusConfirmed
                 ? ({
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "accepted",
                       detail: null,
                       progress: {
@@ -3057,7 +3276,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                 : ({
                     accepted: false,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "missing",
                       detail: null,
                       progress: null,
@@ -3121,7 +3340,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               return {
                 accepted: false,
                 workflowResult: {
-                  protocol: 9,
+                  protocol: 10,
                   outcome: operation === "start" ? "invalid_configuration" : "missing",
                   detail: operation === "start" ? detail : null,
                   progress: null,
@@ -3187,7 +3406,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   return {
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "cancelled",
                       detail: null,
                       progress: null,
@@ -4935,6 +5154,67 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
       ).pipe(Effect.provide(NodeFileSystem.layer)),
     );
 
+    it.effect("answers a Review, publishes and finishes a VM run admitted before boards", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const f = yield* activeWorkflow();
+          const { action, review } = yield* seedClassicReview(f);
+          const { pushAction, pushing } = pushAfterReview(action, review);
+          let reported = review;
+          const operations: string[] = [];
+          const refresh = refreshAsMaintainer(f, (operation) => {
+            operations.push(operation);
+            return operation === "status" ? reported : pushing;
+          });
+          expect(yield* refresh).toMatchObject({
+            status: "running",
+            progress: { revision: 3, stepId: "push" },
+          });
+          expect(operations).toEqual(["status", "approve"]);
+          expect(
+            yield* f.sql`SELECT pending_control AS "pendingControl" FROM relay_workflow_jobs
+              WHERE job_id=${f.workflowJobId}`,
+          ).toEqual([{ pendingControl: null }]);
+
+          const { publishing, minted, credential, bot } = yield* classicVmPublishing(f);
+          expect(yield* publishing(action, { kind: "credential", access: "read" })).toEqual({
+            kind: "credential",
+            ...credential,
+            bot,
+          });
+          const object = Buffer.from(
+            `tree ${action.tree}\nparent ${action.parent}\n\nImplement change\n`,
+          );
+          const commitSha = NodeCrypto.createHash("sha1")
+            .update(`commit ${object.length}\0`)
+            .update(object)
+            .digest("hex");
+          const committed = { ...action, commitSha };
+          expect(
+            yield* publishing(committed, { kind: "retain", commit: object.toString("base64") }),
+          ).toEqual({ kind: "ok" });
+          expect(yield* publishing(committed, { kind: "credential", access: "push" })).toEqual({
+            kind: "credential",
+            ...credential,
+            bot,
+          });
+          expect(minted).toEqual(["read", "workflow-push"]);
+
+          reported = {
+            ...pushing,
+            status: "done",
+            revision: 4,
+            actions: [{ ...pushAction, state: "completed", commitSha }],
+          };
+          expect(yield* refresh).toMatchObject({
+            status: "done",
+            progress: { status: "done", actions: [{ state: "completed", commitSha }] },
+          });
+          expect(operations).toEqual(["status", "approve", "status"]);
+        }),
+      ).pipe(Effect.provide(NodeFileSystem.layer)),
+    );
+
     it.effect("reconciles the exact finished-workflow push after a lost response", () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -5868,7 +6148,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                     return {
                       accepted: true,
                       workflowResult: {
-                        protocol: 9,
+                        protocol: 10,
                         outcome: "accepted",
                         detail: null,
                         progress: reported,
@@ -5979,7 +6259,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                   return {
                     accepted: true,
                     workflowResult: {
-                      protocol: 9,
+                      protocol: 10,
                       outcome: "accepted",
                       detail: null,
                       progress:
@@ -6036,7 +6316,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               const record = {
                 ...current.record,
                 status,
-                requiredProtocol: 9,
+                requiredProtocol: 10,
                 progress: {
                   revision: 1,
                   threadId: ThreadId.make(f.threadId),
@@ -6063,9 +6343,6 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
               expect(yield* ids({ connectionId })).toEqual([f.workflowJobId]);
               expect(yield* ids({ occurrenceId: "another-event" })).not.toContain(f.workflowJobId);
               expect(yield* ids({ connectionId: "another-connection" })).not.toContain(
-                f.workflowJobId,
-              );
-              expect(yield* ids({ environmentId: "another-environment" })).not.toContain(
                 f.workflowJobId,
               );
               yield* f.sql`UPDATE relay_workflow_jobs SET record=jsonb_set(record,'{progress,resultSaving,state}','"failed"') WHERE job_id=${f.workflowJobId}`;
@@ -6101,7 +6378,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
           const record = {
             ...current!.record,
             status: "cancelled" as const,
-            requiredProtocol: 9,
+            requiredProtocol: 10,
             progress: {
               revision: 1,
               threadId: ThreadId.make(f.threadId),
@@ -6183,7 +6460,7 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                       return {
                         accepted: true,
                         workflowResult: {
-                          protocol: 9,
+                          protocol: 10,
                           outcome: "accepted",
                           detail: null,
                           // A guest cannot reopen terminal execution, even with a newer revision.

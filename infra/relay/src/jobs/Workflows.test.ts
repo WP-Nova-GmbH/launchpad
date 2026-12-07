@@ -2,8 +2,6 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { WorkflowConflictError, type RepositoryWorkflow } from "@t3tools/contracts/workflows";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as Result from "effect/Result";
 import { PgDialect } from "drizzle-orm/pg-core";
 import type { SQL } from "drizzle-orm";
 import { RelayDb } from "../db.ts";
@@ -41,58 +39,6 @@ const workflow: RepositoryWorkflow & {
     ],
   },
 };
-
-it.effect("retains a workflow on stale edits and allows exactly one concurrent revision", () =>
-  Effect.gen(function* () {
-    let saved = { revision: 1, record: workflow };
-    const dialect = new PgDialect();
-    const db = {
-      select: () => ({
-        from: () => ({ where: () => ({ limit: () => Effect.sync(() => [saved]) }) }),
-      }),
-      update: () => ({
-        set: (next: typeof saved) => ({
-          where: (condition: SQL) => ({
-            returning: () =>
-              Effect.sync(() => {
-                const [, revision] = dialect.sqlToQuery(condition).params;
-                if (revision !== saved.revision) return [];
-                saved = next;
-                return [saved];
-              }),
-          }),
-        }),
-      }),
-    } as unknown as RelayDb["Service"];
-    const store = yield* make.pipe(Effect.provide(Layer.succeed(RelayDb, db)));
-    const input = {
-      workflowId: workflow.workflowId,
-      expectedRevision: 1,
-      definition: workflow.definition,
-      archived: false,
-    };
-    const outcomes = yield* Effect.forEach(
-      ["First edit", "Second edit"],
-      (name) =>
-        store
-          .save("org-1", "repo-1", { ...input, definition: { ...input.definition, name } })
-          .pipe(Effect.result),
-      { concurrency: "unbounded" },
-    );
-    assert.strictEqual(outcomes.filter(Result.isSuccess).length, 1);
-    assert.strictEqual(outcomes.filter(Result.isFailure).length, 1);
-    assert.strictEqual(saved.revision, 2);
-    assert.instanceOf(
-      yield* Effect.flip(store.save("org-1", "repo-1", input)),
-      WorkflowConflictError,
-    );
-    assert.instanceOf(
-      yield* Effect.flip(store.save("org-1", "another-repo", { ...input, expectedRevision: 2 })),
-      WorkflowConflictError,
-    );
-    assert.strictEqual(saved.record.repositoryId, "repo-1");
-  }),
-);
 
 it.effect("prevents late acceptance from replacing a saved cancellation", () =>
   Effect.gen(function* () {

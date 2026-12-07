@@ -245,7 +245,7 @@ restart the dev relay to load the proof alongside the template selection. If you
 alternate selection file, set `E2B_TEMPLATE_FILE` for the check too. Workflows can still use the
 managed default while an explicit model catalog is unavailable when authoring.
 
-Manual workflow VM runs require execution and credential isolation proof for the selected build and
+Workflow VM runs require execution and credential isolation proof for the selected build and
 `RELAY_WORKFLOW_VM_EXECUTION_ENABLED=true`. Add `--workflow-isolation` to the smoke command to
 verify the installed workflow launcher and its access boundaries in the disposable VM. The check
 also executes native Codex tools with workflow approvals, denies one command and executes another
@@ -259,12 +259,12 @@ run the isolation check again.
 
 For a deployed test relay with workflow execution enabled, set `E2B_WORKFLOW_MODEL_PROOF` to the
 contents of `workflow-models.json` from the successful isolation check for its selected build.
-When upgrading from an older isolation version, stop submitting new workflow VM runs and finish or
-cancel older runs before switching the relay. Stop the old relay workers before starting the upgraded
-workers against the same database and E2B host. Resolve any older running, paused, or saved guests
+When upgrading from an older isolation version, turn board intake off, stop moving cards into
+stages with steps, and finish or cancel older runs before switching the relay. Stop the old relay
+workers before starting the upgraded workers against the same database and E2B host. Resolve any older running, paused, or saved guests
 that could still resume workflow execution before enabling workflow VM runs again. A pending run
 whose VM was never created releases its slot if its saved build differs from the proved selection.
-Start a new run to use the selected build.
+Run the card's stage again to use the selected build.
 
 For relay authentication, database migrations, Cloudflare and app startup, continue
 with [VM development](vm-development.md). The E2B management API and proxy must stay

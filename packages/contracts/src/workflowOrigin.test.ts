@@ -32,3 +32,19 @@ it("requires every automation identity and compares source and occurrence", () =
     sameWorkflowOrigin(origin, { ...origin, source: { ...origin.source, grantId: "other" } }),
   ).toBe(false);
 });
+
+it("requires every board identity and tells visits apart", () => {
+  const decode = Schema.decodeUnknownSync(WorkflowOrigin);
+  const board = {
+    kind: "board",
+    organizationId: "org",
+    repositoryId: "repo",
+    workflowId: "stage-flow",
+    boardId: "board",
+    cardId: "card",
+    visitId: "visit",
+  } as const;
+  expect(decode(board)).toEqual(board);
+  for (const key of Object.keys(board)) expect(() => decode({ ...board, [key]: "" })).toThrow();
+  expect(sameWorkflowOrigin(board, { ...board, visitId: "later" })).toBe(false);
+});

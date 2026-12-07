@@ -111,15 +111,26 @@ import type {
   ActiveWorkflowRunPageQuery,
   WorkflowAgentMessageQuery,
   WorkflowSavedResult,
-  RepositoryWorkflow,
   RepositoryWorkflowJob,
   RepositoryWorkflowJobSummary,
   WorkflowJobPage,
   WorkflowJobPageQuery,
-  SaveRepositoryWorkflow,
-  RunRepositoryWorkflow,
   RespondToWorkflowJob,
+  WorkflowVmModelCatalog,
 } from "@t3tools/contracts/workflows";
+import type {
+  BoardCard,
+  BoardCardDetail,
+  BoardSnapshot,
+  BoardSourceList,
+  BoardAttentionList,
+  ClosedCardPage,
+  CreateBoard,
+  MoveBoardCard,
+  RunBoardStageAgain,
+  SaveBoard,
+  SaveBoardIntake,
+} from "@t3tools/contracts/boards";
 import * as Context from "effect/Context";
 import * as Stream from "effect/Stream";
 import * as Effect from "effect/Effect";
@@ -172,22 +183,6 @@ export class ManagedRelayTenancyClient extends Context.Service<
   {
     readonly relayUrl: string;
     readonly getHealth: () => Effect.Effect<RelayHealthResponse, ManagedRelayClientError>;
-    readonly readWorkflowCatalog: (input: {
-      readonly clerkToken: string;
-      readonly repositoryId: RelayRepositoryId;
-    }) => Effect.Effect<
-      import("@t3tools/contracts/workflows").WorkflowCatalog,
-      ManagedRelayClientError
-    >;
-    readonly listWorkflows: (input: {
-      readonly clerkToken: string;
-      readonly repositoryId: RelayRepositoryId;
-    }) => Effect.Effect<ReadonlyArray<RepositoryWorkflow>, ManagedRelayClientError>;
-    readonly saveWorkflow: (input: {
-      readonly clerkToken: string;
-      readonly repositoryId: RelayRepositoryId;
-      readonly payload: typeof SaveRepositoryWorkflow.Type;
-    }) => Effect.Effect<RepositoryWorkflow, ManagedRelayClientError>;
     readonly listWorkflowJobs: (input: {
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
@@ -201,11 +196,6 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly clerkToken: string;
       readonly query: ActiveWorkflowRunPageQuery;
     }) => Effect.Effect<ActiveWorkflowRunPage, ManagedRelayClientError>;
-    readonly runWorkflow: (input: {
-      readonly clerkToken: string;
-      readonly repositoryId: RelayRepositoryId;
-      readonly payload: typeof RunRepositoryWorkflow.Type;
-    }) => Effect.Effect<RepositoryWorkflowJob, ManagedRelayClientError>;
     readonly getWorkflowJob: (input: {
       readonly clerkToken: string;
       readonly repositoryId: RelayRepositoryId;
@@ -268,6 +258,57 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly jobId: string;
       readonly payload: typeof RespondToWorkflowJob.Type;
     }) => Effect.Effect<RepositoryWorkflowJob, ManagedRelayClientError>;
+    readonly readBoard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+    }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
+    readonly readVmModels: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+    }) => Effect.Effect<WorkflowVmModelCatalog | null, ManagedRelayClientError>;
+    readonly createBoard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly payload: CreateBoard;
+    }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
+    readonly saveBoard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly payload: SaveBoard;
+    }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
+    readonly saveBoardIntake: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly payload: SaveBoardIntake;
+    }) => Effect.Effect<BoardSnapshot, ManagedRelayClientError>;
+    readonly readBoardCard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+    }) => Effect.Effect<BoardCardDetail, ManagedRelayClientError>;
+    readonly moveBoardCard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+      readonly payload: MoveBoardCard;
+    }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
+    readonly runBoardStageAgain: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+      readonly payload: RunBoardStageAgain;
+    }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
+    readonly pageClosedCards: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cursor?: string;
+    }) => Effect.Effect<ClosedCardPage, ManagedRelayClientError>;
+    readonly listBoardSources: (input: {
+      readonly clerkToken: string;
+    }) => Effect.Effect<BoardSourceList, ManagedRelayClientError>;
+    readonly listBoardAttention: (input: {
+      readonly clerkToken: string;
+    }) => Effect.Effect<BoardAttentionList, ManagedRelayClientError>;
     /** Also what creates the caller's organization the first time they ask. */
     readonly getOrganization: (input: {
       readonly clerkToken: string;
@@ -684,13 +725,9 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     relayUrl,
     getHealth: unavailable("clientRuntime.managedRelayTenancy.getHealth"),
     getOrganization: unavailable("clientRuntime.managedRelayTenancy.getOrganization"),
-    readWorkflowCatalog: unavailable("clientRuntime.managedRelayTenancy.readWorkflowCatalog"),
-    listWorkflows: unavailable("clientRuntime.managedRelayTenancy.listWorkflows"),
-    saveWorkflow: unavailable("clientRuntime.managedRelayTenancy.saveWorkflow"),
     listWorkflowJobs: unavailable("clientRuntime.managedRelayTenancy.listWorkflowJobs"),
     pageWorkflowJobs: unavailable("clientRuntime.managedRelayTenancy.pageWorkflowJobs"),
     pageActiveWorkflowRuns: unavailable("clientRuntime.managedRelayTenancy.pageActiveWorkflowRuns"),
-    runWorkflow: unavailable("clientRuntime.managedRelayTenancy.runWorkflow"),
     getWorkflowJob: unavailable("clientRuntime.managedRelayTenancy.getWorkflowJob"),
     getWorkflowJobResult: unavailable("clientRuntime.managedRelayTenancy.getWorkflowJobResult"),
     continueWorkflowVm: unavailable("clientRuntime.managedRelayTenancy.continueWorkflowVm"),
@@ -708,6 +745,17 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
       "clientRuntime.managedRelayTenancy.downloadSavedWorkflowAttachment",
     ),
     respondToWorkflowJob: unavailable("clientRuntime.managedRelayTenancy.respondToWorkflowJob"),
+    readBoard: unavailable("clientRuntime.managedRelayTenancy.readBoard"),
+    readVmModels: unavailable("clientRuntime.managedRelayTenancy.readVmModels"),
+    createBoard: unavailable("clientRuntime.managedRelayTenancy.createBoard"),
+    saveBoard: unavailable("clientRuntime.managedRelayTenancy.saveBoard"),
+    saveBoardIntake: unavailable("clientRuntime.managedRelayTenancy.saveBoardIntake"),
+    readBoardCard: unavailable("clientRuntime.managedRelayTenancy.readBoardCard"),
+    moveBoardCard: unavailable("clientRuntime.managedRelayTenancy.moveBoardCard"),
+    runBoardStageAgain: unavailable("clientRuntime.managedRelayTenancy.runBoardStageAgain"),
+    pageClosedCards: unavailable("clientRuntime.managedRelayTenancy.pageClosedCards"),
+    listBoardSources: unavailable("clientRuntime.managedRelayTenancy.listBoardSources"),
+    listBoardAttention: unavailable("clientRuntime.managedRelayTenancy.listBoardAttention"),
     renameOrganization: unavailable("clientRuntime.managedRelayTenancy.renameOrganization"),
     listMembers: unavailable("clientRuntime.managedRelayTenancy.listMembers"),
     updateMemberRole: unavailable("clientRuntime.managedRelayTenancy.updateMemberRole"),
@@ -889,43 +937,6 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
       Effect.withSpan("clientRuntime.managedRelayTenancy.getHealth"),
       withRelayClientTracing,
     ),
-    readWorkflowCatalog: Effect.fn("clientRuntime.managedRelayTenancy.readWorkflowCatalog")(
-      function* (input) {
-        return yield* client.workflows
-          .list({
-            headers: bearerHeaders(input.clerkToken),
-            params: { repositoryId: input.repositoryId },
-          })
-          .pipe(
-            Effect.mapError(relayRequestError("listWorkflows")),
-            timeoutRelayRequest("listWorkflows"),
-          );
-      },
-    ),
-    listWorkflows: Effect.fn("clientRuntime.managedRelayTenancy.listWorkflows")(function* (input) {
-      return yield* client.workflows
-        .list({
-          headers: bearerHeaders(input.clerkToken),
-          params: { repositoryId: input.repositoryId },
-        })
-        .pipe(
-          Effect.map((response) => response.workflows),
-          Effect.mapError(relayRequestError("listWorkflows")),
-          timeoutRelayRequest("listWorkflows"),
-        );
-    }),
-    saveWorkflow: Effect.fn("clientRuntime.managedRelayTenancy.saveWorkflow")(function* (input) {
-      return yield* client.workflows
-        .save({
-          headers: bearerHeaders(input.clerkToken),
-          params: { repositoryId: input.repositoryId },
-          payload: input.payload,
-        })
-        .pipe(
-          Effect.mapError(relayRequestError("saveWorkflow")),
-          timeoutRelayRequest("saveWorkflow"),
-        );
-    }),
     listWorkflowJobs: Effect.fn("clientRuntime.managedRelayTenancy.listWorkflowJobs")(
       function* (input) {
         return yield* client.workflows
@@ -964,18 +975,6 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           );
       },
     ),
-    runWorkflow: Effect.fn("clientRuntime.managedRelayTenancy.runWorkflow")(function* (input) {
-      return yield* client.workflows
-        .run({
-          headers: bearerHeaders(input.clerkToken),
-          params: { repositoryId: input.repositoryId },
-          payload: input.payload,
-        })
-        .pipe(
-          Effect.mapError(relayRequestError("runWorkflow")),
-          timeoutRelayRequest("runWorkflow"),
-        );
-    }),
     getWorkflowJob: Effect.fn("clientRuntime.managedRelayTenancy.getWorkflowJob")(
       function* (input) {
         return yield* client.workflows
@@ -1158,6 +1157,137 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           Effect.mapError(relayRequestError("respondToWorkflowJob")),
           timeoutRelayRequest("respondToWorkflowJob"),
         );
+      },
+    ),
+    readBoard: Effect.fn("clientRuntime.managedRelayTenancy.readBoard")(function* (input) {
+      return yield* client.boards
+        .read({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId },
+        })
+        .pipe(Effect.mapError(relayRequestError("readBoard")), timeoutRelayRequest("readBoard"));
+    }),
+    readVmModels: Effect.fn("clientRuntime.managedRelayTenancy.readVmModels")(function* (input) {
+      return yield* client.workflows
+        .readVmModels({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId },
+        })
+        .pipe(
+          Effect.mapError(relayRequestError("readVmModels")),
+          timeoutRelayRequest("readVmModels"),
+        );
+    }),
+    createBoard: Effect.fn("clientRuntime.managedRelayTenancy.createBoard")(function* (input) {
+      const request = {
+        headers: bearerHeaders(input.clerkToken),
+        params: { repositoryId: input.repositoryId },
+      };
+      const payload = input.payload;
+      const response =
+        payload.kind === "empty"
+          ? client.boards.create({ ...request, payload })
+          : client.boards.create({ ...request, payload });
+      return yield* response.pipe(
+        Effect.mapError(relayRequestError("createBoard")),
+        timeoutRelayRequest("createBoard"),
+      );
+    }),
+    saveBoard: Effect.fn("clientRuntime.managedRelayTenancy.saveBoard")(function* (input) {
+      return yield* client.boards
+        .save({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId },
+          payload: input.payload,
+        })
+        .pipe(Effect.mapError(relayRequestError("saveBoard")), timeoutRelayRequest("saveBoard"));
+    }),
+    saveBoardIntake: Effect.fn("clientRuntime.managedRelayTenancy.saveBoardIntake")(
+      function* (input) {
+        return yield* client.boards
+          .saveIntake({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("saveBoardIntake")),
+            timeoutRelayRequest("saveBoardIntake"),
+          );
+      },
+    ),
+    readBoardCard: Effect.fn("clientRuntime.managedRelayTenancy.readBoardCard")(function* (input) {
+      return yield* client.boards
+        .readCard({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId, cardId: input.cardId },
+        })
+        .pipe(
+          Effect.mapError(relayRequestError("readBoardCard")),
+          timeoutRelayRequest("readBoardCard"),
+        );
+    }),
+    moveBoardCard: Effect.fn("clientRuntime.managedRelayTenancy.moveBoardCard")(function* (input) {
+      return yield* client.boards
+        .moveCard({
+          headers: bearerHeaders(input.clerkToken),
+          params: { repositoryId: input.repositoryId, cardId: input.cardId },
+          payload: input.payload,
+        })
+        .pipe(
+          Effect.mapError(relayRequestError("moveBoardCard")),
+          timeoutRelayRequest("moveBoardCard"),
+        );
+    }),
+    runBoardStageAgain: Effect.fn("clientRuntime.managedRelayTenancy.runBoardStageAgain")(
+      function* (input) {
+        return yield* client.boards
+          .runAgain({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId, cardId: input.cardId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("runBoardStageAgain")),
+            timeoutRelayRequest("runBoardStageAgain"),
+          );
+      },
+    ),
+    pageClosedCards: Effect.fn("clientRuntime.managedRelayTenancy.pageClosedCards")(
+      function* (input) {
+        return yield* client.boards
+          .pageClosedCards({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId },
+            query:
+              input.cursor === undefined
+                ? { state: "closed" }
+                : { state: "closed", cursor: input.cursor },
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("pageClosedCards")),
+            timeoutRelayRequest("pageClosedCards"),
+          );
+      },
+    ),
+    listBoardSources: Effect.fn("clientRuntime.managedRelayTenancy.listBoardSources")(
+      function* (input) {
+        return yield* client.boards
+          .sources({ headers: bearerHeaders(input.clerkToken) })
+          .pipe(
+            Effect.mapError(relayRequestError("listBoardSources")),
+            timeoutRelayRequest("listBoardSources"),
+          );
+      },
+    ),
+    listBoardAttention: Effect.fn("clientRuntime.managedRelayTenancy.listBoardAttention")(
+      function* (input) {
+        return yield* client.boards
+          .attention({ headers: bearerHeaders(input.clerkToken) })
+          .pipe(
+            Effect.mapError(relayRequestError("listBoardAttention")),
+            timeoutRelayRequest("listBoardAttention"),
+          );
       },
     ),
     getOrganization: Effect.fnUntraced(

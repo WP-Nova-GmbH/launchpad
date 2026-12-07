@@ -2,7 +2,6 @@ import { readInstalledThreadVm } from "../relay/ThreadVmEnrollment.ts";
 import { readThreadVmInitialState } from "../relay/ThreadVmInitialStateRecord.ts";
 import { readThreadVmRestoreState } from "../relay/ThreadVmRestoreInstall.ts";
 import { readThreadVmRepositoryBinding } from "../relay/ThreadVmRepositoryBinding.ts";
-import { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import { applyRepositoryPolicyProof } from "./repositoryPolicy.ts";
 import { RepositoryAccess } from "../auth/RepositoryAccess.ts";
 import * as NodeCrypto from "node:crypto";
@@ -93,6 +92,11 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { JobRunner } from "../jobs/Services/JobRunner.ts";
 import { RepositoryWorkflowRunner } from "../jobs/RepositoryWorkflowRunner.ts";
 import { m0Workflow } from "../jobs/workflow.ts";
+import {
+  installedWorkflowAcceptsBinding,
+  restoredWorkflowAcceptsBinding,
+  workflowProofSubject,
+} from "../jobs/workflowCard.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { forkParked } from "../serverActivation.ts";
@@ -1997,7 +2001,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
           restored?.phase !== "activated" ||
           !restored.workflowBase ||
           !restoredBinding ||
-          !Schema.toEquivalence(WorkflowVmDispatchBinding)(restoredBinding, binding) ||
+          !restoredWorkflowAcceptsBinding(restoredBinding, binding) ||
           repository?.canonicalKey !== proof.repositoryCanonicalKey ||
           repository.operationId !== binding.operationId ||
           repository.environmentId !== binding.environmentId ||
@@ -2022,7 +2026,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
         if (
           !state?.input.workflow ||
           !receipt ||
-          state.input.workflow.jobId !== binding.jobId ||
+          !installedWorkflowAcceptsBinding(state.input.workflow, binding) ||
           state.input.workflow.organizationId !== binding.organizationId ||
           state.input.workspace.canonicalKey !== proof.repositoryCanonicalKey ||
           receipt.projectId !== binding.projectId ||
@@ -2043,20 +2047,20 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
         };
       }
     }
+    const workflowOrigin =
+      origin?.kind === "automation" || origin?.kind === "board" ? origin : undefined;
     if (
       (origin === undefined && proof.sub.startsWith("workflow:")) ||
       (origin !== undefined && !proof.workflowControl) ||
-      (origin?.kind === "automation" &&
-        ((!workflowVm && principal?.kind !== "machine") ||
-          proof.sub !== `workflow:${proof.jobId}` ||
-          origin.organizationId !== proof.workflowControl?.organizationId ||
-          origin.repositoryId !== proof.workflowControl?.repositoryId ||
+      (workflowOrigin &&
+        ((!workflowVm && (workflowOrigin.kind === "board" || principal?.kind !== "machine")) ||
+          proof.sub !== workflowProofSubject(proof.jobId, workflowVm?.binding) ||
+          workflowOrigin.organizationId !== proof.workflowControl?.organizationId ||
+          workflowOrigin.repositoryId !== proof.workflowControl?.repositoryId ||
           (proof.workflowControl.operation === "start" &&
-            origin.workflowId !== proof.workflowControl.workflow.workflowId))) ||
+            workflowOrigin.workflowId !== proof.workflowControl.workflow.workflowId))) ||
       (origin?.kind === "manual" && proof.sub !== (proof.requestedBy ?? origin.userId)) ||
-      (origin?.kind !== "automation" &&
-        proof.requestedBy !== undefined &&
-        proof.requestedBy !== proof.sub)
+      (!workflowOrigin && proof.requestedBy !== undefined && proof.requestedBy !== proof.sub)
     )
       return yield* new EnvironmentHttpUnauthorizedError({
         message: "Invalid workflow origin or requester.",
@@ -2066,15 +2070,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
       (!workflowVm &&
         proof.workflowControl !== undefined &&
         (principal?.kind !== "machine" ||
-          principal.organizationId !== proof.workflowControl.organizationId ||
-          (proof.workflowControl.operation === "start" &&
-            (proof.workflowControl.runtime.kind !== "machine" ||
-              proof.workflowControl.workflow.definition.target.kind !== "machine" ||
-              proof.workflowControl.runtime.environmentId !== environmentId ||
-              proof.workflowControl.runtime.projectId !== proof.workflowControl.projectId ||
-              proof.workflowControl.workflow.definition.target.environmentId !== environmentId ||
-              proof.workflowControl.workflow.definition.target.projectId !==
-                proof.workflowControl.projectId))))
+          principal.organizationId !== proof.workflowControl.organizationId))
     ) {
       return yield* new EnvironmentHttpUnauthorizedError({
         message: "This workflow request is not bound to the enrolled organization.",
@@ -2104,7 +2100,7 @@ export const cloudDispatchJobHandler = Effect.fn("environment.cloud.dispatchJob"
           : yield* dependencies.workflowRunner
               .handle({
                 jobId: proof.jobId,
-                ...(origin?.kind === "automation" ? {} : { userId: proof.sub }),
+                ...(workflowOrigin ? {} : { userId: proof.sub }),
                 ...(origin === undefined ? {} : { origin }),
                 ...(proof.requestedBy === undefined ? {} : { requestedBy: proof.requestedBy }),
                 repositoryCanonicalKey: proof.repositoryCanonicalKey,

@@ -1,0 +1,92 @@
+import type { BoardIntake } from "@t3tools/contracts/boards";
+import { describe, expect, it } from "vite-plus/test";
+import { hasUnsavedBoardWork } from "./editorState.ts";
+import {
+  discardIntakeDraft,
+  intakeEditorDirty,
+  intakeFormOf,
+  intakeFormProblem,
+  openIntakeEditor,
+  settleIntakeSave,
+} from "./intakeDraft.ts";
+import { stage, testBoard } from "./testBoard.ts";
+
+const intake: BoardIntake = {
+  enabled: true,
+  grantId: "grant",
+  teamId: "team",
+  stateId: "triage",
+  labelIds: ["bug"],
+  inProgressStateId: null,
+  workspaceId: "workspace",
+  effectiveAfter: null,
+  backfill: null,
+  needsGrant: false,
+};
+const board = { ...testBoard([stage("todo"), stage("done")]), intake };
+const stagesSaved = { ...board, revision: board.revision + 1 };
+const intakeChanged = {
+  ...board,
+  revision: board.revision + 2,
+  intake: { ...intake, labelIds: ["bug", "agent"] },
+};
+const form = (value: typeof board) => intakeFormOf(value, "fallback");
+
+describe("intake draft", () => {
+  it("keeps a person's edits across board revisions and follows the board when clean", () => {
+    const opened = openIntakeEditor(undefined, form(board));
+    expect(intakeEditorDirty(opened)).toBe(false);
+    expect(openIntakeEditor(opened, form(stagesSaved))).toBe(opened);
+    expect(openIntakeEditor(opened, form(intakeChanged)).draft.labelIds).toEqual(["bug", "agent"]);
+    const edited = { ...opened, draft: { ...opened.draft, enabled: false } };
+    expect(intakeEditorDirty(edited)).toBe(true);
+    expect(openIntakeEditor(edited, form(intakeChanged))).toBe(edited);
+    expect(hasUnsavedBoardWork({ accountId: "a", editors: {}, intake: { one: edited } })).toBe(
+      true,
+    );
+    expect(hasUnsavedBoardWork({ accountId: "a", editors: {}, intake: { one: opened } })).toBe(
+      false,
+    );
+  });
+
+  it("keeps the draft and the reason after a refused save, and resets only on a save or discard", () => {
+    const opened = openIntakeEditor(undefined, form(board));
+    const saving = { ...opened, draft: { ...opened.draft, teamId: "platform" }, saving: true };
+    const stale = settleIntakeSave(saving, { kind: "refused", error: "This board changed." });
+    const refreshed = openIntakeEditor(stale, form(intakeChanged));
+    expect(refreshed).toMatchObject({ saving: false, error: "This board changed." });
+    expect(refreshed.draft.teamId).toBe("platform");
+    const saved = settleIntakeSave(
+      { ...refreshed, saving: true },
+      { kind: "saved", saved: refreshed.draft, revision: 9 },
+    );
+    expect(saved).toMatchObject({ error: null, savedRevision: 9, draft: refreshed.draft });
+    expect(intakeEditorDirty(saved)).toBe(false);
+    const discarded = discardIntakeDraft(refreshed, form(intakeChanged));
+    expect(intakeEditorDirty(discarded)).toBe(false);
+    expect(discarded).toMatchObject({ error: null, draft: form(intakeChanged) });
+  });
+
+  it("names the first missing choice that keeps intake from saving", () => {
+    const saved = form(board);
+    expect(intakeFormProblem(saved, true)).toBeNull();
+    expect(intakeFormProblem(saved, false)).toBe("Choose a Linear workspace.");
+    expect(intakeFormProblem({ ...saved, enabled: false }, false)).toBeNull();
+    expect(intakeFormProblem({ ...saved, teamId: "", stateId: "" }, true)).toBe("Choose a team.");
+    expect(intakeFormProblem({ ...saved, stateId: "" }, true)).toBe("Choose an intake status.");
+    expect(intakeFormProblem({ ...saved, inProgressStateId: "triage" }, true)).toBe(
+      "Choose an In Progress status other than the intake status.",
+    );
+  });
+
+  it("starts a board without intake on the first granted workspace", () => {
+    expect(intakeFormOf({ ...board, intake: null }, "grant-2")).toEqual({
+      enabled: false,
+      grantId: "grant-2",
+      teamId: "",
+      stateId: "",
+      labelIds: [],
+      inProgressStateId: null,
+    });
+  });
+});

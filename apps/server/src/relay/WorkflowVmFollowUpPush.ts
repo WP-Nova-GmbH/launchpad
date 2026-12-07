@@ -178,6 +178,10 @@ const pushWorkflowVmFollowUp = (input: PushInput) =>
       const vm = yield* readInstalledThreadVm();
       const context = yield* openWorkflowVmFollowUpGit(input);
       const { git, checkout, runtime } = context;
+      if (runtime.cardId !== undefined)
+        return yield* failure(
+          "Board card changes are pushed by the card's publishing stages, not from the card conversation.",
+        );
       const native = (yield* SetupProcessAdapter).vmPublishing;
       if (
         !vm ||

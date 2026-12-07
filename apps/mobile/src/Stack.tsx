@@ -87,6 +87,8 @@ import {
   SettingsOpenSourceLicensesRouteScreen,
 } from "./features/settings/SettingsOpenSourceLicensesRouteScreen";
 import { WorkflowJobsScreen } from "./features/settings/WorkflowJobsScreen";
+import { BoardCardScreen } from "./features/boards/BoardCardScreen";
+import { NeedsYouScreen } from "./features/boards/NeedsYouScreen";
 import { SettingsProjectGroupingRouteScreen } from "./features/settings/SettingsProjectGroupingRouteScreen";
 import { SettingsThreadVmsRouteScreen } from "./features/settings/SettingsThreadVmsRouteScreen";
 import { SettingsVmThreadsRouteScreen } from "./features/settings/SettingsVmThreadsRouteScreen";
@@ -309,7 +311,17 @@ const SettingsContentStack = createNativeStackNavigator({
     SettingsWorkflowJobs: createNativeStackScreen({
       screen: WorkflowJobsScreen,
       linking: "workflow-jobs",
-      options: { title: "Workflow jobs" },
+      options: { title: "Workflow job" },
+    }),
+    SettingsNeedsYou: createNativeStackScreen({
+      screen: NeedsYouScreen,
+      linking: "needs-you",
+      options: { title: "Needs you" },
+    }),
+    SettingsBoardCard: createNativeStackScreen({
+      screen: BoardCardScreen,
+      linking: "needs-you/:repositoryId/:cardId",
+      options: { title: "Card" },
     }),
     SettingsProjectOverview: createNativeStackScreen({
       screen: SettingsProjectOverviewRouteScreen,

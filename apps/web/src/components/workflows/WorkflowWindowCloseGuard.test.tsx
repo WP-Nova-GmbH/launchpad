@@ -1,17 +1,24 @@
 import { act, createElement, type PropsWithChildren } from "react";
 import { create, type ReactTestInstance, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
-import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { Board } from "@t3tools/contracts/boards";
 import { RelayRepositoryId } from "@t3tools/contracts/relay";
 import {
-  emptyWorkflowRun,
   setWorkflowResponseDraft,
   setWorkflowSessionAccount,
   updateWorkflowDrafts,
-  workflowDraftAtom,
   workflowSessionKey,
-  type WorkflowEditorDraft,
 } from "@t3tools/client-runtime/relay/workflow-session";
+import {
+  boardEditorAtom,
+  boardEditorKey,
+  intakeFormOf,
+  openBoardEditor,
+  openIntakeEditor,
+  setBoardEditorAccount,
+  updateBoardEditors,
+  updateBoardIntakeEditors,
+} from "@t3tools/client-runtime/relay/board";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { WorkflowWindowCloseGuard } from "./WorkflowWindowCloseGuard";
 
@@ -36,25 +43,24 @@ const scope = {
   organizationId: "org",
   repositoryId: RelayRepositoryId.make("repo"),
 };
-const editKey = workflowSessionKey(scope, "triage");
-const runKey = workflowSessionKey(scope, "publish");
-const edit: WorkflowEditorDraft = {
-  workflowId: "triage",
-  definition: {
-    name: "Triage Linear issues",
-    target: {
-      kind: "machine",
-      environmentId: EnvironmentId.make("machine"),
-      projectId: ProjectId.make("project"),
-    },
-    steps: [],
-  },
-  baseline: null,
-  operation: null,
-  selectedStepId: "",
-  targetConfirmed: true,
-  error: null,
+const editKey = boardEditorKey(scope);
+const board: Board = {
+  baseBranch: null,
+  landingStageId: "todo",
+  stages: [
+    { stageId: "todo", name: "Todo", description: "", steps: [], routes: [], defaultRoute: null },
+  ],
+  intake: null,
+  boardId: "board",
+  organizationId: scope.organizationId,
+  repositoryId: scope.repositoryId,
+  revision: 1,
+  copiedFromRepositoryId: null,
+  createdAt: "2026-12-04T09:00:00.000Z",
+  updatedAt: "2026-12-04T09:00:00.000Z",
 };
+const opened = openBoardEditor(undefined, board);
+const edit = { ...opened, draft: { ...opened.draft, baseBranch: "release" } };
 
 type CloseListener = (action?: "close" | "quit") => void;
 
@@ -67,6 +73,7 @@ const confirm = vi.fn();
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   setWorkflowSessionAccount(appAtomRegistry, scope.accountId);
+  setBoardEditorAccount(appAtomRegistry, scope.accountId);
   confirmWindowClose.mockReset();
   confirmWindowClose.mockResolvedValue(undefined);
   setUnsavedWorkflowWork.mockReset();
@@ -77,6 +84,7 @@ afterEach(async () => {
   await act(() => renderer?.unmount());
   renderer = undefined;
   setWorkflowSessionAccount(appAtomRegistry, null);
+  setBoardEditorAccount(appAtomRegistry, null);
   closeBlocked = undefined;
   vi.unstubAllGlobals();
 });
@@ -109,9 +117,9 @@ async function mount(desktop = false) {
 }
 
 function addEdit() {
-  updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
-    ...state,
-    editors: { ...state.editors, [editKey]: edit },
+  updateBoardEditors(appAtomRegistry, scope.accountId, (editors) => ({
+    ...editors,
+    [editKey]: edit,
   }));
 }
 
@@ -158,16 +166,34 @@ it("lists unsaved edits and keeps them when the user stays open", async () => {
 
   await act(() => closeBlocked!());
   expect(content(dialog()!)).toContain("Close window with unsaved edits?");
-  expect(content(dialog()!)).toContain("Triage Linear issues");
+  expect(content(dialog()!)).toContain("Unsaved board edits");
 
   await click("Keep window open");
 
   expect(dialog()).toBeUndefined();
-  expect(appAtomRegistry.get(workflowDraftAtom).editors[editKey]).toBe(edit);
+  expect(appAtomRegistry.get(boardEditorAtom).editors[editKey]).toBe(edit);
   expect(confirmWindowClose).not.toHaveBeenCalled();
 
   await act(() => closeBlocked!());
-  expect(content(dialog()!)).toContain("Triage Linear issues");
+  expect(content(dialog()!)).toContain("Unsaved board edits");
+});
+
+it("protects unsaved intake settings and lists them", async () => {
+  const intake = openIntakeEditor(undefined, intakeFormOf(board, "grant"));
+  const browserWindow = await mount(true);
+  await act(() =>
+    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, () => ({
+      [editKey]: { ...intake, draft: { ...intake.draft, teamId: "team" } },
+    })),
+  );
+  const unload = new Event("beforeunload", { cancelable: true });
+  browserWindow.dispatchEvent(unload);
+  expect(unload.defaultPrevented).toBe(true);
+  expect(setUnsavedWorkflowWork).toHaveBeenLastCalledWith(true);
+
+  await act(() => closeBlocked!());
+  expect(content(dialog()!)).toContain("Close window with unsaved edits?");
+  expect(content(dialog()!)).toContain("Unsaved intake settings");
 });
 
 it("keeps the same unsaved work when the user declines Quit and confirms Quit separately", async () => {
@@ -180,7 +206,7 @@ it("keeps the same unsaved work when the user declines Quit and confirms Quit se
   expect(content(dialog()!)).toContain("Quit Launchpad with unsaved edits?");
   await click("Keep window open");
   expect(confirmWindowClose).toHaveBeenLastCalledWith("keep-open");
-  expect(appAtomRegistry.get(workflowDraftAtom).editors[editKey]).toBe(edit);
+  expect(appAtomRegistry.get(boardEditorAtom).editors[editKey]).toBe(edit);
 
   await act(() => closeBlocked!("quit"));
   await click("Quit Launchpad");
@@ -250,84 +276,6 @@ it("lets the window close after a durable response receipt and protects a replac
   expect(confirmWindowClose).not.toHaveBeenCalled();
 });
 
-it("protects Machine checkpoint text when the queued response has no identity", async () => {
-  const jobKey = workflowSessionKey(scope, "run");
-  const response = "Check the deployment date";
-  setWorkflowResponseDraft(appAtomRegistry, scope, "run", "checkpoint", response, {
-    workflowName: "Publish weekly updates",
-    stepTitle: "Choose a date",
-    kind: "input",
-  });
-  updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
-    ...state,
-    submitted: {
-      [jobKey]: {
-        checkpoint: {
-          checkpointId: "checkpoint",
-          operation: "input",
-          userId: scope.accountId,
-          text: response,
-          acceptedPending: true,
-        },
-      },
-    },
-  }));
-  const browserWindow = await mount(true);
-  const unload = new Event("beforeunload", { cancelable: true });
-  browserWindow.dispatchEvent(unload);
-  expect(unload.defaultPrevented).toBe(true);
-
-  await act(() => closeBlocked!());
-  expect(content(dialog()!)).toContain("Checkpoint response awaiting confirmation");
-  await click("Keep window open");
-  expect(appAtomRegistry.get(workflowDraftAtom).responses[jobKey]?.checkpoint).toBe(response);
-});
-
-it("shows where to check pending requests and closes only after explicit confirmation", async () => {
-  updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
-    ...state,
-    editors: {
-      [editKey]: {
-        ...edit,
-        operation: {
-          requestId: "save",
-          state: "pending",
-          definition: edit.definition,
-          archived: false,
-          expectedRevision: 0,
-        },
-      },
-    },
-    runs: {
-      [runKey]: {
-        ...emptyWorkflowRun,
-        workflowName: "Publish weekly updates",
-        operation: { requestId: "run", state: "pending", instruction: "Publish this week" },
-        recovery: {
-          kind: "additional",
-          previous: { requestId: "original", state: "uncertain", instruction: "Publish this week" },
-        },
-      },
-    },
-  }));
-  await mount(true);
-  await act(() => closeBlocked!());
-
-  const details = content(dialog()!);
-  expect(details).toContain("Close window before confirmation?");
-  expect(details).toContain("Closing discards the local drafts.");
-  expect(details).toContain("Triage Linear issues");
-  expect(details).toContain("Workflows");
-  expect(details).toContain("Unconfirmed run 1 of 2 for Publish weekly updates");
-  expect(details).toContain("Unconfirmed run 2 of 2 for Publish weekly updates");
-  expect(details).toContain("Runs");
-  expect(confirmWindowClose).not.toHaveBeenCalled();
-
-  await click("Close anyway");
-
-  expect(confirmWindowClose).toHaveBeenCalledTimes(1);
-});
-
 it("keeps drafts and offers an exit from the dialog if native close fails", async () => {
   addEdit();
   confirmWindowClose.mockRejectedValueOnce(new Error("Close request expired"));
@@ -339,5 +287,5 @@ it("keeps drafts and offers an exit from the dialog if native close fails", asyn
   expect(content(dialog()!.findByType("footer"))).toContain("Could not close the window");
   await click("Keep window open");
   expect(dialog()).toBeUndefined();
-  expect(appAtomRegistry.get(workflowDraftAtom).editors[editKey]).toBe(edit);
+  expect(appAtomRegistry.get(boardEditorAtom).editors[editKey]).toBe(edit);
 });

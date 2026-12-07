@@ -25,8 +25,11 @@ import { threadCommandsApi } from "./http/ThreadCommandsApi.ts";
 import { threadHistoryApi } from "./http/ThreadHistoryApi.ts";
 import { threadVmPolicyApi } from "./http/ThreadVmPolicyApi.ts";
 
-import * as AutomaticOffers from "./workflowEvents/AutomaticOffer.ts";
+import * as AutomaticVmStarts from "./workflowEvents/AutomaticVmStart.ts";
 import * as WorkflowWake from "./jobs/WorkflowWake.ts";
+import * as LinearIssues from "./boards/LinearIssues.ts";
+import { deliverCardStatusWrites } from "./boards/CardStatusWrites.ts";
+import { generateBoards } from "./boards/GenerateBoards.ts";
 import { workflowVmPreparationLayer } from "./jobs/WorkflowVmPreparation.ts";
 import { workflowEventsRoute } from "./http/WorkflowEventsRoute.ts";
 import { repositoryAccessServerApi } from "./http/RepositoryAccessApi.ts";
@@ -99,8 +102,9 @@ import * as EnvironmentLinks from "./environments/EnvironmentLinks.ts";
 import * as Jobs from "./jobs/Jobs.ts";
 import * as Workflows from "./jobs/Workflows.ts";
 import { workflowsApi } from "./http/WorkflowsApi.ts";
+import { boardsApi } from "./http/BoardsApi.ts";
 import { deliverPendingWorkflowJobs } from "./jobs/WorkflowDispatcher.ts";
-import { deliverLinearIssueStatuses } from "./workflowEvents/IssueStatus.ts";
+import * as StageRuns from "./boards/StageRuns.ts";
 import * as ManagedEndpointAllocations from "./environments/ManagedEndpointAllocations.ts";
 import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as RelayDb from "./db.ts";
@@ -192,6 +196,7 @@ const relayApiLayer = Layer.mergeAll(
   dpopClientApi,
   jobsApi,
   workflowsApi,
+  boardsApi,
   serverApi,
   projectCatalogServerApi,
   sourceControlServerApi,
@@ -375,7 +380,8 @@ export const ApiLive = Api.make(
 
     const runtimeLayer = WorkflowWake.layer
       .pipe(
-        Layer.provideMerge(AutomaticOffers.layer),
+        Layer.provideMerge(AutomaticVmStarts.layer),
+        Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
         Layer.provideMerge(workflowVmPreparationLayer),
         Layer.provideMerge(
           Layer.succeed(ThreadVmRuntimeConfiguration, { settings: threadVmSettings }),
@@ -612,7 +618,11 @@ export const ApiLive = Api.make(
     yield* Cloudflare.Workers.cron("* * * * *", () =>
       deliverPendingWorkflowJobs().pipe(
         Effect.ignoreCause({ log: true }),
-        Effect.andThen(deliverLinearIssueStatuses()),
+        Effect.andThen(StageRuns.sweep()),
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(deliverCardStatusWrites()),
+        Effect.ignoreCause({ log: true }),
+        Effect.andThen(generateBoards()),
         Effect.ignoreCause({ log: true }),
         Effect.provide(runtimeLayer),
       ),

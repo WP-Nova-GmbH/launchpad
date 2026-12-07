@@ -1,0 +1,1 @@
+ALTER TABLE "relay_boards" ADD COLUMN "left_out_workflows" jsonb;

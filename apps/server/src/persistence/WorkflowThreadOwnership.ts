@@ -8,6 +8,7 @@ import {
   type WorkflowVmPublishingRestore,
 } from "@t3tools/contracts/workflows";
 import { WorkflowRun, WorkflowRunRecovery } from "../jobs/WorkflowRunStore.ts";
+import { CARD_CONVERSATION_CLOSED } from "../jobs/workflowCard.ts";
 import { ownershipReleased } from "../jobs/workflowOwnership.ts";
 import { activeWorkflowStep, isWorkflowBeforeAgent } from "../jobs/workflowSequence.ts";
 
@@ -181,7 +182,8 @@ export const requireReleasedWorkflowVmRun = Effect.fnUntraced(function* (
   const [row] = yield* sql<{
     record: string;
   }>`SELECT record_json AS record FROM repository_workflow_jobs
-    WHERE thread_id=${scope.threadId} AND status IN ('done','failed','cancelled')`;
+    WHERE thread_id=${scope.threadId} AND status IN ('done','failed','cancelled')
+    ORDER BY rowid DESC LIMIT 1`;
   const run = row && Option.getOrUndefined(decode(row.record));
   if (
     !run ||
@@ -197,4 +199,34 @@ export const requireReleasedWorkflowVmRun = Effect.fnUntraced(function* (
     });
   yield* assertWorkflowThreadReleased(sql, scope.threadId);
   return run;
+});
+
+export const workflowFollowUpRefusal = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: string,
+) {
+  const [row] = yield* sql<{ cardId: string | null }>`SELECT
+    json_extract(record_json, '$.runtime.cardId') AS "cardId" FROM repository_workflow_jobs
+    WHERE thread_id=${threadId} ORDER BY rowid DESC LIMIT 1`;
+  return row?.cardId
+    ? CARD_CONVERSATION_CLOSED
+    : "This workflow VM follow-up command is no longer authorized.";
+});
+
+export const readActiveWorkflowCardJob = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  scope: { threadId: string; allocationId: string; generation: number; environmentId: string },
+) {
+  const [row] = yield* sql<{ record: string }>`SELECT record_json AS record
+    FROM repository_workflow_jobs WHERE thread_id=${scope.threadId} ORDER BY rowid DESC LIMIT 1`;
+  const run = row && Option.getOrUndefined(decode(row.record));
+  return run?.runtime.kind === "vm" &&
+    run.runtime.cardId !== undefined &&
+    run.runtime.threadId === scope.threadId &&
+    run.runtime.allocationId === scope.allocationId &&
+    run.runtime.generation === scope.generation &&
+    run.runtime.environmentId === scope.environmentId &&
+    !ownershipReleased(run)
+    ? run.jobId
+    : null;
 });

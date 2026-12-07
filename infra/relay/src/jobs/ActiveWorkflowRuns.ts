@@ -73,6 +73,7 @@ export const pageActiveWorkflowRuns = Effect.fn("Workflows.pageActiveWorkflowRun
       JOIN relay_repositories r ON r.organization_id=m.organization_id
       JOIN relay_workflow_jobs j ON j.repository_id=r.repository_id AND j.organization_id=m.organization_id
       WHERE j.status NOT IN ('done','cancelled','failed')
+        AND (j.record#>>'{origin,kind}') IS DISTINCT FROM 'board'
         AND (m.role='admin' OR EXISTS (
           SELECT 1 FROM relay_repository_access a WHERE a.repository_id=r.repository_id
             AND a.organization_id=m.organization_id AND a.user_id=${userId}

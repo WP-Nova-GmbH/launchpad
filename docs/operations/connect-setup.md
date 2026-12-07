@@ -194,7 +194,7 @@ uses the read-only app actor with PKCE. Keep the client and signing secrets on t
 An admin of the configured Launchpad organization opens **Settings → Organization → Workflow
 sources** and installs the app in one Linear workspace. The app binding persists once setup
 starts. Changing the configured organization does not transfer that binding. For a fresh setup,
-grant repository access again and re-enable affected triggers with the new connection.
+grant repository access again and turn affected boards' intake back on with the new connection.
 
 The webhook receiver records observed issue creation and status changes for troubleshooting,
 including while job admission is off. Observations are scoped to the team, authorization and
@@ -203,9 +203,10 @@ webhook generation. Reconnecting preserves repository grants and resets these ob
 Keep `LINEAR_WORKFLOW_ADMISSION_ENABLED` absent or `false` in production until the isolated live
 provider and workflow checks pass. Verify install, reconnect, token rotation, signed team
 delivery, revocation ordering and actual provider retries. Then verify one new matching event
-starts one job for each matching workflow, including when Linear redelivers the event. Automatic VM
-runs also require `RELAY_WORKFLOW_VM_EXECUTION_ENABLED=true` and a verified workflow VM runner.
-Turning off Linear admission stops new event jobs. Turning off VM execution also holds first VM
+creates one card on each board whose intake matches, including when Linear redelivers the event.
+Automatic VM runs also require `RELAY_WORKFLOW_VM_EXECUTION_ENABLED=true` and a verified workflow
+VM runner.
+Turning off Linear admission stops new cards. Turning off VM execution also holds first VM
 creation and first guest Start for automatic runs. Existing attempts can still reconcile or be
 cancelled.
 

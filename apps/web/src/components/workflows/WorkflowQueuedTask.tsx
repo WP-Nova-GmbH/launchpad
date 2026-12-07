@@ -1,8 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { Ref } from "react";
-import { ClockIcon, LinkIcon, Settings2Icon, TriangleAlertIcon, WifiOffIcon } from "lucide-react";
+import { ClockIcon, LinkIcon, Settings2Icon, TriangleAlertIcon } from "lucide-react";
 import type {
-  RepositoryWorkflowJob,
   RepositoryWorkflowJobSummary,
   WorkflowQueueReason,
 } from "@t3tools/contracts/workflows";
@@ -13,8 +12,6 @@ type QueuedTask = {
   title: string;
   description: string;
   relayDetails: readonly string[];
-  warning?: true;
-  icon?: typeof ClockIcon;
   recovery?: {
     label: string;
     hash: "workflow-vms" | "workflow-sources";
@@ -44,43 +41,10 @@ const workflowQueuedTasks: Partial<Record<WorkflowQueueReason["code"], QueuedTas
   },
 };
 
-const machineQueuedTasks: Partial<Record<WorkflowQueueReason["code"], QueuedTask>> = {
-  environment_offline: {
-    title: "Machine is offline",
-    relayDetails: ["Waiting for the selected environment to reconnect."],
-    description: "Launchpad will retry automatically when the Machine reconnects.",
-    warning: true,
-    icon: WifiOffIcon,
-  },
-  environment_busy: {
-    title: "Machine is busy",
-    relayDetails: [
-      "Waiting for the selected environment to become available.",
-      "Waiting for the selected environment.",
-      "Another workflow is executing on this environment.",
-    ],
-    description: "Launchpad will retry automatically when the Machine is available.",
-  },
-  environment_update: {
-    title: "Machine update required",
-    relayDetails: [
-      "Update the selected environment to support this workflow.",
-      "Update this environment before running automatic workflows.",
-      "Update this environment to a version that supports repository workflows.",
-    ],
-    description:
-      "Update Launchpad on the Machine. If it’s already up to date, change the workflow’s target to a supported Machine or ask a maintainer. This run will retry automatically.",
-    warning: true,
-  },
-};
-
-type QueuedWorkflow = Pick<
-  RepositoryWorkflowJobSummary,
-  "status" | "queueReason" | "runtime" | "originSummary" | "targetKind"
-> &
-  Partial<Pick<RepositoryWorkflowJob, "workflow" | "origin" | "vmAdmission">>;
-
-export function workflowQueuedTask(job: QueuedWorkflow, detail: string | null | undefined) {
+export function workflowQueuedTask(
+  job: Pick<RepositoryWorkflowJobSummary, "status" | "queueReason">,
+  detail: string | null | undefined,
+) {
   const code = job.queueReason?.code;
   if (
     !code ||
@@ -88,18 +52,12 @@ export function workflowQueuedTask(job: QueuedWorkflow, detail: string | null | 
   ) {
     return undefined;
   }
-
-  const targetKind = job.runtime?.kind ?? job.workflow?.definition.target.kind ?? job.targetKind;
-  const origin = job.origin?.kind ?? job.originSummary?.kind;
-  // Machine runs can be queued before the relay records a target or runtime.
-  const machine = !job.vmAdmission && (targetKind ? targetKind === "machine" : !!origin);
-  const task = workflowQueuedTasks[code] ?? (machine ? machineQueuedTasks[code] : undefined);
-  // A failed retry can leave the queue reason intact while recording a new diagnostic.
+  const task = workflowQueuedTasks[code];
   return task && (!detail || task.relayDetails.includes(detail)) ? task : undefined;
 }
 
 export function WorkflowQueuedTask({
-  task: { title, description, recovery, warning, icon },
+  task: { title, description, recovery },
   organizationAdmin,
   recoveryLinkRef,
 }: {
@@ -107,15 +65,10 @@ export function WorkflowQueuedTask({
   organizationAdmin: boolean;
   recoveryLinkRef: Ref<HTMLAnchorElement>;
 }) {
-  const needsAttention = warning || recovery;
-  const StatusIcon = icon ?? (needsAttention ? TriangleAlertIcon : ClockIcon);
+  const StatusIcon = recovery ? TriangleAlertIcon : ClockIcon;
 
   return (
-    <Alert
-      variant={needsAttention ? "warning" : "default"}
-      controlAlignment="first-line"
-      role="group"
-    >
+    <Alert variant={recovery ? "warning" : "default"} controlAlignment="first-line" role="group">
       <StatusIcon aria-hidden />
       <AlertTitle role="heading" aria-level={2}>
         {title}

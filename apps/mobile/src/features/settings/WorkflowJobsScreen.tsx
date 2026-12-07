@@ -4,7 +4,6 @@ import { ErrorBanner } from "../../components/ErrorBanner";
 import { MaterialButton } from "../../components/MaterialButton";
 import { StatusPill } from "../../components/StatusPill";
 import { SymbolView } from "../../components/AppSymbol";
-import { SegmentedControl } from "../../components/SegmentedControl";
 import { WorkflowIssueDetails } from "./WorkflowIssueDetails";
 import { WorkflowSourceHealth } from "./WorkflowSourceHealth";
 import { WorkflowConversationQuestion } from "./WorkflowConversationQuestion";
@@ -23,31 +22,18 @@ import {
   emptyWorkflowJobRead,
   workflowStepState,
   workflowStatusLabel,
-  workflowRunStatus,
   workflowAgentActivityView,
   workflowVmConversationThreadId,
   workflowActivityTimeLabel,
   workflowJobAccessLost,
-  beginWorkflowReview,
-  bindWorkflowReviewPlacement,
   requireFreshWorkflowReviewRead,
   workflowReviewApprovalState,
-  emptyWorkflowJobPageRead,
-  beginWorkflowJobPage,
-  settleWorkflowJobPage,
-  readWorkflowJobPages,
-  type WorkflowJobPageRequest,
   type WorkflowScope,
 } from "@t3tools/client-runtime/relay/workflow-session";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAuth } from "@clerk/expo";
 import { useNavigation, useIsFocused, type StaticScreenProps } from "@react-navigation/native";
-import {
-  ManagedRelay,
-  ManagedRelayTenancy,
-  matchesWorkflowRepository,
-  workflowRepositoryRemote,
-} from "@t3tools/client-runtime/relay";
+import { ManagedRelay, ManagedRelayTenancy } from "@t3tools/client-runtime/relay";
 import {
   workflowManualControlState,
   workflowActionState,
@@ -55,21 +41,14 @@ import {
   workflowViewerControls,
   workflowCanWriteCheckpoint,
   workflowApprovalPending,
-  workflowVmRecoveryDisplay,
   workflowConversationAnswer,
   workflowConversationAtLimit,
 } from "@t3tools/client-runtime/relay/workflow-responses";
-import { workflowResultCheckpoint } from "@t3tools/client-runtime/relay/workflow-result";
-import type {
-  RelayRepositorySummary,
-  RelayOrganizationMembership,
-  RelayOrganizationProject,
-} from "@t3tools/contracts/relay";
+import type { RelayRepositorySummary, RelayOrganizationMembership } from "@t3tools/contracts/relay";
 import {
   isAutomaticWorkflowStep,
   isTerminalWorkflowJob,
   workflowZones,
-  type WorkflowJobListView,
   type WorkflowJobProgress,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
@@ -96,10 +75,10 @@ import {
   type HostInstance,
   type ScrollView,
 } from "react-native";
-import { AppText as Text, AppTextInput } from "../../components/AppText";
+import { AppText as Text } from "../../components/AppText";
 import { ScreenScrollView } from "../../components/ScreenScrollView";
 import { runtime } from "../../lib/runtime";
-import { workflowJobsDestination } from "../../lib/adaptive-navigation";
+import { boardCardDestination, needsYouDestination } from "../../lib/adaptive-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openPortableThreadChat } from "../../state/threads";
@@ -110,11 +89,11 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsRow } from "./components/SettingsRow";
-import { scopedThreadKey } from "../../lib/scopedEntities";
-import { setReviewSelectedSectionId } from "../review/reviewState";
+import { BoardSignIn } from "../boards/BoardSignIn";
+import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
+import { issueLine, useBoardJobCardIssue } from "../boards/useBoardJobCard";
 
 type Client = ManagedRelayTenancy.ManagedRelayTenancyClient["Service"];
-const NO_REPOSITORY_MATCHES_MESSAGE = "No repositories match your search.";
 
 type StepProgress = NonNullable<WorkflowJobProgress["steps"]>[number];
 
@@ -174,7 +153,7 @@ export function WorkflowJobsScreen(props: Props) {
   return hasCloudPublicConfig() ? (
     <ConfiguredWorkflowJobsScreen {...props} />
   ) : (
-    <SettingsScreen title="Workflow jobs">
+    <SettingsScreen title="Workflow job">
       <ErrorBanner
         title="Workflows unavailable"
         message="Launchpad Connect is not configured."
@@ -211,28 +190,10 @@ function WorkflowJobsContent(props: Props) {
   const navigation = useNavigation();
   const openPortableResult = useAtomCommand(openPortableThreadChat, { reportFailure: false });
   const focused = useIsFocused();
-  const [repositories, setRepositories] = useState<ReadonlyArray<RelayRepositorySummary>>([]);
-  const [repositoryQuery, setRepositoryQuery] = useState("");
-  const matchingRepositories = useMemo(
-    () =>
-      repositories.filter(({ repository }) =>
-        matchesWorkflowRepository(repository, repositoryQuery),
-      ),
-    [repositories, repositoryQuery],
-  );
+  const linkedRepositoryId = props.route.params?.repositoryId;
+  const selectedJobId = (linkedRepositoryId && props.route.params?.jobId) || null;
   const [membership, setMembership] = useState<RelayOrganizationMembership | null>(null);
   const [selectedRepository, setSelectedRepository] = useState<RelayRepositorySummary | null>(null);
-  const [recent, setRecent] = useState(emptyWorkflowJobPageRead);
-  const [listView, setListView] = useState<WorkflowJobListView>("active");
-  const listRequest = useRef<WorkflowJobPageRequest | null>(null);
-  const latestList = useRef(recent);
-  useLayoutEffect(() => {
-    latestList.current = recent;
-  }, [recent]);
-  const [projects, setProjects] = useState<ReadonlyArray<RelayOrganizationProject>>([]);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(
-    props.route.params?.jobId ?? null,
-  );
   const drafts = useAtomValue(workflowDraftAtom);
   const workflowAccountReady = !!userId && drafts.accountId === userId;
   const reads = useAtomValue(workflowJobReadAtom);
@@ -246,7 +207,7 @@ function WorkflowJobsContent(props: Props) {
     [userId, organizationId, repositoryId],
   );
   const jobKey = scope && selectedJobId ? workflowSessionKey(scope, selectedJobId) : "";
-  const resultRequest = useRef<{ key: string; liveAttempt: string | null } | null>(null);
+  const resultRequest = useRef<{ key: string; liveAttempt: string } | null>(null);
   const [openingResult, setOpeningResult] = useState<string | null>(null);
   useLayoutEffect(() => {
     return () => {
@@ -255,8 +216,6 @@ function WorkflowJobsContent(props: Props) {
       setOpeningResult(null);
     };
   }, [jobKey]);
-  const listKey = scope ? workflowSessionKey(scope, `runs:${listView}`) : "";
-  const jobs = recent.key === listKey ? recent.jobs : null;
   const read = reads.jobs[jobKey] ?? emptyWorkflowJobRead;
   const reviewApproval = workflowReviewApprovalState(drafts.reviews[jobKey], read);
   const checkingReturnedReview = reviewApproval === "checking";
@@ -360,19 +319,6 @@ function WorkflowJobsContent(props: Props) {
   const [catalogRead, setCatalogRead] = useState<
     { status: "loading" | "loaded" } | { status: "error"; message: string }
   >({ status: "loading" });
-  const noRepositoryMatches =
-    catalogRead.status === "loaded" && repositories.length > 0 && matchingRepositories.length === 0;
-  useEffect(() => {
-    if (
-      Platform.OS === "ios" &&
-      focused &&
-      isSignedIn &&
-      workflowAccountReady &&
-      !selectedRepository &&
-      noRepositoryMatches
-    )
-      AccessibilityInfo.announceForAccessibility(NO_REPOSITORY_MATCHES_MESSAGE);
-  }, [focused, isSignedIn, workflowAccountReady, noRepositoryMatches, selectedRepository]);
   const refreshRepositories = () => {
     setCatalogRead({ status: "loading" });
     setCatalogRefresh((version) => version + 1);
@@ -398,6 +344,18 @@ function WorkflowJobsContent(props: Props) {
     },
     [userId],
   );
+  const reviewRoute = useReviewRoute(
+    call,
+    repositoryId,
+    selectedJob,
+    !!checkpoint && checkpoint.kind !== "input",
+  );
+  const boardOrigin = selectedJob?.origin?.kind === "board" ? selectedJob.origin : null;
+  const boardIssue = useBoardJobCardIssue(call, repositoryId, boardOrigin?.cardId);
+  const boardIssueLine = issueLine(
+    boardIssue?.identifier || selectedJob?.board?.issueKey,
+    boardIssue?.title,
+  );
   const perform = async (operation: () => Promise<void>) => {
     setBusy(true);
     setError(null);
@@ -410,27 +368,21 @@ function WorkflowJobsContent(props: Props) {
     }
   };
   useEffect(() => {
-    if (!isSignedIn || !workflowAccountReady) return;
+    if (!isSignedIn || !workflowAccountReady || !selectedJobId) return;
     let disposed = false;
     void Promise.all([
       call((client, clerkToken) => client.listRepositories({ clerkToken })),
       call((client, clerkToken) => client.getOrganization({ clerkToken })),
-      call((client, clerkToken) =>
-        client.listOrganizationProjects({ clerkToken }).pipe(Effect.orElseSucceed(() => [])),
-      ),
     ]).then(
-      ([entries, member, organizationProjects]) => {
+      ([entries, member]) => {
         if (!disposed) {
-          setRepositories(entries);
           setMembership(member);
-          setProjects(organizationProjects);
           setCatalogRead({ status: "loaded" });
           const requested = entries.find(
-            (entry) => entry.repository.repositoryId === props.route.params?.repositoryId,
+            (entry) => entry.repository.repositoryId === linkedRepositoryId,
           );
           if (requested) setSelectedRepository(requested);
-          else if (props.route.params?.repositoryId)
-            setError("This repository is unavailable or you no longer have access.");
+          else setError("This repository is unavailable or you no longer have access.");
         }
       },
       (cause) => {
@@ -446,65 +398,7 @@ function WorkflowJobsContent(props: Props) {
       disposed = true;
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- An explicit recovery action increments catalogRefresh to retry this external read.
-  }, [isSignedIn, workflowAccountReady, call, props.route.params?.repositoryId, catalogRefresh]);
-  const loadJobs = useCallback(
-    async (cursor: string | null = null, minimumCount = 0) => {
-      if (!scope || !focused || listRequest.current?.key === listKey) return;
-      const request = { key: listKey, cursor };
-      listRequest.current = request;
-      setRecent((previous) => beginWorkflowJobPage(previous, request));
-      try {
-        const page = await readWorkflowJobPages(
-          (pageCursor) =>
-            call((client, clerkToken) =>
-              client.pageWorkflowJobs({
-                clerkToken,
-                repositoryId: scope.repositoryId,
-                query: { view: listView, ...(pageCursor ? { cursor: pageCursor } : {}) },
-              }),
-            ),
-          { cursor, minimumCount, isCurrent: () => listRequest.current === request },
-        );
-        if (listRequest.current === request)
-          setRecent((previous) => settleWorkflowJobPage(previous, request, page));
-      } catch (cause) {
-        if (listRequest.current === request)
-          setRecent((previous) =>
-            settleWorkflowJobPage(
-              previous,
-              request,
-              cause instanceof Error ? cause.message : "Could not load runs.",
-              workflowJobAccessLost(cause),
-            ),
-          );
-      } finally {
-        if (listRequest.current === request) listRequest.current = null;
-      }
-    },
-    [scope, focused, listKey, listView, call],
-  );
-  useEffect(() => {
-    void loadJobs();
-    return () => {
-      listRequest.current = null;
-    };
-  }, [loadJobs]);
-  useEffect(() => {
-    if (!scope || !focused || selectedJobId || listView === "history") return;
-    const refreshVisible = () => {
-      if (AppState.currentState !== "active" || listRequest.current) return;
-      const previous = latestList.current;
-      void loadJobs(null, previous.key === listKey ? (previous.jobs?.length ?? 0) : 0);
-    };
-    const timer = setInterval(refreshVisible, 5000);
-    const subscription = AppState.addEventListener("change", (state) => {
-      if (state === "active") refreshVisible();
-    });
-    return () => {
-      clearInterval(timer);
-      subscription.remove();
-    };
-  }, [scope, focused, selectedJobId, loadJobs, listKey, listView]);
+  }, [isSignedIn, workflowAccountReady, call, linkedRepositoryId, selectedJobId, catalogRefresh]);
   const refreshJob = useCallback(async () => {
     if (!scope || !selectedJobId) return;
     const request = beginWorkflowJobRequest(appAtomRegistry, scope, selectedJobId);
@@ -542,8 +436,7 @@ function WorkflowJobsContent(props: Props) {
     if (
       terminal &&
       selectedJob?.progress?.resultSaving?.state !== "saving" &&
-      !resultSaveRetryPending &&
-      !selectedJob?.linearStatusUpdatePending
+      !resultSaveRetryPending
     )
       return;
     const timer = setInterval(() => {
@@ -567,20 +460,11 @@ function WorkflowJobsContent(props: Props) {
     terminal,
     selectedJob?.progress?.resultSaving?.state,
     resultSaveRetryPending,
-    selectedJob?.linearStatusUpdatePending,
     read.mutation,
     scope,
     selectedJobId,
     focused,
   ]);
-  const machine = selectedJob?.runtime?.kind === "machine" ? selectedJob.runtime : null;
-  const target = machine
-    ? projects.find(
-        (project) =>
-          project.environmentId === machine.environmentId &&
-          project.projectId === machine.projectId,
-      )
-    : undefined;
   const canConfigure = membership?.role === "admin" || selectedRepository?.role === "maintainer";
   const viewerControls = workflowViewerControls(selectedJob, canConfigure);
   const canWrite =
@@ -589,7 +473,7 @@ function WorkflowJobsContent(props: Props) {
     !read.mutation &&
     !busy &&
     focused &&
-    (selectedJob?.runtime?.kind !== "vm" || reviewingCurrentResult);
+    reviewingCurrentResult;
   const composingFeedback = canWrite && selectedJob?.status === "awaiting_review" && feedbackOpen;
   const composerOpen = canWrite && (checkpoint?.kind === "input" || composingFeedback);
   const activeComposer = useRef<string | null>(null);
@@ -649,8 +533,6 @@ function WorkflowJobsContent(props: Props) {
   const manualHold =
     selectedJob?.status === "paused" && selectedJob.progress?.manualPause?.state === "paused";
   const pausedBeforeStep = manualHold && manualState.status === "waiting_capacity" && !checkpoint;
-  const canOpenMachineResult =
-    !vm && !!selectedJob?.progress && selectedJob.progress.hasThread !== false;
   const reviewKey =
     checkpoint && checkpoint.kind !== "input"
       ? JSON.stringify([
@@ -662,7 +544,6 @@ function WorkflowJobsContent(props: Props) {
           checkpoint.checkpointTurnCount,
         ])
       : null;
-  const primaryMachineDiff = needsReview && canOpenMachineResult && !!machine && reviewKey !== null;
   const inspectReviewVisit =
     needsReview && inspectedReview?.key === reviewKey ? inspectedReview.visit : null;
   const canResume = canConfigure && manualState.canResume;
@@ -671,7 +552,6 @@ function WorkflowJobsContent(props: Props) {
   const cancelling = selectedJob?.status === "cancelling";
   const retryCancellation =
     selectedJob?.progress?.retryableCancellation && !manualState.responsePending;
-  const conversationInRunActions = canOpenMachineResult && !terminal && !running;
   const confirmationPending =
     approvalPending || manualState.responsePending || !!selectedJob?.pendingManualControl;
   const reviewChanged = reviewApproval === "inspect";
@@ -720,6 +600,7 @@ function WorkflowJobsContent(props: Props) {
       if (
         (operation === "approve" &&
           (!viewerControls.canApprove ||
+            reviewRoute?.loading ||
             currentRead.job !== selectedJob ||
             workflowReviewApprovalState(currentReview, currentRead) !== "allowed")) ||
         ((operation === "input" || operation === "finish" || operation === "request_changes") &&
@@ -801,6 +682,7 @@ function WorkflowJobsContent(props: Props) {
                         operation,
                         checkpointId: checkpoint!.checkpointId,
                         expectedRevision: selectedJob.progress!.revision,
+                        ...(reviewRoute?.selected ? { routeStageId: reviewRoute.selected } : {}),
                       } as const)
                     : operation === "retry_action"
                       ? {
@@ -837,54 +719,43 @@ function WorkflowJobsContent(props: Props) {
         );
       }
     });
-  const openResult = async (diff: boolean) => {
+  const openConversation = async () => {
+    const progress = selectedJob?.progress;
     if (
-      !selectedJob?.progress ||
-      selectedJob.progress.hasThread === false ||
+      !progress ||
+      progress.hasThread === false ||
+      selectedJob.runtime?.kind !== "vm" ||
       !scope ||
-      resultRequest.current ||
-      (diff && checkingReturnedReview)
+      !liveAttempt ||
+      resultRequest.current
     )
       return;
-    // An Agent can enter Review or start rework while the reader connection opens.
-    const liveVmConversation = !diff && selectedJob.runtime?.kind === "vm";
     const currentTarget = () => {
-      if (!liveVmConversation) return true;
       const current = appAtomRegistry.get(workflowJobReadAtom);
-      const latest = current.jobs[jobKey];
+      const latest = current.jobs[jobKey]?.job?.progress;
       return (
         AppState.currentState === "active" &&
         current.activeKey === jobKey &&
         current.accountId === scope.accountId &&
-        !latest?.error &&
-        workflowVmConversationThreadId(latest?.job) === selectedJob.progress?.threadId &&
-        latest?.job?.progress?.stepId === selectedJob.progress?.stepId &&
-        latest?.job?.progress?.generation === selectedJob.progress?.generation &&
-        latest?.job?.progress?.agentRetryAttempt === selectedJob.progress?.agentRetryAttempt &&
-        latest?.job?.progress?.round === selectedJob.progress?.round
+        !current.jobs[jobKey]?.error &&
+        workflowVmConversationThreadId(current.jobs[jobKey]?.job) === progress.threadId &&
+        latest?.stepId === progress.stepId &&
+        latest?.generation === progress.generation &&
+        latest?.agentRetryAttempt === progress.agentRetryAttempt &&
+        latest?.round === progress.round
       );
     };
-    if ((liveVmConversation && !liveAttempt) || !currentTarget()) return;
-    const request = { key: jobKey, liveAttempt: liveVmConversation ? liveAttempt : null };
+    if (!currentTarget()) return;
+    const request = { key: jobKey, liveAttempt };
     resultRequest.current = request;
     setOpeningResult(jobKey);
     setError(null);
     const session = appAtomRegistry.get(managedRelaySessionAtom);
     try {
-      const runtime = selectedJob.runtime;
-      if (!runtime) throw new Error("This run has no available execution binding.");
-      const checkpoint = workflowResultCheckpoint(selectedJob.progress.checkpoint);
-      const exactReview = diff && runtime.kind === "vm" ? checkpoint : undefined;
-      const reviewVisitId = exactReview ? uuidv4() : undefined;
-      if (exactReview && reviewVisitId)
-        beginWorkflowReview(appAtomRegistry, scope, selectedJob.jobId, reviewVisitId, exactReview);
       const result = await openPortableResult({
-        threadId: selectedJob.progress.threadId,
+        threadId: progress.threadId,
         title: selectedJob.workflow?.definition.name ?? "Workflow result",
-        workflowResult:
-          runtime.kind === "vm"
-            ? { ...scope, jobId: selectedJob.jobId }
-            : { ...scope, originalEnvironmentId: runtime.environmentId },
+        workflowResult: { ...scope, jobId: selectedJob.jobId },
       });
       if (
         resultRequest.current !== request ||
@@ -894,36 +765,18 @@ function WorkflowJobsContent(props: Props) {
         return;
       if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       const { environmentId, threadId, workflowVmGeneration } = result.value;
-      if (
-        liveVmConversation &&
-        (threadId !== selectedJob.progress.threadId || workflowVmGeneration === undefined)
-      )
+      if (threadId !== progress.threadId || workflowVmGeneration === undefined)
         throw new Error("The Agent conversation changed. Refresh the run and try again.");
-      if (reviewVisitId && workflowVmGeneration !== undefined)
-        bindWorkflowReviewPlacement(appAtomRegistry, scope, selectedJob.jobId, reviewVisitId, {
-          environmentId,
-          threadId,
-          generation: workflowVmGeneration,
-        });
-      const params = {
+      navigation.navigate("Thread", {
         environmentId,
         threadId,
         workflowOrigin: {
           ...scope,
           jobId: selectedJob.jobId,
-          threadId: result.value.threadId,
-          ...(workflowVmGeneration === undefined ? {} : { workflowVmResultReader: true as const }),
-          ...(exactReview && reviewVisitId ? { reviewCheckpoint: exactReview, reviewVisitId } : {}),
+          threadId,
+          workflowVmResultReader: true as const,
         },
-      };
-      if (diff && checkpoint) {
-        if (!exactReview)
-          setReviewSelectedSectionId(
-            scopedThreadKey(params.environmentId, params.threadId),
-            `turn:${checkpoint.checkpointTurnCount}`,
-          );
-        navigation.navigate("ThreadReview", params);
-      } else navigation.navigate("Thread", params);
+      });
     } catch (cause) {
       if (
         resultRequest.current === request &&
@@ -938,31 +791,15 @@ function WorkflowJobsContent(props: Props) {
       }
     }
   };
-  const backToJobs = () => {
-    const linkedRepositoryId = props.route.params?.repositoryId ?? repositoryId;
-    if (props.route.params?.jobId && linkedRepositoryId) {
-      navigation.navigate("SettingsSheet", workflowJobsDestination(linkedRepositoryId));
-      return;
-    }
-    setSelectedJobId(null);
-    void loadJobs();
-  };
   const requestError = error ? (
     <View className={selectedJob ? "mx-5 mb-3" : "mb-3"}>
       <ErrorBanner title="Workflow request failed" message={error}>
         <MaterialButton
-          label={
-            selectedJobId && scope
-              ? "Refresh run"
-              : selectedRepository
-                ? "Refresh jobs"
-                : "Retry repositories"
-          }
+          label={scope ? "Refresh run" : "Retry"}
           disabled={busy || read.reading}
           onPress={() => {
             setError(null);
-            if (selectedJobId && scope) void refreshJob();
-            else if (selectedRepository) void loadJobs();
+            if (scope) void refreshJob();
             else refreshRepositories();
           }}
         />
@@ -971,7 +808,7 @@ function WorkflowJobsContent(props: Props) {
     </View>
   ) : null;
   return (
-    <SettingsScreen title="Workflow jobs">
+    <SettingsScreen title="Workflow job">
       {requestError}
       {read.error && selectedJob ? (
         <View className="mx-5 mb-3">
@@ -988,7 +825,18 @@ function WorkflowJobsContent(props: Props) {
         </View>
       ) : null}
       {!isSignedIn ? (
-        <Text className="text-foreground-muted">Sign in to view repository jobs.</Text>
+        <BoardSignIn message="Sign in to Launchpad to see this job." />
+      ) : !selectedJobId ? (
+        <SettingsSection title="Workflow jobs">
+          <Text className="p-4 text-foreground-muted">
+            Jobs open from board cards. Cards that need you are listed in Needs you.
+          </Text>
+          <SettingsActionRow
+            icon="exclamationmark.circle"
+            label="Open Needs you"
+            onPress={() => navigation.navigate("SettingsSheet", needsYouDestination())}
+          />
+        </SettingsSection>
       ) : selectedJob ? (
         <ScreenScrollView
           key={jobKey}
@@ -1008,48 +856,43 @@ function WorkflowJobsContent(props: Props) {
           scrollEventThrottle={64}
         >
           <View className="gap-2 px-1">
-            <Pressable
-              accessibilityRole="button"
-              className="min-h-11 flex-row items-center gap-1 self-start"
-              onPress={backToJobs}
-            >
-              <SymbolView name="chevron.left" size={16} tintColorClassName="accent-primary-text" />
-              <Text className="font-t3-medium text-primary-text">Back to jobs</Text>
-            </Pressable>
             <Text accessibilityRole="header" className="text-2xl font-t3-bold text-foreground">
               {selectedJob.workflow?.definition.name ?? "Workflow job"}
             </Text>
             <Text numberOfLines={2} className="text-foreground">
               {selectedJob.origin?.kind === "automation" && issue
                 ? `${issue.identifier}: ${issue.title}`
-                : selectedJob.instruction}
+                : boardOrigin && boardIssueLine
+                  ? boardIssueLine
+                  : selectedJob.instruction}
             </Text>
             <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
-              <View className="min-w-0 shrink flex-row items-center gap-1.5">
-                <SymbolView
-                  name={!target && (selectedJob.vmAdmission || vm) ? "cloud" : "desktopcomputer"}
-                  size={14}
-                  tintColorClassName="accent-foreground-muted"
-                />
-                <Text className="shrink text-xs text-foreground-muted">
-                  {target
-                    ? `${target.machineLabel} / ${target.title}`
-                    : selectedJob.vmAdmission || vm
-                      ? "Workflow VM"
-                      : "Organization execution target"}
-                </Text>
-              </View>
+              {selectedJob.vmAdmission || vm ? (
+                <View className="min-w-0 shrink flex-row items-center gap-1.5">
+                  <SymbolView name="cloud" size={14} tintColorClassName="accent-foreground-muted" />
+                  <Text className="shrink text-xs text-foreground-muted">Workflow VM</Text>
+                </View>
+              ) : null}
               <Text className="text-xs text-foreground-muted">
                 Submitted {new Date(selectedJob.createdAt).toLocaleString()}
               </Text>
             </View>
           </View>
-          {selectedJob.linearStatusWarning ? (
-            <ErrorBanner
-              title="Linear status update needs attention"
-              message={selectedJob.linearStatusWarning}
-              tone="warning"
-            />
+          {boardOrigin ? (
+            <SettingsSection>
+              <SettingsRow
+                icon="ticket"
+                label="Open card"
+                value={boardIssue?.identifier || selectedJob.board?.issueKey}
+                valuePosition="trailing"
+                onPress={() =>
+                  navigation.navigate(
+                    "SettingsSheet",
+                    boardCardDestination(boardOrigin.repositoryId, boardOrigin.cardId),
+                  )
+                }
+              />
+            </SettingsSection>
           ) : null}
           <SettingsSection {...(terminal ? { title: "Result" } : {})}>
             <View className="gap-2 p-4">
@@ -1136,15 +979,6 @@ function WorkflowJobsContent(props: Props) {
                   onPress={() => respond("resume")}
                 />
               ) : null}
-              {running && canOpenMachineResult ? (
-                <MaterialButton
-                  tone="secondary"
-                  fullWidth
-                  label="Inspect agent result"
-                  disabled={busy || openingResult === jobKey}
-                  onPress={() => void openResult(false)}
-                />
-              ) : null}
               {agentActivity ? (
                 <View className="gap-2">
                   {agentActivity.message ? (
@@ -1177,16 +1011,7 @@ function WorkflowJobsContent(props: Props) {
                   fullWidth
                   label="Open conversation"
                   disabled={busy || !!read.error || openingResult === jobKey}
-                  onPress={() => void openResult(false)}
-                />
-              ) : null}
-              {primaryMachineDiff ? (
-                <MaterialButton
-                  tone="primary"
-                  fullWidth
-                  label="Inspect saved diff"
-                  disabled={busy || openingResult === jobKey || checkingReturnedReview}
-                  onPress={() => void openResult(true)}
+                  onPress={() => void openConversation()}
                 />
               ) : null}
               {vm && needsReview && reviewKey && !composingFeedback && reviewChanged ? (
@@ -1368,17 +1193,12 @@ function WorkflowJobsContent(props: Props) {
                 onPress={() => void refreshJob()}
               />
             ) : null}
-            {(reviewChanged && selectedJob.runtime?.kind !== "vm") ||
-            (checkingReturnedReview && (!vm || reviewingCurrentResult) && !read.error) ? (
+            {checkingReturnedReview && reviewingCurrentResult && !read.error ? (
               <View className="p-4">
                 <ErrorBanner
-                  title={reviewChanged ? "Review changed" : "Checking the current review"}
+                  title="Checking the current review"
                   tone="warning"
-                  message={
-                    reviewChanged
-                      ? "Review changed. Inspect the current diff before approving."
-                      : "Checking the current review…"
-                  }
+                  message="Checking the current review…"
                 />
               </View>
             ) : null}
@@ -1409,80 +1229,43 @@ function WorkflowJobsContent(props: Props) {
                 ) : null}
               </View>
             ) : null}
-            {canOpenMachineResult &&
-            completed &&
-            selectedJob.progress &&
-            !selectedJob.progress.pullRequestUrl ? (
-              <View className="p-4">
-                <MaterialButton
-                  tone="primary"
-                  label={
-                    checkpoint && checkpoint.kind !== "input"
-                      ? "Inspect result"
-                      : "Inspect agent result"
-                  }
-                  disabled={busy || openingResult === jobKey}
-                  onPress={() => openResult(!!checkpoint && checkpoint.kind !== "input")}
-                />
-              </View>
-            ) : null}
-            {canOpenMachineResult &&
-            !running &&
-            !conversationInRunActions &&
-            selectedJob.progress &&
-            (!completed ||
-              !!selectedJob.progress.pullRequestUrl ||
-              (!!checkpoint && checkpoint.kind !== "input")) ? (
-              <SettingsActionRow
-                icon="text.bubble"
-                label="Inspect agent result"
-                disabled={busy || openingResult === jobKey}
-                onPress={() => openResult(false)}
-              />
-            ) : null}
-            {canOpenMachineResult &&
-            !primaryMachineDiff &&
-            (!completed || !!selectedJob.progress?.pullRequestUrl) &&
-            checkpoint &&
-            checkpoint.kind !== "input" ? (
-              <SettingsActionRow
-                icon="doc.text"
-                label={completed ? "Inspect result" : "Inspect saved diff"}
-                disabled={busy || openingResult === jobKey || checkingReturnedReview}
-                onPress={() => openResult(true)}
-              />
-            ) : null}
             {!terminal &&
             !composingFeedback &&
-            (!vm || reviewingCurrentResult) &&
+            reviewingCurrentResult &&
             selectedJob.progress?.checkpoint &&
             viewerControls.canApprove &&
             (manualState.status === "awaiting_review" ||
               (canConfigure &&
                 selectedJob.status === "finishing" &&
                 selectedJob.progress?.retryableApproval)) ? (
-              <SettingsActionRow
-                icon="checkmark.circle"
-                label={
-                  approvalPending
-                    ? "Approval pending"
-                    : manualState.responsePending
-                      ? "Response pending"
-                      : selectedJob.progress?.retryableApproval
-                        ? selectedJob.status === "finishing"
-                          ? "Retry completion"
-                          : "Retry approval"
-                        : "Approve result"
-                }
-                disabled={
-                  busy ||
-                  reviewChanged ||
-                  checkingReturnedReview ||
-                  manualState.checkpointBlocked ||
-                  approvalPending
-                }
-                onPress={() => respond("approve")}
-              />
+              <>
+                {reviewRoute ? (
+                  <ReviewRouteChoice route={reviewRoute} disabled={busy || approvalPending} />
+                ) : null}
+                <SettingsActionRow
+                  icon="checkmark.circle"
+                  label={
+                    approvalPending
+                      ? "Approval pending"
+                      : manualState.responsePending
+                        ? "Response pending"
+                        : selectedJob.progress?.retryableApproval
+                          ? selectedJob.status === "finishing"
+                            ? "Retry completion"
+                            : "Retry approval"
+                          : "Approve result"
+                  }
+                  disabled={
+                    busy ||
+                    reviewChanged ||
+                    checkingReturnedReview ||
+                    manualState.checkpointBlocked ||
+                    approvalPending ||
+                    reviewRoute?.loading
+                  }
+                  onPress={() => respond("approve")}
+                />
+              </>
             ) : null}
             {canWrite && needsReview && !composingFeedback ? (
               <SettingsActionRow
@@ -1509,6 +1292,7 @@ function WorkflowJobsContent(props: Props) {
                 <SettingsRow
                   icon="link"
                   label="Published branch"
+                  external
                   onPress={() => void Linking.openURL(publishedBranchUrl)}
                 />
               ) : null}
@@ -1516,6 +1300,7 @@ function WorkflowJobsContent(props: Props) {
                 <SettingsRow
                   icon="link"
                   label="Pull request"
+                  external
                   onPress={() => void Linking.openURL(publishedPullRequestUrl)}
                 />
               ) : null}
@@ -1523,21 +1308,13 @@ function WorkflowJobsContent(props: Props) {
           ) : null}
           {canPause ||
           (canCancel && !cancelling) ||
-          conversationInRunActions ||
           (!completed && !publicationOutcome && publishedPullRequestUrl) ? (
             <RunDetailsDisclosure key={jobKey + ":actions"} label="Run actions" icon="ellipsis">
-              {conversationInRunActions ? (
-                <SettingsActionRow
-                  icon="text.bubble"
-                  label="Inspect agent result"
-                  disabled={busy || openingResult === jobKey}
-                  onPress={() => void openResult(false)}
-                />
-              ) : null}
               {!completed && !publicationOutcome && publishedPullRequestUrl ? (
                 <SettingsRow
                   icon="link"
                   label="Pull request"
+                  external
                   value={publishedPullRequestUrl}
                   onPress={() => void Linking.openURL(publishedPullRequestUrl)}
                 />
@@ -1563,7 +1340,8 @@ function WorkflowJobsContent(props: Props) {
                   onPress={() =>
                     Alert.alert(
                       "Cancel run?",
-                      issue?.identifier ?? selectedJob.instruction.slice(0, 140),
+                      issue?.identifier ??
+                        (boardIssueLine || selectedJob.instruction).slice(0, 140),
                       [
                         { text: "Keep run", style: "cancel" },
                         {
@@ -1730,10 +1508,23 @@ function WorkflowJobsContent(props: Props) {
               ) : null}
             </View>
           </RunDetailsDisclosure>
+          {selectedRepository ? (
+            <WorkflowSourceHealth
+              key={(userId ?? "") + ":" + selectedRepository.repository.repositoryId}
+              repositoryId={selectedRepository.repository.repositoryId}
+              focused={focused}
+            />
+          ) : null}
         </ScreenScrollView>
-      ) : selectedJobId && selectedRepository ? (
+      ) : (
         <SettingsSection title="Workflow run">
-          {read.error ? (
+          {catalogRead.status === "error" ? (
+            <View className="p-4">
+              <ErrorBanner title="Couldn’t load repositories" message={catalogRead.message}>
+                <MaterialButton label="Retry" onPress={refreshRepositories} />
+              </ErrorBanner>
+            </View>
+          ) : read.error ? (
             <View className="p-4">
               <ErrorBanner title="Could not load this run" message={read.error}>
                 <MaterialButton
@@ -1743,200 +1534,10 @@ function WorkflowJobsContent(props: Props) {
                 />
               </ErrorBanner>
             </View>
-          ) : (
+          ) : selectedRepository || catalogRead.status === "loading" ? (
             <Text className="p-4 text-foreground-muted">Loading run…</Text>
-          )}
-          <SettingsActionRow icon="chevron.left" label="Back to jobs" onPress={backToJobs} />
+          ) : null}
         </SettingsSection>
-      ) : selectedRepository ? (
-        <>
-          <WorkflowSourceHealth
-            key={(userId ?? "") + ":" + selectedRepository.repository.repositoryId}
-            repositoryId={selectedRepository.repository.repositoryId}
-            focused={focused}
-          />
-          <SettingsSection title="Runs">
-            <View className="gap-1 px-4 pt-4">
-              <Text className="text-sm font-t3-medium text-foreground">
-                {selectedRepository.repository.name}
-              </Text>
-              {selectedRepository.repository.canonicalKeys[0] ? (
-                <Text className="text-xs text-foreground-muted">
-                  {selectedRepository.repository.canonicalKeys[0]}
-                </Text>
-              ) : null}
-            </View>
-            <View className="px-4 pt-3">
-              <SegmentedControl
-                role="tab"
-                size="compact"
-                options={[
-                  { value: "active", label: "Active" },
-                  { value: "attention", label: "Needs attention" },
-                  { value: "history", label: "History" },
-                ]}
-                selected={listView}
-                onSelect={setListView}
-              />
-            </View>
-            <Text className="p-4 text-xs text-foreground-muted">
-              {listView === "history"
-                ? "Completed runs, newest first."
-                : listView === "attention"
-                  ? "Runs that need your attention, oldest first."
-                  : "Active runs, oldest first."}
-            </Text>
-            <SettingsActionRow
-              icon="arrow.clockwise"
-              label="Refresh jobs"
-              disabled={recent.key === listKey && !!recent.request}
-              onPress={() => void loadJobs()}
-            />
-            {recent.key === listKey && recent.error ? (
-              <View className="p-4">
-                <ErrorBanner
-                  title={jobs ? "Could not refresh runs" : "Could not load runs"}
-                  message={
-                    recent.error +
-                    (jobs ? " Showing the last available runs." : " Refresh to retry.")
-                  }
-                >
-                  <MaterialButton
-                    label="Retry loading runs"
-                    disabled={!!recent.request}
-                    onPress={() => void loadJobs()}
-                  />
-                </ErrorBanner>
-              </View>
-            ) : null}
-            {jobs === null ? (
-              recent.key !== listKey || !recent.error ? (
-                <Text className="p-4 text-foreground-muted">Loading runs…</Text>
-              ) : null
-            ) : jobs.length === 0 ? (
-              <Text className="p-4 text-foreground-muted">
-                No runs in this view. Create and run workflows from Workflows on web or desktop.
-              </Text>
-            ) : (
-              jobs.map((job) => {
-                const { label } = workflowRunStatus(job);
-                const recovery = workflowVmRecoveryDisplay(job.vmRecovery)?.title;
-                const subtitle = [
-                  job.originSummary?.workflowName ?? "Workflow run",
-                  job.originSummary?.kind === "automation" && "Started by workflow",
-                  (job.targetKind ?? job.runtime?.kind) === "vm" && "Workflow VM",
-                  recovery !== label && recovery,
-                  `Submitted ${new Date(job.createdAt).toLocaleString()}`,
-                ]
-                  .filter(Boolean)
-                  .join("\n");
-                return (
-                  <SettingsRow
-                    key={job.jobId}
-                    icon="arrow.triangle.branch"
-                    label={job.instruction}
-                    subtitle={subtitle}
-                    value={label}
-                    valuePosition="trailing"
-                    disabled={busy}
-                    onPress={() => setSelectedJobId(job.jobId)}
-                  />
-                );
-              })
-            )}
-            {recent.key === listKey && recent.nextCursor ? (
-              <SettingsActionRow
-                icon="chevron.down"
-                label="Load more runs"
-                disabled={!!recent.request}
-                onPress={() => void loadJobs(recent.nextCursor)}
-              />
-            ) : null}
-            <SettingsActionRow
-              icon="chevron.left"
-              label="Back to repositories"
-              onPress={() => setSelectedRepository(null)}
-            />
-          </SettingsSection>
-        </>
-      ) : (
-        <ScreenScrollView
-          className="flex-1"
-          contentContainerClassName="px-5 pt-4 pb-6"
-          contentInsetAdjustmentBehavior="automatic"
-          keyboardDismissMode="on-drag"
-          keyboardShouldPersistTaps="handled"
-        >
-          <SettingsSection title="Choose a repository">
-            {!workflowAccountReady || catalogRead.status === "loading" ? (
-              <Text accessibilityLiveRegion="polite" className="p-4 text-foreground-muted">
-                Loading repositories…
-              </Text>
-            ) : catalogRead.status === "error" ? (
-              <View className="p-4">
-                <ErrorBanner title="Couldn’t load repositories" message={catalogRead.message}>
-                  <MaterialButton label="Retry" onPress={refreshRepositories} />
-                </ErrorBanner>
-              </View>
-            ) : repositories.length === 0 ? (
-              <View className="gap-2 p-4">
-                <Text className="font-t3-medium text-foreground">No repositories available</Text>
-                <Text className="text-sm text-foreground-muted">
-                  {membership?.role === "admin"
-                    ? "Add a repository in Organization settings on web or desktop."
-                    : "Ask an organization admin to give you access to a repository."}
-                </Text>
-                <MaterialButton
-                  label="Refresh repositories"
-                  tone="text"
-                  onPress={refreshRepositories}
-                />
-              </View>
-            ) : (
-              <>
-                <View className="p-4">
-                  <AppTextInput
-                    accessibilityLabel="Search repositories"
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    clearButtonMode="while-editing"
-                    onChangeText={setRepositoryQuery}
-                    placeholder="Search repositories"
-                    returnKeyType="search"
-                    value={repositoryQuery}
-                  />
-                </View>
-                {noRepositoryMatches ? (
-                  <View className="gap-2 px-4 pb-4">
-                    <Text accessibilityLiveRegion="polite" className="text-foreground-muted">
-                      {NO_REPOSITORY_MATCHES_MESSAGE}
-                    </Text>
-                    <MaterialButton
-                      label="Clear search"
-                      tone="text"
-                      onPress={() => setRepositoryQuery("")}
-                    />
-                  </View>
-                ) : (
-                  matchingRepositories.map((entry) => (
-                    <SettingsRow
-                      key={entry.repository.repositoryId}
-                      icon="folder"
-                      label={entry.repository.name}
-                      subtitle={workflowRepositoryRemote(entry.repository, repositoryQuery)}
-                      disabled={busy}
-                      onPress={() => {
-                        setError(null);
-                        setSelectedJobId(null);
-                        setSelectedRepository(entry);
-                      }}
-                    />
-                  ))
-                )}
-              </>
-            )}
-          </SettingsSection>
-        </ScreenScrollView>
       )}
     </SettingsScreen>
   );

@@ -14,6 +14,7 @@ import * as Redacted from "effect/Redacted";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import * as Store from "./Store.ts";
+import * as Workflows from "../jobs/Workflows.ts";
 
 export const databaseUrl = process.env.WORKFLOW_SOURCES_TEST_DATABASE_URL;
 export const config = RelayConfiguration.of({
@@ -70,7 +71,7 @@ export const withDatabase = <A, E, R>(program: Effect.Effect<A, E, R>) =>
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
     );
     const dependencies = Layer.mergeAll(
-      database,
+      Workflows.layer.pipe(Layer.provideMerge(database)),
       NodeCrypto.layer,
       NodeFileSystem.layer,
       configLayer,
@@ -114,6 +115,13 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               "20261102170843_workflow_execution_foundation",
               "20261111101500_workflow_organization_linear",
               "20261130174506_workflow_linear_issue_status",
+              "20261203150428_boards",
+              "20261203170433_board_stage_runs",
+              "20261204113409_board_intake",
+              "20261204122849_card_vms",
+              "20261204132945_card_rebuilds",
+              "20261204142206_board_left_out_workflows",
+              "20261204163008_occurrence_issue_update",
             ].map(
               (name) =>
                 new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)
@@ -125,8 +133,9 @@ CREATE TABLE relay_repository_aliases(canonical_key text PRIMARY KEY,repository_
               // This source harness only models VM recovery rows for run lists. Execute the actual current
               // workflow DDL; the complete migration chain has its own parity proof.
               if (
-                file.includes("workflow_execution_foundation") &&
-                statement.includes("relay_thread_")
+                (file.includes("workflow_execution_foundation") &&
+                  statement.includes("relay_thread_")) ||
+                (file.includes("card_vms") && statement.includes("relay_workflow_vm_publications"))
               )
                 continue;
               if (statement.trim()) yield* sql.unsafe(statement);

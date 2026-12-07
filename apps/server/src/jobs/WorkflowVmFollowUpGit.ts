@@ -6,13 +6,18 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
-import { LAUNCHPAD_JOB_BRANCH_PREFIX, jobBranchName } from "@t3tools/shared/workflowStorage";
+import {
+  LAUNCHPAD_JOB_BRANCH_PREFIX,
+  cardBranchName,
+  jobBranchName,
+} from "@t3tools/shared/workflowStorage";
 import { assertWorkflowThreadReleased } from "../persistence/WorkflowThreadOwnership.ts";
 import { ProcessRunner } from "../processRunner.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
 import { workflowGitEnvironment } from "../vcs/GitVcsDriver.ts";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
-import { WorkflowRunStore } from "./WorkflowRunStore.ts";
+import { workflowRunCardId } from "./workflowCard.ts";
+import { type WorkflowRun, WorkflowRunStore } from "./WorkflowRunStore.ts";
 import { workflowVmPublishingGit } from "./WorkflowVmPublishingGit.ts";
 import { workflowPushNeedsLfsUpload } from "./WorkflowPushLfs.ts";
 
@@ -30,6 +35,19 @@ const lock = Semaphore.makeUnsafe(1);
 const pushRef = "refs/t3/follow-up/push";
 const preparedPushRef = "refs/t3/follow-up/prepared-push";
 const defaultIdentity = { name: "Launchpad", email: "launchpad@users.noreply.github.com" };
+const followUpBaselineRef = (run: Pick<WorkflowRun, "jobId" | "runtime">) =>
+  workflowRunCardId(run) === undefined
+    ? baselineRef
+    : `refs/t3/follow-up/card-baselines/${run.jobId}`;
+const followUpBranches = (run: Pick<WorkflowRun, "jobId" | "jobBranchPrefix" | "runtime">) => {
+  const cardId = workflowRunCardId(run);
+  return cardId === undefined
+    ? [
+        jobBranchName(run.jobId, LAUNCHPAD_JOB_BRANCH_PREFIX),
+        jobBranchName(run.jobId, run.jobBranchPrefix),
+      ]
+    : [cardBranchName(cardId)];
+};
 
 interface Binding {
   readonly jobId: string;
@@ -103,14 +121,17 @@ export const installWorkflowVmFollowUpGitBaseline = (
   lock.withPermits(1)(
     Effect.gen(function* () {
       const { store, run, runtime, git, checkout } = yield* open(input);
-      const branch = input.publishedBranch ?? jobBranchName(run.jobId, LAUNCHPAD_JOB_BRANCH_PREFIX);
+      const branches = followUpBranches(run);
+      const branch = input.publishedBranch ?? branches[0]!;
       const ref = `refs/heads/${branch}`;
+      const installedRef = followUpBaselineRef(run);
       if (
         !/^[A-Za-z0-9-]+\/[A-Za-z0-9-]+$/u.test(branch) ||
+        (workflowRunCardId(run) !== undefined && !branches.includes(branch)) ||
         (input.publishedSha !== null && !oid.test(input.publishedSha))
       )
         return yield* failure("The workflow branch identity is invalid.");
-      const installed = yield* git.git(["rev-parse", "--verify", baselineRef], {
+      const installed = yield* git.git(["rev-parse", "--verify", installedRef], {
         allowNonZero: true,
       });
       if (installed.code === 0) {
@@ -206,7 +227,7 @@ export const installWorkflowVmFollowUpGitBaseline = (
       }
       if ((yield* checkout(["rev-parse", "--verify", "HEAD"])) !== sha)
         return yield* failure("The workflow branch could not be pinned.");
-      yield* git.git(["update-ref", "--no-deref", baselineRef, sha, zero]);
+      yield* git.git(["update-ref", "--no-deref", installedRef, sha, zero]);
       return { branch, sha, treeSha, baseSha: run.baseSha };
     }).pipe(
       Effect.scoped,
@@ -222,11 +243,9 @@ export const readWorkflowVmFollowUpGitBaseline = Effect.fnUntraced(function* (
   const { git, checkout, run } = context;
   const ref = yield* checkout(["symbolic-ref", "--quiet", "HEAD"]);
   const branch = ref.slice("refs/heads/".length);
-  const launchpad = jobBranchName(run.jobId, LAUNCHPAD_JOB_BRANCH_PREFIX);
-  const published = jobBranchName(run.jobId, run.jobBranchPrefix);
-  if (!ref.startsWith("refs/heads/") || (branch !== launchpad && branch !== published))
+  if (!ref.startsWith("refs/heads/") || !followUpBranches(run).includes(branch))
     return yield* failure("Switch back to the workflow's branch before pushing.");
-  const sha = (yield* git.git(["rev-parse", "--verify", baselineRef])).stdout.trim();
+  const sha = (yield* git.git(["rev-parse", "--verify", followUpBaselineRef(run)])).stdout.trim();
   if (!oid.test(sha)) return yield* failure("The workflow's Git baseline is missing.");
   const treeSha = (yield* git.git(["rev-parse", "--verify", `${sha}^{tree}`])).stdout.trim();
   return { branch, sha, treeSha, baseSha: run.baseSha };

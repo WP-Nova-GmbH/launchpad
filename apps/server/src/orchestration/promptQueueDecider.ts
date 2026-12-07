@@ -65,6 +65,9 @@ export function capacityRetryTurnId(queue: ThreadPromptQueue) {
   return failure.turnId;
 }
 
+const hasConversation = (thread: OrchestrationThread) =>
+  thread.latestTurn !== null || thread.messages.length > 0;
+
 /** Queue decisions run inside the engine's ordered transaction, never in a client scheduler. */
 export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(function* (
   thread: OrchestrationThread,
@@ -382,8 +385,7 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
         queue.awaitingTurnId ||
         busy ||
         queue.pauseReason?.code === "delivery-unknown" ||
-        thread.latestTurn ||
-        thread.messages.length > 0
+        hasConversation(thread)
       )
         return yield* fail(
           "Preparation recovery conflict. Stop and wait for setup to settle first.",
@@ -737,7 +739,7 @@ export const decidePromptQueueCommand = Effect.fn("decidePromptQueueCommand")(fu
           ...(preparation &&
           (preparation.state === "pending" ||
             preparation.state === "running" ||
-            (preparation.state === "ready" && !preparation.settled))
+            (preparation.state === "ready" && !preparation.settled && !hasConversation(thread)))
             ? {
                 preparation: {
                   ...preparation,

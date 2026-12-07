@@ -261,12 +261,10 @@ function Harness({
   initial = original,
   selection = "implement",
   vmModels = null,
-  machineCheckoutAvailable = true,
 }: {
   initial?: WorkflowDefinition;
   selection?: string;
   vmModels?: WorkflowVmModelCatalog | null;
-  machineCheckoutAvailable?: boolean;
 }) {
   const [steps, change] = useState<ReadonlyArray<WorkflowStep>>(initial.steps);
   const [selected, select] = useState(selection);
@@ -295,11 +293,8 @@ function Harness({
       }}
       models={models}
       vmModels={vmModels}
-      targetConfirmed
-      machineCheckoutAvailable={machineCheckoutAvailable}
       disabled={false}
       close={() => select("")}
-      openWorkflowSettings={() => {}}
       insertPushBranch={() => {}}
       registerField={() => {}}
     />
@@ -590,52 +585,6 @@ describe("Workflow step editing", () => {
     expect(updated).not.toContain("Push branch step required");
   });
 
-  it("provides a checkout recovery before showing a renamed Push branch as ready", async () => {
-    const fixture = {
-      initial: {
-        ...original,
-        steps: [
-          original.steps[0]!,
-          { id: "push", kind: "action", title: "Publish the release", action: "push" },
-        ],
-      },
-      selection: "push",
-    } satisfies Parameters<typeof Harness>[0];
-    await mount({ ...fixture, machineCheckoutAvailable: false });
-    expect(
-      renderer!.root.findAllByType("p").some((node) => node.props.children === "Push branch"),
-    ).toBe(true);
-    const warning = renderer!.root.findByProps({
-      role: "group",
-      "aria-label": "Machine checkout unavailable",
-    });
-    expect(warning.props.tabIndex).toBe(-1);
-    const descriptionId = warning.props["aria-describedby"];
-    expect(warning.findByProps({ id: descriptionId }).props.children).toBe(
-      "Choose an available Machine checkout to publish.",
-    );
-    expect(
-      warning
-        .findAllByType("button")
-        .some(
-          (button) =>
-            !button.props.disabled &&
-            button.props["aria-describedby"] === descriptionId &&
-            button.children.includes("Open workflow settings"),
-        ),
-    ).toBe(true);
-    expect(JSON.stringify(renderer!.toJSON())).not.toContain("Ready");
-
-    await act(() => renderer!.update(<Harness {...fixture} machineCheckoutAvailable />));
-
-    expect(selectedId).toBe("push");
-    const readyInspector = visibleText(renderer!.root);
-    expect(readyInspector).toContain("Ready");
-    expect(inspectorDetails()["Execution target"]).toBe("Machine");
-    expect(readyInspector).not.toContain("Machine checkout unavailable");
-    expect(readyInspector).not.toContain("GitHub access pending verification");
-  });
-
   it.each([
     {
       workflow: "only pushes a branch",
@@ -653,7 +602,6 @@ describe("Workflow step editing", () => {
       await mount({
         initial: { ...vmPublishing, steps },
         selection: "push",
-        machineCheckoutAvailable: false,
       });
 
       expect(inspectorDetails()).toEqual({
@@ -679,7 +627,6 @@ describe("Workflow step editing", () => {
       await mount({
         initial: { ...vmPublishing, target: { kind: "vm", baseBranch } },
         selection: "pr",
-        machineCheckoutAvailable: false,
       });
 
       expect(inspectorDetails()).toEqual({
@@ -724,7 +671,6 @@ describe("Workflow step editing", () => {
         ],
       },
       selection: "pr",
-      machineCheckoutAvailable: false,
     });
     const blockedInspector = visibleText(renderer!.root);
     expect(blockedInspector).toContain("Push branch step required");

@@ -1,5 +1,6 @@
-import { AutomaticOffers } from "../workflowEvents/AutomaticOffer.ts";
-import { deliverLinearIssueStatuses } from "../workflowEvents/IssueStatus.ts";
+import { deliverCardStatusWrites } from "../boards/CardStatusWrites.ts";
+import * as StageRuns from "../boards/StageRuns.ts";
+import { AutomaticVmStarts } from "../workflowEvents/AutomaticVmStart.ts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -23,17 +24,18 @@ export const layer = Layer.effect(
     const serverScope = yield* Scope.Scope;
     const context = yield* Effect.context<
       | Effect.Services<ReturnType<typeof deliverPendingWorkflowJobs>>
-      | Effect.Services<ReturnType<typeof deliverLinearIssueStatuses>>
-      | AutomaticOffers
+      | Effect.Services<ReturnType<typeof StageRuns.sweep>>
+      | Effect.Services<ReturnType<typeof deliverCardStatusWrites>>
+      | AutomaticVmStarts
     >();
     return WorkflowWake.of({
       wake: Effect.fn("WorkflowWake.wake")(function* (scope) {
         const task = deliverPendingWorkflowJobs(scope).pipe(
           Effect.timeout("25 seconds"),
           Effect.ignoreCause({ log: true }),
-          Effect.andThen(
-            scope?.occurrenceId ? deliverLinearIssueStatuses(scope.occurrenceId) : Effect.void,
-          ),
+          Effect.andThen(StageRuns.sweep()),
+          Effect.ignoreCause({ log: true }),
+          Effect.andThen(deliverCardStatusWrites()),
           Effect.ignoreCause({ log: true }),
           Effect.provide(context),
         );

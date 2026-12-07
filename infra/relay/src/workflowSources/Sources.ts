@@ -15,7 +15,6 @@ import { RelaySecretBox } from "../auth/SecretBox.ts";
 import * as Store from "./Store.ts";
 import * as Linear from "./Linear.ts";
 import * as EventFence from "../workflowEvents/Fence.ts";
-import type { WorkflowTrigger } from "@t3tools/contracts/workflows";
 
 const decodePending = Schema.decodeUnknownEffect(Schema.fromJsonString(Linear.Pending));
 const decodeCredentials = Schema.decodeUnknownEffect(Schema.fromJsonString(Linear.Credentials));
@@ -853,22 +852,14 @@ export const selection = Effect.fn("workflowSources.selection")(function* (
 });
 export const validateTrigger = Effect.fn("workflowSources.validateTrigger")(function* (
   connection: Store.Connection,
-  trigger: WorkflowTrigger,
-  statusUpdates?: WorkflowSourceSelectionQuery["statusUpdates"],
+  selection: Required<
+    Pick<WorkflowSourceSelectionQuery, "grantId" | "teamId" | "labelIds" | "stateId">
+  >,
 ) {
-  const result = yield* readSelection(connection, {
-    grantId: trigger.grantId,
-    teamId: trigger.teamId,
-    labelIds: trigger.labelIds,
-    ...(trigger.event === "entered_status" ? { stateId: trigger.stateId } : {}),
-    ...(statusUpdates ? { statusUpdates } : {}),
-  });
-  const issue = result.issues[0];
-  if (issue)
+  const result = yield* readSelection(connection, selection);
+  if (result.issues.length > 0)
     return yield* Store.fail(
       "invalid_input",
-      issue.field === "statusUpdates"
-        ? issue.message
-        : "The selected Linear team, state or labels are unavailable.",
+      "The selected Linear team, state or labels are unavailable.",
     );
 });

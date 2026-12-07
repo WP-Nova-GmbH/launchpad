@@ -25,6 +25,7 @@ export type WorkflowVmSnapshot = {
   readonly commitSha: string;
   readonly templateBuildId: string;
   readonly workflowPublishing?: true;
+  readonly cardId?: string;
 };
 
 export const isWorkflowVmThread = Effect.fnUntraced(function* (sql: PgClient, threadId: string) {
@@ -56,6 +57,7 @@ export const readWorkflowVmBinding = Effect.fnUntraced(function* (
     environmentPublicKey: string;
     snapshot: WorkflowVmSnapshot;
     active: boolean;
+    cardId: string | null;
   }>`
     SELECT t.thread_id AS "threadId", t.workflow_job_id AS "jobId",
       t.organization_id AS "organizationId", t.repository_id AS "repositoryId",
@@ -63,7 +65,7 @@ export const readWorkflowVmBinding = Effect.fnUntraced(function* (
       p.operation_id AS "operationId", a.allocation_id AS "allocationId",
       a.compute_ref AS "sandboxId", a.template_id AS "templateId",
       b.credential_id AS "credentialId", b.environment_public_key AS "environmentPublicKey",
-      p.workflow_snapshot AS snapshot, t.operation_id IS NULL AS active
+      p.workflow_snapshot AS snapshot, t.operation_id IS NULL AS active, cv.card_id AS "cardId"
     FROM relay_thread_placements t
     JOIN relay_repositories r ON r.repository_id=t.repository_id AND r.organization_id=t.organization_id
     JOIN relay_workflow_jobs j ON j.job_id=t.workflow_job_id AND j.repository_id=t.repository_id
@@ -82,8 +84,11 @@ export const readWorkflowVmBinding = Effect.fnUntraced(function* (
     JOIN relay_environment_credentials c ON c.credential_id=b.credential_id
       AND c.environment_id=b.environment_id AND c.environment_public_key=b.environment_public_key
       AND c.revoked_at IS NULL
+    LEFT JOIN relay_board_card_vms cv ON cv.thread_id=t.thread_id
     WHERE t.audience='repository' AND t.owner_user_id IS NULL AND t.project_id='vm:' || t.thread_id
       AND a.compute_ref IS NOT NULL
+      AND p.workflow_snapshot->>'cardId' IS NOT DISTINCT FROM cv.card_id
+      AND (cv.card_id IS NULL OR j.record#>>'{origin,cardId}'=cv.card_id)
       AND NOT EXISTS (SELECT 1 FROM relay_thread_deletions d WHERE d.thread_id=t.thread_id)
       ${expected.jobId === undefined ? sql`` : sql`AND j.job_id=${expected.jobId}`}
       ${expected.threadId === undefined ? sql`` : sql`AND t.thread_id=${expected.threadId}`}
@@ -123,6 +128,7 @@ export const readWorkflowVmBinding = Effect.fnUntraced(function* (
     generation: row.generation,
     operationId: row.operationId,
     projectId: ProjectId.make(row.projectId),
+    ...(row.cardId === null ? {} : { cardId: row.cardId }),
   } satisfies WorkflowVmDispatchBinding;
   const placement = {
     audience: "repository",

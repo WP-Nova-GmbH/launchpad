@@ -17,7 +17,6 @@ import {
 import * as DateTime from "effect/DateTime";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
-import * as HttpClientError from "effect/unstable/http/HttpClientError";
 import * as Schema from "effect/Schema";
 import * as Option from "effect/Option";
 import { RelayDb } from "../db.ts";
@@ -31,10 +30,11 @@ import {
 } from "./WorkflowVmCheckpoint.ts";
 import { WorkflowVmPreparation } from "./WorkflowVmPreparation.ts";
 import * as Semaphore from "effect/Semaphore";
-import { AutomaticOffers } from "../workflowEvents/AutomaticOffer.ts";
+import { AutomaticVmStarts } from "../workflowEvents/AutomaticVmStart.ts";
 import { blocked, originalAuthority, WorkflowQueued } from "../workflowEvents/OriginalAuthority.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
+import { readCardPublishedHead } from "../boards/CardVmPublishing.ts";
 import { hasReboundWorkflowCheckpoint } from "../threads/WorkflowVmWorkspace.ts";
 import {
   makeWorkflowVmRecovery,
@@ -45,21 +45,18 @@ import {
   workflowPublishingCancellationOutcome,
 } from "../threads/WorkflowVmPublishingRecovery.ts";
 import { queueReasonText } from "../workflowSources/IssueContext.ts";
-import {
-  EnvironmentConnector,
-  type EnvironmentConnectorError,
-} from "../environments/EnvironmentConnector.ts";
+import { EnvironmentConnector } from "../environments/EnvironmentConnector.ts";
 import { requireMaintainableRepository, requireVisibleRepository } from "../http/TenancyApi.ts";
 import { Organizations } from "../tenancy/Organizations.ts";
 import { GithubApp } from "../tenancy/GithubApp.ts";
 import { Repositories } from "../tenancy/Repositories.ts";
 import {
+  boardAuthorizesCancel,
   Workflows,
   WorkflowPersistenceError,
   type WorkflowJobRecord,
   type WorkflowDispatchScope,
 } from "./Workflows.ts";
-import { validateWorkflowTarget, vmWorkflowExecutionUnavailable } from "./WorkflowTarget.ts";
 import {
   knownWorkflowVmPublishingCancellation,
   observeWorkflowVmPublishingCancellation,
@@ -67,7 +64,6 @@ import {
   readWorkflowVmPublishing,
   type WorkflowVmPublication,
 } from "./WorkflowVmPublishing.ts";
-export { validateWorkflowTarget } from "./WorkflowTarget.ts";
 
 const decodeOrigin = Schema.decodeUnknownEffect(WorkflowOrigin);
 
@@ -77,25 +73,32 @@ const isWorkflowInvalidError = Schema.is(WorkflowInvalidError);
 const isWorkflowQueued = Schema.is(WorkflowQueued);
 
 const publishingRunnerUpdate = "Update the workflow VM runner before publishing.";
+const boardRunnerUpdate = "Update the workflow VM runner before running board stages.";
+const cardConversationBusy = "Waiting for the card's current conversation turn to finish.";
+const machineWorkflowsRemoved =
+  "Machine workflows were removed. Run this work from the repository's board.";
+
+function vmStartControl(
+  job: RepositoryWorkflowJob,
+  origin: WorkflowOrigin,
+  control: WorkflowControl,
+  cardPublishedHead: string | null | undefined,
+): WorkflowControl {
+  if (control.operation !== "start") return control;
+  if (origin.kind === "board" && job.board)
+    return {
+      ...control,
+      issueKey: job.board.issueKey,
+      routes: job.board.routes,
+      ...(cardPublishedHead === undefined ? {} : { cardPublishedHead }),
+    };
+  if (origin.kind === "automation" && job.issueSnapshot)
+    return { ...control, issueKey: job.issueSnapshot.identifier };
+  return control;
+}
 
 function supportsVmPublishing(result: WorkflowControlResult) {
   return (result.vmPublishingProtocol ?? 0) >= WORKFLOW_VM_PUBLISHING_PROTOCOL;
-}
-
-function isMachinePreflightUnavailable(error: EnvironmentConnectorError) {
-  if (error._tag === "EnvironmentMintRequestTimedOut") return true;
-  if (
-    error._tag !== "EnvironmentMintRequestFailed" ||
-    !HttpClientError.isHttpClientError(error.cause)
-  )
-    return false;
-  const { reason } = error.cause;
-  // Cloudflare can return HTTP 530 when a managed tunnel is disconnected.
-  return (
-    reason._tag === "TransportError" ||
-    ((reason._tag === "StatusCodeError" || reason._tag === "DecodeError") &&
-      [502, 503, 504, 530].includes(reason.response.status))
-  );
 }
 
 type CheckpointDispatch = NonNullable<
@@ -107,15 +110,24 @@ const sameWorkflowVmDispatch = (attempt: CheckpointDispatch, binding: WorkflowVm
   attempt.environmentId === binding.environmentId &&
   attempt.generation === binding.generation;
 
-const clearUnacceptedOffer = (job: RepositoryWorkflowJob): RepositoryWorkflowJob => ({
+const endedMachineJob = (job: RepositoryWorkflowJob, now: string): RepositoryWorkflowJob => ({
   ...job,
-  workflow: null,
-  runtime: null,
-  issueSnapshot: undefined,
-  offerAuthority: undefined,
-  startAttempted: undefined,
-  instruction: job.event ? `${job.event.identifier}: ${job.event.title}` : job.instruction,
-  status: "queued",
+  status: "failed",
+  queueReason: null,
+  pendingManualControl: null,
+  detail: machineWorkflowsRemoved,
+  progress: job.progress && {
+    ...job.progress,
+    status: "failed",
+    detail: machineWorkflowsRemoved,
+    checkpoint: null,
+    manualPause: null,
+    approvalPending: false,
+    retryablePreparation: false,
+    retryableCancellation: false,
+    retryableApproval: false,
+  },
+  updatedAt: now,
 });
 
 const canDeliverControl = Effect.fnUntraced(function* (
@@ -123,6 +135,7 @@ const canDeliverControl = Effect.fnUntraced(function* (
   userId: string,
   allowRepositoryMember: boolean,
 ) {
+  if (boardAuthorizesCancel(row)) return true;
   const membership = yield* (yield* Organizations).getMembershipForUser({ userId });
   if (membership?.organization.organizationId !== row.organizationId) return false;
   const scope = { membership, repositoryId: row.repositoryId };
@@ -146,7 +159,7 @@ const queuedWorkflowVmReason = Effect.fnUntraced(function* (
   const workflow = yield* store.get(row.record.workflowId);
   if (
     !workflow ||
-    workflow.archived ||
+    (workflow.archived && row.record.origin?.kind === "board") ||
     workflow.repositoryId !== row.repositoryId ||
     workflow.organizationId !== row.organizationId
   )
@@ -187,14 +200,16 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
   const refresh = Effect.gen(function* () {
     const now = DateTime.formatIso(yield* DateTime.now);
     let job = row!.record;
-    const automaticVm = !!job.vmAdmission && job.origin?.kind === "automation";
+    if (!job.vmAdmission)
+      return isTerminalWorkflowJob(job.status)
+        ? job
+        : (yield* update(row!, endedMachineJob(job, now), null)).record;
+    const automaticVm = job.origin?.kind === "automation";
     const vmExecutionEnabled = automaticVm
       ? Option.getOrUndefined(yield* Effect.serviceOption(ThreadVmRuntimeConfiguration))?.settings
           ?.workflowExecutionEnabled === true
       : false;
-    const preparation = job.vmAdmission
-      ? yield* Effect.serviceOption(WorkflowVmPreparation)
-      : Option.none();
+    const preparation = yield* Effect.serviceOption(WorkflowVmPreparation);
     const rejectVmStart = Effect.fnUntraced(function* (detail: string) {
       row = yield* update(
         row!,
@@ -215,7 +230,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         : row.record;
     });
     const vmRuntime = job.runtime?.kind === "vm" ? job.runtime : null;
-    if (job.vmAdmission && vmRuntime === null) {
+    if (vmRuntime === null) {
       if (row!.pendingControl?.response.operation === "cancel")
         return (yield* store.settleQueuedVmCancellation(row!, leaseUntil)).record;
       if (job.status !== "queued") return job;
@@ -251,9 +266,8 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         ? yield* preparation.value.advance(row!, leaseUntil)
         : row!.record;
     }
-    let vm: Effect.Success<ReturnType<typeof readWorkflowVmBinding>> | null = null;
-    const db = vmRuntime ? yield* Effect.serviceOption(RelayDb) : Option.none();
-    const github = vmRuntime ? yield* Effect.serviceOption(GithubApp) : Option.none();
+    const db = yield* Effect.serviceOption(RelayDb);
+    const github = yield* Effect.serviceOption(GithubApp);
     const observePublication = (publication: WorkflowVmPublication) =>
       Option.isSome(db) && Option.isSome(github)
         ? observeWorkflowVmPublishingCancellation(publication).pipe(
@@ -261,56 +275,60 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
             Effect.provideService(GithubApp, github.value),
           )
         : Effect.succeed(null);
-    if (vmRuntime) {
-      if (job.status === "cancelling" && job.vmCancellationConfirmed === true)
-        return Option.isSome(preparation)
-          ? yield* preparation.value.advance(row!, leaseUntil)
-          : job;
-      if (Option.isSome(db)) {
-        vm = yield* readWorkflowVmBinding(db.value.$client, {
+    if (job.status === "cancelling" && job.vmCancellationConfirmed === true)
+      return Option.isSome(preparation) ? yield* preparation.value.advance(row!, leaseUntil) : job;
+    const vm = Option.isSome(db)
+      ? yield* readWorkflowVmBinding(db.value.$client, {
           jobId,
           organizationId: row!.organizationId,
           repositoryId: row!.repositoryId,
           threadId: vmRuntime.threadId,
-        }).pipe(Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)));
+        }).pipe(Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)))
+      : null;
+    if (
+      !vm ||
+      (row!.pendingControl?.response.operation === "cancel" && job.startAttempted === false)
+    ) {
+      const objects = yield* Effect.serviceOption(ThreadArtifactObjectStorage);
+      const crypto = yield* Effect.serviceOption(Crypto.Crypto);
+      if (!vm && Option.isSome(db) && Option.isSome(objects) && Option.isSome(crypto)) {
+        const recovered = yield* makeWorkflowVmRecovery(db.value.$client, objects.value)
+          .advance(row!, leaseUntil, observePublication)
+          .pipe(
+            Effect.provideService(Crypto.Crypto, crypto.value),
+            Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
+          );
+        if (recovered) return recovered;
       }
-      if (
-        !vm ||
-        (row!.pendingControl?.response.operation === "cancel" && job.startAttempted === false)
-      ) {
-        const objects = yield* Effect.serviceOption(ThreadArtifactObjectStorage);
-        const crypto = yield* Effect.serviceOption(Crypto.Crypto);
-        if (!vm && Option.isSome(db) && Option.isSome(objects) && Option.isSome(crypto)) {
-          const recovered = yield* makeWorkflowVmRecovery(db.value.$client, objects.value)
-            .advance(row!, leaseUntil, observePublication)
-            .pipe(
-              Effect.provideService(Crypto.Crypto, crypto.value),
-              Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
-            );
-          if (recovered) return recovered;
-        }
-        if (row!.pendingControl?.supersededCheckpoint || row!.pendingControl?.checkpointDispatch)
-          return job;
-        if (!isTerminalWorkflowJob(job.status) && Option.isSome(preparation))
-          return yield* preparation.value.advance(row!, leaseUntil);
+      if (row!.pendingControl?.supersededCheckpoint || row!.pendingControl?.checkpointDispatch)
         return job;
-      }
-      if (
-        Option.isSome(db) &&
-        !(yield* hasReboundWorkflowCheckpoint(db.value.$client, vm.binding).pipe(
-          Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
-        ))
-      )
-        return job;
-      const attemptedCheckpoint =
-        row!.pendingControl?.checkpointDispatch ??
-        row!.pendingControl?.supersededCheckpoint?.dispatch;
-      if (attemptedCheckpoint && !sameWorkflowVmDispatch(attemptedCheckpoint, vm.binding))
-        return job;
-      if (automaticVm && job.startAttempted === false && !row!.pendingControl) {
-        if ((job.queueReason?.retryAt ?? 0) > Date.parse(now)) return job;
-        if (!vmExecutionEnabled) return yield* blocked("vm_execution_disabled");
-      }
+      if (!isTerminalWorkflowJob(job.status) && Option.isSome(preparation))
+        return yield* preparation.value.advance(row!, leaseUntil);
+      return job;
+    }
+    if (
+      Option.isSome(db) &&
+      !(vm.binding.cardId !== undefined && job.progress === null) &&
+      !(yield* hasReboundWorkflowCheckpoint(db.value.$client, vm.binding).pipe(
+        Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
+      ))
+    )
+      return job;
+    const attemptedCheckpoint =
+      row!.pendingControl?.checkpointDispatch ??
+      row!.pendingControl?.supersededCheckpoint?.dispatch;
+    if (attemptedCheckpoint && !sameWorkflowVmDispatch(attemptedCheckpoint, vm.binding)) return job;
+    if (
+      job.origin?.kind === "board" &&
+      job.startAttempted === false &&
+      !row!.pendingControl &&
+      job.queueReason?.code === "environment_busy" &&
+      (job.queueReason.retryAt ?? 0) > Date.parse(now)
+    )
+      return job;
+    if (automaticVm && job.startAttempted === false && !row!.pendingControl) {
+      if ((job.queueReason?.retryAt ?? 0) > Date.parse(now)) return job;
+      if (!vmExecutionEnabled) return yield* blocked("vm_execution_disabled");
     }
     const connector = yield* EnvironmentConnector;
     const origin = yield* decodeOrigin(
@@ -333,173 +351,48 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       );
       job = row.record;
     }
-    let workflow = job.workflow;
-    if (row!.pendingControl?.response.operation === "cancel") {
-      if (workflow === null) {
-        row = yield* update(
-          row!,
-          { ...job, status: "cancelled", detail: "Cancelled before acceptance.", updatedAt: now },
-          null,
-          false,
-        );
-        return row.record;
-      }
-      if (
-        origin.kind === "automation" &&
-        job.runtime?.kind === "machine" &&
-        job.startAttempted === false &&
-        job.progress === null
-      )
-        return (yield* store.settlePreparedMachineCancellation(row!, leaseUntil)).record;
-    }
-    // Queued jobs adopt the current definition. A dispatching offer stays frozen
-    // through timeout and retries until the executor answers authoritatively.
-    if (workflow === null) {
-      if (origin.kind === "automation") {
-        if (
-          job.queueReason?.retryAt &&
-          job.queueReason.retryAt > (yield* DateTime.now).epochMilliseconds
-        )
-          return job;
-        const automatic = yield* Effect.serviceOption(AutomaticOffers);
-        if (automatic._tag === "None")
-          return yield* new WorkflowQueued({ code: "source_unavailable", retryAt: null });
-        row = yield* automatic.value.prepare(row!, leaseUntil);
-        job = row.record;
-        workflow = job.workflow!;
-      } else {
-        workflow = yield* store.get(job.workflowId);
-        if (workflow === null || workflow.archived) {
-          row = yield* update(
-            row!,
-            {
-              ...job,
-              queueReason: undefined,
-              detail: "The workflow is archived or unavailable. Restore it or cancel this job.",
-              updatedAt: now,
-            },
-            row!.pendingControl,
-            false,
-          );
-          return row.record;
-        }
-        if (workflow.definition.target.kind === "vm")
-          return yield* vmWorkflowExecutionUnavailable();
-        const canonicalKey = yield* validateWorkflowTarget(
-          row!.organizationId,
-          job.repositoryId,
-          workflow.definition,
-        );
-        const machineTarget = workflow.definition.target;
-        const publishing = workflow.definition.steps.filter((step) => step.kind === "action");
-        const protocol = WORKFLOW_PROTOCOL;
-        const binding = {
-          organizationId: row!.organizationId,
-          repositoryId: job.repositoryId,
-          projectId: machineTarget.projectId,
-        };
-        const probe = yield* connector
-          .dispatchJob({
-            ...dispatchIdentity(),
-            environmentId: machineTarget.environmentId,
-            jobId: RelayJobId.make(jobId),
-            repositoryCanonicalKey: canonicalKey,
-            baseBranch: "HEAD",
-            instruction: job.instruction,
-            workflowControl: { ...binding, operation: "status" },
-          })
-          .pipe(Effect.catchIf(isMachinePreflightUnavailable, () => Effect.succeed(null)));
-        if (probe === null)
-          return (yield* update(row!, {
-            ...job,
-            queueReason: { code: "environment_offline", retryAt: null },
-            detail: queueReasonText.environment_offline,
-            updatedAt: now,
-          })).record;
-        if (
-          !probe.workflowResult ||
-          probe.workflowResult.protocol < protocol ||
-          (workflowUsesOrganizationSkills(workflow.definition) &&
-            !probe.workflowResult.organizationSkillPrompts) ||
-          (workflowUsesConversationSteps(workflow.definition) &&
-            !probe.workflowResult.conversationSteps) ||
-          publishing.some((step) => !probe.workflowResult?.actions?.includes(step.action))
-        )
-          return (yield* update(row!, {
-            ...job,
-            queueReason: { code: "environment_update", retryAt: null },
-            detail: "Update this environment to a version that supports repository workflows.",
-            updatedAt: now,
-          })).record;
-        if (probe.workflowResult.progress !== null)
-          return yield* new WorkflowInvalidError({
-            message: "Unexpected job acceptance before this workflow was offered.",
-          });
-        if (probe.workflowResult.outcome !== "missing")
-          return yield* new WorkflowInvalidError({
-            message: probe.workflowResult.detail ?? "Workflow execution is unavailable.",
-          });
-        job = {
-          ...job,
-          runtime: machineTarget,
-          startAttempted: false,
-          workflow,
-          requiredProtocol: protocol,
-          status: "dispatching",
-          queueReason: undefined,
-          detail: "Offering this workflow to its environment.",
-          updatedAt: now,
-        };
-        row = yield* store.bindManualOffer(
-          { ...row!, repositoryCanonicalKey: canonicalKey },
-          job,
-          leaseUntil,
-        );
-      }
+    const workflow = job.workflow;
+    if (row!.pendingControl?.response.operation === "cancel" && workflow === null) {
+      row = yield* update(
+        row!,
+        { ...job, status: "cancelled", detail: "Cancelled before acceptance.", updatedAt: now },
+        null,
+        false,
+      );
+      return row.record;
     }
     const runtime = job.runtime;
-    if (
-      !runtime ||
-      (vm
-        ? workflow.definition.target.kind !== "vm"
-        : runtime.kind !== "machine" || workflow.definition.target.kind !== "machine")
-    )
+    if (!workflow || !runtime || workflow.definition.target.kind !== "vm")
       return yield* new WorkflowInvalidError({
         message: "This workflow has no supported execution binding.",
       });
-    const destination = vm?.binding ?? (runtime.kind === "machine" ? runtime : null);
-    if (!destination) return job;
     const binding = {
       organizationId: row!.organizationId,
       repositoryId: job.repositoryId,
-      projectId: destination.projectId,
+      projectId: vm.binding.projectId,
     };
-    const canonicalKey = vm?.snapshot.canonicalKey ?? row!.repositoryCanonicalKey;
-    if (canonicalKey === null)
-      return yield* new WorkflowInvalidError({
-        message: "The offered repository binding is missing.",
-      });
+    const canonicalKey = vm.snapshot.canonicalKey;
+    const cardId = vm.binding.cardId;
+    const cardPublishedHead =
+      cardId !== undefined && Option.isSome(db)
+        ? yield* readCardPublishedHead(db.value.$client, cardId).pipe(
+            Effect.mapError((cause) => new WorkflowPersistenceError({ cause })),
+          )
+        : undefined;
     const dispatch = (workflowControl: WorkflowControl) =>
       connector
         .dispatchJob({
           ...dispatchIdentity(),
-          environmentId: destination.environmentId,
+          environmentId: vm.binding.environmentId,
           jobId: RelayJobId.make(jobId),
           repositoryCanonicalKey: canonicalKey,
-          baseBranch: vm?.snapshot.branch ?? "HEAD",
+          baseBranch: vm.snapshot.branch,
           instruction: job.instruction,
-          workflowControl:
-            vm &&
-            origin.kind === "automation" &&
-            workflowControl.operation === "start" &&
-            job.issueSnapshot
-              ? { ...workflowControl, issueKey: job.issueSnapshot.identifier }
-              : workflowControl,
-          ...(vm ? { workflowVmBinding: vm.binding } : {}),
+          workflowControl: vmStartControl(job, origin, workflowControl, cardPublishedHead),
+          workflowVmBinding: vm.binding,
         })
         .pipe(
           Effect.tap((reply) =>
-            vm &&
             reply.workflowResult?.progress &&
             reply.workflowResult.progress.threadId !== vm.binding.threadId
               ? Effect.fail(
@@ -515,7 +408,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         previous,
         {
           ...previous.record,
-          ...(vm && pendingOperation === "cancel" && previous.record.status === "cancelling"
+          ...(pendingOperation === "cancel" && previous.record.status === "cancelling"
             ? { status: previous.record.progress?.status ?? "preparing" }
             : {}),
           detail:
@@ -537,12 +430,11 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       const response = pending.response;
       const checkpointResponse = isWorkflowCheckpointResponse(response);
       const ownVmCancellation =
-        vm &&
         origin.kind === "manual" &&
         row!.submitterUserId === pending.userId &&
         (response.operation === "cancel" || response.operation === "retry_cancellation");
       const memberCheckpoint = checkpointResponse && job.progress?.checkpoint?.role === "member";
-      memberCanDeliver = memberCheckpoint || Boolean(ownVmCancellation);
+      memberCanDeliver = memberCheckpoint || ownVmCancellation;
       if (!(yield* canDeliverControl(row!, pending.userId, memberCanDeliver))) {
         if (
           !pending.checkpointDispatch ||
@@ -641,7 +533,6 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           message: "Update this environment before responding to this workflow.",
         });
       if (
-        vm &&
         control.operation === "retry_action" &&
         !supportsVmPublishing(capability.workflowResult)
       ) {
@@ -651,7 +542,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         // An older runner can still confirm a publication that was already sent.
         reconcilingCheckpoint = !!row!.pendingControl?.checkpointDispatch;
       }
-      if (vm && row!.pendingControl) {
+      if (row!.pendingControl) {
         const current = yield* store.getJob(jobId);
         if (!current || current.revision !== row!.revision || current.leaseUntil !== leaseUntil)
           return current?.record ?? job;
@@ -660,7 +551,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
             ? job
             : (yield* withdrawControl(row!, control.operation)).record;
       }
-      if (vm && row!.pendingControl?.responseId && isWorkflowCheckpointResponse(control)) {
+      if (row!.pendingControl?.responseId && isWorkflowCheckpointResponse(control)) {
         const progress = job.progress;
         const reported = capability.workflowResult.progress;
         const status = control.operation === "input" ? "awaiting_input" : "awaiting_review";
@@ -688,7 +579,6 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         }
       }
       if (
-        vm &&
         !knownRetryOutcome &&
         Option.isSome(db) &&
         row!.pendingControl?.responseId &&
@@ -736,15 +626,14 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         job = claimed.record;
       }
     }
-    const mayRetireOffer = !vm && job.startAttempted === false;
-    const firstVmStart = vm !== null && automaticVm && job.startAttempted === false;
-    const vmPublishing =
-      vm !== null && workflow.definition.steps.some((step) => step.kind === "action");
+    const firstVmStart = automaticVm && job.startAttempted === false;
+    const vmPublishing = workflow.definition.steps.some((step) => step.kind === "action");
     const usesOrganizationSkills = workflowUsesOrganizationSkills(workflow.definition);
     const usesConversationSteps = workflowUsesConversationSteps(workflow.definition);
     let knownStart: WorkflowControlResult | undefined;
     if (
       (origin.kind === "automation" ||
+        origin.kind === "board" ||
         vmPublishing ||
         usesOrganizationSkills ||
         usesConversationSteps) &&
@@ -752,26 +641,22 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     ) {
       const { workflowResult: capability } = yield* dispatch({ ...binding, operation: "status" });
       const missingCapability =
-        usesOrganizationSkills && !capability?.organizationSkillPrompts
-          ? "Update this environment before running workflows with organization skills."
-          : usesConversationSteps && !capability?.conversationSteps
-            ? "Update this environment before running workflows with Conversation steps."
-            : null;
+        origin.kind === "board" &&
+        (capability?.protocol ?? 0) < (job.requiredProtocol ?? WORKFLOW_PROTOCOL)
+          ? boardRunnerUpdate
+          : usesOrganizationSkills && !capability?.organizationSkillPrompts
+            ? "Update this environment before running workflows with organization skills."
+            : usesConversationSteps && !capability?.conversationSteps
+              ? "Update this environment before running workflows with Conversation steps."
+              : null;
       if (missingCapability) {
         const detail = missingCapability;
         if (
           capability?.outcome === "missing" &&
           !capability.progress &&
           job.startAttempted === false
-        ) {
-          if (vm) return yield* rejectVmStart(detail);
-          return (yield* update(row!, {
-            ...job,
-            detail,
-            queueReason: { code: "environment_update", retryAt: null },
-            updatedAt: now,
-          })).record;
-        }
+        )
+          return yield* rejectVmStart(detail);
         return yield* new WorkflowInvalidError({ message: detail });
       }
       const publishingError =
@@ -790,44 +675,27 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         publishingError
       )
         return yield* rejectVmStart(publishingError);
-      if (!capability || capability.protocol < (job.requiredProtocol ?? 8)) {
-        // A confirmed missing result relinquishes an unaccepted offer; unknown delivery stays pinned.
-        if (mayRetireOffer && capability?.outcome === "missing" && capability.progress === null)
-          return (yield* update(
-            { ...row!, repositoryCanonicalKey: null },
-            {
-              ...clearUnacceptedOffer(job),
-              queueReason: { code: "environment_update", retryAt: null },
-              requiredProtocol: WORKFLOW_PROTOCOL,
-              detail: "Update this environment before running automatic workflows.",
-              updatedAt: now,
-            },
-            row!.pendingControl,
-            false,
-          )).record;
+      if (!capability || capability.protocol < (job.requiredProtocol ?? 8))
         return yield* new WorkflowInvalidError({
           message: vmPublishing
             ? publishingRunnerUpdate
             : "Update this environment to reconcile this automatic workflow.",
         });
-      }
-      if (vm && !firstVmStart && (capability.progress || capability.outcome === "cancelled"))
+      if (!firstVmStart && (capability.progress || capability.outcome === "cancelled"))
         knownStart = capability;
       if (automaticVm && !firstVmStart && !vmExecutionEnabled && !knownStart) return job;
       if (!knownStart && publishingError)
         return yield* new WorkflowInvalidError({ message: publishingError });
       // Persist before sending: a crash or timeout leaves every later delivery frozen.
-      if (origin.kind === "automation" && (mayRetireOffer || firstVmStart)) {
-        const automatic = yield* Effect.serviceOption(AutomaticOffers);
+      if (firstVmStart) {
+        const automatic = yield* Effect.serviceOption(AutomaticVmStarts);
         if (automatic._tag === "None")
           return yield* new WorkflowQueued({ code: "source_unavailable", retryAt: null });
-        row = firstVmStart
-          ? yield* automatic.value.beginVmStart(row!, leaseUntil, vm!.binding, vmExecutionEnabled)
-          : yield* automatic.value.beginStart(row!, leaseUntil, now);
+        row = yield* automatic.value.begin(row!, leaseUntil, vm.binding, vmExecutionEnabled);
         job = row.record;
       }
     }
-    if (control.operation === "start" && origin.kind === "manual" && !knownStart) {
+    if (control.operation === "start" && origin.kind !== "automation" && !knownStart) {
       row = yield* update(row!, { ...job, startAttempted: true }, row!.pendingControl, false);
       job = row.record;
     }
@@ -856,7 +724,6 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       let progress = outcome.progress;
       let detail = outcome.detail ?? progress.detail;
       if (
-        vm &&
         !supportsVmPublishing(outcome) &&
         progress.status === "paused" &&
         progress.actions?.some(
@@ -871,7 +738,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       const activeStep = job.workflow?.definition.steps.find(
         (step) => step.id === job.progress?.stepId,
       );
-      if (vm && Option.isSome(db) && progress.status === "cancelled") {
+      if (Option.isSome(db) && progress.status === "cancelled") {
         const sql = db.value.$client;
         const actionId =
           activeStep?.kind === "action"
@@ -923,7 +790,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       const next: RepositoryWorkflowJob = {
         ...job,
         progress,
-        ...(vm ? { queueReason: null } : {}),
+        queueReason: null,
         pendingManualControl: keepPending ? job.pendingManualControl : null,
         status: progress.status,
         detail,
@@ -932,7 +799,6 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       };
       row = yield* update(row!, next, keepPending ? row!.pendingControl : null, false);
       if (
-        vm &&
         Option.isSome(db) &&
         isTerminalWorkflowJob(row.record.status) &&
         row.record.progress?.executionReleased
@@ -942,12 +808,12 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         );
       return row.record;
     }
-    if (vm && control.operation === "start" && outcome.outcome === "invalid_configuration")
+    if (control.operation === "start" && outcome.outcome === "invalid_configuration")
       return yield* rejectVmStart(
         outcome.detail?.trim() || "The workflow configuration is invalid.",
       );
     if (outcome.protocol >= 2 && outcome.outcome === "cancelled") {
-      if (vm && Option.isSome(preparation)) {
+      if (Option.isSome(preparation)) {
         row = yield* update(row!, {
           ...job,
           status: "cancelling",
@@ -999,29 +865,14 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         updatedAt: now,
       })).record;
     }
-    if (
-      control.operation === "start" &&
-      mayRetireOffer &&
-      ["busy", "unavailable", "missing"].includes(outcome.outcome)
-    ) {
-      const automatic = origin.kind === "automation";
-      const code =
-        outcome.outcome === "busy" ? "environment_busy" : automatic ? "target_invalid" : undefined;
-      row = yield* update(
-        { ...row!, repositoryCanonicalKey: null },
-        {
-          ...clearUnacceptedOffer(job),
-          queueReason: code
-            ? { code, retryAt: automatic ? Date.parse(now) + 30_000 : null }
-            : undefined,
-          detail: outcome.detail ?? "Waiting for the selected environment.",
-          updatedAt: now,
-        },
-        null,
-        false,
-      );
-      return row.record;
-    }
+    if (control.operation === "start" && origin.kind === "board" && outcome.outcome === "busy")
+      return (yield* update(row!, {
+        ...job,
+        startAttempted: false,
+        queueReason: { code: "environment_busy", retryAt: Date.parse(now) + 10_000 },
+        detail: outcome.detail ?? cardConversationBusy,
+        updatedAt: now,
+      })).record;
     row = yield* update(
       row!,
       {
@@ -1063,45 +914,13 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
             updatedAt: DateTime.formatIso(timestamp),
           })).record;
         }
-        if (
-          !latest.record.vmAdmission &&
-          latest.record.origin?.kind === "automation" &&
-          (latest.record.workflow === null ||
-            (latest.record.startAttempted === false && isWorkflowQueued(error)))
-        ) {
-          const reason = isWorkflowQueued(error)
-            ? error
-            : { code: "source_unavailable" as const, retryAt: null };
-          const queueReason = {
-            code: reason.code,
-            retryAt: reason.retryAt ?? (yield* DateTime.now).epochMilliseconds + 30_000,
-          };
-          return (yield* update(
-            { ...latest, repositoryCanonicalKey: null },
-            {
-              ...clearUnacceptedOffer(latest.record),
-              queueReason,
-              detail: queueReasonText[reason.code],
-              updatedAt: DateTime.formatIso(yield* DateTime.now),
-            },
-            latest.pendingControl,
-            false,
-          )).record;
-        }
         const detail = isWorkflowInvalidError(error)
           ? error.message
-          : latest.record.vmAdmission
-            ? "Could not reach the workflow VM or confirm its response. Launchpad will retry automatically."
-            : "Waiting for the selected environment to reconnect or acknowledge the job.";
+          : "Could not reach the workflow VM or confirm its response. Launchpad will retry automatically.";
         return (yield* update(
           latest,
           {
             ...latest.record,
-            ...(latest.submitterUserId !== null &&
-            !latest.record.vmAdmission &&
-            latest.record.workflow === null
-              ? { queueReason: undefined }
-              : {}),
             detail,
             updatedAt: DateTime.formatIso(yield* DateTime.now),
           },

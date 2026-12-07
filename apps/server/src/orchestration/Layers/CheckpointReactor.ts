@@ -34,6 +34,7 @@ import {
 } from "../../checkpointing/Utils.ts";
 import * as CheckpointStore from "../../checkpointing/CheckpointStore.ts";
 import { WorkflowRunStore } from "../../jobs/WorkflowRunStore.ts";
+import { isLaterCardJob, workflowBaselineRef } from "../../jobs/workflowCard.ts";
 import {
   activeWorkflowStep,
   admittedWorkflowTurnId,
@@ -302,16 +303,19 @@ const make = Effect.gen(function* () {
         const previous = input.thread.checkpoints.find(
           (checkpoint) => checkpoint.checkpointTurnCount === fromTurnCount,
         );
+        const previousPin =
+          fromTurnCount === 0 || !previous
+            ? null
+            : yield* workflows.getCheckpointPinForRun(
+                binding,
+                previous.turnId,
+                previous.checkpointRef,
+              );
         const baseline =
-          fromTurnCount === 0
-            ? yield* workflows.getCheckpointPinForRun(binding, "", fromCheckpointRef)
-            : previous
-              ? yield* workflows.getCheckpointPinForRun(
-                  binding,
-                  previous.turnId,
-                  previous.checkpointRef,
-                )
-              : null;
+          fromTurnCount === 0 ||
+          (!previousPin && isLaterCardJob(run) && !(yield* workflows.hasCapturedTurn(binding)))
+            ? yield* workflows.getCheckpointPinForRun(binding, "", workflowBaselineRef(run))
+            : previousPin;
         if (!baseline) return yield* unavailable;
         turnBaseline = baseline.commitId;
         let baselineCommitId = baseline.commitId;

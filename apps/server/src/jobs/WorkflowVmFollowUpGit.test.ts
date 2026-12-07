@@ -4,9 +4,19 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/unstable/sql/SqlClient";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
+import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
+import { initial } from "./WorkflowActions.test-fixture.ts";
+import { WorkflowRun, layer as WorkflowRunStoreLayer } from "./WorkflowRunStore.ts";
 import {
   exportWorkflowVmFollowUpBundle,
+  installWorkflowVmFollowUpGitBaseline,
+  openWorkflowVmFollowUpGit,
+  readWorkflowVmFollowUpGitBaseline,
   verifyWorkflowVmFollowUpBundle,
 } from "./WorkflowVmFollowUpGit.ts";
 import { workflowVmPublishingGit } from "./WorkflowVmPublishingGit.ts";
@@ -119,4 +129,106 @@ it.effect("retains only the exact follow-up commits and verifies the expected an
       ),
     );
   }).pipe(Effect.provide(ProcessRunnerLayer.pipe(Layer.provideMerge(NodeServices.layer)))),
+);
+
+const encodeRun = Schema.encodeSync(Schema.fromJsonString(WorkflowRun));
+const cardThreadId = ThreadId.make("workflow:card");
+
+it.effect("pins each card job's conversation to its own result on the card branch", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const runner = yield* ProcessRunner;
+    const sql = yield* SqlClient.SqlClient;
+    const worktreePath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-worktree-" });
+    const protectedPath = yield* fs.makeTempDirectoryScoped({ prefix: "card-follow-up-git-" });
+    const checkout = (args: ReadonlyArray<string>) =>
+      runner.run({ command: "/usr/bin/git", args, cwd: worktreePath }).pipe(
+        Effect.map((result) => {
+          assert.strictEqual(result.code, 0, result.stderr);
+          return result.stdout.trim();
+        }),
+      );
+    const commit = (file: string, message: string) =>
+      fs
+        .writeFileString(`${worktreePath}/${file}`, message)
+        .pipe(
+          Effect.andThen(checkout(["add", "--all"])),
+          Effect.andThen(checkout(["commit", "-q", "-m", message])),
+          Effect.andThen(checkout(["rev-parse", "HEAD"])),
+        );
+    yield* checkout(["init", "-q", "--initial-branch=launchpad/card"]);
+    yield* checkout(["config", "user.name", "Card"]);
+    yield* checkout(["config", "user.email", "card@example.test"]);
+    yield* checkout(["config", "commit.gpgSign", "false"]);
+    const baseSha = yield* commit("base.txt", "base");
+    yield* checkout(["switch", "-q", "-c", "published"]);
+    const first = yield* commit("plan.txt", "first stage");
+    const second = yield* commit("build.txt", "second stage");
+    yield* checkout(["switch", "-q", "launchpad/card"]);
+    yield* runner.run({ command: "/usr/bin/git", args: ["init", "-q", "--bare", protectedPath] });
+    yield* runner.run({
+      command: "/usr/bin/git",
+      args: ["--git-dir", protectedPath, "fetch", "-q", worktreePath, "published:published"],
+    });
+    yield* checkout(["branch", "-q", "-D", "published"]);
+    for (const jobId of ["card-job-1", "card-job-2"]) {
+      const template = initial();
+      const run: WorkflowRun = {
+        ...template,
+        jobId,
+        baseSha,
+        worktreePath,
+        executionReserved: false,
+        runtime: {
+          kind: "vm",
+          jobId,
+          cardId: "card",
+          organizationId: "org",
+          repositoryId: "repo",
+          threadId: cardThreadId,
+          allocationId: "allocation",
+          environmentId: EnvironmentId.make("environment"),
+          generation: 1,
+          operationId: "operation",
+          projectId: ProjectId.make("project"),
+        },
+        progress: { ...template.progress, threadId: cardThreadId, status: "done" },
+      };
+      yield* sql`INSERT INTO repository_workflow_jobs (job_id, thread_id, status, execution_reserved, record_json)
+        VALUES (${jobId}, ${cardThreadId}, 'done', 0, ${encodeRun(run)})`;
+    }
+    const binding = (jobId: string) => ({ jobId, threadId: cardThreadId, generation: 1 });
+    const install = (jobId: string, publishedSha: string, publishedBranch: string | null) =>
+      installWorkflowVmFollowUpGitBaseline({
+        ...binding(jobId),
+        publishedSha,
+        publishedBranch,
+      }).pipe(Effect.provideService(WorkflowReviewGitDirectory, protectedPath));
+    assert.include(yield* install("card-job-1", first, null), {
+      branch: "launchpad/card",
+      sha: first,
+    });
+    assert.strictEqual(yield* checkout(["rev-parse", "launchpad/card"]), first);
+    assert.include(yield* install("card-job-2", second, "launchpad/card"), { sha: second });
+    assert.strictEqual(yield* checkout(["symbolic-ref", "HEAD"]), "refs/heads/launchpad/card");
+    assert.strictEqual(yield* checkout(["rev-parse", "HEAD"]), second);
+    assert.include(yield* install("card-job-2", first, "launchpad/card"), { sha: second });
+    const context = yield* openWorkflowVmFollowUpGit(binding("card-job-2")).pipe(
+      Effect.provideService(WorkflowReviewGitDirectory, protectedPath),
+    );
+    assert.include(yield* readWorkflowVmFollowUpGitBaseline(context), {
+      branch: "launchpad/card",
+      sha: second,
+      baseSha,
+    });
+    assert.isTrue(yield* Effect.isFailure(install("card-job-1", first, "t3-job/card-job-1")));
+  }).pipe(
+    Effect.provide(
+      WorkflowRunStoreLayer.pipe(
+        Layer.provideMerge(SqlitePersistenceMemory),
+        Layer.provideMerge(ProcessRunnerLayer),
+        Layer.provideMerge(NodeServices.layer),
+      ),
+    ),
+  ),
 );

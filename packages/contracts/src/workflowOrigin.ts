@@ -18,6 +18,15 @@ export const WorkflowOrigin = Schema.Union([
     }),
     occurrenceId: Identity,
   }),
+  Schema.Struct({
+    kind: Schema.Literal("board"),
+    organizationId: Identity,
+    repositoryId: Identity,
+    workflowId: Identity,
+    boardId: Identity,
+    cardId: Identity,
+    visitId: Identity,
+  }),
 ]);
 export type WorkflowOrigin = typeof WorkflowOrigin.Type;
 export const sameWorkflowOrigin = Schema.toEquivalence(WorkflowOrigin);
@@ -31,6 +40,6 @@ export const WorkflowAttribution = Schema.Struct({
 });
 export type WorkflowAttribution = typeof WorkflowAttribution.Type;
 export const WorkflowOriginSummary = Schema.Struct({
-  kind: Schema.Literals(["manual", "automation"]),
+  kind: Schema.Literals(["manual", "automation", "board"]),
   workflowName: Schema.optional(Schema.String.check(Schema.isMaxLength(120))),
 });

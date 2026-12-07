@@ -29,7 +29,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { RunRepositoryWorkflow, WorkflowAgentStep } from "@t3tools/contracts/workflows";
+import { RepositoryWorkflowJob, WorkflowAgentStep } from "@t3tools/contracts/workflows";
 
 import type { OrchestrationEngineShape } from "../orchestration/Services/OrchestrationEngine.ts";
 import {
@@ -56,7 +56,7 @@ const decodeUserInput = Schema.decodeUnknownOption(
 const decodeWorkflowTask = Schema.decodeUnknownOption(
   Schema.Struct({
     stepInstruction: WorkflowAgentStep.fields.instruction,
-    jobContext: RunRepositoryWorkflow.fields.instruction,
+    jobContext: RepositoryWorkflowJob.fields.instruction,
     reviewConstraint: Schema.String.check(Schema.isMaxLength(1_000)),
   }),
 );

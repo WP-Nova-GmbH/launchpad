@@ -1,0 +1,159 @@
+import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
+import { describe, expect, it } from "vite-plus/test";
+import {
+  addStage,
+  boardDraftProblem,
+  boardDraftOf,
+  moveStage,
+  nextStageName,
+  normalizedBoardDraft,
+  removeStage,
+  renameStage,
+  sameBoardDraft,
+  setBaseBranch,
+  setDefaultRoute,
+  setLandingStage,
+  setStageRoutes,
+  setStageSteps,
+} from "./draft.ts";
+import { agentStep, stage, testBoard } from "./testBoard.ts";
+
+const draft = boardDraftOf(
+  testBoard([
+    stage("todo"),
+    stage("implement", ["review", "done"]),
+    stage("review", ["done"]),
+    stage("done"),
+  ]),
+);
+const routesOf = (value: typeof draft, stageId: string) =>
+  value.stages.find((current) => current.stageId === stageId);
+const boardDraftError = (value: typeof draft) => boardDraftProblem(value)?.message ?? null;
+const workIssue = { stepId: "work", title: "Work", detail: "No VM model." };
+
+describe("board draft", () => {
+  it("adds holding stages with unique names, up to the stage limit", () => {
+    const added = addStage(addStage(draft, "a"), "b");
+    expect(
+      added.stages.slice(-2).map(({ stageId, name, steps }) => [stageId, name, steps]),
+    ).toEqual([
+      ["a", "New stage", []],
+      ["b", "New stage 2", []],
+    ]);
+    expect(boardDraftError(added)).toBeNull();
+    let full = draft;
+    for (let index = 0; index < BOARD_MAX_STAGES + 2; index++) full = addStage(full, `s${index}`);
+    expect(full.stages).toHaveLength(BOARD_MAX_STAGES);
+    expect(nextStageName({ ...draft, stages: [{ ...stage("x"), name: "new STAGE" }] })).toBe(
+      "New stage 2",
+    );
+  });
+
+  it("removes a stage with the routes to it, keeping the board valid", () => {
+    const removed = removeStage(draft, "review");
+    expect(routesOf(removed, "implement")).toMatchObject({
+      routes: ["done"],
+      defaultRoute: "done",
+    });
+    expect(boardDraftError(removed)).toBeNull();
+    const landing = removeStage(draft, "todo");
+    expect(landing.landingStageId).toBe("implement");
+    const single = boardDraftOf(testBoard([stage("only")]));
+    expect(removeStage(single, "only")).toBe(single);
+    const stranded = removeStage(removeStage(draft, "review"), "done");
+    expect(boardDraftProblem(stranded)).toEqual({
+      message: '"Implement" needs at least one route.',
+      stageId: "implement",
+      stepId: null,
+    });
+  });
+
+  it("reorders stages and keeps each stage's routes in board order", () => {
+    const moved = moveStage(draft, "done", -1);
+    expect(moved.stages.map(({ stageId }) => stageId)).toEqual([
+      "todo",
+      "implement",
+      "done",
+      "review",
+    ]);
+    expect(routesOf(moved, "implement")?.routes).toEqual(["done", "review"]);
+    expect(moveStage(draft, "todo", -1)).toBe(draft);
+    expect(moveStage(draft, "done", 1)).toBe(draft);
+  });
+
+  it("routes a stage that gains its first step to its neighbour, and saves no routes for holding stages", () => {
+    const working = setStageSteps(draft, "todo", [agentStep]);
+    expect(routesOf(working, "todo")).toMatchObject({
+      routes: ["implement"],
+      defaultRoute: "implement",
+    });
+    const lastWorking = setStageSteps(draft, "done", [agentStep]);
+    expect(routesOf(lastWorking, "done")).toMatchObject({ routes: ["review"] });
+    const holding = setStageSteps(draft, "implement", []);
+    expect(boardDraftError(holding)).toBeNull();
+    expect(routesOf(normalizedBoardDraft(holding), "implement")).toMatchObject({
+      routes: [],
+      defaultRoute: null,
+    });
+    const swapped = setStageSteps(holding, "implement", [{ ...agentStep, id: "other" }]);
+    expect(routesOf(swapped, "implement")).toMatchObject({
+      routes: ["review", "done"],
+      defaultRoute: "review",
+    });
+  });
+
+  it("keeps the default route among the routes, never routing a stage to itself", () => {
+    const routed = setStageRoutes(draft, "implement", ["done", "implement", "todo", "missing"]);
+    expect(routesOf(routed, "implement")).toMatchObject({
+      routes: ["todo", "done"],
+      defaultRoute: "todo",
+    });
+    const narrowed = setStageRoutes(draft, "implement", ["review"]);
+    expect(routesOf(narrowed, "implement")?.defaultRoute).toBe("review");
+    expect(routesOf(setStageRoutes(draft, "implement", []), "implement")?.defaultRoute).toBeNull();
+    expect(boardDraftError(setStageRoutes(draft, "implement", []))).toBe(
+      '"Implement" needs at least one route.',
+    );
+    expect(routesOf(setDefaultRoute(draft, "implement", "done"), "implement")?.defaultRoute).toBe(
+      "done",
+    );
+    expect(setDefaultRoute(draft, "implement", "todo")).toEqual(draft);
+  });
+
+  it("rejects what the relay would reject, plus the caller's step checks", () => {
+    expect(boardDraftError(draft)).toBeNull();
+    expect(boardDraftError(renameStage(draft, "review", "IMPLEMENT"))).toContain("unique name");
+    expect(boardDraftError(renameStage(draft, "review", " implement "))).toContain("unique name");
+    expect(boardDraftProblem(renameStage(draft, "review", "  "))).toMatchObject({
+      message: "Stage 3 needs a name.",
+      stageId: "review",
+    });
+    expect(boardDraftProblem(renameStage(draft, "done", " review "))).toMatchObject({
+      stageId: "done",
+    });
+    expect(
+      boardDraftProblem(draft, (current) => (current.stageId === "review" ? workIssue : null)),
+    ).toEqual({
+      message: '"Review", step "Work": No VM model.',
+      stageId: "review",
+      stepId: "work",
+    });
+    expect(boardDraftProblem(draft, () => ({ ...workIssue, title: " " }))?.message).toBe(
+      '"Implement", step "Untitled step": No VM model.',
+    );
+  });
+
+  it("sets the landing stage and base branch, and notices any change", () => {
+    expect(setLandingStage(draft, "review").landingStageId).toBe("review");
+    expect(setLandingStage(draft, "missing")).toBe(draft);
+    expect(normalizedBoardDraft(setBaseBranch(draft, "  main ")).baseBranch).toBe("main");
+    expect(boardDraftError(setBaseBranch(draft, "  "))).toBe("Enter a base branch name.");
+    expect(boardDraftError(setBaseBranch(draft, null))).toBeNull();
+    expect(normalizedBoardDraft(renameStage(draft, "todo", " Backlog ")).stages[0]?.name).toBe(
+      "Backlog",
+    );
+    expect(sameBoardDraft(draft, boardDraftOf(testBoard(draft.stages)))).toBe(true);
+    expect(sameBoardDraft(draft, renameStage(draft, "todo", "Backlog"))).toBe(false);
+    expect(sameBoardDraft(draft, setBaseBranch(draft, "main"))).toBe(false);
+  });
+});

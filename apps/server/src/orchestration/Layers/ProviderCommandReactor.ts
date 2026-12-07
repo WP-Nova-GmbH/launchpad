@@ -57,6 +57,12 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeDrainableWorker } from "@t3tools/shared/DrainableWorker";
 
 import { WorkflowRunStore, type WorkflowRun } from "../../jobs/WorkflowRunStore.ts";
+import {
+  CARD_CONVERSATION_CLOSED,
+  cardJobConversationStarted,
+  isLaterCardJob,
+  workflowBaselineRef,
+} from "../../jobs/workflowCard.ts";
 import { readRelayProviderResponseActor } from "../../relay/ThreadCommandSync.ts";
 import {
   CurrentWorkflowVmFollowUpActor,
@@ -76,10 +82,7 @@ import {
   workflowAllowsPrompt,
 } from "../../jobs/workflowSequence.ts";
 import type { WorkflowProviderContinuation } from "../../provider/Services/ProviderService.ts";
-import {
-  checkpointRefForThreadTurn,
-  resolveThreadWorkspaceCwd,
-} from "../../checkpointing/Utils.ts";
+import { resolveThreadWorkspaceCwd } from "../../checkpointing/Utils.ts";
 import { CheckpointStore } from "../../checkpointing/CheckpointStore.ts";
 import { increment, orchestrationEventsProcessedTotal } from "../../observability/Metrics.ts";
 import {
@@ -799,12 +802,15 @@ const make = Effect.gen(function* () {
         issue: "The queued prompt no longer matches the workflow's frozen Agent model selection.",
       });
     const firstSession =
-      thread?.session === null &&
-      thread.latestTurn === null &&
-      !thread.messages.some((message) => message.role === "user") &&
-      (thread.promptQueue?.admissions.length ?? 0) === 0 &&
-      thread.promptQueue?.pauseReason?.code !== "delivery-unknown" &&
-      !run.sequence?.completed.some((step) => step.checkpoint !== null);
+      isLaterCardJob(run) && run.runtime.kind === "vm"
+        ? !cardJobConversationStarted(run, thread) &&
+          !(yield* workflows.hasCapturedTurn(run.runtime))
+        : thread?.session === null &&
+          thread.latestTurn === null &&
+          !thread.messages.some((message) => message.role === "user") &&
+          (thread.promptQueue?.admissions.length ?? 0) === 0 &&
+          thread.promptQueue?.pauseReason?.code !== "delivery-unknown" &&
+          !run.sequence?.completed.some((step) => step.checkpoint !== null);
     return {
       jobId: run.jobId,
       ...run.providerContinuation,
@@ -815,6 +821,7 @@ const make = Effect.gen(function* () {
 
   const workflowBaselineAvailable = Effect.fnUntraced(function* (
     binding: Extract<WorkflowRun["runtime"], { kind: "vm" }>,
+    checkpointRef: CheckpointRef,
     cwd: string | null,
     preparationAttemptId: CommandId | null,
   ) {
@@ -822,7 +829,7 @@ const make = Effect.gen(function* () {
     const pin = yield* workflows.getCheckpointPinForRun(
       binding,
       "",
-      checkpointRefForThreadTurn(binding.threadId, 0),
+      checkpointRef,
       preparationAttemptId,
     );
     if (!pin || !(yield* workflows.getWorkflowIgnoreRules(binding))) return false;
@@ -967,7 +974,7 @@ const make = Effect.gen(function* () {
         createdAt,
       });
     }
-    if (thread.session !== null) {
+    if (thread.session !== null && options?.workflowContinuation?.firstSession !== true) {
       yield* rejectStartedThreadModelChangeIfRequired({
         threadId,
         currentModelSelection:
@@ -2093,7 +2100,13 @@ const make = Effect.gen(function* () {
           ? yield* resolveFollowUp(followUpBinding, followUpUserId)
           : null;
       if (followUpBinding && !followUpEnvironment) {
-        yield* release("This workflow VM follow-up prompt is no longer authorized.");
+        const cardClosed =
+          followUpBinding.cardId !== undefined && followUpUserId !== undefined && !!resolveFollowUp;
+        yield* release(
+          cardClosed
+            ? CARD_CONVERSATION_CLOSED
+            : "This workflow VM follow-up prompt is no longer authorized.",
+        );
         yield* orchestrationEngine.dispatch({
           type: "thread.prompt.remove",
           commandId: CommandId.make(`${attemptId}:not-authorized`),
@@ -2105,8 +2118,10 @@ const make = Effect.gen(function* () {
         yield* appendProviderFailureActivity({
           threadId,
           kind: "provider.turn.start.failed",
-          summary: "Follow-up prompt rejected",
-          detail: "The sender no longer has access to continue this workflow VM.",
+          summary: cardClosed ? "Message not sent" : "Follow-up prompt rejected",
+          detail: cardClosed
+            ? CARD_CONVERSATION_CLOSED
+            : "The sender no longer has access to continue this workflow VM.",
           turnId: null,
           createdAt: yield* promptNow,
         });
@@ -2125,6 +2140,7 @@ const make = Effect.gen(function* () {
         workflowRun?.runtime.kind === "vm" &&
         !(yield* workflowBaselineAvailable(
           workflowRun.runtime,
+          workflowBaselineRef(workflowRun),
           workflowRun.worktreePath,
           queue.preparation?.attemptId ?? null,
         ))
@@ -2769,7 +2785,7 @@ const make = Effect.gen(function* () {
           current.preparation?.revision !== expectedPreparation?.revision
         )
           return;
-        const checkpointRef = checkpointRefForThreadTurn(threadId, 0);
+        const checkpointRef = workflowBaselineRef(run);
         const attempt = yield* workflowAttempt(threadId, head.messageId, run.jobId).pipe(
           Effect.result,
         );
@@ -2811,7 +2827,9 @@ const make = Effect.gen(function* () {
             }
           }
         }
-        if (!(yield* workflowBaselineAvailable(binding, cwd, preparationAttemptId))) {
+        if (
+          !(yield* workflowBaselineAvailable(binding, checkpointRef, cwd, preparationAttemptId))
+        ) {
           yield* reject(unavailableWorkflowBaseline);
           return;
         }

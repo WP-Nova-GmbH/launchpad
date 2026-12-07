@@ -1,12 +1,11 @@
 import {
-  RepositoryWorkflow,
   RepositoryWorkflowJob,
   isTerminalWorkflowJob,
   WorkflowConflictError,
   WorkflowInvalidError,
   type WorkflowJobPageQuery,
   type WorkflowJobPage,
-  type SaveRepositoryWorkflow,
+  WorkflowJobOriginFilter,
 } from "@t3tools/contracts/workflows";
 import {
   normalizeStoredWorkflow,
@@ -20,8 +19,6 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import * as Routing from "../workflowEvents/Routing.ts";
-import { vmWorkflowExecutionUnavailable, workflowRunTargetChanged } from "./WorkflowTarget.ts";
 import {
   cancellationState,
   checkpointResponsePending,
@@ -32,33 +29,27 @@ import {
   summaryNeedsAttention,
   workflowRunCompletionState,
 } from "./WorkflowRunStatus.ts";
+import { clearCardAttach } from "../boards/CardVmSql.ts";
 import { RelayDb } from "../db.ts";
 import { relayRepositoryWorkflows, relayWorkflowJobs } from "../persistence/schema.ts";
-import { recheckWorkflowVmGitHub, type WorkflowVmGitHubResolution } from "./WorkflowVmGithub.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
-import { lockWorkflowVmOrganization } from "../threads/WorkflowVmPolicyLock.ts";
 
 export type WorkflowDispatchScope = {
   occurrenceId?: string;
   connectionId?: string;
-  environmentId?: string;
 };
 export type WorkflowJobRecord = Omit<typeof relayWorkflowJobs.$inferSelect, "summary">;
-type WorkflowVmSubmissionScope = Pick<
-  WorkflowJobRecord,
-  "organizationId" | "repositoryId" | "submitterUserId"
->;
-type WorkflowVmSubmission = WorkflowVmSubmissionScope &
-  Pick<WorkflowJobRecord, "jobId"> &
-  Pick<RepositoryWorkflowJob, "workflowId" | "instruction">;
-const isInvalid = Schema.is(WorkflowInvalidError);
-const isConflict = Schema.is(WorkflowConflictError);
+export const boardAuthorizesCancel = (row: Pick<WorkflowJobRecord, "record" | "pendingControl">) =>
+  row.record.origin?.kind === "board" &&
+  row.pendingControl?.authority === "board" &&
+  row.pendingControl.response.operation === "cancel";
 const decodeOrigin = Schema.decodeUnknownSync(WorkflowOrigin);
 
 const JobPageCursor = Schema.Struct({
   version: Schema.Literal(1),
   repositoryId: Schema.String,
   view: Schema.Literals(["active", "attention", "history"]),
+  origin: Schema.optionalKey(WorkflowJobOriginFilter),
   createdAt: Schema.String.check(Schema.isMaxLength(64)),
   jobId: Schema.String.check(Schema.isMaxLength(64)),
 });
@@ -84,7 +75,8 @@ function validateOrigin(row: WorkflowJobRecord, record = row.record) {
         origin.organizationId !== row.organizationId ||
         origin.repositoryId !== row.repositoryId ||
         origin.workflowId !== record.workflowId ||
-        (record.requiredProtocol ?? 0) < 8
+        (record.requiredProtocol ?? 0) < (origin.kind === "board" ? 10 : 8) ||
+        (origin.kind === "board") !== (record.board !== undefined)
   )
     throw new Error("Invalid workflow origin binding.");
   return { ...record, origin };
@@ -122,22 +114,6 @@ export const make = Effect.gen(function* () {
         rows[0] ? { ...rows[0], record: normalizeStoredWorkflowJob(rows[0].record) } : null,
       ),
     );
-  const findVmSubmission = Effect.fnUntraced(function* (input: WorkflowVmSubmission) {
-    const row = yield* getJob(input.jobId);
-    if (
-      row &&
-      (row.organizationId !== input.organizationId ||
-        row.repositoryId !== input.repositoryId ||
-        row.submitterUserId !== input.submitterUserId ||
-        !row.record.vmAdmission ||
-        row.record.workflowId !== input.workflowId ||
-        row.record.instruction !== input.instruction)
-    )
-      return yield* new WorkflowConflictError({
-        message: "This submission ID was already used. Start a new run to change its instructions.",
-      });
-    return row;
-  });
   const getWorkflowVmCodexConnection = Effect.fn("Workflows.getWorkflowVmCodexConnection")(
     function* (organizationId: string, lock = false) {
       const sql = db.$client;
@@ -187,6 +163,7 @@ export const make = Effect.gen(function* () {
     return membership.role === "admin" || grant?.role === "maintainer";
   });
   const canSettleVmCancellation = Effect.fnUntraced(function* (row: WorkflowJobRecord) {
+    if (boardAuthorizesCancel(row)) return true;
     const requester = row.pendingControl?.userId;
     if (!requester || !row.record.vmAdmission) return false;
     const canManage = yield* requireVisibleWorkflowRepository(row, requester, true).pipe(
@@ -318,193 +295,15 @@ export const make = Effect.gen(function* () {
     if (allocation)
       yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
         WHERE operation_id=${row.jobId} AND allocation_id=${row.jobId} AND state='waiting'`;
+    if (row.record.origin?.kind === "board") yield* clearCardAttach(sql, row.jobId);
   });
   return {
     get,
     getJob,
-    list: (repositoryId: string) =>
-      persist(
-        db
-          .select({ record: relayRepositoryWorkflows.record })
-          .from(relayRepositoryWorkflows)
-          .where(eq(relayRepositoryWorkflows.repositoryId, repositoryId)),
-      ).pipe(Effect.map((rows) => rows.map((row) => normalizeStoredWorkflow(row.record)))),
-    save: Effect.fn("Workflows.save")(function* (
-      organizationId: string,
-      repositoryId: string,
-      input: typeof SaveRepositoryWorkflow.Type,
-      context?: Routing.SaveContext,
-    ) {
-      const timestamp = yield* now;
-      const previous = yield* get(input.workflowId);
-      if (
-        (previous && previous.repositoryId !== repositoryId) ||
-        (previous?.revision ?? 0) !== input.expectedRevision
-      ) {
-        return yield* new WorkflowConflictError({
-          message: "This workflow changed. Reload it before saving; your draft has been retained.",
-        });
-      }
-      const record = {
-        workflowId: input.workflowId,
-        organizationId,
-        repositoryId,
-        revision: input.expectedRevision + 1,
-        definition: input.definition,
-        archived: input.archived,
-        automation: Routing.automation(previous?.automation),
-        createdAt: previous?.createdAt ?? timestamp,
-        updatedAt: timestamp,
-      } satisfies RepositoryWorkflow;
-      if (
-        input.definition.target.kind === "vm" ||
-        previous?.definition.target.kind === "vm" ||
-        input.automation !== undefined ||
-        previous?.automation?.trigger
-      ) {
-        return yield* Routing.save(
-          {
-            ...record,
-            automation: Routing.automation(
-              input.automation === undefined ? previous?.automation : input.automation,
-            ),
-          },
-          input,
-          previous,
-          context,
-        ).pipe(
-          Effect.provideService(RelayDb, db),
-          Effect.mapError((cause) =>
-            isInvalid(cause) || isConflict(cause) ? cause : new WorkflowPersistenceError({ cause }),
-          ),
-        );
-      }
-      const rows = previous
-        ? yield* persist(
-            db
-              .update(relayRepositoryWorkflows)
-              .set({ revision: record.revision, record })
-              .where(
-                and(
-                  eq(relayRepositoryWorkflows.workflowId, input.workflowId),
-                  eq(relayRepositoryWorkflows.revision, input.expectedRevision),
-                ),
-              )
-              .returning(),
-          )
-        : yield* persist(
-            db
-              .insert(relayRepositoryWorkflows)
-              .values({
-                workflowId: input.workflowId,
-                repositoryId,
-                revision: record.revision,
-                record,
-              })
-              .onConflictDoNothing()
-              .returning(),
-          );
-      if (rows.length === 0)
-        return yield* new WorkflowConflictError({
-          message: "This workflow was saved elsewhere. Reload before saving your draft.",
-        });
-      return record;
-    }),
     createJob,
-    getVmSubmission: Effect.fn("Workflows.getVmSubmission")(function* (
-      input: WorkflowVmSubmission,
-    ) {
-      return yield* db.$client
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* requireVisibleWorkflowRepository(input, input.submitterUserId, true);
-            return yield* findVmSubmission(input);
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })));
-    }),
     getWorkflowVmCodexConnection,
     getWorkflowVmLimit,
     requireWorkflowVmLimit,
-    checkWorkflowVmSubmissionAccess: Effect.fn("Workflows.checkWorkflowVmSubmissionAccess")(
-      function* (scope: WorkflowVmSubmissionScope) {
-        yield* requireVisibleWorkflowRepository(scope, scope.submitterUserId, false);
-      },
-    ),
-    createManualJob: Effect.fn("Workflows.createManualJob")(function* (
-      row: WorkflowJobRecord,
-      expected: {
-        readonly expectedRevision: number;
-        readonly expectedTargetKind: RepositoryWorkflow["definition"]["target"]["kind"];
-        readonly hasReviewedRevision: boolean;
-        readonly vm?: {
-          readonly codexConnectionId: string;
-          readonly github: WorkflowVmGitHubResolution;
-        };
-      },
-    ) {
-      return yield* db.$client
-        .withTransaction(
-          Effect.gen(function* () {
-            const vm = expected.vm;
-            const input = {
-              ...row,
-              workflowId: row.record.workflowId,
-              instruction: row.record.instruction,
-            };
-            const sql = db.$client;
-            if (vm) {
-              yield* requireVisibleWorkflowRepository(row, row.submitterUserId, true);
-              const prior = yield* findVmSubmission(input);
-              if (prior) return prior;
-              yield* lockWorkflowVmOrganization(sql, row.organizationId);
-              yield* requireWorkflowVmLimit(row.organizationId);
-            }
-            const workflow = yield* lockSavedWorkflow(row.record.workflowId, row.repositoryId);
-            const targetChanged = workflow?.definition.target.kind !== expected.expectedTargetKind;
-            // A reviewed preview can be refreshed. Keep the older errors for requests without one.
-            if (
-              workflow &&
-              workflow.revision !== expected.expectedRevision &&
-              (expected.hasReviewedRevision || (!workflow.archived && !targetChanged))
-            )
-              return yield* new WorkflowConflictError({
-                message: "The workflow changed while checking this run. Review it and try again.",
-                workflowRevision: workflow.revision,
-              });
-            if (!workflow || workflow.archived)
-              return yield* new WorkflowInvalidError({
-                message: "The workflow is archived or unavailable. Restore it before running.",
-              });
-            if (targetChanged) return yield* workflowRunTargetChanged();
-            if (!vm) return yield* createJob(row);
-            yield* recheckWorkflowVmGitHub(sql, row, vm.github);
-            const codex = yield* getWorkflowVmCodexConnection(row.organizationId, true);
-            if (codex?.status !== "connected" || codex.connectionId !== vm.codexConnectionId)
-              return yield* new WorkflowInvalidError({
-                message: "The organization Codex connection changed. Check it and try again.",
-              });
-            const record = validateOrigin(row, {
-              ...row.record,
-              vmAdmission: { codexConnectionId: vm.codexConnectionId },
-            });
-            const inserted = yield* persist(
-              db
-                .insert(relayWorkflowJobs)
-                .values({ ...row, record })
-                .onConflictDoNothing({ target: relayWorkflowJobs.jobId })
-                .returning({ jobId: relayWorkflowJobs.jobId }),
-            );
-            return inserted.length
-              ? { ...row, record }
-              : ((yield* findVmSubmission(input)) ??
-                  (yield* new WorkflowPersistenceError({
-                    cause: "Missing VM submission after conflict.",
-                  })));
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })));
-    }),
     listJobs: (repositoryId: string) =>
       persist(
         db
@@ -529,7 +328,13 @@ export const make = Effect.gen(function* () {
                   }),
               ),
             );
-      if (cursor && (cursor.repositoryId !== repositoryId || cursor.view !== query.view))
+      const origin = query.origin ?? "classic";
+      if (
+        cursor &&
+        (cursor.repositoryId !== repositoryId ||
+          cursor.view !== query.view ||
+          (cursor.origin ?? "classic") !== origin)
+      )
         return yield* new WorkflowInvalidError({
           message: "This cursor belongs to a different run list. Refresh the list.",
         });
@@ -564,9 +369,6 @@ export const make = Effect.gen(function* () {
               string | null
             >`CASE WHEN ${resultSaveState} = 'save_failed' THEN ${resultSave}->>'detail' END`,
             finalChecks,
-            targetKind: sql<"machine" | "vm">`CASE
-              WHEN ${jobs.record}#>>'{vmAdmission,codexConnectionId}' IS NOT NULL
-                OR ${jobs.record}#>>'{runtime,kind}'='vm' THEN 'vm' ELSE 'machine' END`,
           })
           .from(jobs)
           .where(
@@ -576,6 +378,9 @@ export const make = Effect.gen(function* () {
                 ? sql`${jobs.status} IN ('done','cancelled','failed')`
                 : sql`${jobs.status} NOT IN ('done','cancelled','failed')`,
               query.view === "attention" ? needsAttention : undefined,
+              origin === "board"
+                ? sql`${jobs.record}#>>'{origin,kind}' = 'board'`
+                : sql`${jobs.record}#>>'{origin,kind}' IS DISTINCT FROM 'board'`,
               cursor
                 ? history
                   ? sql`(${jobs.createdAt}, ${jobs.jobId}) < (${cursor.createdAt}, ${cursor.jobId})`
@@ -598,7 +403,6 @@ export const make = Effect.gen(function* () {
             cancellationState,
             checkpointResponsePending,
             manualPauseState,
-            targetKind,
             resultSaveState,
             resultSaveDetail,
             finalChecks,
@@ -627,7 +431,6 @@ export const make = Effect.gen(function* () {
               ...(manualPauseState ? { manualPauseState } : {}),
               ...(completionState ? { completionState } : {}),
               ...(completionDetail ? { completionDetail } : {}),
-              targetKind,
             };
           },
         );
@@ -640,6 +443,7 @@ export const make = Effect.gen(function* () {
                 version: 1,
                 repositoryId,
                 view: query.view,
+                origin,
                 createdAt: last.createdAt,
                 jobId: last.jobId,
               })
@@ -658,9 +462,6 @@ export const make = Effect.gen(function* () {
                 : undefined,
               scope.connectionId
                 ? sql`${relayWorkflowJobs.jobId} IN (SELECT job_id FROM relay_workflow_admissions WHERE connection_id=${scope.connectionId})`
-                : undefined,
-              scope.environmentId
-                ? sql`(${relayWorkflowJobs.record}#>>'{runtime,environmentId}'=${scope.environmentId} OR (${relayWorkflowJobs.record}->'workflow'='null'::jsonb AND ${relayWorkflowJobs.record}->>'workflowId' IN (SELECT workflow_id FROM relay_repository_workflows WHERE record#>>'{definition,target,environmentId}'=${scope.environmentId})))`
                 : undefined,
               sql`(${relayWorkflowJobs.pendingControl} IS NOT NULL OR ${relayWorkflowJobs.record}->'workflow'<>'null'::jsonb OR COALESCE((${relayWorkflowJobs.record}#>>'{queueReason,retryAt}')::double precision,0)<=extract(epoch FROM clock_timestamp())*1000)`,
               or(
@@ -714,37 +515,6 @@ export const make = Effect.gen(function* () {
       return row;
     }),
     updateJob,
-    settlePreparedMachineCancellation: Effect.fn("Workflows.settlePreparedMachineCancellation")(
-      function* (previous: WorkflowJobRecord, expectedLease: string) {
-        const request = previous.pendingControl;
-        if (request?.response.operation !== "cancel") return previous;
-        return yield* db.$client
-          .withTransaction(
-            Effect.gen(function* () {
-              const authorized = yield* requireVisibleWorkflowRepository(
-                previous,
-                request.userId,
-                true,
-              ).pipe(Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(false)));
-              return yield* updateJob(
-                previous,
-                {
-                  ...previous.record,
-                  status: authorized ? "cancelled" : "dispatching",
-                  detail: authorized
-                    ? "Cancelled before acceptance."
-                    : "Cancellation was withdrawn because the requester no longer has permission.",
-                  updatedAt: yield* now,
-                },
-                null,
-                false,
-                expectedLease,
-              );
-            }),
-          )
-          .pipe(Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })));
-      },
-    ),
     canSettleVmCancellation,
     rejectQueuedVmStart: Effect.fn("Workflows.rejectQueuedVmStart")(function* (
       previous: WorkflowJobRecord,
@@ -820,38 +590,6 @@ export const make = Effect.gen(function* () {
             );
             if (authorized) yield* releaseUnusedVmPreparation(previous);
             return settled;
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })));
-    }),
-    /** Recheck the definition after the remote probe, before committing the initial binding. */
-    bindManualOffer: Effect.fn("Workflows.bindManualOffer")(function* (
-      previous: WorkflowJobRecord,
-      record: RepositoryWorkflowJob,
-      expectedLease: string,
-    ) {
-      return yield* db.$client
-        .withTransaction(
-          Effect.gen(function* () {
-            const current = yield* lockSavedWorkflow(record.workflowId, previous.repositoryId);
-            if (!current || current.archived)
-              return yield* new WorkflowInvalidError({
-                message: "The workflow is archived or unavailable. Restore it or cancel this job.",
-              });
-            if (current.definition.target.kind === "vm")
-              return yield* vmWorkflowExecutionUnavailable();
-            if (current.revision !== record.workflow?.revision)
-              return yield* new WorkflowInvalidError({
-                message:
-                  "The workflow changed while preparing this run. Waiting to retry with the saved definition.",
-              });
-            return yield* updateJob(
-              previous,
-              record,
-              previous.pendingControl,
-              false,
-              expectedLease,
-            );
           }),
         )
         .pipe(Effect.catchTag("SqlError", (cause) => new WorkflowPersistenceError({ cause })));

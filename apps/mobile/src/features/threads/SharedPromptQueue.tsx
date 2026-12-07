@@ -396,11 +396,6 @@ function SharedPromptQueueContent({
           ) : null}
         </View>
       ) : null}
-      {workflowControlled ? (
-        <Text className="mb-2 text-xs text-foreground-muted">
-          Use this job’s review or Cancel controls in Settings → Workflow jobs.
-        </Text>
-      ) : null}
       {setupActive && !blockedByPreparation ? (
         <Text accessibilityLiveRegion="polite" className="mb-2 text-xs text-foreground-muted">
           Setup is running in the background.

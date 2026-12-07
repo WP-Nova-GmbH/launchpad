@@ -16,38 +16,38 @@ thread**. The relay never models a turn.
 | ----------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
 | `queued → dispatched → running → awaiting_review → paused → done / failed`                                                    | turns, messages, tool calls, approvals, diffs, checkpoints |
 | which [executor](../internals/glossary.md#executor), which [repository](../internals/glossary.md#repository), which thread id | what an approval is actually asking                        |
-| which repository workflow matched this trigger                                                                                | which agents run within a step, and in what order          |
+| which board stage a card entered, and where it goes next                                                                      | which agents run within a step, and in what order          |
 | user intent: start, pause, continue, cancel, modify                                                                           | the effect of that intent on thread state                  |
 
 A pipeline step compiles down to: _create thread T in project P on executor E, with these
 instructions, this provider instance, this runtime mode — report when it settles._
 
-A repository workflow selects its execution target explicitly. Enrolled organization environments,
-including self-hosted machines, retain their existing execution path. VM-backed jobs obtain a
-dedicated thread VM and use repository-shared access for their work and human checkpoints;
-allocation ownership does not grant access to private content. Unfinished VM-backed jobs remain
-in VM execution through human waits and rework. Normal environment moves become available only
-after completion or cancellation and confirmed cleanup releases workflow ownership.
+Every job runs on its card's VM
+([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)). Jobs no longer select an
+execution target, and Machine-targeted jobs were removed with the classic workflows. The card's VM
+uses repository-shared access for its work and human checkpoints; allocation ownership does not
+grant access to private content. A card's work stays in VM execution through human waits, rework
+and later stages until the card closes and confirmed cleanup releases workflow ownership.
 
-Machine-targeted jobs stay queued at the relay while their selected environment is offline;
-VM-backed jobs wait for execution capacity. Event admission remains independent of environment
-availability. Jobs that have not begun preparation use the workflow's current definition.
-VM-backed jobs fix that definition and their starting Git commit when VM preparation begins,
-preserving them through human checkpoints and rework. Later edits apply to jobs whose preparation
-has not begun.
+Jobs wait for workflow VM capacity in the order their cards arrived. Card intake remains
+independent of VM availability. Jobs that have not begun preparation use the stage's current
+definition. A job fixes that definition when its preparation begins, preserving it through human
+checkpoints and rework; the card fixes its starting Git commit when its VM is created. Later edits
+apply to jobs whose preparation has not begun.
 
-Withdrawing an automation connection or its repository authorization stops new event admission
+Withdrawing an automation connection or its repository authorization stops new card intake
 and queued jobs that have not entered a job handoff. A job already being offered may finish
 starting and continue with its frozen instructions; use Cancel run to stop it. A missing reply
 cannot prove whether work started, so withdrawal does not interrupt reconciliation of that same
 handoff. If the environment confirms that it did not start the job, its return to the queue
 requires current source authorization before a later handoff.
 
-A signed provider occurrence and all its matching queued jobs commit in one relay transaction.
-Retain its semantic identity even when it matches no workflow: retries cannot reinterpret old events
-after an edit or a later enable. A trigger Save and admission serialize on the same logical source;
-new criteria apply strictly after the database-clock Save boundary. Queued-job admission is separate
-from execution handoff and cannot depend on environment availability or provider refresh HTTP.
+A signed provider occurrence and the cards it creates, closes or reopens commit in one relay
+transaction. Retain its semantic identity even when it matches no board: retries cannot reinterpret
+old events after an intake edit or a later enable. An intake Save and card intake serialize on the
+same logical source; events from before intake was turned on cannot create cards. Card intake is
+separate from execution handoff and cannot depend on environment availability or provider refresh
+HTTP.
 
 ## Why the seam is coarse
 
@@ -177,7 +177,7 @@ from notification input to job-state input rather than duplicated by a second re
 
 - The relay cannot answer "what did the agent actually do in step 2." Clients get that from
   the environment.
-- Pipeline definitions live in the relay; the _execution_ of a step — which agents, which
-  order, which reviews — happens inside the job on the executor.
+- Boards and their stage definitions live in the relay; the _execution_ of a step — which
+  agents, which order, which reviews — happens inside the job on the card's VM.
 - Awareness publishing stops being optional for executors: it is now load-bearing for job
   progress, not just for notifications.

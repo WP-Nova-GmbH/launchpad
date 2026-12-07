@@ -221,7 +221,9 @@ const records = (sql: PgClient.PgClient, omitNativeAllocationColumns = false) =>
               ? "-'workflow_policy_revision'-'max_running_workflow_vms'"
               : name === "relay_workflow_jobs"
                 ? "-'summary'"
-                : "";
+                : name === "relay_repository_workflows"
+                  ? "-'board_stage_id'"
+                  : "";
       const rows = yield* sql.unsafe<{ row: Record<string, unknown> }>(
         `SELECT to_jsonb(t)${omitted}${omitNativeAllocationColumns && name === "relay_thread_vm_allocations" ? "-'runtime_protocol'-'sealed_traffic_access_token'" : ""} AS row FROM "${name}" t ORDER BY to_jsonb(t)::text`,
       );
@@ -421,8 +423,9 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                   )!.row;
                   const [disabled] =
                     yield* sql`SELECT * FROM relay_repository_workflows WHERE workflow_id='linear-cutover-flow'`;
-                  const record = previous.record as { automation: Record<string, unknown> };
-                  expect(disabled).toEqual({
+                  const raw = disabled!.record as { automation: { enabled: boolean } };
+                  expect(raw.automation.enabled).toBe(false);
+                  expect({ ...disabled, record: normalizeStoredWorkflow(raw) }).toEqual({
                     ...previous,
                     revision: 2,
                     automation_enabled: false,
@@ -434,11 +437,8 @@ describe.skipIf(!url)("workflow and VM PostgreSQL migration convergence", () => 
                     routing_generation: 2,
                     effective_after: null,
                     target_capability: null,
-                    record: {
-                      ...record,
-                      revision: 2,
-                      automation: { ...record.automation, enabled: false },
-                    },
+                    board_stage_id: null,
+                    record: { ...(previous.record as object), revision: 2 },
                   });
                   continue;
                 }

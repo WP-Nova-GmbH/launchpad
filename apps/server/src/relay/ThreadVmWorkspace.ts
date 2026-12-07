@@ -17,6 +17,13 @@ import { VmCoordinatorProcess } from "../vmWorkloadCommand.ts";
 import { WorkflowReviewGitDirectory } from "../vcs/WorkflowReviewGitDirectory.ts";
 import { GITHUB_REPOSITORY, githubFetchEnvironment } from "./ThreadVmGithubFetch.ts";
 import {
+  applyCardRebuildPatch,
+  CARD_PUBLISHED_HEAD_REF,
+  cardRebuildDigest,
+  importCardPublishedHead,
+  type ThreadVmCardRebuild,
+} from "./ThreadVmCardRebuild.ts";
+import {
   decodeInstalledThreadVm,
   readInstalledThreadVm,
   THREAD_VM_IDENTITY_SECRET,
@@ -28,6 +35,7 @@ const WorkspaceRecord = Schema.Struct({
   input: ThreadVmWorkspaceInput,
   purpose: Schema.optionalKey(Schema.Literals(["initial", "reset"])),
   repositoryBundleSha256: Schema.optionalKey(Schema.String),
+  cardRebuildSha256: Schema.optionalKey(Schema.String),
   workspaceRoot: Schema.NonEmptyString,
   createdAt: Schema.String,
   state: Schema.Literals(["started", "ready", "failed"]),
@@ -111,6 +119,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       readonly base?: { readonly commit: string; readonly token: Redacted.Redacted<string> };
     },
     workflowGitToken?: Redacted.Redacted<string>,
+    cardRebuild?: Pick<ThreadVmCardRebuild, "patch">,
   ) {
     const vm = yield* readInstalledThreadVm().pipe(
       Effect.mapError(() => failure("identity_changed")),
@@ -137,6 +146,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         (!path.isAbsolute(repository.bundlePath) || !/^[0-9a-f]{64}$/u.test(repository.sha256)))
     )
       return yield* failure("identity_changed");
+    const rebuildSha256 = cardRebuild && cardRebuildDigest(cardRebuild);
     const prior = yield* secrets
       .get(THREAD_VM_WORKSPACE_SECRET)
       .pipe(Effect.mapError(() => failure("setup_unconfirmed")));
@@ -148,6 +158,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         record.workspaceRoot !== workspaceRoot ||
         (record.purpose ?? "initial") !== purpose ||
         encodeInput(record.input) !== encodeInput(input) ||
+        record.cardRebuildSha256 !== rebuildSha256 ||
         (purpose === "reset" &&
           (!repository || record.repositoryBundleSha256 !== repository.sha256))
       )
@@ -161,6 +172,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         ? !workflowGitToken || !reviewGitDirectory || !GITHUB_REPOSITORY.test(input.canonicalKey)
         : !repository ||
           workflowGitToken ||
+          cardRebuild ||
           (repository.base && !GITHUB_REPOSITORY.test(input.canonicalKey))
     )
       return yield* failure("repository_unavailable");
@@ -200,6 +212,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       input,
       purpose,
       ...(repository ? { repositoryBundleSha256: repository.sha256 } : {}),
+      ...(rebuildSha256 ? { cardRebuildSha256: rebuildSha256 } : {}),
       workspaceRoot,
       createdAt: DateTime.formatIso(yield* DateTime.now),
       state: "started" as const,
@@ -229,6 +242,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       const objectFormat =
         repository?.objectFormat ?? (input.revision.length === 40 ? "sha1" : "sha256");
       let initialBundle = repository?.bundlePath;
+      let publishedHead: string | null = null;
       if (workflowGitToken && reviewGitDirectory) {
         const trusted = (
           command: string,
@@ -254,15 +268,31 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
             env,
           );
         const remote = `https://${input.canonicalKey}.git`;
-        yield* reviewGit(["fetch", "--no-tags", "--no-write-fetch-head", remote, input.revision], {
+        const authorized = {
           ...gitEnvironment,
           ...githubFetchEnvironment(workflowGitToken),
-        });
+        };
+        yield* reviewGit(
+          ["fetch", "--no-tags", "--no-write-fetch-head", remote, input.revision],
+          authorized,
+        );
         yield* reviewGit(["update-ref", BASELINE_REF, input.revision]);
+        if (cardRebuild)
+          publishedHead = yield* importCardPublishedHead(
+            reviewGit,
+            { remote, branch: input.branch, env: authorized },
+            failure("repository_unavailable"),
+          );
         yield* reviewGit(["fsck", "--full", "--strict", "--no-reflogs"]);
         const staging = yield* fs.makeTempDirectoryScoped({ prefix: "launchpad-workflow-" });
         initialBundle = path.join(staging, "repository.bundle");
-        yield* reviewGit(["bundle", "create", initialBundle, BASELINE_REF]);
+        yield* reviewGit([
+          "bundle",
+          "create",
+          initialBundle,
+          BASELINE_REF,
+          ...(publishedHead ? [CARD_PUBLISHED_HEAD_REF] : []),
+        ]);
         yield* fs.chmod(initialBundle, 0o444);
         yield* fs.chmod(staging, 0o711);
         yield* trusted("/opt/launchpad/bin/launchpad-workload-exec", ["prepare-workspace"]);
@@ -301,6 +331,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
             "--no-write-fetch-head",
             initialBundle,
             `${BASELINE_REF}:refs/heads/${input.branch}`,
+            ...(publishedHead ? [`${CARD_PUBLISHED_HEAD_REF}:${CARD_PUBLISHED_HEAD_REF}`] : []),
           ]);
         else if (head !== "" || !base) return yield* failure("repository_unavailable");
         else yield* git(["merge-base", "--is-ancestor", input.revision, base.commit]);
@@ -339,6 +370,11 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         filters.stdout.includes("\0filter\0lfs\0")
       )
         return yield* failure("unsupported_git_dependencies");
+      if (
+        cardRebuild?.patch &&
+        !(yield* applyCardRebuildPatch(runner, workspaceRoot, cardRebuild.patch, gitEnvironment))
+      )
+        return yield* failure("setup_failed");
       // Project setup runs after the retained conversation and history are installed.
       const ready = { ...record, state: "ready" as const };
       yield* save(ready);

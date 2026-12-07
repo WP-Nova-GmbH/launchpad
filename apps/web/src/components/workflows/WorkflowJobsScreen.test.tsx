@@ -29,8 +29,6 @@ import type {
   RepositoryWorkflowJob,
   RespondToWorkflowJob,
   RepositoryWorkflowJobSummary,
-  WorkflowJobPage,
-  WorkflowJobPageQuery,
 } from "@t3tools/contracts/workflows";
 
 const fixture = vi.hoisted(() => ({
@@ -39,14 +37,10 @@ const fixture = vi.hoisted(() => ({
   currentTarget: true,
   appState: "active",
   appStateListeners: new Set<(state: string) => void>(),
-  projectsAvailable: true,
   getToken: vi.fn().mockResolvedValue("fixture-token"),
-  list: vi.fn<(repositoryId: string) => Promise<ReadonlyArray<RepositoryWorkflowJobSummary>>>(),
-  page: vi.fn<(repositoryId: string, query: WorkflowJobPageQuery) => Promise<WorkflowJobPage>>(),
   navigate: vi.fn(),
   openResult: vi.fn(),
   alert: vi.fn(),
-  review: vi.fn(),
   job: vi.fn<(jobId: string) => RepositoryWorkflowJob>(),
   respond: vi.fn<(payload: typeof RespondToWorkflowJob.Type) => RepositoryWorkflowJob>(),
 }));
@@ -122,11 +116,18 @@ vi.mock("../../../../mobile/src/features/cloud/publicConfig", () => ({
 }));
 vi.mock("../../../../mobile/src/lib/uuid", () => ({ uuidv4: () => "fixture-control-id" }));
 vi.mock("../../../../mobile/src/state/threads", () => ({ openPortableThreadChat: "open-result" }));
+vi.mock("../../../../mobile/src/features/threads/QuestionOptionRow", () => ({
+  QuestionOptionRow: host("option"),
+}));
+vi.mock("../../../../mobile/src/features/threads/SavedConversationMessage", () => ({
+  ReadOnlyMarkdown: host("markdown"),
+}));
+vi.mock("../../../../mobile/src/features/boards/ReviewRouteChoice", () => ({
+  ReviewRouteChoice: () => null,
+  useReviewRoute: () => null,
+}));
 vi.mock("../../../../mobile/src/state/use-atom-command", () => ({
   useAtomCommand: () => fixture.openResult,
-}));
-vi.mock("../../../../mobile/src/features/review/reviewState", () => ({
-  setReviewSelectedSectionId: fixture.review,
 }));
 vi.mock("../../../../mobile/src/features/settings/components/SettingsScreen", () => ({
   SettingsScreen: host("screen"),
@@ -141,26 +142,6 @@ vi.mock("../../../../mobile/src/features/settings/components/SettingsActionRow",
 vi.mock("../../../../mobile/src/components/AppSymbol", () => ({ SymbolView: host("symbol") }));
 vi.mock("../../../../mobile/src/features/settings/components/SettingsRow", () => ({
   SettingsRow: host("row"),
-}));
-vi.mock("../../../../mobile/src/components/SegmentedControl", () => ({
-  SegmentedControl: ({
-    options,
-    onSelect,
-  }: {
-    options: ReadonlyArray<{ value: string; label: string }>;
-    onSelect: (value: string) => void;
-  }) =>
-    createElement(
-      "segmented",
-      null,
-      options.map((option) =>
-        createElement("action", {
-          key: option.value,
-          label: option.label,
-          onPress: () => onSelect(option.value),
-        }),
-      ),
-    ),
 }));
 vi.mock("../../../../mobile/src/lib/runtime", () => ({
   get runtimeContextLayer() {
@@ -211,24 +192,6 @@ const detail: RepositoryWorkflowJob = {
 const client = {
   listRepositories: () => Effect.succeed([repository("A"), repository("B")]),
   getOrganization: () => Effect.succeed({ role: "admin" }),
-  listOrganizationProjects: () =>
-    fixture.projectsAvailable
-      ? Effect.succeed([])
-      : Effect.fail(new FixtureReadError({ message: "Machine checkout catalog unavailable" })),
-  pageWorkflowJobs: ({
-    repositoryId,
-    query,
-  }: {
-    repositoryId: string;
-    query: WorkflowJobPageQuery;
-  }) =>
-    Effect.tryPromise({
-      try: () => fixture.page(repositoryId, query),
-      catch: (cause) =>
-        new FixtureReadError({
-          message: cause instanceof Error ? cause.message : "Recent list failed",
-        }),
-    }),
   getWorkflowJob: ({ jobId }: { jobId: string }) => Effect.sync(() => fixture.job(jobId)),
   respondToWorkflowJob: ({ payload }: { payload: typeof RespondToWorkflowJob.Type }) =>
     Effect.sync(() => fixture.respond(payload)),
@@ -239,9 +202,6 @@ const testRelayLayer = Layer.succeed(
 );
 type Params = { repositoryId?: string; jobId?: string };
 type Props = { route: { params: Params | undefined } };
-const { workflowJobsDestination } = await vi.importActual<{
-  workflowJobsDestination: (repositoryId: string, jobId: string) => unknown;
-}>("../../../../mobile/src/lib/adaptive-navigation");
 const { WorkflowJobsScreen } = await vi.importActual<{ WorkflowJobsScreen: ComponentType<Props> }>(
   "../../../../mobile/src/features/settings/WorkflowJobsScreen",
 );
@@ -267,19 +227,12 @@ const jobsRoute = (params: Params | undefined) => (
     <WorkflowJobsScreen route={{ params }} />
   </AppAtomRegistryProvider>
 );
-async function mount(params: Params | undefined, waitForList = true) {
+async function mount(params: Params | undefined) {
   const start = deliveries.length;
   await act(async () => {
     renderer = create(jobsRoute(params));
   });
-  // The catalog owns three receipts; selected-job reads stay independent of a delayed list.
-  await act(async () => {
-    await Promise.all(deliveries.slice(start, start + 3));
-  });
-  await act(async () => {
-    if (waitForList) await deliveries[start + 3];
-    if (params?.jobId) await deliveries[start + 4];
-  });
+  await finishReadsSince(start);
 }
 async function finishReadsSince(start: number) {
   while (start < deliveries.length) {
@@ -314,7 +267,6 @@ beforeEach(() => {
   fixture.currentTarget = true;
   fixture.appState = "active";
   fixture.appStateListeners.clear();
-  fixture.projectsAvailable = true;
   fixture.navigate.mockReset().mockImplementation((screen, destination) => {
     if (
       screen === "SettingsSheet" &&
@@ -325,7 +277,6 @@ beforeEach(() => {
     }
   });
   fixture.alert.mockReset();
-  fixture.review.mockReset();
   fixture.openResult.mockReset().mockResolvedValue({
     _tag: "Success",
     value: {
@@ -336,11 +287,6 @@ beforeEach(() => {
   });
   fixture.job.mockReset().mockReturnValue(detail);
   fixture.respond.mockReset();
-  fixture.list.mockReset().mockResolvedValue([]);
-  fixture.page.mockReset().mockImplementation(async (repositoryId) => ({
-    jobs: await fixture.list(repositoryId),
-    nextCursor: null,
-  }));
   appAtomRegistry.set(managedRelaySessionAtom, null);
   setWorkflowSessionAccount(appAtomRegistry, null);
   setWorkflowSessionAccount(appAtomRegistry, fixture.accountId);
@@ -353,7 +299,7 @@ afterEach(async () => {
 });
 
 const nativeSuite = effectIt.layer(testRelayLayer);
-nativeSuite("native recent runs through repository and result-return routes", (it) => {
+nativeSuite("native workflow job detail", (it) => {
   const screenTest = (name: string, body: () => Promise<void>) =>
     it.effect(name, () =>
       Effect.gen(function* () {
@@ -654,42 +600,7 @@ nativeSuite("native recent runs through repository and result-return routes", (i
     },
   );
 
-  screenTest("explains the pending checkpoint check on a Machine review", async () => {
-    const review = {
-      ...resultJob,
-      status: "awaiting_review",
-      progress: { ...resultJob.progress!, status: "awaiting_review" },
-    } satisfies RepositoryWorkflowJob;
-    fixture.job.mockReturnValue(review);
-    await mount({ repositoryId: "A", jobId: review.jobId });
-    await act(() => {
-      beginWorkflowReview(
-        appAtomRegistry,
-        {
-          accountId: fixture.accountId,
-          organizationId: "organization",
-          repositoryId: RelayRepositoryId.make(review.repositoryId),
-        },
-        review.jobId,
-        "review-visit",
-        { checkpointId: "checkpoint", turnId: "turn", checkpointTurnCount: 3 },
-      );
-    });
-    expect(content()).toContain("Checking the current review");
-    expect(renderer!.root.findAllByProps({ label: "Approve result" })[0]?.props.disabled).toBe(
-      true,
-    );
-
-    const before = deliveries.length;
-    await act(() => {
-      for (const notify of fixture.appStateListeners) notify("active");
-    });
-    await finishReadsSince(before);
-    expect(content()).not.toContain("Checking the current review");
-  });
-
   screenTest("shows a durable offline approval as pending on mobile", async () => {
-    fixture.projectsAvailable = false;
     fixture.job.mockReturnValue({
       ...vmReview,
       responsePending: true,
@@ -725,23 +636,11 @@ nativeSuite("native recent runs through repository and result-return routes", (i
   } satisfies RepositoryWorkflowJob;
 
   screenTest("labels a queued automatic VM and respects denied cancellation", async () => {
-    fixture.list.mockResolvedValue([
-      {
-        ...summary(queuedAutomaticVm.jobId),
-        status: "queued",
-        runtime: null,
-        targetKind: "vm",
-        originSummary: { kind: "automation", workflowName: "Linear VM workflow" },
-      },
-    ]);
     fixture.job.mockReturnValue({
       ...queuedAutomaticVm,
       viewerControls: { canCancel: false, canApprove: false, canRespond: false },
     });
-    await mount({ repositoryId: "A" });
-    expect(content()).toContain("Linear VM workflow");
-    expect(content()).toContain("Workflow VM");
-    await press(queuedAutomaticVm.jobId);
+    await mount({ repositoryId: "A", jobId: queuedAutomaticVm.jobId });
     expect(content()).toContain("Workflow VM");
     await press("Run context");
     expect(content()).toContain("Started by workflow");
@@ -819,121 +718,51 @@ nativeSuite("native recent runs through repository and result-return routes", (i
     expect(content()).not.toContain("Save retry queued");
     expect(content()).not.toContain("Couldn’t save result");
   });
-  screenTest(
-    "opens a completed workflow result and its saved diff at the moved location",
-    async () => {
-      fixture.job.mockReturnValue(resultJob);
-      await mount({ repositoryId: "A", jobId: resultJob.jobId });
-      await press("Inspect result");
-      expect(fixture.review).toHaveBeenCalledWith("moved-vm:thread", "turn:3");
-      expect(fixture.navigate).toHaveBeenCalledWith(
-        "ThreadReview",
-        expect.objectContaining({
-          environmentId: "moved-vm",
-          workflowOrigin: expect.objectContaining({
-            jobId: resultJob.jobId,
-            threadId: "thread",
-            repositoryId: "A",
-          }),
-        }),
-      );
-      await press("Inspect agent result");
-      expect(fixture.navigate).toHaveBeenLastCalledWith(
-        "Thread",
-        expect.objectContaining({ environmentId: "moved-vm", threadId: "thread" }),
-      );
-    },
-  );
   screenTest("shows a result-location error and allows opening to be retried", async () => {
-    fixture.job.mockReturnValue(resultJob);
+    fixture.job.mockReturnValue(workingAgent);
     fixture.openResult.mockRejectedValueOnce(new Error("Cannot resolve result location"));
-    await mount({ repositoryId: "A", jobId: resultJob.jobId });
-    await press("Inspect result");
+    await mount({ repositoryId: "A", jobId: workingAgent.jobId });
+    await press("Open conversation");
     expect(content()).toContain("Cannot resolve result location");
     expect(fixture.navigate).not.toHaveBeenCalled();
-    await press("Inspect result");
+    await press("Open conversation");
     expect(fixture.navigate).toHaveBeenCalledWith(
-      "ThreadReview",
+      "Thread",
       expect.objectContaining({ environmentId: "moved-vm" }),
     );
   });
-  screenTest(
-    "reopens a run after leaving a pending lookup and ignores its older completion",
-    async () => {
-      fixture.job.mockReturnValue(resultJob);
-      fixture.list.mockResolvedValue([summary(resultJob.jobId)]);
-      const oldReply = deferred<unknown>();
-      const newReply = deferred<unknown>();
-      fixture.openResult
-        .mockReturnValueOnce(oldReply.promise)
-        .mockReturnValueOnce(newReply.promise);
-      await mount({ repositoryId: "A", jobId: resultJob.jobId });
-      await press("Inspect agent result");
-      await press("Back to jobs");
-      fixture.navigate.mockClear();
-      await press(resultJob.jobId);
-      const resultControl = () =>
-        renderer!.root
-          .findAll((node) => String(node.type) === "action")
-          .find((node) => node.props.label === "Inspect agent result")!;
-      expect(resultControl().props.disabled).toBe(false);
-      await press("Inspect agent result");
-      expect(fixture.openResult).toHaveBeenCalledTimes(2);
-      await act(async () => {
-        oldReply.resolve({
-          _tag: "Success",
-          value: { environmentId: "old-vm", threadId: "thread" },
-        });
-        await oldReply.promise;
-      });
-      expect(fixture.navigate).not.toHaveBeenCalled();
-      expect(resultControl().props.disabled).toBe(true);
-      await act(async () => {
-        newReply.resolve({
-          _tag: "Success",
-          value: { environmentId: "new-vm", threadId: "thread" },
-        });
-        await newReply.promise;
-      });
-      expect(resultControl().props.disabled).toBe(false);
-      expect(fixture.navigate).toHaveBeenCalledTimes(1);
-      expect(fixture.navigate).toHaveBeenCalledWith(
-        "Thread",
-        expect.objectContaining({ environmentId: "new-vm" }),
-      );
-    },
-  );
   screenTest("releases native result controls after a relay-session replacement", async () => {
-    fixture.job.mockReturnValue(resultJob);
+    fixture.job.mockReturnValue(workingAgent);
     const reply = deferred<unknown>();
     fixture.openResult.mockReturnValueOnce(reply.promise);
-    await mount({ repositoryId: "A", jobId: resultJob.jobId });
-    await press("Inspect agent result");
+    await mount({ repositoryId: "A", jobId: workingAgent.jobId });
+    await press("Open conversation");
     appAtomRegistry.set(managedRelaySessionAtom, {
       accountId: fixture.accountId,
       readClerkToken: () => Effect.succeed("replacement-token"),
     });
     await act(async () => {
-      reply.resolve({ _tag: "Success", value: { environmentId: "old-vm", threadId: "thread" } });
+      reply.resolve({
+        _tag: "Success",
+        value: { environmentId: "old-vm", threadId: "thread", workflowVmGeneration: 1 },
+      });
       await reply.promise;
     });
     expect(fixture.navigate).not.toHaveBeenCalled();
     expect(
-      renderer!.root
-        .findAll((node) => String(node.type) === "action")
-        .find((node) => node.props.label === "Inspect agent result")!.props.disabled,
+      renderer!.root.findAll((node) => node.props.label === "Open conversation")[0]!.props.disabled,
     ).toBe(false);
-    await press("Inspect agent result");
+    await press("Open conversation");
     expect(fixture.navigate).toHaveBeenCalledTimes(1);
   });
   screenTest(
     "preserves native feedback when returning to review and keeps it closed across refresh",
     async () => {
       const review: RepositoryWorkflowJob = {
-        ...resultJob,
-        status: "awaiting_review",
+        ...vmReview,
+        viewerControls: { ...vmReview.viewerControls, canRespond: true },
         progress: {
-          ...resultJob.progress!,
+          ...vmReview.progress,
           status: "awaiting_review",
           checkpoint: {
             checkpointId: "checkpoint",
@@ -1038,6 +867,8 @@ nativeSuite("native recent runs through repository and result-return routes", (i
         const status = operation === "input" ? "awaiting_input" : "awaiting_review";
         const job: RepositoryWorkflowJob = {
           ...detail,
+          runtime: { kind: "vm", threadId: ThreadId.make("thread") },
+          viewerControls: { canApprove: true, canRespond: true, canCancel: true },
           status,
           responsePending: false,
           progress: {
@@ -1072,6 +903,26 @@ nativeSuite("native recent runs through repository and result-return routes", (i
           fixture.job.mockReturnValue(pending);
           return pending;
         });
+        if (operation === "approve") {
+          const scope = {
+            accountId: fixture.accountId,
+            organizationId: "organization",
+            repositoryId: RelayRepositoryId.make("A"),
+          };
+          updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
+            ...state,
+            reviews: {
+              ...state.reviews,
+              [workflowSessionKey(scope, job.jobId)]: {
+                id: "verified-visit",
+                checkpoint: { checkpointId: "checkpoint", turnId: "turn", checkpointTurnCount: 1 },
+                placement: null,
+                verified: true,
+                readAfterEpoch: 0,
+              },
+            },
+          }));
+        }
         await mount({ repositoryId: "A", jobId: job.jobId });
         if (operation === "request_changes") await press("Request changes");
         if (operation !== "approve") {
@@ -1252,279 +1103,22 @@ nativeSuite("native recent runs through repository and result-return routes", (i
       }
     });
   }
-  screenTest(
-    "loads further active pages, refreshes from the start, and switches to history",
-    async () => {
-      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-      fixture.page
-        .mockResolvedValueOnce({ jobs: [summary("Old waiting run")], nextCursor: "next" })
-        .mockResolvedValueOnce({ jobs: [summary("Further active run")], nextCursor: null })
-        .mockResolvedValueOnce({ jobs: [summary("Current active run")], nextCursor: null })
-        .mockResolvedValueOnce({ jobs: [summary("Completed run")], nextCursor: "older" })
-        .mockResolvedValueOnce({ jobs: [summary("Older completed run")], nextCursor: null })
-        .mockResolvedValueOnce({ jobs: [summary("Newly completed run")], nextCursor: null });
-      await mount({ repositoryId: "A" });
-      await press("Load more runs");
-      expect(fixture.page).toHaveBeenLastCalledWith("A", { view: "active", cursor: "next" });
-      expect(content()).toContain("Old waiting run");
-      expect(content()).toContain("Further active run");
-      await press("Refresh jobs");
-      expect(content()).toContain("Current active run");
-      expect(content()).not.toContain("Old waiting run");
-      expect(content()).not.toContain("Further active run");
-      await press("History");
-      expect(fixture.page).toHaveBeenLastCalledWith("A", { view: "history" });
-      expect(content()).toContain("Completed run");
-      expect(content()).not.toContain("Current active run");
-      await press("Load more runs");
-      const calls = fixture.page.mock.calls.length;
-      await act(() => {
-        vi.advanceTimersByTime(15000);
-        fixture.appStateListeners.forEach((listener) => listener("active"));
-      });
-      expect(fixture.page).toHaveBeenCalledTimes(calls);
-      expect(content()).toContain("Older completed run");
-      await press("Refresh jobs");
-      expect(content()).toContain("Newly completed run");
-    },
-  );
-  screenTest("shows frozen workflow names for manual and automatic runs", async () => {
-    fixture.list.mockResolvedValue([
-      {
-        ...summary("Manual task"),
-        originSummary: { kind: "manual", workflowName: "Manual review flow" },
-      },
-      {
-        ...summary("Automatic task"),
-        originSummary: { kind: "automation", workflowName: "Linear review flow" },
-      },
-      summary("Legacy task"),
-    ]);
-    await mount({ repositoryId: "A" });
-    expect(content()).toContain("Manual review flow");
-    expect(content()).toContain("Linear review flow");
-    expect(content()).toContain("Started by workflow");
-    expect(content()).toContain("Workflow run");
-  });
-
-  screenTest(
-    "refreshes foreground list pages and pauses reads in the background and during result inspection",
-    async () => {
-      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-      fixture.page
-        .mockResolvedValueOnce({ jobs: [summary("Old run")], nextCursor: "next" })
-        .mockResolvedValueOnce({ jobs: [summary("Further run")], nextCursor: null })
-        .mockResolvedValueOnce({
-          jobs: [{ ...summary("New review"), status: "awaiting_review" }],
-          nextCursor: "new-next",
-        })
-        .mockResolvedValueOnce({ jobs: [summary("Further run")], nextCursor: null })
-        .mockResolvedValue({ jobs: [summary("Current run")], nextCursor: null });
-      await mount({ repositoryId: "A" });
-      await press("Load more runs");
-      const before = deliveries.length;
-      await act(() => {
-        vi.advanceTimersByTime(5000);
-      });
-      await act(async () => {
-        await deliveries[before];
-      });
-      await act(async () => {
-        await deliveries[before + 1];
-      });
-      expect(content()).toContain("New review");
-      expect(content()).toContain("Needs review");
-      expect(content()).toContain("Further run");
-      expect(content()).not.toContain("Old run");
-      fixture.appState = "background";
-      await act(() => {
-        vi.advanceTimersByTime(10000);
-      });
-      expect(fixture.page).toHaveBeenCalledTimes(4);
-      fixture.appState = "active";
-      const returning = deliveries.length;
-      await act(() => fixture.appStateListeners.forEach((listener) => listener("active")));
-      await act(async () => {
-        await deliveries[returning];
-      });
-      expect(content()).toContain("Current run");
-      await press("Current run");
-      const calls = fixture.page.mock.calls.length;
-      await act(() => {
-        vi.advanceTimersByTime(10000);
-      });
-      expect(fixture.page).toHaveBeenCalledTimes(calls);
-    },
-  );
-
-  screenTest("keeps the accepted checkpoint pending after Back to jobs", async () => {
-    fixture.job.mockReturnValue({
-      ...vmReview,
-      responsePending: true,
-      pendingResponseOperation: "approve",
-    });
-    fixture.list.mockResolvedValue([
-      { ...summary(vmReview.jobId), status: "awaiting_review", checkpointResponsePending: true },
-    ]);
-    await mount({ repositoryId: "A", jobId: vmReview.jobId });
-    expect(content()).toContain(vmReview.instruction);
-    await press("Back to jobs");
-    expect(content()).toContain(vmReview.jobId);
-    expect(content()).toContain("Waiting for confirmation");
-    expect(content()).not.toContain("Needs review");
-    expect(fixture.list).toHaveBeenCalledWith("A");
-  });
-  screenTest(
-    "reopens the same sidebar run after switching runs and going back to jobs",
-    async () => {
-      fixture.job.mockImplementation((jobId) => ({ ...detail, ...summary(jobId) }));
-      fixture.list.mockResolvedValue([summary("Listed run")]);
-      await mount({ repositoryId: "A", jobId: "First run" });
-      expect(content()).toContain("First run");
-      const openSecondRun = async () => {
-        const before = deliveries.length;
-        await act(async () =>
-          fixture.navigate("SettingsSheet", workflowJobsDestination("A", "Second run")),
-        );
-        await finishReadsSince(before);
-      };
-      await openSecondRun();
-      expect(content()).toContain("Second run");
-      await press("Back to jobs");
-      expect(content()).toContain("Listed run");
-      expect(content()).not.toContain("Back to jobs");
-      await openSecondRun();
-      expect(content()).toContain("Back to jobs");
-      expect(content()).toContain("Second run");
-    },
-  );
-  screenTest(
-    "shows loading rather than an empty list while a selected repository is unread",
-    async () => {
-      const reply = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-      fixture.list.mockReturnValue(reply.promise);
-      await mount({ repositoryId: "A" }, false);
-      expect(content()).toContain("Loading runs");
-      expect(content()).not.toContain("No runs in this view");
-      await act(async () => {
-        reply.resolve([]);
-        await reply.promise;
-        await deliveries[3];
-      });
-      expect(content()).toContain("No runs in this view");
-    },
-  );
-  screenTest(
-    "retains the direct job and response buffer when the recent-list read fails",
-    async () => {
-      const scope = {
-        accountId: "account",
-        organizationId: "organization",
-        repositoryId: RelayRepositoryId.make("A"),
-      };
-      const key = workflowSessionKey(scope, detail.jobId);
-      updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
-        ...state,
-        responses: { ...state.responses, [key]: { checkpoint: "Retained feedback" } },
-      }));
-      fixture.list.mockRejectedValue(new Error("Recent list offline"));
-      await mount({ repositoryId: "A", jobId: detail.jobId });
-      expect(content()).toContain("Older direct job");
-      expect(content()).toContain("Retained feedback");
-      await press("Back to jobs");
-      expect(content()).toContain("Recent list offline");
-      expect(content()).not.toContain("No runs in this view");
-      fixture.list.mockResolvedValue([summary("Recovered recent run")]);
-      await press("Refresh jobs");
-      expect(content()).toContain("Recovered recent run");
-      expect(appAtomRegistry.get(workflowDraftAtom).responses[key]?.checkpoint).toBe(
-        "Retained feedback",
-      );
-    },
-  );
-  screenTest("ignores a previous repository's delayed list", async () => {
-    const first = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-    const second = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-    fixture.list.mockImplementation((id) => (id === "A" ? first.promise : second.promise));
-    await mount(undefined);
-    await press("A", false);
-    const oldRead = deliveries.at(-1);
-    await press("Back to repositories");
-    await press("B", false);
-    const currentRead = deliveries.at(-1);
-    await act(async () => {
-      second.resolve([summary("Current B run")]);
-      await second.promise;
-      await currentRead;
-    });
-    await act(async () => {
-      first.resolve([summary("Stale A run")]);
-      await first.promise;
-      await oldRead;
-    });
-    expect(content()).toContain("Current B run");
-    expect(content()).not.toContain("Stale A run");
-  });
-  screenTest(
-    "ignores a pre-focus refresh and applies only the returning screen's read",
-    async () => {
-      const first = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-      const second = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-      fixture.list.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
-      const view = () => (
-        <AppAtomRegistryProvider>
-          <WorkflowJobsScreen route={{ params: { repositoryId: "A" } }} />
-        </AppAtomRegistryProvider>
-      );
-      await mount({ repositoryId: "A" }, false);
-      const oldRead = deliveries.at(-1);
-      fixture.focused = false;
-      await act(() => renderer!.update(view()));
-      fixture.focused = true;
-      await act(async () => renderer!.update(view()));
-      const currentRead = deliveries.at(-1);
-      await act(async () => {
-        first.resolve([summary("Pre-focus run")]);
-        await first.promise;
-        await oldRead;
-      });
-      expect(content()).not.toContain("Pre-focus run");
-      await act(async () => {
-        second.resolve([summary("Current refreshed run")]);
-        await second.promise;
-        await currentRead;
-      });
-      expect(content()).toContain("Current refreshed run");
-    },
-  );
-  screenTest("does not apply a previous account's list after account switch", async () => {
-    const first = deferred<ReadonlyArray<RepositoryWorkflowJobSummary>>();
-    fixture.list.mockReturnValueOnce(first.promise);
-    await mount({ repositoryId: "A" }, false);
-    const oldRead = deliveries.at(-1);
-    const before = deliveries.length;
-    fixture.accountId = "other-account";
-    setWorkflowSessionAccount(appAtomRegistry, fixture.accountId);
-    fixture.list.mockResolvedValueOnce([summary("Other account run")]);
-    await act(async () =>
-      renderer!.update(
-        <AppAtomRegistryProvider>
-          <WorkflowJobsScreen route={{ params: { repositoryId: "A" } }} />
-        </AppAtomRegistryProvider>,
-      ),
+  screenTest("retains the response buffer of a direct job", async () => {
+    const scope = {
+      accountId: "account",
+      organizationId: "organization",
+      repositoryId: RelayRepositoryId.make("A"),
+    };
+    const key = workflowSessionKey(scope, detail.jobId);
+    updateWorkflowDrafts(appAtomRegistry, scope.accountId, (state) => ({
+      ...state,
+      responses: { ...state.responses, [key]: { checkpoint: "Retained feedback" } },
+    }));
+    await mount({ repositoryId: "A", jobId: detail.jobId });
+    expect(content()).toContain("Older direct job");
+    expect(content()).toContain("Retained feedback");
+    expect(appAtomRegistry.get(workflowDraftAtom).responses[key]?.checkpoint).toBe(
+      "Retained feedback",
     );
-    await act(async () => {
-      await Promise.all(deliveries.slice(before, before + 3));
-    });
-    await act(async () => {
-      await deliveries.at(-1);
-    });
-    await act(async () => {
-      first.resolve([summary("Old account run")]);
-      await first.promise;
-      await oldRead;
-    });
-    expect(content()).toContain("Other account run");
-    expect(content()).not.toContain("Old account run");
   });
 });

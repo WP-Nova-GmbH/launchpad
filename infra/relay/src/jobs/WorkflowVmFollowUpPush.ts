@@ -57,10 +57,12 @@ const storageError = () => relayInternalErrorResponse("persistence_failed");
 export const readWorkflowVmFollowUpPublishedHead = Effect.fnUntraced(function* (
   sql: PgClient,
   jobId: string,
+  cardId?: string,
 ) {
   const [prior] = yield* sql<{ publishedSha: string; publishedBranch: string }>`
     SELECT record#>>'{outcome,commitSha}' AS "publishedSha",record->>'branch' AS "publishedBranch"
-    FROM relay_workflow_vm_publications WHERE job_id=${jobId}
+    FROM relay_workflow_vm_publications
+    WHERE ${cardId === undefined ? sql`job_id=${jobId}` : sql`card_id=${cardId}`}
       AND record->>'operation'='push' AND record#>>'{outcome,commitSha}' IS NOT NULL
     ORDER BY ordinal DESC LIMIT 1`;
   return prior ?? { publishedSha: null, publishedBranch: null };
@@ -396,6 +398,7 @@ export const handleWorkflowVmFollowUpPush = Effect.fn("WorkflowVmFollowUpPush.re
       const sizeBytes = bytes.byteLength;
       push = yield* authorize(
         Effect.fnUntraced(function* ({ binding, snapshot }) {
+          if (binding.cardId !== undefined) return yield* unavailable();
           const prior = yield* loadChecked();
           if (prior) {
             if (prior.record.newSha !== request.sha) return yield* changed();

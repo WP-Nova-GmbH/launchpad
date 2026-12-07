@@ -1,0 +1,1 @@
+CREATE INDEX "workflow_occurrence_issue_update" ON "relay_workflow_occurrences" ("application_id","workspace_id",("facts"->>'issueId'),("facts"->>'issueUpdatedAt'));

@@ -2,7 +2,9 @@ import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  boardCardDestination,
   isBaseThreadRoute,
+  needsYouDestination,
   isWorkspaceVisible,
   resolveFileSelectionNavigationAction,
   resolveThreadSelectionNavigationAction,
@@ -97,7 +99,7 @@ describe("split workspace visibility", () => {
   });
 });
 
-it("can reopen the same sidebar run after Back to jobs without stacking duplicate details", () => {
+function settingsContentRouter(routeNames: ReadonlyArray<string>) {
   // Load the installed native router without loading a simulator renderer.
   const require = NodeModule.createRequire(import.meta.url);
   const fromNative = NodeModule.createRequire(
@@ -111,30 +113,50 @@ it("can reopen the same sidebar run after Back to jobs without stacking duplicat
     "StackRouter" | "CommonActions"
   >;
   const router = StackRouter({ initialRouteName: "Settings" });
-  const options = {
-    routeNames: ["Settings", "SettingsWorkflowJobs"],
-    routeParamList: {},
-    routeGetIdList: {},
-  };
+  const options = { routeNames: [...routeNames], routeParamList: {}, routeGetIdList: {} };
   let content = router.getInitialState(options);
-  function open(repositoryId: string, jobId?: string) {
-    const { params } = workflowJobsDestination(repositoryId, jobId);
-    const next = router.getStateForAction(
-      content,
-      CommonActions.navigate(params.screen, params.params),
-      options,
-    );
-    if (!next) throw new Error("Native stack rejected the workflow destination.");
-    content = router.getRehydratedState(next, options);
-    return content.routes[content.index];
-  }
+  return {
+    open(destination: { readonly params: { readonly screen: string; readonly params?: object } }) {
+      const { params } = destination;
+      const next = router.getStateForAction(
+        content,
+        CommonActions.navigate(params.screen, params.params),
+        options,
+      );
+      if (!next) throw new Error("Native stack rejected the destination.");
+      content = router.getRehydratedState(next, options);
+      return content.routes[content.index];
+    },
+    routes: () => content.routes,
+  };
+}
+
+it("opens another job in place of the current one without stacking duplicate details", () => {
+  const router = settingsContentRouter(["Settings", "SettingsWorkflowJobs"]);
+  const open = (repositoryId: string, jobId: string) =>
+    router.open(workflowJobsDestination(repositoryId, jobId));
   const first = open("repo-a", "run-a");
   const second = open("repo-b", "run-b");
   expect(second?.key).toBe(first?.key);
   expect(second?.params).toEqual({ repositoryId: "repo-b", jobId: "run-b" });
-  expect(open("repo-b")?.params).toEqual({ repositoryId: "repo-b" });
   expect(open("repo-b", "run-b")).toEqual(second);
-  expect(content.routes).toHaveLength(2);
+  expect(router.routes()).toHaveLength(2);
+});
+
+it("opens a card from the Needs you list above it, and a shelf card in place of the last one", () => {
+  const router = settingsContentRouter(["Settings", "SettingsNeedsYou", "SettingsBoardCard"]);
+  expect(router.open(needsYouDestination())?.name).toBe("SettingsNeedsYou");
+  const first = router.open(boardCardDestination("repo-a", "card-a"));
+  expect(first?.params).toEqual({ repositoryId: "repo-a", cardId: "card-a" });
+  expect(router.routes().map(({ name }) => name)).toEqual([
+    "Settings",
+    "SettingsNeedsYou",
+    "SettingsBoardCard",
+  ]);
+  const second = router.open(boardCardDestination("repo-b", "card-b"));
+  expect(second?.key).toBe(first?.key);
+  expect(second?.params).toEqual({ repositoryId: "repo-b", cardId: "card-b" });
+  expect(router.routes()).toHaveLength(3);
 });
 
 describe("isBaseThreadRoute", () => {

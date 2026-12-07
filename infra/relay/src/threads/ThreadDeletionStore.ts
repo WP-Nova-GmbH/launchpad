@@ -2,6 +2,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
+import { closedCardThread, isCardThread } from "../boards/CardVmSql.ts";
 import { ThreadVmCaptureSourceReceipt } from "../machines/E2BNativeSnapshotReceipt.ts";
 import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
 
@@ -56,6 +57,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
     > & {
       readonly requesterUserId?: string;
       readonly workflow?: { jobId: string; organizationId: string; repositoryId: string };
+      readonly closedCard?: boolean;
       readonly sourceDeleted?: boolean;
     },
   ) {
@@ -107,8 +109,13 @@ export function makeThreadDeletionStore(sql: PgClient) {
           )
             return yield* fail();
         }
-        const identity = input.workflow
-          ? sql`t.audience='repository' AND t.owner_user_id IS NULL AND t.workflow_job_id=${input.workflow.jobId} AND t.organization_id=${input.workflow.organizationId} AND t.repository_id=${input.workflow.repositoryId}
+        const identity =
+          input.workflow && input.closedCard
+            ? sql`t.audience='repository' AND t.owner_user_id IS NULL AND t.workflow_job_id=${input.workflow.jobId} AND t.organization_id=${input.workflow.organizationId} AND t.repository_id=${input.workflow.repositoryId}
+            AND ${closedCardThread(sql)}`
+            : input.workflow
+              ? sql`t.audience='repository' AND t.owner_user_id IS NULL AND t.workflow_job_id=${input.workflow.jobId} AND t.organization_id=${input.workflow.organizationId} AND t.repository_id=${input.workflow.repositoryId}
+            AND NOT EXISTS(SELECT 1 FROM relay_board_card_vms cv WHERE cv.thread_id=t.thread_id)
             AND EXISTS(SELECT 1 FROM relay_workflow_jobs j WHERE j.job_id=t.workflow_job_id AND j.status IN ('done','failed','cancelled') AND j.record#>>'{progress,executionReleased}'='true'
               AND j.pending_control IS NULL AND COALESCE(j.record#>'{progress,resultSaving}','null'::jsonb)='null'::jsonb)
             AND NOT EXISTS(SELECT 1 FROM relay_workflow_vm_follow_ups f WHERE f.job_id=t.workflow_job_id
@@ -122,7 +129,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
                 WHERE a.thread_id=t.thread_id AND a.state='running' AND a.deleted_at IS NULL
                   AND v.activity='idle' AND v.observed_at>=clock_timestamp()-interval '2 minutes'
                   AND jsonb_exists(v.inactive_work_ids,e.work_id)))`
-          : sql`t.audience='private' AND t.owner_user_id=${input.ownerUserId}`;
+              : sql`t.audience='private' AND t.owner_user_id=${input.ownerUserId}`;
         const requester = input.requesterUserId ?? input.ownerUserId;
         if (!requester) return yield* fail();
         const valid =
@@ -152,7 +159,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
         yield* sql`UPDATE relay_thread_vm_allocations SET state='deleting' WHERE thread_id=${input.threadId} AND deleted_at IS NULL`;
         yield* sql`UPDATE relay_environment_credentials SET revoked_at=COALESCE(revoked_at,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) WHERE credential_id IN(SELECT credential_id FROM relay_thread_vm_bindings WHERE thread_id=${input.threadId})`;
         yield* sql`UPDATE relay_thread_vm_bindings SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE thread_id=${input.threadId}`;
-        if (input.workflow)
+        if (input.workflow && !input.closedCard)
           yield* sql`UPDATE relay_workflow_jobs
           SET record=jsonb_set(jsonb_set(record #- '{progress,resultSaving}','{progress,hasThread}','false'),'{progress,threadDeletionRequested}','true'),
             pending_control=NULL,revision=revision+1,lease_until=NULL
@@ -301,6 +308,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
         )
           return yield* fail();
         yield* sql`UPDATE relay_thread_deletions SET phase='cleaning' WHERE thread_id=${claim.threadId}`;
+        if ((yield* isCardThread(sql, claim.threadId)).length) return;
         if (deletion.workflowJobId) {
           yield* sql`DELETE FROM relay_thread_vm_backup_pins p USING relay_workflow_vm_publications w
             WHERE w.job_id=${deletion.workflowJobId}
@@ -324,19 +332,24 @@ export function makeThreadDeletionStore(sql: PgClient) {
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         yield* authorize(claim);
+        const card = (yield* isCardThread(sql, claim.threadId)).length > 0;
         const remaining =
           yield* sql`SELECT 1 FROM relay_thread_vm_allocations WHERE thread_id=${claim.threadId} AND deleted_at IS NULL
     UNION ALL SELECT 1 FROM relay_thread_vm_bindings WHERE thread_id=${claim.threadId} AND deletion_endpoint_removed_at IS NULL
     UNION ALL SELECT 1 FROM relay_thread_vm_restores WHERE thread_id=${claim.threadId} AND (prepare_started_at IS NOT NULL OR boot_prepare_started_at IS NOT NULL OR boot_create_started_at IS NOT NULL OR boot_ingress_recovery_claim_id IS NOT NULL) AND deletion_cleaned_at IS NULL
     UNION ALL SELECT 1 FROM relay_thread_vm_backup_recoveries WHERE thread_id=${claim.threadId} AND retention_receipt IS NOT NULL AND retention_retired_at IS NULL
     UNION ALL SELECT 1 FROM relay_thread_vm_backups x JOIN relay_thread_vm_allocations a USING(allocation_id) WHERE a.thread_id=${claim.threadId} AND x.phase IN ('creating','captured','verifying','cleanup')
-    UNION ALL SELECT 1 FROM relay_thread_artifacts WHERE thread_id=${claim.threadId} AND state!='deleted'
+    UNION ALL SELECT 1 FROM relay_thread_artifacts WHERE thread_id=${claim.threadId} AND state!='deleted' AND NOT ${card}
     UNION ALL SELECT 1 FROM relay_thread_vm_backups x JOIN relay_thread_vm_allocations a USING(allocation_id) WHERE a.thread_id=${claim.threadId} AND x.snapshot_id IS NOT NULL AND x.phase!='retired'`;
         if (remaining.length) return false;
         yield* sql`DELETE FROM relay_thread_vm_replacements WHERE thread_id=${claim.threadId}`;
         yield* sql`DELETE FROM relay_thread_vm_codex_preferences WHERE thread_id=${claim.threadId}`;
         yield* sql`UPDATE relay_thread_vm_setups SET initial_state=NULL WHERE allocation_id IN (SELECT allocation_id FROM relay_thread_vm_allocations WHERE thread_id=${claim.threadId})`;
         yield* sql`DELETE FROM relay_thread_vm_enrollments WHERE allocation_id IN (SELECT allocation_id FROM relay_thread_vm_allocations WHERE thread_id=${claim.threadId})`;
+        if (card) {
+          yield* sql`UPDATE relay_thread_deletions SET phase='completed',completed_at=clock_timestamp(),claim_id=NULL,claim_until=NULL,error_code=NULL WHERE thread_id=${claim.threadId}`;
+          return true;
+        }
         yield* sql`DELETE FROM relay_thread_current_queues WHERE thread_id=${claim.threadId}`;
         yield* sql`DELETE FROM relay_thread_history WHERE thread_id=${claim.threadId}`;
         yield* sql`DELETE FROM relay_thread_commands WHERE thread_id=${claim.threadId}`;

@@ -6,6 +6,7 @@ import {
   readActiveWorkflowRunsPage,
   type ManagedRelaySession,
 } from "@t3tools/client-runtime/relay";
+import { workflowRunsTitle } from "@t3tools/client-runtime/relay/board";
 import { workflowRunStatus } from "@t3tools/client-runtime/relay/workflow-session";
 import type { ActiveWorkflowRun } from "@t3tools/contracts/workflows";
 import * as Schema from "effect/Schema";
@@ -25,12 +26,14 @@ import {
   useMemo,
   useRef,
   useSyncExternalStore,
+  type Ref,
 } from "react";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { runtime } from "../../lib/runtime";
 import { cn } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { SidebarGroup, useSidebar, useSidebarVisibility } from "../ui/sidebar";
+import { BoardAttentionRow, useBoardAttention } from "./SidebarBoardAttention";
 
 export function SidebarWorkflowRuns() {
   const session = useAtomValue(managedRelaySessionAtom);
@@ -64,6 +67,7 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
     () => document.visibilityState !== "hidden",
     () => false,
   );
+  const attention = useBoardAttention(session);
   const listId = useId();
   const heading = useRef<HTMLButtonElement>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -119,13 +123,24 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
         onClick={() => setExpanded((open) => !open)}
         className="mx-0.5 flex h-8 cursor-pointer items-center gap-2 px-2 text-left text-xs font-medium text-sidebar-muted-foreground hover:text-sidebar-foreground pointer-coarse:min-h-11"
       >
-        <span>Workflow Runs{page.total === null ? "" : ` (${page.total})`}</span>
+        <span>{workflowRunsTitle(page.total, attention.list)}</span>
         <span aria-hidden className="h-px min-w-2 flex-1 bg-sidebar-border/60" />
         <ChevronDownIcon aria-hidden className={cn("size-3 shrink-0", expanded && "rotate-180")} />
       </button>
       <div id={listId} hidden={!expanded}>
         {expanded && (
           <>
+            {attention.cards.length > 0 && (
+              <ul className="flex flex-col gap-px" aria-label="Cards that need you">
+                {attention.cards.map((card) => (
+                  <BoardAttentionRow
+                    key={card.cardId}
+                    card={card}
+                    id={`${listId}-card-${card.cardId}`}
+                  />
+                ))}
+              </ul>
+            )}
             {page.jobs.length > 0 && (
               <ul className="flex flex-col gap-px">
                 {page.jobs.map((job) => (
@@ -133,21 +148,22 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
                 ))}
               </ul>
             )}
+            {attention.error ? (
+              <ShelfError message={attention.error} onRetry={() => void attention.refresh()} />
+            ) : null}
             {page.error ? (
-              <div className="flex items-center justify-between gap-1 px-2 text-xs text-sidebar-muted-foreground">
-                <span>Couldn’t load active runs.</span>
-                <Button
-                  ref={retryButton}
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => void runs.refresh()}
-                >
-                  Retry
-                </Button>
-              </div>
-            ) : page.jobs.length === 0 ? (
+              <ShelfError
+                ref={retryButton}
+                message="Couldn’t load active runs."
+                onRetry={() => void runs.refresh()}
+              />
+            ) : null}
+            {!page.error &&
+            !attention.error &&
+            page.jobs.length === 0 &&
+            attention.cards.length === 0 ? (
               <p className="px-2.5 py-1.5 text-xs text-sidebar-muted-foreground">
-                {page.total === 0 ? "No active runs" : "Loading runs…"}
+                {page.total === 0 && attention.list ? "No active runs" : "Loading runs…"}
               </p>
             ) : null}
             {page.nextCursor && (
@@ -175,6 +191,25 @@ function WorkflowRunsShelf({ session }: { session: ManagedRelaySession }) {
         )}
       </div>
     </SidebarGroup>
+  );
+}
+
+function ShelfError({
+  ref,
+  message,
+  onRetry,
+}: {
+  ref?: Ref<HTMLButtonElement>;
+  message: string;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="flex items-center justify-between gap-1 px-2 text-xs text-sidebar-muted-foreground">
+      <span>{message}</span>
+      <Button ref={ref} variant="ghost" size="xs" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
   );
 }
 

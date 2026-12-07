@@ -126,12 +126,12 @@ letters, digits, and hyphens. If your skill is that one file, **Upload a SKILL.m
 same. Uploading a skill whose name already exists replaces it, and the trash can takes it away from
 every executor on their next check, within a few minutes.
 
-Type `/` in a workflow Agent's instructions, in **Request changes**, or in private VM chat and
-choose an organization skill. Workflow selections work with Codex on VMs and with Codex or Claude
-on enrolled machines. For example, pick your team's `review` skill when requesting changes. The
-Agent revising that step gets the skill and its helper files. Other steps keep their own selections.
+Type `/` in a stage Agent's instructions, in **Request changes**, or in private VM chat and
+choose an organization skill. Workflow selections work with Codex on VMs. For example, pick your
+team's `review` skill when requesting changes. The Agent revising that step gets the skill and its
+helper files. Other steps keep their own selections.
 Each new Agent pass loads the latest copy. If someone has removed a required skill, restore it
-under the same name and retry from the run details.
+under the same name and retry from the job.
 
 Skills that belong to one repository still belong in that repository (`.claude/skills` or
 `.agents/skills` in the checkout); organization skills are for what applies everywhere. Your own
@@ -181,31 +181,71 @@ An organization admin opens **Settings → Organization → Workflow sources**, 
 connection available to a repository. This workflow connection is separate from the personal
 issue-tracker connection in the composer.
 
-Repository maintainers choose an allowed connection in **Trigger settings**. The **Workflow
-sources** button in the repository workflow view shows access and lets maintainers withdraw it.
-An organization admin must grant access again after withdrawal.
+Repository maintainers choose an allowed connection in their board's [intake](#boards). After a
+repository's access is withdrawn, an organization admin must grant it again, and a maintainer then
+chooses the connection again in the board's intake.
 
 An organization admin can reconnect the same Linear workspace and keep the repository grants.
-Disconnect removes Launchpad's authorization and blocks new starts. Work already Starting or
-running can continue. Use **Cancel run** to stop it. If the relay needs configuration, ask the
-relay operator to check it.
+Disconnect removes Launchpad's authorization and blocks new cards and starts. Work already
+Starting or running can continue. Use **Cancel run** to stop it. If the relay needs configuration,
+ask the relay operator to check it.
 
-Manage Linear connections and triggers in the web or desktop app. Mobile shows source health.
+Manage Linear connections and intake in the web or desktop app. Mobile shows source health.
 
-## Repository workflows
+## Boards
 
-Maintainers and admins can create workflows from **Workflows** in the sidebar or command palette.
-Choose a repository. **Settings → Organization → Repositories → Manage workflows** opens the
-same view. For a Machine workflow, choose an enrolled organization machine and a project for
-that repository. You can also create and save a VM workflow without an enrolled machine or a
-Codex connection. VM workflows use the repository's default branch unless you enter a base
-branch override, and use the organization's Codex connection when execution is available.
-With VM workflow execution enabled, you can run a VM workflow manually or trigger it from Linear.
-Connect the organization's Codex account and give its GitHub App read access to the repository.
+A board moves a repository's Linear issues through stages, one card per issue, and is how work
+runs on a repository. Open it from **Workflows** in the sidebar or the command palette and choose
+a repository, or from **Settings → Organization → Repositories → Manage workflows**. Boards need
+Launchpad Connect and are available on web and desktop.
 
-Add and order Agent, Conversation, Review, Input, Push branch, and Open PR steps. Human zones show
-where work waits for a response. Each checkpoint can require a repository maintainer or allow anyone
-with repository access. Review defaults to maintainers; Input and Conversation default to all
+Maintainers and admins choose **Create board**, or **Copy from repository** to reuse another
+board's stages. A copy brings no cards, and its intake starts off.
+
+If a repository had workflows before boards, Launchpad generated its board from them: a Todo
+stage where new cards land, one stage per VM workflow in their old order, each sending cards on to
+the next, and a Done stage. Its intake is filled in from the workflows' Linear trigger where they
+had one, but starts off: nothing reaches the board until a maintainer or admin reviews **Intake**
+and turns it on. Turning intake on also adds cards for matching issues already in Linear. Machine
+workflows were not carried over, and workflows that could not become stages are listed in the
+board's **Settings** with the reason. The board's **Earlier runs** keeps the repository's runs
+from before boards readable, newest first, for everyone who can see the board.
+
+The board's **Settings** edit its stages. A stage without steps holds cards until someone moves
+them. A stage with steps runs them on a VM when a card arrives, then the agent sends the card to
+one of the stage's routes, or to its default route. New cards start in the landing stage. If
+someone saves the board while you edit, reload and choose whether to keep your edits.
+
+**Intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
+any labels it must have, and optionally an In Progress status the issue moves to when an agent
+first works on it. Intake needs a Linear workspace that an organization admin allowed for the
+repository under [Workflow sources](#workflow-sources). A card closes when its issue is completed,
+canceled, archived, moved to another team, or loses an intake label. Closed cards are listed
+under **Done**, below the stages.
+
+Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
+waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails
+or is cancelled, when the agent gives no usable route, or after being sent back too many times.
+Move it or choose **Run this stage again**. Each card shows its recent moves and whether an agent
+or a person made them.
+
+Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
+to see its stage history, handoff notes, branch and pull request, and to continue its
+conversation in the VM until the card closes. When you approve a Review, choose where the card
+goes next. The default route is preselected and the agent's choice is labelled. Cards that need
+you or have stopped appear in the sidebar under **Workflow Runs**.
+
+On mobile, **Settings → Needs you** lists the same cards by repository and stage, and the home
+screen's **Workflow Runs** shows them too. Open a card to run its stage again, move it, or open its
+job to answer a Review or Input, approve results, request changes, open the PR, retry publishing,
+pause, resume, or cancel.
+
+### Stage steps
+
+A stage runs Agent, Conversation, Review, Input, Push branch, and Open PR steps in order. Agents
+use the organization's Codex connection, and the organization's GitHub App needs read access to
+the repository. Each checkpoint can require a repository maintainer or allow anyone with
+repository access. Review defaults to maintainers; Input and Conversation default to all
 repository members.
 
 A **Conversation** step is an Agent that asks one question at a time, each with a few suggested
@@ -213,151 +253,82 @@ answers and room for your own, and continues after every answer. When the agent 
 to ask, it sums up and asks whether planning is finished; choose **Yes, carry on** to start the
 next step, or **End planning now** on any question to stop early. Turn on **Skip when the issue
 needs no questions** to let the agent skip the step when it has no questions before anyone was
-asked; the run shows its reason. To plan only some issues, use two workflows triggered by
-different Linear statuses, for example a "Needs planning" status for **Conversation → Agent → Review
-→ Push branch → Open PR** and "Todo" for a workflow without the Conversation step.
-Machine workflows can choose a Codex or Claude model or use the project's default. All Agent steps
-in a job must use compatible providers of the same kind so they can share the conversation.
-Model changes are available when that provider supports them. If its configuration becomes
-incompatible during a job, cancel the job and run it again after correcting the workflow.
+asked; the job shows its reason.
 
-Choose **Create workflow** and pick a template to open an unsaved draft. Use **Review and open a pull request**
-to set up a publishing workflow on a Machine or VM.
+**Push branch** commits the saved result, including normal commit hooks, and pushes the card's
+branch. Set **Commit subject** if your repository requires a specific format, such as
+`fix({{issueKey}}): update {{workflowName}}`, where `{{workflowName}}` is the stage's name. Leave
+the field blank to use `chore: update` followed by the stage name. Commit hooks can validate this
+message. A hook that rewrites it blocks publishing. **Open PR** opens a pull request against the
+board's base branch, and a later stage's Push branch or Open PR updates the same pull request. Add
+a Push after the latest Agent step and a Review before publishing when you want human approval.
+The GitHub App needs Contents write for Push and Pull requests write for Open PR. Launchpad checks
+these permissions before the VM starts. If publishing fails, **Retry publishing** continues from
+the saved result. Cancelled jobs show any confirmed GitHub links and warn when the outcome could
+not be verified.
 
-**Copy** reads the saved workflow and opens an independent, unsaved draft in the selected repository. Source edits and run history are excluded. Save the draft to create the copy. A VM workflow copied to another repository starts from the destination's default branch. Copies start with automatic triggering Off and no trigger.
+### Stage jobs
 
-**Push branch** commits the saved result, including normal commit hooks, and pushes the job's branch.
-For VM workflows, set **Commit subject** on the Push step if your repository requires a specific
-format, such as `fix({{issueKey}}): update {{workflowName}}`. `{{issueKey}}` is available on runs
-triggered by Linear. Leave the field blank to use `chore: update` followed by the workflow name.
-Commit hooks can validate this message. A hook that rewrites it blocks VM publishing.
-**Open PR** opens a pull request against the base selected when the job was accepted. Add a Push
-after the latest Agent step and a Review before publishing when you want human approval.
-On a VM, the GitHub App needs Contents write for Push and Pull requests write for Open PR.
-Launchpad checks these permissions before the VM starts. If publishing fails, **Retry publishing**
-continues from the saved result. Cancelled runs show any confirmed GitHub links and warn when the
-outcome could not be verified. Machine publishing requires an updated Linux or macOS executor,
-and Machine PR publishing supports GitHub.
+A card entering a stage with steps starts one job, which waits for an organization VM slot. The
+job reads the issue's current title, description, status and labels when it starts; comments and
+images are excluded, and later issue edits do not change what it was told. Open the job and
+expand its saved issue details to see what it used. If issue context exceeds 32,000 characters
+including its metadata, shorten the description and refresh the job. Launchpad does not start with
+truncated requirements. Source or issue access problems hold the job and show recovery guidance.
 
-After a VM workflow finishes, choose **Continue in VM** to return to its conversation and checkout.
-Launchpad resumes or restores the workspace when it is still available. You can keep working in chat
-or the terminal, then commit and choose **Push** to update the run's branch and any pull request it
-already opened. **Saved results** opens the workflow's recorded changes even after its workspace expires.
+While an Agent is running, the job shows its current tool and last activity. On web and desktop,
+**Conversation** shows the Agent's messages in order, and **Changes** the diff of each saved
+result. Choose **Open conversation** for the full read-only thread.
 
-Anyone with repository access can run a Machine workflow with a description of the task and inspect the
-shared job. Jobs wait while the selected machine is offline or busy. Each accepted job uses its own
-worktree and one shared agent conversation. Inspect the saved result and diff before approving a
-Review. Answer an Input checkpoint to supply context for later steps. Responses are retained as
-history, and response drafts remain available while waiting for the machine to acknowledge them.
+If Codex reports that the model is at capacity, the VM keeps the Agent's work and retries the
+same step after 30 seconds, one minute, and two minutes. The job shows the pending retry. If the
+third retry also hits capacity, the job pauses.
 
-Use **Keep draft and leave** to leave a new workflow editor with the draft and any pending save
-still available in this session. Open the repository’s Workflows catalog and choose **Resume draft**
-to continue editing or recover the save. **Discard and leave** removes local edits. A save already
-submitted may still complete. Save errors retain edits, and **Retry original save** checks the
-saved version before submitting again. Reloading or restarting the app does not restore unsaved drafts.
-
-When automatic triggering is available on your relay, open **Trigger settings** in the editor.
-Choose an allowed Linear workspace, a team, and either issue creation or entry into a selected
-status. Optional labels must all match. Organization admins can connect Linear and grant
-repository access from the editor without leaving the draft. A VM target also requires the
-organization's GitHub App and Codex account.
-Automatic VM runs write the repository's env files and wait for an organization VM slot.
-
-**Save** applies the rule and its On/Off setting to future events. The catalog shows the saved
-state and any source or target problem. Turning Off preserves existing jobs and manual Run.
-Use **Save Off only** in a VM workflow to turn off its trigger while keeping other edits in the draft.
-Archiving disables automation, and restoring leaves it Off.
-
-Before an automatic job is handed to its environment, Launchpad reads the issue’s current title,
-description, status and labels. Comments and images are excluded. The run keeps those details even
-if the issue changes later. Open the run and expand its saved issue details to see what the workflow
-used. Later team, status or label changes do not cancel a job already created by an event. Offline
-or busy environments leave jobs queued. If issue context exceeds 32,000 characters including its
-metadata, shorten the description and refresh the run. Launchpad does not start with truncated
-requirements. Source or issue access problems hold the run and show recovery guidance. Disconnecting
-a source prevents new handoffs. Work already marked Starting may continue. Use Cancel run to stop
-existing work.
-
-Open **Workflow Runs** below your threads to follow active runs across the repositories you can
-access. Select a run to see its progress or respond when it needs review or input.
-
-**Runs** opens with active jobs, oldest first, including jobs from archived workflows. Use
-**Needs attention** to find human checkpoints, pauses and blocked jobs, or **History** for completed
-runs, newest first. Load more runs to reach older history or further active jobs. Refresh starts from
-the first page and picks up status changes. If starting a run loses its reply, check active runs
-before explicitly starting another; it may create an additional job.
-
-Runs marked **Started by workflow** and their automatic prompts identify the workflow that
-started them. Human checkpoint responses still identify the person who responded.
-
-While an Agent is running in a VM, open the run details to see its current tool and last activity.
-On web and desktop, **Conversation** shows the Agent’s messages in order. You can reopen the run
-and read earlier updates from the same attempt. When an Input answer or review feedback starts
-the Agent, that response appears above its replies. Choose **Open conversation** for the full
-read-only thread.
-
-If Codex reports that the model is at capacity, the VM keeps the Agent’s work and retries the
-same step after 30 seconds, one minute, and two minutes. Run details shows the pending retry.
-If the third retry also hits capacity, the run pauses.
-
-For VM workflows, run details open saved Agent results on the **Conversation** tab. Switch to
-**Changes** to inspect the diff for that result. At Review, choose **Request changes** to write
-feedback. At Input, answer the workflow's question directly. When a Conversation step asks a
+Inspect the saved result and diff before approving a Review. At Review, choose **Request changes**
+to write feedback. At Input, answer the question directly. When a Conversation step asks a
 question, pick an answer or write your own. Reply fields appear only for people allowed to respond
-to the current step.
+to the current step. Responses are retained as history.
 
-You can read earlier results and their captured attachments without connecting to the VM,
-even after its disk expires. Select the current result again to respond. Saved results remain
-with the thread until it is permanently deleted.
+You can read earlier results and their captured attachments without connecting to the VM, even
+after its disk expires. Select the current result again to respond. Saved results remain with the
+thread until it is permanently deleted.
 
-A VM workflow waits for **Saving result** before advancing. If saving fails, maintainers and admins
-can use **Retry saving** without rerunning the Agent. Cancel remains available. Patches larger than
+A job waits for **Saving result** before advancing. If saving fails, maintainers and admins can
+use **Retry saving** without rerunning the Agent. Cancel remains available. Patches larger than
 10 MB or containing restricted/binary output cannot count as a complete saved review; the error
-explains when a new run is required. Safely captured failed or cancelled Agent results are labelled
-with their outcome. After confirmed execution cleanup, maintainers and admins can permanently
-delete the workflow thread and its results/workspace from the saved-result view.
+explains when the stage must run again. Safely captured failed or cancelled Agent results are
+labelled with their outcome.
 
-Request changes sends feedback to the Review's chosen earlier Agent step in the same worktree.
+Request changes sends feedback to the Review's chosen earlier Agent step in the same workspace.
 Earlier inputs and results remain valid; later steps run again and need fresh human responses.
 Rework retains the files already prepared rather than restoring an older copy. Setup and background
-previews remain available through intermediate checkpoints and rework, without running setup again.
-At completion, the job stops setup and checks the final saved result before releasing the worktree.
-If cleanup or completion fails, use **Retry approval** or **Retry completion** when offered. Confirmed
-cleanup is reused. Rework keeps using the same published branch and PR. A closed or merged PR needs attention; the job will not open a replacement.
+previews remain available through checkpoints and rework, without running setup again. If cleanup
+or completion fails, use **Retry approval** or **Retry completion** when offered. Rework keeps
+using the card's branch and PR. A closed or merged PR needs attention; Launchpad will not open a
+replacement.
 
-If publishing loses a reply, use **Retry publishing action** when offered. The job checks the saved commit, remote branch, and PR before attempting more work. An uncertain PR creation may remain paused if its identity cannot be confirmed. Cancellation cannot undo an existing push or PR.
+If publishing loses a reply, use **Retry publishing action** when offered. The job checks the saved
+commit, remote branch, and PR before attempting more work. An uncertain PR creation may remain
+paused if its identity cannot be confirmed. Cancellation cannot undo an existing push or PR.
 
-Archive workflows to prevent new runs without deleting their history. Already accepted runs continue with their saved definition; queued jobs wait for restore or cancellation. Restore requires a valid execution target.
-
-Maintainers can pause an accepted job from its job view. The current automatic step, including Agent
-preparation or publishing, finishes before the pause takes effect; later steps wait. Setup and previews stay
-running. Resume before answering checkpoints or retrying work. Resume preserves unanswered
-checkpoints and any failure requiring recovery. Requests saved while a machine is offline remain
-pending until it acknowledges them. Queued jobs and jobs on older machines do not offer Pause.
+Maintainers can pause a job from its job view. The current automatic step, including Agent
+preparation or publishing, finishes before the pause takes effect; later steps wait. Setup and
+previews stay running. Resume before answering checkpoints or retrying work. Resume preserves
+unanswered checkpoints and any failure requiring recovery. Queued jobs do not offer Pause.
 
 Maintainers can cancel jobs or explicitly retry failed preparation. Cancellation stays pending
-until the machine confirms that work stopped; prepared files and history are retained. Review
-protects the saved result from ordinary chat and git changes until approval or cancellation.
-If stopping fails or is interrupted by a restart, use **Retry cancellation** to finish stopping
-the job. Uncertain prompt delivery pauses the job; cancel it before starting again. Cancellation
-also dismisses that uncertain delivery. If setup ownership has been lost, the job keeps its workspace.
-When the recovery message asks for a host restart, restart the executor machine and retry cleanup;
-restarting Launchpad alone is insufficient. Automatic host-restart recovery is unavailable on Windows.
-
-Automatic cleanup covers ordinary setup programs and background previews. Projects must arrange
-cleanup for Docker containers, system services, and other independently managed services.
-
-On mobile, open **Settings → Workflow jobs** to inspect a job, answer checkpoints, approve results,
-request changes, open the PR, retry publishing, pause, resume, or cancel. Workflow creation
-and manual Run are available on web and desktop.
+until Launchpad confirms that work stopped; prepared files and history are retained, and the card
+stops where it is. Review protects the saved result from ordinary chat and git changes until
+approval or cancellation. If stopping fails or is interrupted by a restart, use **Retry
+cancellation** to finish stopping the job. Uncertain prompt delivery pauses the job; cancel it
+before starting again. Cancellation also dismisses that uncertain delivery.
 
 ### Env files
 
 Env files are the `.env` files a repository needs while it runs, such as one per app in a
 monorepo. On web or desktop, repository maintainers and organization admins manage them under
-**Settings → Organization → Repositories → Env files**, or in the VM workflow editor under
-**Workflow settings → Repository → Env files**. Add a file by its path from the repository root,
-such as `apps/web/.env`, then add its keys one by one or paste several lines at once.
+**Settings → Organization → Repositories → Env files**. Add a file by its path from the repository
+root, such as `apps/web/.env`, then add its keys one by one or paste several lines at once.
 
 When this machine has a checkout of the repository, **Import** finds its `.env` files that git
 doesn't track, skipping templates such as `.env.example`, and shows what each one would add or
@@ -371,16 +342,17 @@ text also appears in ordinary output. Pasted keys with names such as `DEPLOY_TOK
 contain a password, are suggested as secrets. All of a repository's env files together can hold
 up to 256 KiB of paths, keys and values.
 
-Every VM workflow run writes all of the repository's env files into its checkout before setup and
+Every workflow run writes all of the repository's env files into its checkout before setup and
 keeps the files it started with. They never appear in the run's changes or pushes. If the
 repository already has something at an env file's path or where one of its folders would go,
 such as a committed `.env` or a symlink, the run keeps the repository's version, skips that env
 file and shows a warning. Values are not added to the environment of the setup script or the agent's
 commands, so a setup script that needs one should read the file. To rotate a credential, update
-the env file and start a fresh run.
+the env file. Cards that reach their first stage with steps afterwards use the new value; cards
+already under way keep the files they started with.
 
-Anyone who can run or continue the repository's VM workflows can have the agent read these files,
-including their secrets.
+Anyone who can move the repository's cards or continue their conversations can have the agent
+read these files, including their secrets.
 
 ## Machines
 

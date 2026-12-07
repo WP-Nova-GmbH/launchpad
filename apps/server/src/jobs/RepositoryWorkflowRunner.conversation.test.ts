@@ -14,6 +14,7 @@ import type { WorkflowRequest } from "./RepositoryWorkflowRunner.ts";
 import * as Store from "./WorkflowRunStore.ts";
 import {
   NOW,
+  admitMachineRun,
   control,
   harness,
   request,
@@ -109,7 +110,7 @@ it.effect("asks one question per round and carries on after the closing question
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(start());
+      yield* admitMachineRun(h, runner, start());
       const first = (yield* h.starts)[0]!;
       assert.include(first.message.text, "Interview the person about the issue");
       assert.include(first.message.text, "workflow-question");
@@ -196,7 +197,7 @@ it.effect.each([true, false])(
       Effect.gen(function* () {
         const h = yield* harness;
         const runner = yield* h.newRunner;
-        yield* runner.handle(start(skipWhenNoQuestions));
+        yield* admitMachineRun(h, runner, start(skipWhenNoQuestions));
         yield* agentSays(h, `The issue names the exact label.\n${finishedBlock}`);
         const progress = (yield* runner.handle(control("status"))).progress!;
         if (skipWhenNoQuestions) {
@@ -218,7 +219,7 @@ it.effect("shows unstructured replies as free text and limits answers but not en
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(start());
+      yield* admitMachineRun(h, runner, start());
       yield* agentSays(h, "What should happen with exports by email?");
       const asked = (yield* runner.handle(control("status"))).progress!;
       assert.deepInclude(asked.checkpoint, {
@@ -259,7 +260,7 @@ it.effect("refuses ending a plain Input step as if it were a conversation", () =
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      const input = (yield* runner.handle({
+      const input = (yield* admitMachineRun(h, runner, {
         ...request(),
         control: {
           ...request().control,
@@ -288,7 +289,7 @@ it.effect("reads a question asked before the agent's last message in the turn", 
     Effect.gen(function* () {
       const h = yield* harness;
       const runner = yield* h.newRunner;
-      yield* runner.handle(start());
+      yield* admitMachineRun(h, runner, start());
       yield* agentSays(
         h,
         "Let me read the export code first.",
@@ -320,7 +321,7 @@ it.effect("keeps only the latest answer whole in the run record", () =>
       const stored = store
         .get("job-1")
         .pipe(Effect.map((run) => run!.sequence!.responses.map((response) => response.text)));
-      yield* runner.handle(start());
+      yield* admitMachineRun(h, runner, start());
       yield* agentSays(h, questionBlock("Include archived rows?"));
       const first = (yield* runner.handle(control("status"))).progress!;
       yield* runner.handle(respond(first, answer(long("first"))));
@@ -356,7 +357,7 @@ it.effect("keeps skills from a rework request for every answer", () =>
           releaseThread: () => Effect.void,
         }),
       );
-      yield* runner.handle(start());
+      yield* admitMachineRun(h, runner, start());
       yield* agentSays(h, finishedBlock);
       const closing = (yield* runner.handle(control("status"))).progress!;
       yield* runner.handle(respond(closing, finish));
