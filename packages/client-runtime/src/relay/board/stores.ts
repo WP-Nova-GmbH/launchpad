@@ -20,8 +20,7 @@ export const createBoardAttentionStore = (
 
 export const createClosedBoardCards = (
   readPage: (cursor: string | undefined) => Promise<ClosedCardPage>,
-) =>
-  createClosedCards(readPage, (cause) => boardRequestError(cause, "Could not load closed cards."));
+) => createClosedCards(readPage, (cause) => boardRequestError(cause, "Could not load done cards."));
 
 export function visitsNewestFirst<A extends { readonly enteredAt: string }>(
   visits: ReadonlyArray<A>,
