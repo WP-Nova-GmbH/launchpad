@@ -69,9 +69,9 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
 
 const DESCRIPTION_COUNTER_FROM = BOARD_STAGE_DESCRIPTION_LIMIT - 100;
 
-function StageHeader({ stage, menu }: { stage: BoardStage; menu: StageMenuProps }) {
+function StageHeader({ stage, edit }: { stage: BoardStage; edit: StageMenuProps }) {
   const id = useId();
-  const { draft, disabled, openCards, onChange } = menu;
+  const { draft, disabled, openCards, onChange } = edit;
   const counted = stage.description.length >= DESCRIPTION_COUNTER_FROM;
   return (
     <header className={styles.header}>
@@ -106,7 +106,7 @@ function StageHeader({ stage, menu }: { stage: BoardStage; menu: StageMenuProps 
         <Badge variant="outline" size="sm">
           {cardCount(openCards)}
         </Badge>
-        <BoardMapStageMenu stageId={stage.stageId} {...menu} />
+        <BoardMapStageMenu stageId={stage.stageId} {...edit} />
       </div>
     </header>
   );
@@ -168,7 +168,7 @@ export function StageFlow({
   selectedStepId,
   problem,
   vmModels,
-  menu,
+  edit,
   onSelectStep,
 }: {
   organizationId: string;
@@ -176,13 +176,13 @@ export function StageFlow({
   selectedStepId: string | null;
   problem: BoardDraftProblem | null;
   vmModels: Pick<VmModels, "catalog" | "loading">;
-  menu: StageMenuProps;
+  edit: StageMenuProps;
   onSelectStep: SelectStep;
 }) {
-  const { draft, disabled, registerField } = menu;
+  const { draft, disabled, registerField } = edit;
   const definition = stageDefinition(stage, draft.baseBranch);
   const models = useWorkflowEditorModels(definition, vmModels.catalog, vmModels.loading);
-  const steps = stageStepActions(stage, menu, onSelectStep);
+  const steps = stageStepActions(stage, edit, onSelectStep);
   const selected = stage.steps.find((step) => step.id === selectedStepId);
   const warningFor = (step: WorkflowStep) =>
     (problem?.stepId === step.id ? problem.message : undefined) ??
@@ -190,7 +190,7 @@ export function StageFlow({
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
       <section className={styles.panel} aria-label={`${stageDisplayName(stage.name)} flow`}>
-        <StageHeader stage={stage} menu={menu} />
+        <StageHeader stage={stage} edit={edit} />
         <div className={styles.canvas}>
           <p className={styles.start}>When a card enters {stageDisplayName(stage.name)}</p>
           <FlowSteps
@@ -208,7 +208,7 @@ export function StageFlow({
           {stage.steps.length >= WORKFLOW_MAX_STEPS ? (
             <p className={styles.limit}>A stage holds {WORKFLOW_MAX_STEPS} steps at most.</p>
           ) : null}
-          {stage.steps.length > 0 ? <StageExits stage={stage} edit={menu} /> : null}
+          {stage.steps.length > 0 ? <StageExits stage={stage} edit={edit} /> : null}
         </div>
       </section>
       <StageInspector

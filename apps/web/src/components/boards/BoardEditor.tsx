@@ -263,7 +263,7 @@ function StagePanel({
       selectedStepId={selection.stepId}
       problem={problem?.stageId === selected.stageId ? problem : null}
       vmModels={vmModels}
-      menu={{
+      edit={{
         draft,
         openCards: openCardCounts(cards).get(selected.stageId) ?? 0,
         disabled,
