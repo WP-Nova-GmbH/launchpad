@@ -118,7 +118,7 @@ export function BoardPage({
           store={store}
           cardId={cardId}
           members={members}
-          pending={actions.pendingCardId === cardId}
+          pending={actions.pendingCardIds.has(cardId)}
           organizationAdmin={organizationAdmin}
           onClose={() => go(view === "board" ? {} : { view })}
           onMove={actions.requestMove}
@@ -192,7 +192,7 @@ function BoardContent({
       <BoardNotices snapshot={snapshot} onSettings={() => go({ view: "settings" })} />
       <BoardLanes
         snapshot={snapshot}
-        pendingCardId={actions.pendingCardId}
+        pendingCardIds={actions.pendingCardIds}
         onOpen={(card) => go({ cardId: card.cardId })}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}

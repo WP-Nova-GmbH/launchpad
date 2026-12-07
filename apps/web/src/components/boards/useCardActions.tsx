@@ -68,16 +68,16 @@ export function useCardActions({
   onChanged?: () => void;
 }) {
   const [confirm, setConfirm] = useState<PendingMove | null>(null);
-  const [pendingCardId, setPendingCardId] = useState<string | null>(null);
+  const [pendingCardIds, setPendingCardIds] = useState<ReadonlySet<string>>(new Set());
   const { repositoryId } = scope;
   const settle = async (
     cardId: string,
     failure: string,
     change: () => Promise<{ kind: string; message?: string }>,
   ) => {
-    setPendingCardId(cardId);
+    setPendingCardIds((ids) => new Set(ids).add(cardId));
     const changed = await reportCardChange(failure, change);
-    setPendingCardId(null);
+    setPendingCardIds((ids) => new Set([...ids].filter((id) => id !== cardId)));
     if (changed) onChanged?.();
   };
   const send = (card: BoardCardSummary, stageId: string, cancelRunningJob: boolean) =>
@@ -92,13 +92,13 @@ export function useCardActions({
       ),
     );
   const requestMove = (card: BoardCardSummary, stage: BoardStage) => {
-    if (pendingCardId !== null || card.stageId === stage.stageId) return;
+    if (pendingCardIds.has(card.cardId) || card.stageId === stage.stageId) return;
     const cancels = moveCancellation(card);
     if (cancels) setConfirm({ card, stage, cancels });
     else void send(card, stage.stageId, false);
   };
   const runAgain = (card: Pick<BoardCard, "cardId" | "revision">) => {
-    if (pendingCardId !== null) return;
+    if (pendingCardIds.has(card.cardId)) return;
     void settle(card.cardId, "Could not run the stage again", () =>
       runBoardStageAgain(
         store,
@@ -125,7 +125,7 @@ export function useCardActions({
       }}
     />
   );
-  return { requestMove, runAgain, pendingCardId, dialog };
+  return { requestMove, runAgain, pendingCardIds, dialog };
 }
 
 function MoveConfirmDialog({

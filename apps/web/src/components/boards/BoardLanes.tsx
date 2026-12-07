@@ -18,13 +18,13 @@ import { BoardCardPreview, BoardCardTile } from "./BoardCard";
 
 export function BoardLanes({
   snapshot,
-  pendingCardId,
+  pendingCardIds,
   onOpen,
   onMove,
   onRunAgain,
 }: {
   snapshot: BoardSnapshot;
-  pendingCardId: string | null;
+  pendingCardIds: ReadonlySet<string>;
   onOpen: (card: BoardCardSummary) => void;
   onMove: (card: BoardCardSummary, stage: BoardStage) => void;
   onRunAgain: (card: BoardCardSummary) => void;
@@ -58,7 +58,7 @@ export function BoardLanes({
                 stage={lane.stage}
                 stages={stages}
                 trail={snapshot.trails?.[card.cardId]}
-                pending={pendingCardId === card.cardId}
+                pending={pendingCardIds.has(card.cardId)}
                 readOnly={false}
                 onOpen={() => onOpen(card)}
                 onMove={(stage) => onMove(card, stage)}
