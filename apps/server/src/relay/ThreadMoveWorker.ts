@@ -233,15 +233,11 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
   const fetchStartBranch = Effect.fnUntraced(function* (
     owner: ThreadMoveOwner,
     start: ThreadVmStartFrom,
+    cwd: string | undefined,
     repositoryCanonicalKeys: ReadonlyArray<string> | undefined,
   ) {
-    const hold = yield* captures.get(owner.operationId);
-    if (hold?.phase !== "capturing")
-      return yield* fail(
-        owner.threadId,
-        "The source checkout changed after its snapshot admission.",
-      );
-    const cwd = hold.checkoutRoot;
+    if (cwd === undefined)
+      return yield* fail(owner.threadId, "The source checkout is no longer registered.");
     let remote: string | undefined;
     for (const key of repositoryCanonicalKeys ?? []) {
       remote = yield* findRepositoryRemote(cwd, key).pipe(
@@ -281,6 +277,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     gitBackedFiles: boolean,
     baseRepository: string | undefined,
     repositoryCanonicalKeys: ReadonlyArray<string> | undefined,
+    checkoutRoot: string | undefined,
   ) {
     const start = destination.kind === "vm" ? destination.startFrom : undefined;
     const target = operationPath(owner, "source");
@@ -344,7 +341,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     if (gitBackedFiles && destination.kind === "vm" && environmentFiles === undefined)
       return yield* fail(owner.threadId, "This move cannot use a Git-backed archive.", true);
     const startFrom = start
-      ? yield* fetchStartBranch(owner, start, repositoryCanonicalKeys)
+      ? yield* fetchStartBranch(owner, start, checkoutRoot, repositoryCanonicalKeys)
       : undefined;
     const exported = yield* archive
       .exportSource(
@@ -1158,8 +1155,11 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       const sealedSha256 =
         priorCapture?.releaseOutcome === "sealed" ? priorCapture.manifestSha256! : undefined;
       const prepared = sealedSha256 === undefined ? yield* prepareCapture(owner) : null;
-      if (prepared) {
-        const admitted = yield* captures.acquireDrain({ ...owner, ...prepared }).pipe(
+      const startsFromBranch =
+        head.destination.kind === "vm" && head.destination.startFrom !== undefined;
+      const drain = startsFromBranch ? null : prepared;
+      if (drain) {
+        const admitted = yield* captures.acquireDrain({ ...owner, ...drain }).pipe(
           Effect.as(true),
           Effect.catchTag(
             "CheckoutCaptureError",
@@ -1219,8 +1219,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       }
       yield* execution.confirmProcessesStopped(threadId, tracked ? "vm" : "provider");
       if (move.manifestArtifactId === null) yield* progress.stage("capturing");
-      if (prepared) {
-        const ready = yield* enterCapture(owner, prepared).pipe(
+      if (drain) {
+        const ready = yield* enterCapture(owner, drain).pipe(
           Effect.as(true),
           Effect.catchTag(
             "CheckoutCaptureError",
@@ -1242,14 +1242,17 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           encodingPolicy !== "v1-64MiB" && encodingPolicy !== "workspace-raw-v2-8MiB",
           baseRepository,
           repositoryCanonicalKeys,
+          prepared?.checkoutRoot,
         );
         // Reused archives must still match the exact frozen placement and event head.
         yield* verifySourceOwner(owner, saved);
-        const hold = yield* captures.release(owner, {
-          outcome: "sealed",
-          manifestSha256: saved.sha256,
-        });
-        yield* notifyCheckoutCaptureReleased(sql, hold.checkoutRoot);
+        if (!startsFromBranch) {
+          const hold = yield* captures.release(owner, {
+            outcome: "sealed",
+            manifestSha256: saved.sha256,
+          });
+          yield* notifyCheckoutCaptureReleased(sql, hold.checkoutRoot);
+        }
         return saved;
       }).pipe(
         Effect.tapError(() =>

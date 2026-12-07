@@ -1251,6 +1251,31 @@ for (const lost of [
               return;
             }
             if (moveNestedWorktree) {
+              const busySibling = ThreadId.make("busy-sibling");
+              if (branchStart) {
+                yield* engine.dispatch({
+                  type: "thread.create",
+                  commandId: CommandId.make("busy-sibling"),
+                  threadId: busySibling,
+                  projectId,
+                  title: "Busy",
+                  modelSelection: { instanceId, model: "gpt-5" },
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  branch: "main",
+                  worktreePath: null,
+                  createdAt: at,
+                });
+                const admitted = yield* makeCheckoutCapture(sql).admit({
+                  threadId: busySibling,
+                  workId: "busy-turn",
+                  kind: "provider",
+                  checkoutRoot: yield* fs.realPath(src),
+                });
+                yield* makeCheckoutCapture(sql).bindTurn(admitted.admissionId, "busy-turn");
+                yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json,checkpoint_status)
+                  VALUES(${busySibling},'busy-turn','running',${at},'[]','pending')`;
+              }
               if (toPrivateVm) {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
                   message: expect.stringContaining(
@@ -1305,12 +1330,20 @@ for (const lost of [
                     ? [".env", ".gitignore", "README", "docs", "docs/guide.md"]
                     : [".env", ".gitignore", "README", "new.ts"],
                 );
-                if (branchStart)
+                if (branchStart) {
                   expect(manifest.workspace).toMatchObject({
                     head: branchCommit,
                     branch: "t3code/start",
                     checkpoints: [],
                   });
+                  expect(yield* sql`SELECT operation_id FROM checkout_capture_holds`).toEqual([]);
+                  expect(
+                    (yield* makeCheckoutCapture(sql).blockers({
+                      checkoutRoot: yield* fs.realPath(src),
+                      gitCommonRoot: yield* fs.realPath(path.join(src, ".git")),
+                    })).map((admission) => admission.threadId),
+                  ).toEqual([busySibling]);
+                }
                 if (gitBacked) {
                   expect(manifest.workspace.format).toBe(
                     thin ? "launchpad-workspace-v4" : "launchpad-workspace-v3",
