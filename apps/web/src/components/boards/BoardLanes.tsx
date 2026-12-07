@@ -90,9 +90,6 @@ function Lane({ lane, children }: { lane: BoardLane; children: ReactNode }) {
           ) : null}
         </span>
       </header>
-      {lane.stage.description ? (
-        <p className="line-clamp-2 px-1 text-xs text-muted-foreground">{lane.stage.description}</p>
-      ) : null}
       {lane.cards.length > 0 ? (
         <ul className="flex flex-col gap-2">{children}</ul>
       ) : (
