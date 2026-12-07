@@ -62,7 +62,9 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
     setSteps(steps);
     return false;
   };
-  return { setSteps, insert, remove, move };
+  const close = (step: WorkflowStep) =>
+    void onSelectStep(null).then(() => requestFocus(`step:${step.id}:node`));
+  return { setSteps, insert, remove, move, close };
 }
 
 const DESCRIPTION_COUNTER_FROM = BOARD_STAGE_DESCRIPTION_LIMIT - 100;
@@ -120,7 +122,6 @@ function StageInspector({
   disabled,
   steps,
   registerField,
-  onSelectStep,
 }: {
   organizationId: string;
   stage: BoardStage;
@@ -131,7 +132,6 @@ function StageInspector({
   disabled: boolean;
   steps: ReturnType<typeof stageStepActions>;
   registerField: RegisterField;
-  onSelectStep: SelectStep;
 }) {
   if (!selected)
     return (
@@ -151,7 +151,7 @@ function StageInspector({
         models={models}
         vmModels={vmModels.catalog}
         disabled={disabled}
-        close={() => void onSelectStep(null)}
+        close={() => steps.close(selected)}
         insertPushBranch={() => steps.insert("push", stage.steps.indexOf(selected))}
         registerField={(field, node) => registerField(`step:${selected.id}:${field}`, node)}
         change={steps.setSteps}
@@ -179,7 +179,7 @@ export function StageFlow({
   menu: StageMenuProps;
   onSelectStep: SelectStep;
 }) {
-  const { draft, disabled, registerField, onChange } = menu;
+  const { draft, disabled, registerField } = menu;
   const definition = stageDefinition(stage, draft.baseBranch);
   const models = useWorkflowEditorModels(definition, vmModels.catalog, vmModels.loading);
   const steps = stageStepActions(stage, menu, onSelectStep);
@@ -200,6 +200,7 @@ export function StageFlow({
             models={models}
             disabled={disabled}
             registerAddStep={(node) => registerField(stageField(stage.stageId, "add-step"), node)}
+            registerStep={(stepId, node) => registerField(`step:${stepId}:node`, node)}
             onSelectStep={(stepId) => void onSelectStep(stepId)}
             onInsert={steps.insert}
             onReorder={steps.setSteps}
@@ -207,9 +208,7 @@ export function StageFlow({
           {stage.steps.length >= WORKFLOW_MAX_STEPS ? (
             <p className={styles.limit}>A stage holds {WORKFLOW_MAX_STEPS} steps at most.</p>
           ) : null}
-          {stage.steps.length > 0 ? (
-            <StageExits draft={draft} stage={stage} disabled={disabled} onChange={onChange} />
-          ) : null}
+          {stage.steps.length > 0 ? <StageExits stage={stage} edit={menu} /> : null}
         </div>
       </section>
       <StageInspector
@@ -222,7 +221,6 @@ export function StageFlow({
         disabled={disabled}
         steps={steps}
         registerField={registerField}
-        onSelectStep={onSelectStep}
       />
     </div>
   );

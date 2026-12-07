@@ -49,6 +49,7 @@ function StepNode({
   warning,
   selected,
   disabled,
+  buttonRef,
   onSelect,
 }: {
   step: WorkflowStep;
@@ -57,6 +58,7 @@ function StepNode({
   warning: string | undefined;
   selected: boolean;
   disabled: boolean;
+  buttonRef: (node: HTMLElement | null) => void;
   onSelect: () => void;
 }) {
   const id = useId();
@@ -82,6 +84,7 @@ function StepNode({
     >
       <button
         type="button"
+        ref={buttonRef}
         className={styles.select}
         aria-pressed={selected}
         aria-label={`Step ${index + 1}: ${title}`}
@@ -124,6 +127,7 @@ type FlowStepsProps = {
   models: Models;
   disabled: boolean;
   registerAddStep: (node: HTMLElement | null) => void;
+  registerStep: (stepId: string, node: HTMLElement | null) => void;
   onSelectStep: (stepId: string) => void;
   onInsert: (kind: StepKind, index: number) => void;
   onReorder: (steps: ReadonlyArray<WorkflowStep>) => void;
@@ -190,6 +194,7 @@ function FlowZones({
   warningFor,
   models,
   disabled,
+  registerStep,
   onSelectStep,
   insertAfter,
 }: FlowStepsProps & { insertAfter: (step: WorkflowStep) => ReactNode }) {
@@ -213,6 +218,7 @@ function FlowZones({
                 warning={warningFor(step)}
                 selected={step.id === selectedStepId}
                 disabled={disabled}
+                buttonRef={(node) => registerStep(step.id, node)}
                 onSelect={() => onSelectStep(step.id)}
               />
               {step === last ? null : insertAfter(step)}

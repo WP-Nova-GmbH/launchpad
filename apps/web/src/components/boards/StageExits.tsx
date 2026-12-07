@@ -2,13 +2,13 @@ import {
   setDefaultRoute,
   setStageRoutes,
   stageDisplayName,
-  type BoardDraft,
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardStage } from "@t3tools/contracts/boards";
 import { ArrowRightIcon, CheckIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
-import { useId, useRef, type RefObject } from "react";
+import { useId, useRef } from "react";
 import { Badge } from "../ui/badge";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import type { StageEdit } from "./BoardMapStageMenu";
 import styles from "./stageFlow.module.css";
 
 function RouteChip({
@@ -16,7 +16,7 @@ function RouteChip({
   isDefault,
   earlier,
   disabled,
-  afterRemove,
+  triggerRef,
   onMakeDefault,
   onRemove,
 }: {
@@ -24,7 +24,7 @@ function RouteChip({
   isDefault: boolean;
   earlier: boolean;
   disabled: boolean;
-  afterRemove: RefObject<HTMLButtonElement | null>;
+  triggerRef: (node: HTMLElement | null) => void;
   onMakeDefault: () => void;
   onRemove: () => void;
 }) {
@@ -37,6 +37,7 @@ function RouteChip({
       }}
     >
       <MenuTrigger
+        ref={triggerRef}
         disabled={disabled}
         render={
           <button type="button" className={styles.route} data-default={isDefault || undefined} />
@@ -50,10 +51,7 @@ function RouteChip({
           </Badge>
         ) : null}
       </MenuTrigger>
-      <MenuPopup
-        align="start"
-        finalFocus={() => (removed.current ? (afterRemove.current ?? true) : true)}
-      >
+      <MenuPopup align="start" finalFocus={() => !removed.current}>
         <MenuItem disabled={isDefault} onClick={onMakeDefault}>
           <CheckIcon aria-hidden />
           Make default
@@ -73,19 +71,13 @@ function RouteChip({
   );
 }
 
-export function StageExits({
-  draft,
-  stage,
-  disabled,
-  onChange,
-}: {
-  draft: BoardDraft;
-  stage: BoardStage;
-  disabled: boolean;
-  onChange: (draft: BoardDraft) => void;
-}) {
+const routeField = (from: string, to: string) => `route:${from}:${to}`;
+
+export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit }) {
+  const { draft, disabled, registerField, requestFocus, onChange } = edit;
   const id = useId();
-  const addRoute = useRef<HTMLButtonElement>(null);
+  const added = useRef(false);
+  const addRoute = routeField(stage.stageId, "add");
   const position = draft.stages.findIndex((entry) => entry.stageId === stage.stageId);
   const routes = draft.stages.flatMap((entry, index) =>
     stage.routes.includes(entry.stageId) ? [{ ...entry, earlier: index < position }] : [],
@@ -114,16 +106,23 @@ export function StageExits({
               isDefault={route.stageId === stage.defaultRoute}
               earlier={route.earlier}
               disabled={disabled}
-              afterRemove={addRoute}
+              triggerRef={(node) => registerField(routeField(stage.stageId, route.stageId), node)}
               onMakeDefault={() => onChange(setDefaultRoute(draft, stage.stageId, route.stageId))}
-              onRemove={() => setRoutes(stage.routes.filter((entry) => entry !== route.stageId))}
+              onRemove={() => {
+                setRoutes(stage.routes.filter((entry) => entry !== route.stageId));
+                requestFocus(addRoute);
+              }}
             />
           </li>
         ))}
         <li>
-          <Menu>
+          <Menu
+            onOpenChange={(open) => {
+              if (open) added.current = false;
+            }}
+          >
             <MenuTrigger
-              ref={addRoute}
+              ref={(node) => registerField(addRoute, node)}
               disabled={disabled || others.length === 0}
               aria-label="Add route"
               render={<button type="button" className={styles.addRoute} />}
@@ -131,11 +130,15 @@ export function StageExits({
               <PlusIcon aria-hidden />
               Route
             </MenuTrigger>
-            <MenuPopup align="start">
+            <MenuPopup align="start" finalFocus={() => !added.current}>
               {others.map((other) => (
                 <MenuItem
                   key={other.stageId}
-                  onClick={() => setRoutes([...stage.routes, other.stageId])}
+                  onClick={() => {
+                    added.current = true;
+                    setRoutes([...stage.routes, other.stageId]);
+                    requestFocus(addRoute, routeField(stage.stageId, other.stageId));
+                  }}
                 >
                   {stageDisplayName(other.name)}
                 </MenuItem>
