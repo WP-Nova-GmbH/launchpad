@@ -33,7 +33,11 @@ export function useCardActions(
     try {
       const outcome = await change();
       if (outcome.kind === "stale")
-        setNotice({ tone: "warning", title: "This card changed", message: outcome.message });
+        setNotice({
+          tone: "warning",
+          title: "This card changed",
+          message: "It changed while you were looking at it and now shows the latest version.",
+        });
     } catch (cause) {
       setNotice({
         tone: "error",

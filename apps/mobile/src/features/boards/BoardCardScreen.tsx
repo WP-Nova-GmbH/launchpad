@@ -10,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardDetail, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
 import { RelayRepositoryId } from "@t3tools/contracts/relay";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Linking, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/AppText";
@@ -48,26 +48,83 @@ function CardHeader({ detail, stageName }: { detail: BoardCardDetail; stageName?
   );
 }
 
+function cardActionsProblem(
+  summary: BoardCardSummary | undefined,
+  snapshot: BoardSnapshot | null,
+  boardError: string | null,
+) {
+  if (summary) return null;
+  if (snapshot) return "Could not find this card on its board, so it can't be moved right now.";
+  return boardError ? "Could not load this card's stages, so it can't be moved right now." : null;
+}
+
+function CardActions({
+  card,
+  summary,
+  snapshot,
+  boardError,
+  refreshing,
+  actions,
+  onRetry,
+}: {
+  card: BoardCardDetail["card"];
+  summary: BoardCardSummary | undefined;
+  snapshot: BoardSnapshot | null;
+  boardError: string | null;
+  refreshing: boolean;
+  actions: ReturnType<typeof useCardActions>;
+  onRetry: () => void;
+}) {
+  if (card.state !== "open") return null;
+  const stage = snapshot ? boardStage(snapshot, card.stageId) : undefined;
+  const runAgain = summary ? canRunStageAgain(summary, stage) : card.stop !== null;
+  const problem = cardActionsProblem(summary, snapshot, boardError);
+  return (
+    <>
+      {runAgain ? (
+        <SettingsActionRow
+          icon="arrow.clockwise"
+          label="Run this stage again"
+          disabled={!summary || actions.pending}
+          loading={actions.pending}
+          onPress={() => {
+            if (summary) actions.runAgain(summary);
+          }}
+        />
+      ) : null}
+      <MoveCardMenu
+        targets={summary && snapshot ? moveTargets(snapshot, summary) : []}
+        disabled={!summary || actions.pending}
+        onMove={(target) => {
+          if (summary) actions.requestMove(summary, target);
+        }}
+      />
+      {problem ? (
+        <View className="gap-2 border-t border-border-subtle p-4">
+          <Text className="text-sm text-foreground-muted">{problem}</Text>
+          <MaterialButton label="Retry" loading={refreshing} onPress={onRetry} />
+        </View>
+      ) : null}
+    </>
+  );
+}
+
 function CurrentState({
   detail,
   summary,
-  snapshot,
-  actions,
+  children,
   onOpenJob,
 }: {
   detail: BoardCardDetail;
   summary: BoardCardSummary | undefined;
-  snapshot: BoardSnapshot | null;
-  actions: ReturnType<typeof useCardActions>;
+  children: ReactNode;
   onOpenJob: (jobId: string) => void;
 }) {
   const { card } = detail;
-  const stage = snapshot ? boardStage(snapshot, card.stageId) : undefined;
   const current = summary ?? { ...card, job: null };
   const { job, stop } = current;
   const jobState = cardJobState(current);
   const action = card.state === "open" ? cardAction(current) : null;
-  const editable = card.state === "open" && !!summary;
   return (
     <>
       {action ? (
@@ -86,22 +143,7 @@ function CurrentState({
             onPress={() => onOpenJob(job.jobId)}
           />
         ) : null}
-        {editable && canRunStageAgain(summary, stage) ? (
-          <SettingsActionRow
-            icon="arrow.clockwise"
-            label="Run this stage again"
-            disabled={actions.pending}
-            loading={actions.pending}
-            onPress={() => actions.runAgain(summary)}
-          />
-        ) : null}
-        {editable && snapshot ? (
-          <MoveCardMenu
-            targets={moveTargets(snapshot, summary)}
-            disabled={actions.pending}
-            onMove={(target) => actions.requestMove(summary, target)}
-          />
-        ) : null}
+        {children}
         <SettingsRow
           icon="link"
           label="Open in Linear"
@@ -144,7 +186,8 @@ function useBoardCard(repositoryId: RelayRepositoryId, cardId: string) {
     snapshot,
     summary,
     value: detail?.value ?? null,
-    error: detail?.error ?? board?.error ?? null,
+    error: detail?.error ?? null,
+    boardError: board?.error ?? null,
     refreshing,
     refresh,
     refreshCard: () => void stores?.card.refresh(),
@@ -183,7 +226,10 @@ export function BoardCardScreen(props: Props) {
       >
         {!call ? <BoardSignIn message="Sign in to Launchpad to see this card." /> : null}
         {error ? (
-          <ErrorBanner title="Could not load this card" message={error}>
+          <ErrorBanner
+            title={value ? "Could not refresh this card" : "Could not load this card"}
+            message={error}
+          >
             <MaterialButton label="Retry" onPress={() => void refresh()} />
           </ErrorBanner>
         ) : null}
@@ -197,13 +243,17 @@ export function BoardCardScreen(props: Props) {
               detail={value}
               stageName={snapshot ? boardStage(snapshot, value.card.stageId)?.name : undefined}
             />
-            <CurrentState
-              detail={value}
-              summary={summary}
-              snapshot={snapshot}
-              actions={actions}
-              onOpenJob={openJob}
-            />
+            <CurrentState detail={value} summary={summary} onOpenJob={openJob}>
+              <CardActions
+                card={value.card}
+                summary={summary}
+                snapshot={snapshot}
+                boardError={card.boardError}
+                refreshing={refreshing}
+                actions={actions}
+                onRetry={() => void refresh()}
+              />
+            </CurrentState>
             <CardHistory visits={value.visits} personName={personName} onOpenJob={openJob} />
           </>
         ) : null}
