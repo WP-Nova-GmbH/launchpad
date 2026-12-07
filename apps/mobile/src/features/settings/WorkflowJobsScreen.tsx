@@ -78,7 +78,7 @@ import {
 import { AppText as Text } from "../../components/AppText";
 import { ScreenScrollView } from "../../components/ScreenScrollView";
 import { runtime } from "../../lib/runtime";
-import { needsYouDestination } from "../../lib/adaptive-navigation";
+import { boardCardDestination, needsYouDestination } from "../../lib/adaptive-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openPortableThreadChat } from "../../state/threads";
@@ -90,6 +90,7 @@ import { SettingsSection } from "./components/SettingsSection";
 import { SettingsActionRow } from "./components/SettingsActionRow";
 import { SettingsRow } from "./components/SettingsRow";
 import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
+import { issueLine, useBoardJobCardIssue } from "../boards/useBoardJobCard";
 
 type Client = ManagedRelayTenancy.ManagedRelayTenancyClient["Service"];
 
@@ -347,6 +348,12 @@ function WorkflowJobsContent(props: Props) {
     repositoryId,
     selectedJob,
     !!checkpoint && checkpoint.kind !== "input",
+  );
+  const boardOrigin = selectedJob?.origin?.kind === "board" ? selectedJob.origin : null;
+  const boardIssue = useBoardJobCardIssue(call, repositoryId, boardOrigin?.cardId);
+  const boardIssueLine = issueLine(
+    boardIssue?.identifier || selectedJob?.board?.issueKey,
+    boardIssue?.title,
   );
   const perform = async (operation: () => Promise<void>) => {
     setBusy(true);
@@ -853,7 +860,9 @@ function WorkflowJobsContent(props: Props) {
             <Text numberOfLines={2} className="text-foreground">
               {selectedJob.origin?.kind === "automation" && issue
                 ? `${issue.identifier}: ${issue.title}`
-                : selectedJob.instruction}
+                : boardOrigin && boardIssueLine
+                  ? boardIssueLine
+                  : selectedJob.instruction}
             </Text>
             <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
               {selectedJob.vmAdmission || vm ? (
@@ -867,6 +876,22 @@ function WorkflowJobsContent(props: Props) {
               </Text>
             </View>
           </View>
+          {boardOrigin ? (
+            <SettingsSection>
+              <SettingsRow
+                icon="ticket"
+                label="Open card"
+                value={boardIssue?.identifier || selectedJob.board?.issueKey}
+                valuePosition="trailing"
+                onPress={() =>
+                  navigation.navigate(
+                    "SettingsSheet",
+                    boardCardDestination(boardOrigin.repositoryId, boardOrigin.cardId),
+                  )
+                }
+              />
+            </SettingsSection>
+          ) : null}
           <SettingsSection {...(terminal ? { title: "Result" } : {})}>
             <View className="gap-2 p-4">
               <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -1309,7 +1334,8 @@ function WorkflowJobsContent(props: Props) {
                   onPress={() =>
                     Alert.alert(
                       "Cancel run?",
-                      issue?.identifier ?? selectedJob.instruction.slice(0, 140),
+                      issue?.identifier ??
+                        (boardIssueLine || selectedJob.instruction).slice(0, 140),
                       [
                         { text: "Keep run", style: "cancel" },
                         {
