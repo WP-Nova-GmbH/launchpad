@@ -36,10 +36,10 @@ export interface BoardSettingsSave {
 const BOARD_SAVE_FAILED = "Could not save the board. Try again.";
 const INTAKE_SAVE_FAILED = "Could not save intake. Try again.";
 
-const changedBoard = (editor: BoardEditor | undefined): editor is BoardEditor =>
+export const changedBoard = (editor: BoardEditor | undefined): editor is BoardEditor =>
   !!editor && !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft);
 
-const changedIntake = (editor: BoardIntakeEditor | undefined): editor is BoardIntakeEditor =>
+export const changedIntake = (editor: BoardIntakeEditor | undefined): editor is BoardIntakeEditor =>
   !!editor && !sameIntakeForm(editor.baseline, editor.draft);
 
 async function saveDefinition(calls: BoardSettingsCalls, editor: BoardEditor) {

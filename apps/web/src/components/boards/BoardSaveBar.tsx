@@ -3,6 +3,8 @@ import {
   boardDraftOf,
   boardEditorAtom,
   boardEditorKey,
+  changedBoard,
+  changedIntake,
   discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
@@ -72,8 +74,9 @@ export function useBoardSave({
   const [savedFirst, setSavedFirst] = useState(false);
   const save = async () => {
     setNotice("");
-    change((current) => ({ ...current, saving: true, error: null }));
-    changeIntakeEditor(scope, (current) => ({ ...current, saving: true, error: null }));
+    if (changedBoard(entry)) change((current) => ({ ...current, saving: true, error: null }));
+    if (changedIntake(intake))
+      changeIntakeEditor(scope, (current) => ({ ...current, saving: true, error: null }));
     const result = await saveBoardSettings(settingsCalls(call, scope.repositoryId), {
       revision: board.revision,
       grantId: intake?.draft.grantId ?? "",
