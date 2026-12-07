@@ -65,14 +65,14 @@ function routePath(route: BoardMapRoute, geometry: Geometry) {
   const shift = laneShift(route.lane);
   if (route.side === "above")
     return arcPath(
-      stageLeft(route.fromIndex) + NODE_WIDTH * 0.7 + shift,
-      stageLeft(route.toIndex) + NODE_WIDTH * 0.3 - shift,
+      stageLeft(route.fromIndex) + NODE_WIDTH * 0.7 - shift,
+      stageLeft(route.toIndex) + NODE_WIDTH * 0.3 + shift,
       geometry.top,
       geometry.top - (route.lane + 1) * LANE,
     );
   return arcPath(
-    stageLeft(route.fromIndex) + NODE_WIDTH * 0.3 - shift,
-    stageLeft(route.toIndex) + NODE_WIDTH * 0.7 + shift,
+    stageLeft(route.fromIndex) + NODE_WIDTH * 0.3 + shift,
+    stageLeft(route.toIndex) + NODE_WIDTH * 0.7 - shift,
     geometry.bottom,
     geometry.bottom + (route.lane + 1) * LANE,
   );
@@ -82,7 +82,7 @@ function intakePath(landingIndex: number, aboveLanes: number, geometry: Geometry
   if (landingIndex === 0) return straightPath(0, 1, geometry.middle);
   return arcPath(
     columnLeft(0) + NODE_WIDTH * 0.7,
-    stageLeft(landingIndex) + NODE_WIDTH * 0.3 - laneShift(aboveLanes),
+    stageLeft(landingIndex) + NODE_WIDTH * 0.3 + laneShift(aboveLanes),
     geometry.top,
     geometry.top - (aboveLanes + 1) * LANE,
   );
@@ -153,8 +153,7 @@ const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "ca
 
 function stageSummary(stage: BoardStage) {
   const description = stage.description.trim().split("\n")[0] ?? "";
-  if (stage.steps.length === 0)
-    return description ? `Holding · ${description}` : "Holding · people move cards on";
+  if (stage.steps.length === 0) return description ? `Holding · ${description}` : "Holding";
   const steps = `${stage.steps.length} ${stage.steps.length === 1 ? "step" : "steps"}`;
   return description || steps;
 }
