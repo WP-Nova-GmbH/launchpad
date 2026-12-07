@@ -436,7 +436,7 @@ function BoardSettings({
         <h2 id="board-stages-settings" className="text-base font-semibold">
           Stages
         </h2>
-        <BoardEditor scope={scope} call={call} store={store} board={board} />
+        <BoardEditor scope={scope} call={call} store={store} board={board} cards={snapshot.cards} />
       </section>
       <section aria-labelledby="board-intake-settings" className="flex flex-col gap-3">
         <div className="space-y-1">

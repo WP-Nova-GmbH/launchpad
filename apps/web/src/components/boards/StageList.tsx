@@ -4,14 +4,26 @@ import {
   removeStage,
   type BoardDraft,
 } from "@t3tools/client-runtime/relay/board";
-import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
+import { BOARD_MAX_STAGES, type BoardCardSummary } from "@t3tools/contracts/boards";
 import { ArrowDownIcon, ArrowUpIcon, PlusIcon, Trash2Icon, TriangleAlertIcon } from "lucide-react";
 import { cn, randomUUID } from "../../lib/utils";
+import { useId } from "react";
 import { Button } from "../ui/button";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import type { RegisterField } from "./useFieldFocus";
+
+export function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
+  const counts = new Map<string, number>();
+  for (const card of cards)
+    if (card.state === "open") counts.set(card.stageId, (counts.get(card.stageId) ?? 0) + 1);
+  return counts;
+}
+
+const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "cards"}`;
 
 type ListProps = {
   draft: BoardDraft;
+  openCards: ReadonlyMap<string, number>;
   problemStageId: string | null;
   disabled: boolean;
   registerField: RegisterField;
@@ -65,6 +77,7 @@ function StageListItem({
   stage,
   index,
   selected,
+  openCards,
   problemStageId,
   disabled,
   registerField,
@@ -76,6 +89,7 @@ function StageListItem({
   selected: boolean;
 }) {
   const invalid = stage.stageId === problemStageId;
+  const open = openCards.get(stage.stageId) ?? 0;
   return (
     <li
       className={cn(
@@ -98,6 +112,7 @@ function StageListItem({
           {invalid ? <span className="sr-only">, needs a fix before saving</span> : null}
           <span className="ms-2 text-xs text-muted-foreground">
             {stage.steps.length === 0 ? "Holding" : `${stage.steps.length} steps`}
+            {open > 0 ? ` · ${cardCount(open)}` : null}
           </span>
         </span>
       </button>
@@ -121,16 +136,56 @@ function StageListItem({
       >
         <ArrowDownIcon aria-hidden />
       </Button>
-      <Button
-        type="button"
-        size="icon-xs"
-        variant="ghost-destructive"
-        aria-label={`Remove ${stage.name}`}
+      <RemoveStageButton
+        name={stage.name}
+        openCards={open}
         disabled={disabled || draft.stages.length === 1}
-        onClick={() => onChange(removeStage(draft, stage.stageId))}
+        onRemove={() => onChange(removeStage(draft, stage.stageId))}
+      />
+    </li>
+  );
+}
+
+function RemoveStageButton({
+  name,
+  openCards,
+  disabled,
+  onRemove,
+}: {
+  name: string;
+  openCards: number;
+  disabled: boolean;
+  onRemove: () => void;
+}) {
+  const reasonId = useId();
+  const blocked = openCards > 0;
+  const reason = `"${name}" still holds ${cardCount(openCards)}. Move them to another stage before removing it.`;
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-destructive"
+            aria-label={`Remove ${name}`}
+            aria-disabled={blocked || undefined}
+            aria-describedby={blocked ? reasonId : undefined}
+            disabled={disabled}
+            onClick={() => {
+              if (!blocked) onRemove();
+            }}
+          />
+        }
       >
         <Trash2Icon aria-hidden />
-      </Button>
-    </li>
+        {blocked ? (
+          <span id={reasonId} className="sr-only">
+            {reason}
+          </span>
+        ) : null}
+      </TooltipTrigger>
+      {blocked ? <TooltipPopup>{reason}</TooltipPopup> : null}
+    </Tooltip>
   );
 }

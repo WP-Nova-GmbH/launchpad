@@ -20,7 +20,7 @@ import {
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { Board, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
 import { useEffect, useId, useState } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { workflowVmModelState } from "../settings/workflowModels";
@@ -32,7 +32,7 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { WorkflowVmBaseBranch } from "../workflows/WorkflowVmBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { StageEditor, stageDefinition } from "./StageEditor";
-import { StageList } from "./StageList";
+import { StageList, openCardCounts } from "./StageList";
 import { useFieldFocus, type RegisterField } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
 
@@ -124,11 +124,13 @@ export function BoardEditor({
   call,
   store,
   board,
+  cards,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   board: Board;
+  cards: ReadonlyArray<BoardCardSummary>;
 }) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
@@ -172,6 +174,7 @@ export function BoardEditor({
       <div className="grid gap-4 md:grid-cols-[minmax(0,16rem)_minmax(0,1fr)]">
         <StageList
           draft={draft}
+          openCards={openCardCounts(cards)}
           selectedStageId={selected?.stageId ?? null}
           problemStageId={shownProblem?.stageId ?? null}
           disabled={saving}
