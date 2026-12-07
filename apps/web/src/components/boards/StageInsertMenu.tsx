@@ -2,10 +2,10 @@ import { workflowPublishingPrerequisites, type WorkflowStep } from "@t3tools/con
 import {
   AlertCircleIcon,
   BotIcon,
-  GitBranchIcon,
   MessageSquareIcon,
   MessagesSquareIcon,
   PlusIcon,
+  UploadIcon,
   UserRoundCheckIcon,
 } from "lucide-react";
 import { Fragment, useId, useRef } from "react";
@@ -20,7 +20,7 @@ export const stepKindIcons = {
   conversation: MessagesSquareIcon,
   input: MessageSquareIcon,
   review: UserRoundCheckIcon,
-  push: GitBranchIcon,
+  push: UploadIcon,
   open_pull_request: PullRequestGlyph.pullRequest,
 } satisfies Record<StepKind, unknown>;
 
