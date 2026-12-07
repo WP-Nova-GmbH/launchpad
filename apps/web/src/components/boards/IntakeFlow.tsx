@@ -2,7 +2,7 @@ import type { IntakeForm } from "@t3tools/client-runtime/relay/board";
 import { ArrowRightIcon } from "lucide-react";
 import type { ReactNode, Ref } from "react";
 import { Badge } from "../ui/badge";
-import type { IntakeNames } from "./IntakePickers";
+import type { IntakeNames } from "./intakeNames";
 import styles from "./stageFlow.module.css";
 
 function FlowCard({

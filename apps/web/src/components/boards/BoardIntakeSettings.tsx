@@ -4,6 +4,7 @@ import {
   boardEditorKey,
   intakeFormOf,
   openIntakeEditor,
+  setLandingStage,
   stageDisplayName,
   updateBoardIntakeEditors,
   type BoardDraft,
@@ -15,25 +16,21 @@ import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-sessi
 import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, type ReactNode, type Ref } from "react";
+import { useCallback, useEffect, useId, type ReactNode, type Ref } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
+import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { changeIntakeEditor } from "./BoardSaveBar";
 import { IntakeFlow } from "./IntakeFlow";
 import type { RegisterField } from "./useFieldFocus";
-import {
-  IntakePickers,
-  LandsIn,
-  useIntakeNames,
-  type Grants,
-  type IntakeNames,
-  type PickerAccess,
-} from "./IntakePickers";
+import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
+import { useIntakeNames, type IntakeNames } from "./intakeNames";
 
 type IntakeFrame = {
   readonly scope: WorkflowScope;
@@ -333,5 +330,44 @@ function IntakeSwitch({
       <Switch size="sm" checked={enabled} disabled={disabled} onCheckedChange={onChange} />
       Create cards from Linear issues
     </label>
+  );
+}
+
+function LandsIn({
+  draft,
+  disabled,
+  onChange,
+}: {
+  draft: BoardDraft;
+  disabled: boolean;
+  onChange: (draft: BoardDraft) => void;
+}) {
+  const id = useId();
+  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  return (
+    <div className="grid gap-1.5">
+      <Label id={id}>Lands in</Label>
+      <Select
+        value={draft.landingStageId}
+        disabled={disabled}
+        onValueChange={(value) => {
+          if (typeof value === "string") onChange(setLandingStage(draft, value));
+        }}
+      >
+        <SelectTrigger aria-labelledby={id} aria-describedby={`${id}-help`}>
+          <SelectValue>{landing ? stageDisplayName(landing.name) : "Choose a stage"}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {draft.stages.map((stage) => (
+            <SelectItem key={stage.stageId} value={stage.stageId}>
+              {stageDisplayName(stage.name)}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      <p id={`${id}-help`} className="text-xs text-muted-foreground">
+        New cards from Linear start here. You can also drag the intake arrow onto a stage.
+      </p>
+    </div>
   );
 }
