@@ -2,9 +2,9 @@ import type { BoardStage } from "@t3tools/contracts/boards";
 import { isAutomaticWorkflowStep, type WorkflowStep } from "@t3tools/contracts/workflows";
 import type { BoardDraft } from "./draft.ts";
 
-export type BoardMapSide = "above" | "below";
+type BoardMapSide = "above" | "below";
 
-export interface BoardMapSpan {
+interface BoardMapSpan {
   readonly from: string;
   readonly to: string;
   readonly fromIndex: number;
@@ -94,7 +94,7 @@ export function boardRouteLayout(draft: BoardDraft): BoardRouteLayout {
   };
 }
 
-export type StepActor = "agent" | "person" | "action";
+type StepActor = "agent" | "person" | "action";
 
 const actorOf = (step: WorkflowStep): StepActor =>
   step.kind === "action" ? "action" : isAutomaticWorkflowStep(step) ? "agent" : "person";

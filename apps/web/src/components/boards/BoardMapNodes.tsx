@@ -40,7 +40,7 @@ function stageSummary(stage: BoardStage) {
   return description || steps;
 }
 
-export type StageFacts = {
+type StageFacts = {
   readonly count: number;
   readonly landing: boolean;
   readonly problem: boolean;

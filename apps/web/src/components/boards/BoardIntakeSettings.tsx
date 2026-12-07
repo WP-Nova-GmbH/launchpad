@@ -35,7 +35,7 @@ import {
   type PickerAccess,
 } from "./IntakePickers";
 
-export type IntakeFrame = {
+type IntakeFrame = {
   readonly scope: WorkflowScope;
   readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
   readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
@@ -81,7 +81,7 @@ export function useIntakeSources(scope: WorkflowScope) {
   return { ...sources, grants };
 }
 
-export type IntakeSources = ReturnType<typeof useIntakeSources>;
+type IntakeSources = ReturnType<typeof useIntakeSources>;
 
 export function BoardIntakeSettings({
   frame,

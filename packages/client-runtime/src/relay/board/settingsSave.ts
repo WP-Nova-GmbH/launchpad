@@ -7,14 +7,14 @@ import {
   stageDisplayName,
   type BoardDraft,
 } from "./draft.ts";
-import type { BoardEditor, settleBoardSave } from "./editorState.ts";
+import type { BoardEditor, BoardSaveOutcome } from "./editorState.ts";
 import {
   completeIntakeForm,
   intakeFormOf,
   intakeFormProblem,
   sameIntakeForm,
   type BoardIntakeEditor,
-  type settleIntakeSave,
+  type IntakeSaveOutcome,
 } from "./intakeDraft.ts";
 import { boardRequestError, isBoardConflict } from "./operations.ts";
 
@@ -24,10 +24,7 @@ export interface BoardSettingsCalls {
   readonly saveIntake: (payload: SaveBoardIntake) => Promise<BoardSnapshot>;
 }
 
-export type BoardSaveOutcome = Parameters<typeof settleBoardSave>[1];
-export type IntakeSaveOutcome = Parameters<typeof settleIntakeSave>[1];
-
-export interface BoardSettingsSave {
+interface BoardSettingsSave {
   readonly board: BoardSaveOutcome | null;
   readonly intake: IntakeSaveOutcome | null;
   readonly snapshot: BoardSnapshot | null;

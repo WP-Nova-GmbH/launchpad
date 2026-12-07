@@ -49,13 +49,12 @@ export function openBoardEditor(editor: BoardEditor | undefined, board: Board): 
   return { baseline: board, draft: boardDraftOf(board), saving: false, error: null, latest: null };
 }
 
-export function settleBoardSave(
-  editor: BoardEditor,
-  outcome:
-    | { readonly kind: "saved"; readonly board: Board }
-    | { readonly kind: "stale"; readonly latest: Board | null; readonly error: string }
-    | { readonly kind: "refused"; readonly error: string },
-): BoardEditor {
+export type BoardSaveOutcome =
+  | { readonly kind: "saved"; readonly board: Board }
+  | { readonly kind: "stale"; readonly latest: Board | null; readonly error: string }
+  | { readonly kind: "refused"; readonly error: string };
+
+export function settleBoardSave(editor: BoardEditor, outcome: BoardSaveOutcome): BoardEditor {
   if (outcome.kind === "saved")
     return {
       baseline: outcome.board,

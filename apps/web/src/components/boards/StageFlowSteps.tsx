@@ -117,7 +117,7 @@ function StepNode({
   );
 }
 
-export type FlowStepsProps = {
+type FlowStepsProps = {
   steps: ReadonlyArray<WorkflowStep>;
   selectedStepId: string | null;
   warningFor: (step: WorkflowStep) => string | undefined;
