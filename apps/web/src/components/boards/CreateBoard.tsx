@@ -28,11 +28,11 @@ export function NoBoard({
   store: PolledStore<BoardSnapshot>;
   canEdit: boolean;
 }) {
-  const [pending, setPending] = useState<CreateBoard["kind"] | null>(null);
+  const [pending, setPending] = useState<CreateBoard | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copying, setCopying] = useState(false);
   const create = async (payload: CreateBoard) => {
-    setPending(payload.kind);
+    setPending(payload);
     setError(null);
     try {
       const created = await call((client, token) =>
@@ -60,14 +60,23 @@ export function NoBoard({
           </p>
         </div>
       </div>
-      {error ? <WorkflowAlert title="Could not create the board">{error}</WorkflowAlert> : null}
+      {error && !copying ? (
+        <WorkflowAlert title="Could not create the board">{error}</WorkflowAlert>
+      ) : null}
       {canEdit ? (
         <div className="flex flex-wrap gap-2">
           <Button disabled={pending !== null} onClick={() => void create({ kind: "empty" })}>
             <PlusIcon aria-hidden />
             Create board
           </Button>
-          <Button variant="outline" disabled={pending !== null} onClick={() => setCopying(true)}>
+          <Button
+            variant="outline"
+            disabled={pending !== null}
+            onClick={() => {
+              setError(null);
+              setCopying(true);
+            }}
+          >
             <CopyIcon aria-hidden />
             Copy from repository
           </Button>
@@ -77,9 +86,12 @@ export function NoBoard({
         open={copying}
         accountId={scope.accountId}
         repositoryId={scope.repositoryId}
-        pending={pending === "copy"}
+        copyingFrom={pending?.kind === "copy" ? pending.repositoryId : null}
         error={copying ? error : null}
-        onClose={() => setCopying(false)}
+        onClose={() => {
+          setCopying(false);
+          setError(null);
+        }}
         onCopy={(repositoryId) => void create({ kind: "copy", repositoryId })}
       />
     </div>
@@ -90,7 +102,7 @@ function CopyBoardDialog({
   open,
   accountId,
   repositoryId,
-  pending,
+  copyingFrom,
   error,
   onClose,
   onCopy,
@@ -98,7 +110,7 @@ function CopyBoardDialog({
   open: boolean;
   accountId: string;
   repositoryId: string;
-  pending: boolean;
+  copyingFrom: string | null;
   error: string | null;
   onClose: () => void;
   onCopy: (repositoryId: string) => void;
@@ -119,7 +131,7 @@ function CopyBoardDialog({
           <CopySources
             choices={choices}
             loadError={loadError}
-            pending={pending}
+            copyingFrom={copyingFrom}
             onRetry={() => void refresh()}
             onCopy={onCopy}
           />
@@ -142,13 +154,13 @@ function CopyBoardDialog({
 function CopySources({
   choices,
   loadError,
-  pending,
+  copyingFrom,
   onRetry,
   onCopy,
 }: {
   choices: ReadonlyArray<BoardSource> | null;
   loadError: string | null;
-  pending: boolean;
+  copyingFrom: string | null;
   onRetry: () => void;
   onCopy: (repositoryId: string) => void;
 }) {
@@ -188,10 +200,17 @@ function CopySources({
           <Button
             size="sm"
             variant="outline"
-            disabled={pending}
+            disabled={copyingFrom !== null}
             onClick={() => onCopy(source.repositoryId)}
           >
-            Copy
+            {copyingFrom === source.repositoryId ? (
+              <>
+                <Spinner aria-hidden />
+                Copying…
+              </>
+            ) : (
+              "Copy"
+            )}
           </Button>
         </li>
       ))}
