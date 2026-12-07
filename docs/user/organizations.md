@@ -211,10 +211,19 @@ workflows were not carried over, and workflows that could not become stages are 
 board's **Settings** with the reason. The board's **Earlier runs** keeps the repository's runs
 from before boards readable, newest first, for everyone who can see the board.
 
-The board's **Settings** edit its stages. A stage without steps holds cards until someone moves
-them. A stage with steps runs them on a VM when a card arrives, then the agent sends the card to
-one of the stage's routes, or to its default route. New cards start in the landing stage. If
-someone saves the board while you edit, reload and choose whether to keep your edits.
+The board's **Settings** show the board as a map: **Linear intake** first, then each stage and its
+routes. Select a stage to edit its name and steps in its flow. Use **+** to add a step and select a
+step to edit it beside the flow. Under **Then the card moves to**, add routes with **+ Route** and
+choose the default from a route's menu. Drag stages on the map, or steps by their handle, to reorder
+them; their menus offer the same moves.
+
+A stage without steps holds cards until someone moves them. A stage with steps runs them on a VM
+when a card arrives, then the agent sends the card to one of the stage's routes, or to its default
+route. New cards start in the landing stage: drag the intake arrow onto another stage, or select
+**Linear intake** and choose **Lands in**.
+
+Changes to stages and intake wait in a bar at the bottom until you choose **Save**, which stores
+them all. If someone saves the board while you edit, reload and choose whether to keep your edits.
 
 **Intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
 any labels it must have, and optionally an In Progress status the issue moves to when an agent
