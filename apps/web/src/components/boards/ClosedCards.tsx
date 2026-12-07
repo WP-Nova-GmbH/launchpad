@@ -52,9 +52,7 @@ export function ClosedCards({
           ))}
         </ul>
       ) : state.loaded && !state.error ? (
-        <p className="text-sm text-muted-foreground">
-          Cards whose Linear issue is done or canceled show up here.
-        </p>
+        <p className="text-sm text-muted-foreground">Closed cards show up here.</p>
       ) : null}
       {state.error ? (
         <WorkflowAlert
