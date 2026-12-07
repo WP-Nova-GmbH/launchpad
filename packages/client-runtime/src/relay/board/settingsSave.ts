@@ -80,7 +80,6 @@ async function saveIntakeForm(
     const outcome: IntakeSaveOutcome = {
       kind: "saved",
       saved: snapshot.board ? intakeFormOf(snapshot.board, grantId) : editor.draft,
-      revision: snapshot.board?.revision ?? null,
     };
     return { outcome, snapshot };
   } catch (cause) {

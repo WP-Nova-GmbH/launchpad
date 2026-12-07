@@ -85,7 +85,7 @@ describe("saving board settings", () => {
       intake: { grantId: "grant", ...filledIntake },
     });
     expect(result.board).toMatchObject({ kind: "saved", board: { revision: 4 } });
-    expect(result.intake).toMatchObject({ kind: "saved", revision: 5, saved: filledIntake });
+    expect(result.intake).toMatchObject({ kind: "saved", saved: filledIntake });
     expect(result.snapshot?.board?.revision).toBe(5);
   });
 

@@ -179,6 +179,7 @@ describe("board draft", () => {
   it("sets the landing stage and base branch, and notices any change", () => {
     expect(setLandingStage(draft, "review").landingStageId).toBe("review");
     expect(setLandingStage(draft, "missing")).toBe(draft);
+    expect(setLandingStage(draft, draft.landingStageId)).toBe(draft);
     expect(normalizedBoardDraft(setBaseBranch(draft, "  main ")).baseBranch).toBe("main");
     expect(boardDraftError(setBaseBranch(draft, "  "))).toBe("Enter a base branch name.");
     expect(boardDraftProblem(setBaseBranch(draft, "  "))).toMatchObject({ field: "baseBranch" });

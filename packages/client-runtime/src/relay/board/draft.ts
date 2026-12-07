@@ -156,7 +156,7 @@ export const setDefaultRoute = (draft: BoardDraft, stageId: string, routeId: str
   );
 
 export const setLandingStage = (draft: BoardDraft, stageId: string): BoardDraft =>
-  draft.stages.some((stage) => stage.stageId === stageId)
+  draft.landingStageId !== stageId && draft.stages.some((stage) => stage.stageId === stageId)
     ? { ...draft, landingStageId: stageId }
     : draft;
 

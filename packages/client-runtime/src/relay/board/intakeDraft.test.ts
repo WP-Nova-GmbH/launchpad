@@ -2,7 +2,6 @@ import type { BoardIntake } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
 import { hasUnsavedBoardWork } from "./editorState.ts";
 import {
-  discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
@@ -58,13 +57,10 @@ describe("intake draft", () => {
     expect(refreshed.draft.teamId).toBe("platform");
     const saved = settleIntakeSave(
       { ...refreshed, saving: true },
-      { kind: "saved", saved: refreshed.draft, revision: 9 },
+      { kind: "saved", saved: refreshed.draft },
     );
-    expect(saved).toMatchObject({ error: null, savedRevision: 9, draft: refreshed.draft });
+    expect(saved).toMatchObject({ error: null, draft: refreshed.draft });
     expect(intakeEditorDirty(saved)).toBe(false);
-    const discarded = discardIntakeDraft(refreshed, form(intakeChanged));
-    expect(intakeEditorDirty(discarded)).toBe(false);
-    expect(discarded).toMatchObject({ error: null, draft: form(intakeChanged) });
   });
 
   it("names the first missing choice that keeps intake from saving", () => {

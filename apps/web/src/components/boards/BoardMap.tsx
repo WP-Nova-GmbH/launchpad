@@ -222,9 +222,7 @@ function useMapDrag(draft: BoardDraft, onChange: (draft: BoardDraft) => void) {
     const next =
       kindOf(active) === "stage"
         ? placeStage(draft, String(active.id), index)
-        : stageId === draft.landingStageId
-          ? draft
-          : setLandingStage(draft, stageId);
+        : setLandingStage(draft, stageId);
     if (next !== draft) onChange(next);
   };
   return {

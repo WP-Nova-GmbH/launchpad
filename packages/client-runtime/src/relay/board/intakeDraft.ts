@@ -11,7 +11,6 @@ export interface BoardIntakeEditor {
   readonly draft: IntakeForm;
   readonly saving: boolean;
   readonly error: string | null;
-  readonly savedRevision: number | null;
 }
 
 export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
@@ -68,26 +67,15 @@ export function openIntakeEditor(
     draft: saved,
     saving: false,
     error: editor?.error ?? null,
-    savedRevision: editor?.savedRevision ?? null,
   };
-}
-
-export function discardIntakeDraft(editor: BoardIntakeEditor, saved: IntakeForm) {
-  return { ...openIntakeEditor(undefined, saved), savedRevision: editor.savedRevision };
 }
 
 export function settleIntakeSave(
   editor: BoardIntakeEditor,
   outcome:
-    | { readonly kind: "saved"; readonly saved: IntakeForm; readonly revision: number | null }
+    | { readonly kind: "saved"; readonly saved: IntakeForm }
     | { readonly kind: "refused"; readonly error: string },
 ): BoardIntakeEditor {
   if (outcome.kind === "refused") return { ...editor, saving: false, error: outcome.error };
-  return {
-    baseline: outcome.saved,
-    draft: outcome.saved,
-    saving: false,
-    error: null,
-    savedRevision: outcome.revision,
-  };
+  return openIntakeEditor(undefined, outcome.saved);
 }
