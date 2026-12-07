@@ -211,7 +211,7 @@ function useBoardCard(repositoryId: RelayRepositoryId, cardId: string) {
     boardError: board?.error ?? null,
     refreshing,
     refresh,
-    refreshCard: () => stores?.card.refresh(),
+    reloadCard: () => stores?.card.invalidate(),
   };
 }
 
@@ -226,7 +226,7 @@ export function BoardCardScreen(props: Props) {
   const card = useBoardCard(repositoryId, cardId);
   const { call, snapshot, summary, value, error, refreshing, refresh } = card;
   const personName = useMemberNames(call);
-  const actions = useCardActions(call, card.boardStore, repositoryId, card.refreshCard);
+  const actions = useCardActions(call, card.boardStore, repositoryId, card.reloadCard);
   const openJob = (jobId: string) => {
     if (isPreviousRoute(navigation.getState(), "SettingsWorkflowJobs", { repositoryId, jobId }))
       navigation.goBack();

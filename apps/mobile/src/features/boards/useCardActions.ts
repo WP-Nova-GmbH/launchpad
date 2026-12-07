@@ -51,7 +51,7 @@ export function useCardActions(
   call: BoardCall | null,
   store: PolledStore<BoardSnapshot> | null,
   repositoryId: RelayRepositoryId,
-  refreshCard: () => Promise<void> | undefined,
+  reloadCard: () => Promise<void> | undefined,
 ) {
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<CardNotice | null>(null);
@@ -64,7 +64,7 @@ export function useCardActions(
     setNotice(null);
     const settled = await settleChange(outcomes, change);
     setNotice(settled.notice);
-    await Promise.all([board.refresh(), refreshCard()]);
+    await Promise.all([board.refresh(), reloadCard()]);
     setPending(false);
     AccessibilityInfo.announceForAccessibility(settled.announcement);
   };

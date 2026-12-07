@@ -84,6 +84,26 @@ describe("polled board store", () => {
     }
   });
 
+  it("reads again after an invalidation instead of settling with a read from before it", async () => {
+    const before = snapshot(stages, [card("1", "implement")]);
+    const after = snapshot(stages, [card("1", "done", { revision: 2 })]);
+    const earlier = deferred<BoardSnapshot>();
+    const later = deferred<BoardSnapshot>();
+    const { store, read } = boardStore([earlier.promise, later.promise]);
+    const stop = store.watch();
+    try {
+      void store.refresh();
+      const invalidated = store.invalidate();
+      later.resolve(after);
+      earlier.resolve(before);
+      await invalidated;
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(store.getSnapshot()).toEqual({ value: after, pending: false, error: null });
+    } finally {
+      stop();
+    }
+  });
+
   it("keeps the last board and reports an error when a poll fails", async () => {
     const initial = snapshot(stages, []);
     const { store } = boardStore([Promise.resolve(initial), Promise.reject(new Error("offline"))]);

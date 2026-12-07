@@ -12,6 +12,7 @@ export interface PolledStore<A> {
   readonly getSnapshot: () => PolledState<A>;
   readonly subscribe: (listener: () => void) => () => void;
   readonly refresh: () => Promise<void> | undefined;
+  readonly invalidate: () => Promise<void> | undefined;
   readonly update: (change: (value: A) => A) => void;
   readonly watch: () => () => void;
 }
@@ -54,6 +55,10 @@ export function createPolledStore<A>(
     request = { generation: mine, promise };
     return promise;
   };
+  const invalidate = () => {
+    generation++;
+    return refresh();
+  };
   return {
     getSnapshot: () => state,
     subscribe(listener) {
@@ -63,6 +68,7 @@ export function createPolledStore<A>(
       };
     },
     refresh,
+    invalidate,
     update(change) {
       if (state.value === null) return;
       generation++;
