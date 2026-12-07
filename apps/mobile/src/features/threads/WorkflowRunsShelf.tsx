@@ -6,7 +6,11 @@ import {
   readActiveWorkflowRunsPage,
   type ManagedRelaySession,
 } from "@t3tools/client-runtime/relay";
-import { attentionReason, workflowRunsTitle } from "@t3tools/client-runtime/relay/board";
+import {
+  attentionCardTitle,
+  attentionReason,
+  workflowRunsTitle,
+} from "@t3tools/client-runtime/relay/board";
 import { workflowRunStatus } from "@t3tools/client-runtime/relay/workflow-session";
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
 import type { ActiveWorkflowRun } from "@t3tools/contracts/workflows";
@@ -111,7 +115,7 @@ function AttentionCardRow(props: {
             sidebar ? "text-drawer-foreground" : "text-foreground",
           )}
         >
-          {card.issueIdentifier} · {card.title}
+          {attentionCardTitle(card)}
         </Text>
         <Text
           numberOfLines={1}

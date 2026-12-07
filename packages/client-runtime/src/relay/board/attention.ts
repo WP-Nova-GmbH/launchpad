@@ -15,6 +15,9 @@ export function attentionReason(card: Pick<BoardAttentionCard, "stopReason" | "j
   return WAITING_FOR_YOU;
 }
 
+export const attentionCardTitle = (card: Pick<BoardAttentionCard, "issueIdentifier" | "title">) =>
+  [card.issueIdentifier, card.title].filter(Boolean).join(" · ");
+
 export interface AttentionStageGroup {
   readonly stageId: string;
   readonly stageName: string;

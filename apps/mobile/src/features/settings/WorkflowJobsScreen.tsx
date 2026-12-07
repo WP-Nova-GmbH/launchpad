@@ -1292,6 +1292,7 @@ function WorkflowJobsContent(props: Props) {
                 <SettingsRow
                   icon="link"
                   label="Published branch"
+                  external
                   onPress={() => void Linking.openURL(publishedBranchUrl)}
                 />
               ) : null}
@@ -1299,6 +1300,7 @@ function WorkflowJobsContent(props: Props) {
                 <SettingsRow
                   icon="link"
                   label="Pull request"
+                  external
                   onPress={() => void Linking.openURL(publishedPullRequestUrl)}
                 />
               ) : null}
@@ -1312,6 +1314,7 @@ function WorkflowJobsContent(props: Props) {
                 <SettingsRow
                   icon="link"
                   label="Pull request"
+                  external
                   value={publishedPullRequestUrl}
                   onPress={() => void Linking.openURL(publishedPullRequestUrl)}
                 />

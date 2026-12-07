@@ -44,7 +44,17 @@ export function MoveCardMenu({
   disabled: boolean;
   onMove: (stage: BoardStage) => void;
 }) {
-  if (disabled || targets.length === 0) return <MoveRow disabled />;
+  if (disabled || targets.length === 0)
+    return (
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel="Move to another stage"
+        accessibilityState={{ disabled: true }}
+      >
+        <MoveRow disabled />
+      </View>
+    );
   const actions = targets.map((stage): MenuAction => ({ id: stage.stageId, title: stage.name }));
   return (
     <ControlPillMenu

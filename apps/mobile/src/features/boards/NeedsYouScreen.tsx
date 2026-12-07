@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import {
+  attentionCardTitle,
   attentionReason,
   groupAttentionCards,
   type AttentionRepositoryGroup,
@@ -43,7 +44,7 @@ function RepositoryGroup({
             <SettingsRow
               key={card.cardId}
               icon={attentionIcon(card)}
-              label={`${card.issueIdentifier} · ${card.title}`}
+              label={attentionCardTitle(card)}
               subtitle={`${attentionReason(card)} · ${sinceLabel(card.since, now)}`}
               onPress={() =>
                 navigation.navigate(
@@ -93,7 +94,7 @@ export function NeedsYouScreen() {
           <BoardSignIn message="Sign in to Launchpad to see cards that need you." />
         ) : null}
         {state?.error ? (
-          <ErrorBanner title="Could not refresh" message={state.error}>
+          <ErrorBanner {...(list ? { title: "Could not refresh" } : {})} message={state.error}>
             <MaterialButton label="Retry" onPress={() => void refresh()} />
           </ErrorBanner>
         ) : null}

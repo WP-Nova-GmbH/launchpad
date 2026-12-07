@@ -39,10 +39,12 @@ function CardHeader({ detail, stageName }: { detail: BoardCardDetail; stageName?
   return (
     <View className="gap-1 px-1">
       <Text accessibilityRole="header" className="text-2xl font-t3-bold text-foreground">
-        {card.issue.title}
+        {card.issue.title || card.issue.identifier}
       </Text>
       <Text className="text-sm text-foreground-muted">
-        {card.issue.identifier} · {card.state === "closed" ? "Closed" : (stageName ?? "")}
+        {[card.issue.identifier, card.state === "closed" ? "Closed" : stageName]
+          .filter(Boolean)
+          .join(" · ")}
       </Text>
     </View>
   );
@@ -147,6 +149,7 @@ function CurrentState({
         <SettingsRow
           icon="link"
           label="Open in Linear"
+          external
           onPress={() => void Linking.openURL(card.issue.url)}
         />
       </SettingsSection>

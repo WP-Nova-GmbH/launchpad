@@ -1,6 +1,11 @@
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
-import { attentionReason, groupAttentionCards, workflowRunsTitle } from "./attention.ts";
+import {
+  attentionCardTitle,
+  attentionReason,
+  groupAttentionCards,
+  workflowRunsTitle,
+} from "./attention.ts";
 
 const repositories = { web: "Web app", api: "API" } as const;
 const stages = { todo: 0, implement: 1, review: 2 } as const;
@@ -66,6 +71,14 @@ describe("cards that need a person", () => {
     expect(reason(null, "awaiting_input")).toBe("Input waiting");
     expect(reason(null, "preparing")).toBe("Waiting for you");
     expect(reason(null, null)).toBe("Waiting for you");
+  });
+
+  it("titles a card by whichever of its issue key and title it has", () => {
+    expect(attentionCardTitle({ issueIdentifier: "ENG-1", title: "Fix login" })).toBe(
+      "ENG-1 · Fix login",
+    );
+    expect(attentionCardTitle({ issueIdentifier: "ENG-1", title: "" })).toBe("ENG-1");
+    expect(attentionCardTitle({ issueIdentifier: "", title: "Fix login" })).toBe("Fix login");
   });
 });
 

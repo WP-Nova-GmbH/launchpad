@@ -17,6 +17,7 @@ export function SettingsRow(props: {
   readonly value?: string;
   readonly subtitle?: string;
   readonly valuePosition?: "below" | "trailing";
+  readonly external?: boolean;
   readonly target?: SettingsSheetTarget;
   readonly fullScreenTarget?: SettingsLegalDocumentTarget;
   readonly onPress?: () => void;
@@ -29,6 +30,7 @@ export function SettingsRow(props: {
         title={props.label}
         subtitle={props.subtitle ?? (props.valuePosition === "trailing" ? undefined : props.value)}
         accessibilityLabel={[props.label, props.subtitle, props.value].filter(Boolean).join(", ")}
+        accessibilityRole={props.external ? "link" : "button"}
         trailing={
           props.valuePosition === "trailing" && props.value ? (
             <View
@@ -37,6 +39,8 @@ export function SettingsRow(props: {
               <Text className="shrink text-sm text-foreground-muted">{props.value}</Text>
               <SymbolView name="chevron.right" size={16} tintColorClassName="accent-chevron" />
             </View>
+          ) : props.external ? (
+            <SymbolView name="arrow.up.right" size={16} tintColorClassName="accent-chevron" />
           ) : undefined
         }
         disabled={props.disabled}
@@ -94,7 +98,7 @@ export function SettingsRow(props: {
         </View>
       </>
       <SymbolView
-        name="chevron.right"
+        name={props.external ? "arrow.up.right" : "chevron.right"}
         size={16}
         tintColorClassName="accent-chevron"
         type="monochrome"
@@ -139,7 +143,7 @@ export function SettingsRow(props: {
   return (
     <Pressable
       accessibilityLabel={[props.label, props.subtitle, props.value].filter(Boolean).join(", ")}
-      accessibilityRole="button"
+      accessibilityRole={props.external ? "link" : "button"}
       disabled={props.disabled}
       onPress={props.onPress}
     >
