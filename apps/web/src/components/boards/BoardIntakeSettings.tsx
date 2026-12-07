@@ -65,13 +65,13 @@ export function BoardIntakeSettings({
     return (
       <>
         {sourcesError}
-        <MissingGrant needsGrant={needsGrant} />
+        <MissingGrant needsGrant={needsGrant} granted={false} />
       </>
     );
   return (
     <>
       {sourcesError}
-      {offOnly || needsGrant ? <MissingGrant needsGrant={needsGrant} /> : null}
+      {offOnly || needsGrant ? <MissingGrant needsGrant={needsGrant} granted={!offOnly} /> : null}
       <IntakeSettingsForm
         scope={scope}
         call={call}
@@ -112,7 +112,14 @@ function SourcesError({
   );
 }
 
-function MissingGrant({ needsGrant }: { needsGrant: boolean }) {
+function MissingGrant({ needsGrant, granted }: { needsGrant: boolean; granted: boolean }) {
+  if (granted)
+    return (
+      <WorkflowAlert title="Intake lost its Linear access" variant="warning">
+        The Linear connection intake used is no longer allowed for this repository. Choose a Linear
+        workspace below, pick the team and statuses again, and save.
+      </WorkflowAlert>
+    );
   return (
     <WorkflowAlert
       title={
@@ -131,8 +138,9 @@ function MissingGrant({ needsGrant }: { needsGrant: boolean }) {
         </Button>
       }
     >
-      An organization admin must grant this repository access to a Linear workspace before issues
-      can become cards.
+      {needsGrant
+        ? "An organization admin must allow a Linear connection for this repository again before issues can become cards."
+        : "An organization admin must grant this repository access to a Linear workspace before issues can become cards."}
     </WorkflowAlert>
   );
 }
@@ -219,6 +227,7 @@ function IntakeSettingsForm({
   if (!editor) return <Spinner />;
   const { draft: form, saving, error } = editor;
   const dirty = intakeEditorDirty(editor);
+  const grantAvailable = grants.some(({ grant }) => grant.grantId === form.grantId);
   const edit = (patch: Partial<IntakeForm>) =>
     change((current) => ({ ...current, draft: { ...current.draft, ...patch }, error: null }));
   const pickerProps: PickerAccess = {
@@ -249,14 +258,20 @@ function IntakeSettingsForm({
         Create cards from Linear issues
       </label>
       {offOnly ? null : (
-        <IntakePickers grants={grants} pickerProps={pickerProps} form={form} edit={edit} />
+        <IntakePickers
+          grants={grants}
+          grantAvailable={grantAvailable}
+          pickerProps={pickerProps}
+          form={form}
+          edit={edit}
+        />
       )}
       <IntakeFooter
         board={board}
         saved={!dirty && editor.savedRevision === board.revision}
         saving={saving}
         dirty={dirty}
-        canSave={completeIntakeForm(form) !== null && (!offOnly || !form.enabled)}
+        canSave={completeIntakeForm(form) !== null && (grantAvailable || !form.enabled)}
         onDiscard={() =>
           change((current) => discardIntakeDraft(current, intakeFormOf(board, grantId)))
         }

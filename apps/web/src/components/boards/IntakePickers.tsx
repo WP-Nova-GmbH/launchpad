@@ -24,18 +24,20 @@ export type Grants = WorkflowRepositorySources["sources"];
 
 export function IntakePickers({
   grants,
+  grantAvailable,
   pickerProps,
   form,
   edit,
 }: {
   grants: Grants;
+  grantAvailable: boolean;
   pickerProps: PickerAccess;
   form: IntakeForm;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
     <>
-      {grants.length > 1 ? (
+      {grants.length > 1 || !grantAvailable ? (
         <WorkspaceSelect
           grants={grants}
           value={form.grantId}
@@ -44,14 +46,20 @@ export function IntakePickers({
           }
         />
       ) : null}
-      <MetadataPicker
-        {...pickerProps}
-        kind="teams"
-        label="Team"
-        value={form.teamId}
-        onChoose={(teamId) => edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })}
-      />
-      {form.teamId ? <TeamPickers pickerProps={pickerProps} form={form} edit={edit} /> : null}
+      {grantAvailable ? (
+        <>
+          <MetadataPicker
+            {...pickerProps}
+            kind="teams"
+            label="Team"
+            value={form.teamId}
+            onChoose={(teamId) =>
+              edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
+            }
+          />
+          {form.teamId ? <TeamPickers pickerProps={pickerProps} form={form} edit={edit} /> : null}
+        </>
+      ) : null}
     </>
   );
 }

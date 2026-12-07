@@ -182,7 +182,8 @@ connection available to a repository. This workflow connection is separate from 
 issue-tracker connection in the composer.
 
 Repository maintainers choose an allowed connection in their board's [intake](#boards). After a
-repository's access is withdrawn, an organization admin must grant it again.
+repository's access is withdrawn, an organization admin must grant it again, and a maintainer then
+chooses the connection again in the board's intake.
 
 An organization admin can reconnect the same Linear workspace and keep the repository grants.
 Disconnect removes Launchpad's authorization and blocks new cards and starts. Work already

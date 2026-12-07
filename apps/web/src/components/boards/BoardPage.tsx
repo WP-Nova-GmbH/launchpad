@@ -117,6 +117,7 @@ export function BoardPage({
           snapshot={snapshot}
           view={view}
           actions={actions}
+          organizationAdmin={organizationAdmin}
           go={go}
         />
       ) : state.error ? null : (
@@ -199,6 +200,7 @@ function BoardContent({
   snapshot,
   view,
   actions,
+  organizationAdmin,
   go,
 }: {
   scope: WorkflowScope;
@@ -208,6 +210,7 @@ function BoardContent({
   snapshot: BoardSnapshot;
   view: Exclude<BoardView, "earlier">;
   actions: ReturnType<typeof useCardActions>;
+  organizationAdmin: boolean;
   go: (search: BoardSearch) => void;
 }) {
   if (!snapshot.board)
@@ -224,7 +227,11 @@ function BoardContent({
     );
   return (
     <>
-      <BoardNotices snapshot={snapshot} onSettings={() => go({ view: "settings" })} />
+      <BoardNotices
+        snapshot={snapshot}
+        organizationAdmin={organizationAdmin}
+        onSettings={() => go({ view: "settings" })}
+      />
       <BoardLanes
         snapshot={snapshot}
         pendingCardIds={actions.pendingCardIds}
@@ -361,11 +368,18 @@ function BoardViewSwitch({
   );
 }
 
+const lostAccessNotice = (organizationAdmin: boolean) =>
+  organizationAdmin
+    ? "New Linear issues no longer become cards because this repository lost its Linear access. Allow a Linear connection for it again under Workflow sources, then choose that connection in Intake settings."
+    : "New Linear issues no longer become cards because this repository lost its Linear access. Ask an organization admin to allow a Linear connection for it again, then choose that connection in Intake settings.";
+
 function BoardNotices({
   snapshot,
+  organizationAdmin,
   onSettings,
 }: {
   snapshot: BoardSnapshot;
+  organizationAdmin: boolean;
   onSettings: () => void;
 }) {
   const intake = intakeNotice(snapshot);
@@ -394,7 +408,9 @@ function BoardNotices({
             </Button>
           }
         >
-          New Linear issues do not become cards until intake is on.
+          {intake === "needs_grant"
+            ? lostAccessNotice(organizationAdmin)
+            : "New Linear issues do not become cards until intake is on."}
         </WorkflowAlert>
       ) : null}
     </>
