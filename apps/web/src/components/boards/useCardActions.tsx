@@ -68,6 +68,7 @@ export function useCardActions({
   onChanged?: () => void;
 }) {
   const [confirm, setConfirm] = useState<PendingMove | null>(null);
+  const [confirming, setConfirming] = useState(false);
   const [pendingCardIds, setPendingCardIds] = useState<ReadonlySet<string>>(new Set());
   const { repositoryId } = scope;
   const settle = async (
@@ -94,8 +95,12 @@ export function useCardActions({
   const requestMove = (card: BoardCardSummary, stage: BoardStage) => {
     if (pendingCardIds.has(card.cardId) || card.stageId === stage.stageId) return;
     const cancels = moveCancellation(card);
-    if (cancels) setConfirm({ card, stage, cancels });
-    else void send(card, stage.stageId, false);
+    if (!cancels) {
+      void send(card, stage.stageId, false);
+      return;
+    }
+    setConfirm({ card, stage, cancels });
+    setConfirming(true);
   };
   const runAgain = (card: Pick<BoardCard, "cardId" | "revision">) => {
     if (pendingCardIds.has(card.cardId)) return;
@@ -117,10 +122,11 @@ export function useCardActions({
   };
   const dialog = (
     <MoveConfirmDialog
-      pending={confirm}
-      onKeep={() => setConfirm(null)}
+      move={confirm}
+      open={confirming}
+      onKeep={() => setConfirming(false)}
       onConfirm={(move) => {
-        setConfirm(null);
+        setConfirming(false);
         void send(move.card, move.stage.stageId, true);
       }}
     />
@@ -129,17 +135,19 @@ export function useCardActions({
 }
 
 function MoveConfirmDialog({
-  pending,
+  move,
+  open,
   onKeep,
   onConfirm,
 }: {
-  pending: PendingMove | null;
+  move: PendingMove | null;
+  open: boolean;
   onKeep: () => void;
   onConfirm: (move: PendingMove) => void;
 }) {
   return (
     <AlertDialog
-      open={pending !== null}
+      open={open && move !== null}
       onOpenChange={(open) => {
         if (!open) onKeep();
       }}
@@ -147,11 +155,11 @@ function MoveConfirmDialog({
       <AlertDialogPopup>
         <AlertDialogHeader>
           <AlertDialogTitle>
-            Move {pending?.card.issue.identifier} to {pending?.stage.name}?
+            Move {move?.card.issue.identifier} to {move?.stage.name}?
           </AlertDialogTitle>
           <AlertDialogDescription>
-            Moving this card cancels {pending ? moveCancellationLabels[pending.cancels] : ""}. The
-            card's history keeps what has been done so far.
+            Moving this card cancels {move ? moveCancellationLabels[move.cancels] : ""}. The card's
+            history keeps what has been done so far.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -161,7 +169,7 @@ function MoveConfirmDialog({
           <Button
             variant="destructive"
             onClick={() => {
-              if (pending) onConfirm(pending);
+              if (open && move) onConfirm(move);
             }}
           >
             Cancel and move
