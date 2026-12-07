@@ -24,7 +24,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
-import type { RegisterField } from "./useFieldFocus";
+import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 type StepKind = "agent" | "conversation" | "input" | "review" | "push" | "open_pull_request";
 
@@ -104,6 +104,7 @@ export function StageEditor({
   vmModels,
   disabled,
   registerField,
+  requestFocus,
   onSelectStep: setSelectedStepId,
   onChange,
 }: {
@@ -114,6 +115,7 @@ export function StageEditor({
   vmModels: WorkflowVmModelCatalog | null;
   disabled: boolean;
   registerField: RegisterField;
+  requestFocus: RequestFocus;
   onSelectStep: (stepId: string | null) => void;
   onChange: (draft: BoardDraft) => void;
 }) {
@@ -128,6 +130,14 @@ export function StageEditor({
     setSteps([...stage.steps.slice(0, index), step, ...stage.steps.slice(index)]);
     setSelectedStepId(step.id);
   };
+  const remove = (step: WorkflowStep) => {
+    const index = stage.steps.indexOf(step);
+    const next = stage.steps[index + 1] ?? stage.steps[index - 1] ?? null;
+    setSteps(stage.steps.filter((entry) => entry.id !== step.id));
+    setSelectedStepId(next?.id ?? null);
+    requestFocus(...(next ? [`step:${next.id}:title`] : []), `stage:${stage.stageId}:add-step`);
+    return true;
+  };
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <StageIdentity draft={draft} stage={stage} disabled={disabled} onChange={onChange} />
@@ -135,6 +145,7 @@ export function StageEditor({
         stage={stage}
         selectedStepId={selectedStepId}
         disabled={disabled}
+        registerAddStep={(node) => registerField(`stage:${stage.stageId}:add-step`, node)}
         onSelect={setSelectedStepId}
         onInsert={(kind) => insert(kind)}
       />
@@ -152,11 +163,7 @@ export function StageEditor({
             insertPushBranch={() => insert("push", stage.steps.indexOf(selected))}
             registerField={(field, node) => registerField(`step:${selected.id}:${field}`, node)}
             change={setSteps}
-            onRequestRemove={(step) => {
-              setSteps(stage.steps.filter((entry) => entry.id !== step.id));
-              setSelectedStepId(null);
-              return true;
-            }}
+            onRequestRemove={remove}
             onRequestMove={(step, offset) => {
               const index = stage.steps.indexOf(step);
               const target = index + offset;
@@ -164,7 +171,7 @@ export function StageEditor({
               const steps = stage.steps.filter((entry) => entry.id !== step.id);
               steps.splice(target, 0, step);
               setSteps(steps);
-              return true;
+              return false;
             }}
           />
         </div>
@@ -228,12 +235,14 @@ function StageSteps({
   stage,
   selectedStepId,
   disabled,
+  registerAddStep,
   onSelect,
   onInsert,
 }: {
   stage: BoardStage;
   selectedStepId: string | null;
   disabled: boolean;
+  registerAddStep: (node: HTMLElement | null) => void;
   onSelect: (stepId: string) => void;
   onInsert: (kind: StepKind) => void;
 }) {
@@ -243,6 +252,7 @@ function StageSteps({
         <h3 className="text-sm font-medium">Steps</h3>
         <Menu>
           <MenuTrigger
+            ref={registerAddStep}
             render={
               <Button
                 size="xs"

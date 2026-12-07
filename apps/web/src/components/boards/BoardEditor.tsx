@@ -179,6 +179,7 @@ export function BoardEditor({
           problemStageId={shownProblem?.stageId ?? null}
           disabled={saving}
           registerField={registerField}
+          requestFocus={requestFocus}
           onSelect={(stageId) => setSelection({ stageId, stepId: null })}
           onChange={edit}
         />
@@ -193,6 +194,7 @@ export function BoardEditor({
               vmModels={vmModels.catalog}
               disabled={saving}
               registerField={registerField}
+              requestFocus={requestFocus}
               onSelectStep={(stepId) => setSelection({ stageId: selected.stageId, stepId })}
               onChange={edit}
             />

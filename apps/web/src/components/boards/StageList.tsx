@@ -10,7 +10,7 @@ import { cn, randomUUID } from "../../lib/utils";
 import { useId } from "react";
 import { Button } from "../ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
-import type { RegisterField } from "./useFieldFocus";
+import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 export function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
   const counts = new Map<string, number>();
@@ -27,15 +27,18 @@ type ListProps = {
   problemStageId: string | null;
   disabled: boolean;
   registerField: RegisterField;
+  requestFocus: RequestFocus;
   onSelect: (stageId: string) => void;
   onChange: (draft: BoardDraft) => void;
 };
+
+type Stage = BoardDraft["stages"][number];
 
 export function StageList({
   selectedStageId,
   ...props
 }: ListProps & { selectedStageId: string | null }) {
-  const { draft, disabled, onSelect, onChange } = props;
+  const { draft, disabled, registerField, onSelect, onChange } = props;
   return (
     <section aria-labelledby="board-stages" className="flex min-w-0 flex-col gap-2">
       <div className="flex items-center justify-between gap-2">
@@ -46,6 +49,7 @@ export function StageList({
           type="button"
           size="xs"
           variant="outline"
+          ref={(node) => registerField("add-stage", node)}
           disabled={disabled || draft.stages.length >= BOARD_MAX_STAGES}
           onClick={() => {
             const stageId = randomUUID();
@@ -81,15 +85,24 @@ function StageListItem({
   problemStageId,
   disabled,
   registerField,
+  requestFocus,
   onSelect,
   onChange,
-}: ListProps & {
-  stage: BoardDraft["stages"][number];
-  index: number;
-  selected: boolean;
-}) {
-  const invalid = stage.stageId === problemStageId;
-  const open = openCards.get(stage.stageId) ?? 0;
+}: ListProps & { stage: Stage; index: number; selected: boolean }) {
+  const field = (name: string) => `stage:${stage.stageId}:${name}`;
+  const move = (offset: -1 | 1) => {
+    onChange(moveStage(draft, stage.stageId, offset));
+    const [toward, away] = offset === -1 ? ["earlier", "later"] : ["later", "earlier"];
+    requestFocus(field(toward), field(away), field("select"));
+  };
+  const remove = () => {
+    const neighbours = [draft.stages[index + 1], draft.stages[index - 1]].flatMap((entry) =>
+      entry ? [entry.stageId] : [],
+    );
+    onChange(removeStage(draft, stage.stageId));
+    if (selected && neighbours[0]) onSelect(neighbours[0]);
+    requestFocus(...neighbours.map((stageId) => `stage:${stageId}:select`), "add-stage");
+  };
   return (
     <li
       className={cn(
@@ -97,32 +110,22 @@ function StageListItem({
         selected && "border-ring bg-accent",
       )}
     >
-      <button
-        type="button"
-        aria-pressed={selected}
-        ref={(node) => registerField(`stage:${stage.stageId}:select`, node)}
-        onClick={() => onSelect(stage.stageId)}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 text-left text-sm outline-none focus-visible:underline"
-      >
-        {invalid ? (
-          <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-warning-foreground" />
-        ) : null}
-        <span className="min-w-0 truncate">
-          {stage.name || "Untitled stage"}
-          {invalid ? <span className="sr-only">, needs a fix before saving</span> : null}
-          <span className="ms-2 text-xs text-muted-foreground">
-            {stage.steps.length === 0 ? "Holding" : `${stage.steps.length} steps`}
-            {open > 0 ? ` · ${cardCount(open)}` : null}
-          </span>
-        </span>
-      </button>
+      <StageListButton
+        stage={stage}
+        selected={selected}
+        invalid={stage.stageId === problemStageId}
+        openCards={openCards.get(stage.stageId) ?? 0}
+        register={(node) => registerField(field("select"), node)}
+        onSelect={() => onSelect(stage.stageId)}
+      />
       <Button
         type="button"
         size="icon-xs"
         variant="ghost"
         aria-label={`Move ${stage.name} earlier`}
+        ref={(node) => registerField(field("earlier"), node)}
         disabled={disabled || index === 0}
-        onClick={() => onChange(moveStage(draft, stage.stageId, -1))}
+        onClick={() => move(-1)}
       >
         <ArrowUpIcon aria-hidden />
       </Button>
@@ -131,18 +134,57 @@ function StageListItem({
         size="icon-xs"
         variant="ghost"
         aria-label={`Move ${stage.name} later`}
+        ref={(node) => registerField(field("later"), node)}
         disabled={disabled || index === draft.stages.length - 1}
-        onClick={() => onChange(moveStage(draft, stage.stageId, 1))}
+        onClick={() => move(1)}
       >
         <ArrowDownIcon aria-hidden />
       </Button>
       <RemoveStageButton
         name={stage.name}
-        openCards={open}
+        openCards={openCards.get(stage.stageId) ?? 0}
         disabled={disabled || draft.stages.length === 1}
-        onRemove={() => onChange(removeStage(draft, stage.stageId))}
+        onRemove={remove}
       />
     </li>
+  );
+}
+
+function StageListButton({
+  stage,
+  selected,
+  invalid,
+  openCards,
+  register,
+  onSelect,
+}: {
+  stage: Stage;
+  selected: boolean;
+  invalid: boolean;
+  openCards: number;
+  register: (node: HTMLElement | null) => void;
+  onSelect: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      ref={register}
+      onClick={onSelect}
+      className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-1.5 text-left text-sm outline-none focus-visible:underline"
+    >
+      {invalid ? (
+        <TriangleAlertIcon aria-hidden className="size-3.5 shrink-0 text-warning-foreground" />
+      ) : null}
+      <span className="min-w-0 truncate">
+        {stage.name || "Untitled stage"}
+        {invalid ? <span className="sr-only">, needs a fix before saving</span> : null}
+        <span className="ms-2 text-xs text-muted-foreground">
+          {stage.steps.length === 0 ? "Holding" : `${stage.steps.length} steps`}
+          {openCards > 0 ? ` · ${cardCount(openCards)}` : null}
+        </span>
+      </span>
+    </button>
   );
 }
 
