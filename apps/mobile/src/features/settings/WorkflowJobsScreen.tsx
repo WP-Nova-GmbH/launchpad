@@ -599,6 +599,7 @@ function WorkflowJobsContent(props: Props) {
       if (
         (operation === "approve" &&
           (!viewerControls.canApprove ||
+            reviewRoute?.loading ||
             currentRead.job !== selectedJob ||
             workflowReviewApprovalState(currentReview, currentRead) !== "allowed")) ||
         ((operation === "input" || operation === "finish" || operation === "request_changes") &&
@@ -1258,7 +1259,8 @@ function WorkflowJobsContent(props: Props) {
                     reviewChanged ||
                     checkingReturnedReview ||
                     manualState.checkpointBlocked ||
-                    approvalPending
+                    approvalPending ||
+                    reviewRoute?.loading
                   }
                   onPress={() => respond("approve")}
                 />
