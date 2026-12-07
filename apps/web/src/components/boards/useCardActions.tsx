@@ -4,6 +4,7 @@ import {
   moveCancellation,
   moveCancellationLabels,
   runBoardStageAgain,
+  type BoardChange,
   type MoveCancellation,
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
@@ -31,12 +32,10 @@ type PendingMove = {
   readonly card: BoardCardSummary;
   readonly stage: BoardStage;
   readonly cancels: MoveCancellation;
+  readonly settle: (moved: boolean | Promise<boolean>) => void;
 };
 
-async function reportCardChange(
-  failure: string,
-  change: () => Promise<{ kind: string; message?: string }>,
-) {
+async function reportCardChange(failure: string, change: () => Promise<BoardChange>) {
   try {
     const outcome = await change();
     if (outcome.kind === "stale")
@@ -45,14 +44,14 @@ async function reportCardChange(
         title: "This card changed",
         description: outcome.message,
       });
-    return true;
+    return outcome.kind;
   } catch (cause) {
     toastManager.add({
       type: "error",
       title: failure,
       description: boardRequestError(cause, "Check your connection and try again."),
     });
-    return false;
+    return "failed" as const;
   }
 }
 
@@ -71,15 +70,12 @@ export function useCardActions({
   const [confirming, setConfirming] = useState(false);
   const [pendingCardIds, setPendingCardIds] = useState<ReadonlySet<string>>(new Set());
   const { repositoryId } = scope;
-  const settle = async (
-    cardId: string,
-    failure: string,
-    change: () => Promise<{ kind: string; message?: string }>,
-  ) => {
+  const settle = async (cardId: string, failure: string, change: () => Promise<BoardChange>) => {
     setPendingCardIds((ids) => new Set(ids).add(cardId));
-    const changed = await reportCardChange(failure, change);
+    const outcome = await reportCardChange(failure, change);
     setPendingCardIds((ids) => new Set([...ids].filter((id) => id !== cardId)));
-    if (changed) onChanged?.();
+    if (outcome !== "failed") onChanged?.();
+    return outcome === "changed";
   };
   const send = (card: BoardCardSummary, stageId: string, cancelRunningJob: boolean) =>
     settle(card.cardId, "Could not move the card", () =>
@@ -93,14 +89,14 @@ export function useCardActions({
       ),
     );
   const requestMove = (card: BoardCardSummary, stage: BoardStage) => {
-    if (pendingCardIds.has(card.cardId) || card.stageId === stage.stageId) return;
+    if (pendingCardIds.has(card.cardId) || card.stageId === stage.stageId)
+      return Promise.resolve(false);
     const cancels = moveCancellation(card);
-    if (!cancels) {
-      void send(card, stage.stageId, false);
-      return;
-    }
-    setConfirm({ card, stage, cancels });
-    setConfirming(true);
+    if (!cancels) return send(card, stage.stageId, false);
+    return new Promise<boolean>((settle) => {
+      setConfirm({ card, stage, cancels, settle });
+      setConfirming(true);
+    });
   };
   const runAgain = (card: Pick<BoardCard, "cardId" | "revision">) => {
     if (pendingCardIds.has(card.cardId)) return;
@@ -124,10 +120,13 @@ export function useCardActions({
     <MoveConfirmDialog
       move={confirm}
       open={confirming}
-      onKeep={() => setConfirming(false)}
+      onKeep={() => {
+        setConfirming(false);
+        confirm?.settle(false);
+      }}
       onConfirm={(move) => {
         setConfirming(false);
-        void send(move.card, move.stage.stageId, true);
+        move.settle(send(move.card, move.stage.stageId, true));
       }}
     />
   );

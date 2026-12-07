@@ -16,7 +16,8 @@ import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
-import { BoardCardPreview, BoardCardTile, createCardFocus } from "./BoardCard";
+import { BoardCardPreview, BoardCardTile } from "./BoardCard";
+import { useFieldFocus } from "./useFieldFocus";
 
 function dragAnnouncements(snapshot: BoardSnapshot): Announcements {
   const card = (id: UniqueIdentifier) =>
@@ -39,6 +40,10 @@ function dragAnnouncements(snapshot: BoardSnapshot): Announcements {
   };
 }
 
+const cardField = (cardId: string) => `card:${cardId}`;
+
+const focusInDialog = () => !!document.activeElement?.closest('[role="dialog"]');
+
 export function BoardLanes({
   snapshot,
   pendingCardIds,
@@ -49,21 +54,25 @@ export function BoardLanes({
   snapshot: BoardSnapshot;
   pendingCardIds: ReadonlySet<string>;
   onOpen: (card: BoardCardSummary) => void;
-  onMove: (card: BoardCardSummary, stage: BoardStage) => void;
+  onMove: (card: BoardCardSummary, stage: BoardStage) => Promise<boolean>;
   onRunAgain: (card: BoardCardSummary) => void;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [draggingId, setDraggingId] = useState<string | null>(null);
-  const [focus] = useState(createCardFocus);
+  const { registerField, requestFocus } = useFieldFocus();
   const lanes = boardLanes(snapshot);
   const stages = snapshot.board?.stages ?? [];
   const dragging = snapshot.cards.find(({ cardId }) => cardId === draggingId);
+  const move = (card: BoardCardSummary, stage: BoardStage) =>
+    void onMove(card, stage).then((moved) => {
+      if (moved && !focusInDialog()) requestFocus(cardField(card.cardId));
+    });
   const pick = ({ active }: DragStartEvent) => setDraggingId(String(active.id));
   const drop = ({ active, over }: DragEndEvent) => {
     setDraggingId(null);
     const card = snapshot.cards.find(({ cardId }) => cardId === active.id);
     const stage = stages.find(({ stageId }) => stageId === over?.id);
-    if (card && stage && card.stageId !== stage.stageId) onMove(card, stage);
+    if (card && stage && card.stageId !== stage.stageId) move(card, stage);
   };
   return (
     <DndContext
@@ -85,9 +94,9 @@ export function BoardLanes({
                 trail={snapshot.trails?.[card.cardId]}
                 pending={pendingCardIds.has(card.cardId)}
                 readOnly={false}
-                focus={focus}
+                registerOpen={(node) => registerField(cardField(card.cardId), node)}
                 onOpen={() => onOpen(card)}
-                onMove={(stage) => onMove(card, stage)}
+                onMove={(stage) => move(card, stage)}
                 onRunAgain={() => onRunAgain(card)}
               />
             ))}
