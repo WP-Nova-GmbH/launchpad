@@ -1,17 +1,12 @@
-import { useAtomValue } from "@effect/atom-react";
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
-import {
-  boardEditorAtom,
-  boardEditorKey,
-  intakeFormOf,
-  type IntakeForm,
-} from "@t3tools/client-runtime/relay/board";
+import { intakeFormOf, type IntakeForm } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowSourceSelection } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import { useCallback } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
+import { useIntakeEditorEntry } from "./editorEntries";
 
 export type IntakeNames = {
   readonly team: string | undefined;
@@ -64,9 +59,7 @@ function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
 }
 
 export function useBoardIntake(scope: WorkflowScope, board: Board) {
-  const state = useAtomValue(boardEditorAtom);
-  const editor =
-    state.accountId === scope.accountId ? state.intake[boardEditorKey(scope)] : undefined;
+  const { editor } = useIntakeEditorEntry(scope);
   const form = editor?.draft ?? intakeFormOf(board, "");
   const names = useIntakeNames(scope, form);
   const match = [names.team, names.state, ...form.labelIds.map((id) => names.labels.get(id))]

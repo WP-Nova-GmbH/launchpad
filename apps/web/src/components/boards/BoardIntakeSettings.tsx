@@ -1,6 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
-  boardEditorAtom,
   boardEditorKey,
   intakeFormOf,
   openIntakeEditor,
@@ -26,7 +24,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
-import { changeIntakeEditor } from "./BoardSaveBar";
+import { useIntakeEditorEntry, type IntakeEditorChange } from "./editorEntries";
 import { IntakeFlow } from "./IntakeFlow";
 import type { RegisterField } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
@@ -182,20 +180,14 @@ function MissingGrant({ needsGrant, granted }: { needsGrant: boolean; granted: b
 
 function useIntakeEditor(scope: WorkflowScope, board: Board, grantId: string) {
   const key = boardEditorKey(scope);
-  const state = useAtomValue(boardEditorAtom);
   useEffect(() => {
     updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
       const next = openIntakeEditor(editors[key], intakeFormOf(board, grantId));
       return next === editors[key] ? editors : { ...editors, [key]: next };
     });
   }, [board, grantId, key, scope.accountId]);
-  const editor = state.accountId === scope.accountId ? state.intake[key] : undefined;
-  const change = (update: (editor: BoardIntakeEditor) => BoardIntakeEditor) =>
-    changeIntakeEditor(scope, update);
-  return { editor, change };
+  return useIntakeEditorEntry(scope);
 }
-
-type IntakeChange = ReturnType<typeof useIntakeEditor>["change"];
 
 type IntakeFormProps = {
   frame: IntakeFrame;
@@ -227,7 +219,7 @@ function IntakeInspector({
   change,
 }: IntakeFormProps & {
   editor: BoardIntakeEditor;
-  change: IntakeChange;
+  change: IntakeEditorChange;
 }) {
   const { scope } = frame;
   const { draft: form, saving } = editor;

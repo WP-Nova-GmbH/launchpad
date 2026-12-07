@@ -1,13 +1,8 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
   boardDraftProblem,
-  boardEditorAtom,
   boardEditorDirty,
-  boardEditorKey,
-  openBoardEditor,
   reloadBoardEditor,
   setBaseBranch,
-  updateBoardEditors,
   type BoardDraft,
   type BoardDraftProblem,
   type BoardEditor as BoardEditorEntry,
@@ -16,8 +11,7 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
-import { useEffect, type ReactNode } from "react";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
+import type { ReactNode } from "react";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
@@ -25,6 +19,7 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave } from "./BoardSaveBar";
+import { useBoardEditorEntry } from "./editorEntries";
 import { intakeField } from "./IntakePickers";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
@@ -41,25 +36,6 @@ import {
 } from "./settingsSelection";
 import { useFieldFocus, type RegisterField } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
-
-export function useBoardEditorEntry(scope: WorkflowScope, board: Board | null) {
-  const key = boardEditorKey(scope);
-  const state = useAtomValue(boardEditorAtom);
-  useEffect(() => {
-    if (!board) return;
-    updateBoardEditors(appAtomRegistry, scope.accountId, (editors) => {
-      const next = openBoardEditor(editors[key], board);
-      return next === editors[key] ? editors : { ...editors, [key]: next };
-    });
-  }, [board, key, scope.accountId]);
-  const entry = state.accountId === scope.accountId ? state.editors[key] : undefined;
-  const change = (update: (entry: BoardEditorEntry) => BoardEditorEntry) =>
-    updateBoardEditors(appAtomRegistry, scope.accountId, (editors) => {
-      const current = editors[key];
-      return current ? { ...editors, [key]: update(current) } : editors;
-    });
-  return { entry, change };
-}
 
 const draftProblem = (draft: BoardDraft, models: VmModels) =>
   boardDraftProblem(

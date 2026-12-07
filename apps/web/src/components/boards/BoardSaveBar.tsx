@@ -1,7 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
-  boardEditorAtom,
-  boardEditorKey,
   changedBoard,
   changedIntake,
   discardBoardDraft,
@@ -13,30 +10,17 @@ import {
   settleBoardSave,
   settleIntakeSave,
   unsavedBoardParts,
-  updateBoardIntakeEditors,
   type BoardEditor,
-  type BoardIntakeEditor,
   type BoardSettingsCalls,
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
 import { useId, useState } from "react";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { Button } from "../ui/button";
 import type { BoardCall } from "./boardHooks";
+import { useIntakeEditorEntry } from "./editorEntries";
 import type { SaveProblem } from "./saveProblem";
-
-export function changeIntakeEditor(
-  scope: WorkflowScope,
-  update: (editor: BoardIntakeEditor) => BoardIntakeEditor,
-) {
-  const key = boardEditorKey(scope);
-  updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
-    const current = editors[key];
-    return current ? { ...editors, [key]: update(current) } : editors;
-  });
-}
 
 const settingsCalls = (
   call: BoardCall,
@@ -68,9 +52,7 @@ export function useBoardSave({
   change: BoardChange;
   intakeGrantAvailable: (grantId: string) => boolean;
 }) {
-  const state = useAtomValue(boardEditorAtom);
-  const intake =
-    state.accountId === scope.accountId ? state.intake[boardEditorKey(scope)] : undefined;
+  const { editor: intake, change: changeIntake } = useIntakeEditorEntry(scope);
   const [notice, setNotice] = useState("");
   const [savedFirst, setSavedFirst] = useState(false);
   const intakeProblem =
@@ -82,7 +64,7 @@ export function useBoardSave({
     const sentIntake = intakeProblem ? undefined : intake;
     if (changedBoard(entry)) change((current) => ({ ...current, saving: true, error: null }));
     if (changedIntake(sentIntake))
-      changeIntakeEditor(scope, (current) => ({ ...current, saving: true, error: null }));
+      changeIntake((current) => ({ ...current, saving: true, error: null }));
     const result = await saveBoardSettings(settingsCalls(call, scope.repositoryId), {
       revision: board.revision,
       grantId: intake?.draft.grantId ?? "",
@@ -92,7 +74,7 @@ export function useBoardSave({
     change((current) =>
       result.board ? settleBoardSave(current, result.board) : { ...current, saving: false },
     );
-    changeIntakeEditor(scope, (current) =>
+    changeIntake((current) =>
       result.intake ? settleIntakeSave(current, result.intake) : { ...current, saving: false },
     );
     const { snapshot } = result;
@@ -107,7 +89,7 @@ export function useBoardSave({
   };
   const discard = () => {
     change((current) => discardBoardDraft(current, board));
-    changeIntakeEditor(scope, (current) =>
+    changeIntake((current) =>
       openIntakeEditor(undefined, intakeFormOf(board, current.baseline.grantId)),
     );
   };
