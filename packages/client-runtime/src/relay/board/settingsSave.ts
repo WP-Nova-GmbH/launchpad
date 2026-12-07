@@ -49,11 +49,11 @@ async function saveDefinition(calls: BoardSettingsCalls, editor: BoardEditor) {
     const error = boardRequestError(cause, BOARD_SAVE_FAILED);
     if (!isBoardConflict(cause))
       return { outcome: { kind: "refused", error } as const, snapshot: null };
-    const latest = await calls.readBoard().then(
-      (snapshot) => snapshot.board,
-      () => null,
-    );
-    return { outcome: { kind: "stale", latest, error } as const, snapshot: null };
+    const snapshot = await calls.readBoard().catch(() => null);
+    return {
+      outcome: { kind: "stale", latest: snapshot?.board ?? null, error } as const,
+      snapshot,
+    };
   }
 }
 

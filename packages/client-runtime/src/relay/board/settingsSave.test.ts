@@ -168,6 +168,7 @@ describe("saving board settings", () => {
       error: "This board changed.",
       latest: { revision: 9 },
     });
+    expect(staleResult.snapshot?.board?.revision).toBe(9);
     expect(staleResult.intake).toBeNull();
     expect(stale.saveIntake).not.toHaveBeenCalled();
 
@@ -176,9 +177,9 @@ describe("saving board settings", () => {
       failure(new WorkflowConflictError({ message: "This board changed." })),
     );
     unreadable.readBoard.mockRejectedValueOnce(new Error("offline"));
-    expect((await saveBoardSettings(unreadable, input)).board).toMatchObject({
-      kind: "stale",
-      latest: null,
+    expect(await saveBoardSettings(unreadable, input)).toMatchObject({
+      board: { kind: "stale", latest: null },
+      snapshot: null,
     });
   });
 
