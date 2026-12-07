@@ -75,7 +75,7 @@ export function ClosedCards({
         </WorkflowAlert>
       ) : null}
       {state.pending ? <Spinner /> : null}
-      {state.nextCursor && !state.pending ? (
+      {state.nextCursor && !state.pending && !state.error ? (
         <Button
           variant="outline"
           size="sm"
