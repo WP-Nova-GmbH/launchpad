@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  boardDraftOf,
   boardEditorAtom,
   boardEditorKey,
   changedBoard,
   changedIntake,
+  discardBoardDraft,
   discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
@@ -97,7 +97,7 @@ export function useBoardSave({
     if (!failed && result.intake?.kind !== "refused") setNotice("Changes saved.");
   };
   const discard = () => {
-    change((current) => ({ ...current, draft: boardDraftOf(current.baseline), error: null }));
+    change((current) => discardBoardDraft(current, board));
     changeIntakeEditor(scope, (current) =>
       discardIntakeDraft(current, intakeFormOf(board, current.baseline.grantId)),
     );

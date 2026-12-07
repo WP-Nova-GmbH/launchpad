@@ -81,6 +81,9 @@ export function reloadBoardEditor(editor: BoardEditor, keepEdits: boolean): Boar
   };
 }
 
+export const discardBoardDraft = (editor: BoardEditor, board: Board) =>
+  openBoardEditor(undefined, board.revision > editor.baseline.revision ? board : editor.baseline);
+
 function accountEditors(registry: AtomRegistry.AtomRegistry, accountId: string) {
   const state = registry.get(boardEditorAtom);
   return state.accountId === accountId ? state : { ...signedOut, accountId };
