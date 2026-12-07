@@ -26,7 +26,7 @@ import { BASE_BRANCH_FIELDS, BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave, type SaveProblem } from "./BoardSaveBar";
 import { intakeField } from "./IntakePickers";
-import { useIntakeMatch } from "./intakeNames";
+import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap, INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./BoardMap";
 import { stageField } from "./BoardMapStageMenu";
 import { openCardCounts } from "./BoardMapNodes";
@@ -137,6 +137,7 @@ type BoardEditorProps = {
   renderIntake: (
     landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void },
     registerField: RegisterField,
+    intake: BoardIntake,
   ) => ReactNode;
 };
 
@@ -145,7 +146,7 @@ export function BoardEditor(props: BoardEditorProps) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
-  const intakeMatch = useIntakeMatch(scope, board);
+  const intake = useBoardIntake(scope, board);
   const saveState = useBoardSave({ ...props, entry, change });
   if (!entry) return <Spinner />;
   const { draft } = entry;
@@ -175,7 +176,7 @@ export function BoardEditor(props: BoardEditorProps) {
         <BoardMap
           {...shared}
           intake={board.intake}
-          intakeMatch={intakeMatch}
+          intakeMatch={intake.match}
           selectedNode={actions.selected.node}
           problemStageId={shownProblem?.stageId ?? null}
           onSelect={(node) => onSelect({ node })}
@@ -190,7 +191,7 @@ export function BoardEditor(props: BoardEditorProps) {
         returnFocus={actions.returnFocus}
       >
         {actions.selected.node === INTAKE_NODE ? (
-          renderIntake({ draft, disabled: saving, onChange: edit }, fields.registerField)
+          renderIntake({ draft, disabled: saving, onChange: edit }, fields.registerField, intake)
         ) : (
           <StagePanel
             {...shared}

@@ -1,5 +1,11 @@
+import { useAtomValue } from "@effect/atom-react";
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
-import { intakeFormOf, type IntakeForm } from "@t3tools/client-runtime/relay/board";
+import {
+  boardEditorAtom,
+  boardEditorKey,
+  intakeFormOf,
+  type IntakeForm,
+} from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowSourceSelection } from "@t3tools/contracts/relay";
@@ -39,7 +45,7 @@ function useSelection(
 const nameOf = (item: { id: string; name: string } | null | undefined, id: string | null) =>
   item && item.id === id ? item.name : undefined;
 
-export function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
+function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
   const { grantId, teamId, stateId, inProgressStateId } = form;
   const chosen = useSelection(scope, grantId, teamId, stateId, form.labelIds.join(","));
   const inProgress = useSelection(
@@ -57,10 +63,16 @@ export function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNa
   };
 }
 
-export function useIntakeMatch(scope: WorkflowScope, board: Board) {
-  const form = intakeFormOf(board, "");
+export function useBoardIntake(scope: WorkflowScope, board: Board) {
+  const state = useAtomValue(boardEditorAtom);
+  const editor =
+    state.accountId === scope.accountId ? state.intake[boardEditorKey(scope)] : undefined;
+  const form = editor?.draft ?? intakeFormOf(board, "");
   const names = useIntakeNames(scope, form);
-  return [names.team, names.state, ...form.labelIds.map((labelId) => names.labels.get(labelId))]
+  const match = [names.team, names.state, ...form.labelIds.map((id) => names.labels.get(id))]
     .filter(Boolean)
     .join(" · ");
+  return { form, names, match };
 }
+
+export type BoardIntake = ReturnType<typeof useBoardIntake>;

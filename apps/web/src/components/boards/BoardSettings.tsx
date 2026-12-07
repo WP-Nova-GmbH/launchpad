@@ -85,12 +85,13 @@ export function BoardSettings({
           !intakeSources.snapshot ||
           intakeSources.grants.some(({ grant }) => grant.grantId === grantId)
         }
-        renderIntake={(landing, registerField) => (
+        renderIntake={(landing, registerField, intake) => (
           <BoardIntakeSettings
             frame={{
               scope,
               landing,
               registerField,
+              intake,
               heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading },
             }}
             board={board}

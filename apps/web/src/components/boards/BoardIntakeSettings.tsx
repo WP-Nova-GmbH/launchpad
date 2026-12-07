@@ -30,25 +30,18 @@ import { changeIntakeEditor } from "./BoardSaveBar";
 import { IntakeFlow } from "./IntakeFlow";
 import type { RegisterField } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
-import { useIntakeNames, type IntakeNames } from "./intakeNames";
+import type { BoardIntake } from "./intakeNames";
 
 type IntakeFrame = {
   readonly scope: WorkflowScope;
   readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
   readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
   readonly registerField: RegisterField;
+  readonly intake: BoardIntake;
 };
 
-function IntakeLayout({
-  frame,
-  form,
-  children,
-}: {
-  frame: IntakeFrame;
-  form: IntakeForm;
-  children: (names: IntakeNames) => ReactNode;
-}) {
-  const names = useIntakeNames(frame.scope, form);
+function IntakeLayout({ frame, children }: { frame: IntakeFrame; children: ReactNode }) {
+  const { form, names } = frame.intake;
   const { draft } = frame.landing;
   const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
   return (
@@ -60,7 +53,7 @@ function IntakeLayout({
         headingId={frame.heading.id}
         headingRef={frame.heading.ref}
       />
-      <div className="flex min-w-0 flex-col gap-4 rounded-xl border p-4">{children(names)}</div>
+      <div className="flex min-w-0 flex-col gap-4 rounded-xl border p-4">{children}</div>
     </div>
   );
 }
@@ -102,14 +95,10 @@ export function BoardIntakeSettings({
   const offOnly = grants.length === 0;
   if (!sources.snapshot || (offOnly && board.intake?.enabled !== true))
     return (
-      <IntakeLayout frame={frame} form={intakeFormOf(board, "")}>
-        {() => (
-          <>
-            {sourcesError ?? (sources.snapshot ? null : <Spinner />)}
-            {sources.snapshot ? <MissingGrant needsGrant={needsGrant} granted={false} /> : null}
-            <LandsIn {...frame.landing} />
-          </>
-        )}
+      <IntakeLayout frame={frame}>
+        {sourcesError ?? (sources.snapshot ? null : <Spinner />)}
+        {sources.snapshot ? <MissingGrant needsGrant={needsGrant} granted={false} /> : null}
+        <LandsIn {...frame.landing} />
       </IntakeLayout>
     );
   return (
@@ -221,14 +210,8 @@ function IntakeSettingsForm(props: IntakeFormProps) {
   const grantId = props.grants[0]?.grant.grantId ?? "";
   const { editor, change } = useIntakeEditor(props.frame.scope, props.board, grantId);
   return (
-    <IntakeLayout frame={props.frame} form={editor?.draft ?? intakeFormOf(props.board, grantId)}>
-      {(names) =>
-        editor ? (
-          <IntakeInspector {...props} editor={editor} change={change} names={names} />
-        ) : (
-          <Spinner />
-        )
-      }
+    <IntakeLayout frame={props.frame}>
+      {editor ? <IntakeInspector {...props} editor={editor} change={change} /> : <Spinner />}
     </IntakeLayout>
   );
 }
@@ -242,11 +225,9 @@ function IntakeInspector({
   refreshSources,
   editor,
   change,
-  names,
 }: IntakeFormProps & {
   editor: BoardIntakeEditor;
   change: IntakeChange;
-  names: IntakeNames;
 }) {
   const { scope } = frame;
   const { draft: form, saving } = editor;
@@ -276,7 +257,7 @@ function IntakeInspector({
           grantAvailable={!!grant}
           pickerProps={pickerProps}
           form={form}
-          names={names}
+          names={frame.intake.names}
           registerField={frame.registerField}
           edit={edit}
         />
