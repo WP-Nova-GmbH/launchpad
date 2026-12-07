@@ -109,3 +109,13 @@ export function resolvePrivateVmStart(
     ? { startFrom: { remoteBranch: base, newBranch: name }, blockedReason: null }
     : { blockedReason: problem };
 }
+
+export function privateVmStartBranch(startFrom: ThreadVmStartFrom | undefined) {
+  return startFrom ? (startFrom.newBranch ?? startFrom.remoteBranch) : undefined;
+}
+
+export function privateVmStartLabel(startFrom: ThreadVmStartFrom) {
+  return startFrom.newBranch === undefined
+    ? `Branch ${startFrom.remoteBranch}`
+    : `New branch ${startFrom.newBranch} from ${startFrom.remoteBranch}`;
+}

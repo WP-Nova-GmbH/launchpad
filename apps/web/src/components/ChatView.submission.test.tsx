@@ -22,6 +22,7 @@ import {
   CheckpointRef,
   type ScopedProjectRef,
   type ServerConfig,
+  type ThreadVmStartFrom,
 } from "@t3tools/contracts";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
@@ -827,6 +828,62 @@ for (const change of [
     if (change === "file picker still open") {
       expect(fileDialog().props.initialSelection.files).toEqual([".env.local"]);
     }
+  });
+}
+
+for (const [start, startFrom, label] of [
+  ["the local checkout", undefined, "New private VM"],
+  [
+    "a new branch",
+    { remoteBranch: "main", newBranch: "fix/relay-timeout" },
+    "New private VM · fix/relay-timeout",
+  ],
+  ["a pushed branch", { remoteBranch: "fix/existing" }, "New private VM · fix/existing"],
+] satisfies ReadonlyArray<[string, ThreadVmStartFrom | undefined, string]>) {
+  it(`starts a private VM from ${start}`, async ({ onTestFinished }) => {
+    mocks.thread = null;
+    vi.spyOn(newPrivateVmEligibility, "useNewPrivateVmEligibility").mockReturnValue(null);
+    vi.spyOn(moveSubmissions, "threadMoveRelayUrl").mockReturnValue("https://relay.example.test");
+    vi.stubGlobal("navigator", {
+      locks: { request: async (_key: string, action: () => Promise<unknown>) => action() },
+    });
+    const saved = new Map<string, string>();
+    vi.mocked(window.localStorage.setItem).mockImplementation((key, value) =>
+      saved.set(key, value),
+    );
+    vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
+    const draftId = DraftId.make(`private-vm-start-${start}`);
+    const store = useComposerDraftStore.getState();
+    store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, {
+      threadId,
+      branch: "feature/local",
+    });
+    onTestFinished(() => store.clearDraftThread(draftId));
+    await renderDraft(draftId);
+
+    const picker = renderer!.root.findByProps({ "aria-label": "Run on", type: "button" });
+    await act(() => picker.props.onClick());
+    await act(() => renderer!.root.findAllByProps({ role: "option" })[1]!.props.onClick());
+    const checkoutKey = "a".repeat(64);
+    await act(() =>
+      renderer!.root
+        .findByType(NewPrivateVmDialog)
+        .props.onConfirm({ checkoutKey, files: [".env.local"] }, startFrom),
+    );
+    expect(renderedText()).toContain(label);
+
+    composerProps().promptRef.current = "Fix the relay timeout";
+    await act(async () => {
+      await composerProps().onSend();
+    });
+    const launch = readPrivateVmLaunch(threadId);
+    expect(launch?.move.destination).toEqual({
+      kind: "vm",
+      ...(startFrom ? { startFrom } : {}),
+      environmentFiles: [".env.local"],
+      environmentFileSource: { environmentId, checkoutKey },
+    });
+    expect(launch?.branch).toBe(startFrom ? null : "feature/local");
   });
 }
 

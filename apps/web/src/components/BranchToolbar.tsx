@@ -41,9 +41,9 @@ import {
 } from "./BranchToolbarBranchSelector";
 import {
   BranchToolbarEnvironmentSelector,
-  PRIVATE_VM_DRAFT_LABEL,
   PRIVATE_VM_DRAFT_TARGET,
   PrivateVmDraftOptionContent,
+  privateVmDraftLabel,
   type PrivateVmDraftOption,
 } from "./BranchToolbarEnvironmentSelector";
 import { BranchToolbarEnvModeSelector } from "./BranchToolbarEnvModeSelector";
@@ -149,7 +149,7 @@ const MobileRunContextSelector = memo(function MobileRunContextSelector({
   );
   const privateVmSelected = privateVmOption?.selected === true;
   const currentLabel = privateVmSelected
-    ? PRIVATE_VM_DRAFT_LABEL
+    ? privateVmDraftLabel(privateVmOption)
     : (autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on");
   const WorkspaceIcon =
     effectiveEnvMode === "worktree"

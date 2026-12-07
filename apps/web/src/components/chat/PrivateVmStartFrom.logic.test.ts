@@ -5,6 +5,8 @@ import {
   defaultBaseBranch,
   initialPrivateVmStart,
   primaryRemoteName,
+  privateVmStartBranch,
+  privateVmStartLabel,
   remoteBranchExists,
   remoteBranchNames,
   resolvePrivateVmStart,
@@ -124,4 +126,14 @@ describe("resolvePrivateVmStart", () => {
       blockedReason: "Choose a branch to work on.",
     });
   });
+});
+
+it("names the branch a private VM starts on", () => {
+  const newBranch = { remoteBranch: "main", newBranch: "fix/relay-timeout" };
+  const existing = { remoteBranch: "fix/existing" };
+  expect(privateVmStartBranch(undefined)).toBeUndefined();
+  expect(privateVmStartBranch(newBranch)).toBe("fix/relay-timeout");
+  expect(privateVmStartBranch(existing)).toBe("fix/existing");
+  expect(privateVmStartLabel(newBranch)).toBe("New branch fix/relay-timeout from main");
+  expect(privateVmStartLabel(existing)).toBe("Branch fix/existing");
 });

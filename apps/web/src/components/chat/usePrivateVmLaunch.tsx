@@ -61,7 +61,8 @@ import {
 import { ThreadMoveQueueItem } from "./ThreadMoveQueueItem";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
-import { CloudIcon } from "lucide-react";
+import { CloudIcon, GitBranchIcon } from "lucide-react";
+import { privateVmStartLabel } from "./PrivateVmStartFrom.logic";
 
 function commandValue<A, E>(result: AtomCommandResult<A, E>): A {
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
@@ -997,6 +998,8 @@ export function PrivateVmStartupPanel({
     launch.phase !== "open-draft" &&
     !cancelling;
   const showMoveProgress = launch.phase === "moving" && (move || entry);
+  const startFrom =
+    launch.move.destination.kind === "vm" ? launch.move.destination.startFrom : undefined;
   return (
     <section aria-label="Private VM setup" className="space-y-2">
       <div className="ml-auto w-fit max-w-[85%] rounded-2xl bg-muted px-4 py-2 text-sm">
@@ -1008,6 +1011,12 @@ export function PrivateVmStartupPanel({
               ? "First message · draft"
               : "First message · waiting for VM"}
         </p>
+        {startFrom ? (
+          <p className="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
+            <GitBranchIcon aria-hidden className="size-3 shrink-0" />
+            <span className="min-w-0 truncate">{privateVmStartLabel(startFrom)}</span>
+          </p>
+        ) : null}
       </div>
       {showMoveProgress ? (
         <ThreadMoveQueueItem

@@ -24,9 +24,13 @@ export interface PrivateVmDraftOption {
   readonly selected: boolean;
   readonly sourceLabel: string;
   readonly disabledReason: string | null;
+  readonly startBranch?: string | undefined;
   readonly onSelect: () => void;
   readonly onOpenChange?: ((open: boolean) => void) | undefined;
 }
+
+export const privateVmDraftLabel = (option: PrivateVmDraftOption) =>
+  option.startBranch ? `${PRIVATE_VM_DRAFT_LABEL} · ${option.startBranch}` : PRIVATE_VM_DRAFT_LABEL;
 
 export function PrivateVmDraftOptionContent({
   sourceLabel,
@@ -72,7 +76,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   }, [availableEnvironments, environmentId]);
   const privateVmSelected = privateVmOption?.selected === true;
   const currentLabel = privateVmSelected
-    ? PRIVATE_VM_DRAFT_LABEL
+    ? privateVmDraftLabel(privateVmOption)
     : (autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on");
 
   const environmentItems = useMemo(
