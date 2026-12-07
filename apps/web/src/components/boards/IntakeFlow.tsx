@@ -100,7 +100,7 @@ export function IntakeFlow({
   headingId: string;
   headingRef: Ref<HTMLHeadingElement>;
 }) {
-  const status = form.stateId ? (names.state ?? "the intake status") : "the intake status";
+  const status = names.state ?? "the intake status";
   const withLabels = labelPhrase(form.labelIds.length);
   return (
     <section className={styles.panel} aria-labelledby={headingId}>
