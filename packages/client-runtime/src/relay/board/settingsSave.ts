@@ -1,4 +1,4 @@
-import type { BoardSnapshot, SaveBoard, SaveBoardIntake } from "@t3tools/contracts/boards";
+import type { Board, BoardSnapshot, SaveBoard, SaveBoardIntake } from "@t3tools/contracts/boards";
 import {
   boardDraftOf,
   normalizedBoardDraft,
@@ -12,6 +12,7 @@ import {
   completeIntakeForm,
   intakeFormOf,
   intakeFormProblem,
+  sameIntakeForm,
   type BoardIntakeEditor,
   type IntakeSaveOutcome,
 } from "./intakeDraft.ts";
@@ -31,6 +32,8 @@ interface BoardSettingsSave {
 
 const BOARD_SAVE_FAILED = "Could not save the board. Try again.";
 const INTAKE_SAVE_FAILED = "Could not save intake. Try again.";
+const INTAKE_CHANGED =
+  "Someone else changed Linear intake while you edited it. Discard to load their change, then edit again.";
 
 async function saveDefinition(calls: BoardSettingsCalls, editor: BoardEditor) {
   try {
@@ -81,13 +84,13 @@ async function saveIntakeForm(
 export async function saveBoardSettings(
   calls: BoardSettingsCalls,
   input: {
-    readonly revision: number;
+    readonly latest: Board;
     readonly grantId: string;
     readonly board: BoardEditor | undefined;
     readonly intake: BoardIntakeEditor | undefined;
   },
 ): Promise<BoardSettingsSave> {
-  let revision = input.revision;
+  let latest = input.latest;
   let board: BoardSaveOutcome | null = null;
   let snapshot: BoardSnapshot | null = null;
   if (changedBoard(input.board)) {
@@ -95,10 +98,13 @@ export async function saveBoardSettings(
     board = saved.outcome;
     snapshot = saved.snapshot;
     if (board.kind !== "saved") return { board, intake: null, snapshot };
-    revision = board.board.revision;
+    latest = board.board;
   }
   if (!changedIntake(input.intake)) return { board, intake: null, snapshot };
-  const saved = await saveIntakeForm(calls, input.intake, revision, input.grantId);
+  const { baseline } = input.intake;
+  if (!sameIntakeForm(intakeFormOf(latest, baseline.grantId), baseline))
+    return { board, intake: { kind: "refused", error: INTAKE_CHANGED }, snapshot };
+  const saved = await saveIntakeForm(calls, input.intake, latest.revision, input.grantId);
   return { board, intake: saved.outcome, snapshot: saved.snapshot ?? snapshot };
 }
 

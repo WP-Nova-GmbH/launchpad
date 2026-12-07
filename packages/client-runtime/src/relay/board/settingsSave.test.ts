@@ -26,6 +26,8 @@ import { snapshot, stage, testBoard } from "./testBoard.ts";
 const board = testBoard([stage("todo"), stage("implement", ["done"]), stage("done")]);
 const filledIntake = { enabled: true, teamId: "team", stateId: "todo-state", labelIds: ["agent"] };
 
+const at = (revision: number) => ({ ...board, revision });
+
 const boardEditor = (change: (draft: BoardDraft) => BoardDraft = (draft) => draft): BoardEditor => {
   const editor = openBoardEditor(undefined, board);
   return { ...editor, draft: change(editor.draft) };
@@ -73,7 +75,7 @@ describe("saving board settings", () => {
   it("saves the stages first, then intake on the revision that save returned", async () => {
     const calls = relay();
     const result = await saveBoardSettings(calls, {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: boardEditor((draft) => renameStage(draft, "implement", "  Build ")),
       intake: intakeEditor(filledIntake),
@@ -92,7 +94,7 @@ describe("saving board settings", () => {
   it("saves only the parts that changed", async () => {
     const intakeOnly = relay();
     const intake = await saveBoardSettings(intakeOnly, {
-      revision: 7,
+      latest: at(7),
       grantId: "grant",
       board: boardEditor(),
       intake: intakeEditor(filledIntake),
@@ -103,7 +105,7 @@ describe("saving board settings", () => {
 
     const stagesOnly = relay();
     const stages = await saveBoardSettings(stagesOnly, {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: boardEditor((draft) => setBaseBranch(draft, "main")),
       intake: intakeEditor(),
@@ -115,7 +117,7 @@ describe("saving board settings", () => {
     const nothing = relay();
     expect(
       await saveBoardSettings(nothing, {
-        revision: 3,
+        latest: at(3),
         grantId: "grant",
         board: undefined,
         intake: undefined,
@@ -130,7 +132,7 @@ describe("saving board settings", () => {
       answer({ ...payload, intake: { ...payload.intake, labelIds: ["agent", "ready"] } }),
     );
     const result = await saveBoardSettings(calls, {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: boardEditor(),
       intake: intakeEditor({ ...filledIntake, labelIds: ["ready", "agent"] }),
@@ -140,7 +142,7 @@ describe("saving board settings", () => {
 
   it("stops before intake when the stages are refused or were changed by someone else", async () => {
     const input = {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: boardEditor((draft) => renameStage(draft, "todo", "Inbox")),
       intake: intakeEditor(filledIntake),
@@ -186,7 +188,7 @@ describe("saving board settings", () => {
       failure(new WorkflowInvalidError({ message: "Linear access was revoked." })),
     );
     const result = await saveBoardSettings(calls, {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: boardEditor((draft) => renameStage(draft, "done", "Shipped")),
       intake: intakeEditor(filledIntake),
@@ -196,10 +198,49 @@ describe("saving board settings", () => {
     expect(result.snapshot?.board?.revision).toBe(4);
   });
 
+  it("refuses intake that someone else changed while it was edited", async () => {
+    const theirs = {
+      ...board,
+      revision: 6,
+      intake: {
+        ...filledIntake,
+        grantId: "grant",
+        teamId: "their-team",
+        inProgressStateId: null,
+        workspaceId: "workspace",
+        effectiveAfter: null,
+        backfill: null,
+        needsGrant: false,
+      },
+    };
+    const refused = { kind: "refused", error: expect.stringContaining("Someone else changed") };
+    const intakeOnly = relay();
+    const result = await saveBoardSettings(intakeOnly, {
+      latest: theirs,
+      grantId: "grant",
+      board: boardEditor(),
+      intake: intakeEditor(filledIntake),
+    });
+    expect(result.intake).toEqual(refused);
+    expect(intakeOnly.saveIntake).not.toHaveBeenCalled();
+
+    const withStages = relay();
+    withStages.saveBoard.mockResolvedValueOnce(snapshot(board.stages, [], { board: theirs }));
+    const saved = await saveBoardSettings(withStages, {
+      latest: at(3),
+      grantId: "grant",
+      board: boardEditor((draft) => renameStage(draft, "done", "Shipped")),
+      intake: intakeEditor(filledIntake),
+    });
+    expect(saved.board).toMatchObject({ kind: "saved", board: { revision: 6 } });
+    expect(saved.intake).toEqual(refused);
+    expect(withStages.saveIntake).not.toHaveBeenCalled();
+  });
+
   it("refuses incomplete intake without asking the relay", async () => {
     const calls = relay();
     const result = await saveBoardSettings(calls, {
-      revision: 3,
+      latest: at(3),
       grantId: "grant",
       board: undefined,
       intake: intakeEditor({ enabled: true }),

@@ -65,7 +65,7 @@ export function useBoardSave({
     if (changedIntake(sentIntake))
       changeIntake((current) => ({ ...current, saving: true, error: null }));
     const result = await saveBoardSettings(settingsCalls(call, scope.repositoryId), {
-      revision: board.revision,
+      latest: board,
       grantId: intake?.draft.grantId ?? "",
       board: entry,
       intake: sentIntake,
