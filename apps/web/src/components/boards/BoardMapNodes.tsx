@@ -18,13 +18,8 @@ import { randomUUID } from "../../lib/utils";
 import { LinearIcon } from "../Icons";
 import { Badge } from "../ui/badge";
 import styles from "./boardMap.module.css";
-import {
-  ADD_STAGE_FIELD,
-  BoardMapStageMenu,
-  cardCount,
-  stageField,
-  type StageMenuProps,
-} from "./BoardMapStageMenu";
+import { BoardMapStageMenu, cardCount, type StageMenuProps } from "./BoardMapStageMenu";
+import { ADD_STAGE_FIELD, stageField } from "./fieldKeys";
 
 export const NODE_WIDTH = 152;
 export const NODE_HEIGHT = 92;

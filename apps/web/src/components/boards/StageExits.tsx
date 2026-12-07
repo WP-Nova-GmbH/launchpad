@@ -9,6 +9,7 @@ import { useId, useRef } from "react";
 import { Badge } from "../ui/badge";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { StageEdit } from "./BoardMapStageMenu";
+import { routeField } from "./fieldKeys";
 import styles from "./stageFlow.module.css";
 
 function RouteChip({
@@ -70,8 +71,6 @@ function RouteChip({
     </Menu>
   );
 }
-
-const routeField = (from: string, to: string) => `route:${from}:${to}`;
 
 export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit }) {
   const { draft, disabled, registerField, requestFocus, onChange } = edit;

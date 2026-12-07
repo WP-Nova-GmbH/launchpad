@@ -7,6 +7,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { intakeField, labelField } from "./fieldKeys";
 import type { IntakeNames } from "./intakeNames";
 import { MetadataPicker } from "./MetadataPicker";
 import type { FieldFocus } from "./useFieldFocus";
@@ -21,10 +22,6 @@ export type PickerAccess = {
 };
 
 export type Grants = WorkflowRepositorySources["sources"];
-
-export const intakeField = (field: keyof IntakeForm) => `intake:${field}`;
-
-const labelField = (labelId: string) => `intake:label:${labelId}`;
 
 const registerAs = (fields: FieldFocus, field: string) => (node: HTMLElement | null) =>
   fields.registerField(field, node);

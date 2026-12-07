@@ -1,9 +1,8 @@
 import { useId } from "react";
 import { Input } from "../ui/input";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { BASE_BRANCH_FIELD, BASE_BRANCH_MODE_FIELD } from "./fieldKeys";
 import type { RegisterField } from "./useFieldFocus";
-
-export const BASE_BRANCH_FIELDS = ["baseBranch", "baseBranch:mode"];
 
 export function BoardBaseBranch({
   baseBranch,
@@ -36,7 +35,7 @@ export function BoardBaseBranch({
           <SelectTrigger
             size="compact"
             aria-labelledby={id}
-            ref={(node) => registerField("baseBranch:mode", node)}
+            ref={(node) => registerField(BASE_BRANCH_MODE_FIELD, node)}
           >
             <SelectValue>{specific ? "Specific branch" : "Repository default"}</SelectValue>
           </SelectTrigger>
@@ -50,7 +49,7 @@ export function BoardBaseBranch({
         <div className="w-48">
           <Input
             size="compact"
-            ref={(node) => registerField("baseBranch", node)}
+            ref={(node) => registerField(BASE_BRANCH_FIELD, node)}
             value={baseBranch}
             disabled={disabled}
             placeholder="Branch name"

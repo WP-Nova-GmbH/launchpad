@@ -18,11 +18,10 @@ import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/Workfl
 import {
   BoardMapStageMenu,
   cardCount,
-  stageField,
-  stepField,
   type StageEdit,
   type StageMenuProps,
 } from "./BoardMapStageMenu";
+import { stageField, stepField } from "./fieldKeys";
 import styles from "./stageFlow.module.css";
 import { StageExits } from "./StageExits";
 import { FlowSteps } from "./StageFlowSteps";

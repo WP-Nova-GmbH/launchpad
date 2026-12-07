@@ -11,16 +11,10 @@ import { useId, useRef } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { ADD_STAGE_FIELD, stageField } from "./fieldKeys";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 export const cardCount = (count: number) => `${count} open ${count === 1 ? "card" : "cards"}`;
-
-export const stageField = (stageId: string, name: "select" | "menu" | "add-step") =>
-  `stage:${stageId}:${name}`;
-
-export const stepField = (stepId: string, name: string) => `step:${stepId}:${name}`;
-
-export const ADD_STAGE_FIELD = "add-stage";
 
 export type StageEdit = {
   draft: BoardDraft;
