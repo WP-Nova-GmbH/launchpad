@@ -139,7 +139,21 @@ export function useMemberNames(call: BoardCall | null) {
   );
 }
 
-export function sinceLabel(since: string) {
-  const ago = relativeTime(since);
+export function useMinuteClock() {
+  const active = useAppActive();
+  const [now, setNow] = useState(Date.now);
+  useFocusEffect(
+    useCallback(() => {
+      if (!active) return;
+      setNow(Date.now());
+      const timer = setInterval(() => setNow(Date.now()), 60_000);
+      return () => clearInterval(timer);
+    }, [active]),
+  );
+  return now;
+}
+
+export function sinceLabel(since: string, now: number) {
+  const ago = relativeTime(since, now);
   return ago === "<1m" ? "just now" : `${ago} ago`;
 }

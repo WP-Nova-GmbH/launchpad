@@ -19,10 +19,17 @@ import {
   sinceLabel,
   useAttentionStore,
   useBoardSession,
+  useMinuteClock,
   usePolledWhileFocused,
 } from "./boardRelay";
 
-function RepositoryGroup({ repository }: { repository: AttentionRepositoryGroup }) {
+function RepositoryGroup({
+  repository,
+  now,
+}: {
+  repository: AttentionRepositoryGroup;
+  now: number;
+}) {
   const navigation = useNavigation();
   return (
     <View className="gap-3">
@@ -36,7 +43,7 @@ function RepositoryGroup({ repository }: { repository: AttentionRepositoryGroup 
               key={card.cardId}
               icon={attentionIcon(card)}
               label={`${card.issueIdentifier} · ${card.title}`}
-              subtitle={`${attentionReason(card)} · ${sinceLabel(card.since)}`}
+              subtitle={`${attentionReason(card)} · ${sinceLabel(card.since, now)}`}
               onPress={() =>
                 navigation.navigate(
                   "SettingsSheet",
@@ -56,6 +63,7 @@ export function NeedsYouScreen() {
   const { session } = useBoardSession();
   const store = useAttentionStore(session);
   const state = usePolledWhileFocused(store);
+  const now = useMinuteClock();
   const [refreshing, setRefreshing] = useState(false);
   const list = state?.value ?? null;
   const groups = useMemo(() => groupAttentionCards(list?.cards ?? []), [list]);
@@ -95,7 +103,7 @@ export function NeedsYouScreen() {
           <Text className="px-2 text-foreground-muted">Nothing needs you right now.</Text>
         ) : null}
         {groups.map((repository) => (
-          <RepositoryGroup key={repository.repositoryId} repository={repository} />
+          <RepositoryGroup key={repository.repositoryId} repository={repository} now={now} />
         ))}
         {list?.truncated ? (
           <Text className="px-2 text-sm text-foreground-muted">
