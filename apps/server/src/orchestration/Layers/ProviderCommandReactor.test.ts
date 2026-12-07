@@ -8518,6 +8518,75 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
+  const vmCardJob = (worktreePath: string, threadId: ThreadId, jobId: string) => ({
+    ...continuityQueueRun(jobId),
+    worktreePath,
+    providerContinuation: {
+      driver: ProviderDriverKind.make("codex"),
+      continuationKey: "codex:home:/shared-codex",
+    },
+    runtime: {
+      kind: "vm" as const,
+      jobId,
+      cardId: "card",
+      threadId,
+      organizationId: "org",
+      repositoryId: "repo",
+      allocationId: "allocation",
+      operationId: "operation",
+      environmentId: EnvironmentId.make("workflow-vm"),
+      projectId: ProjectId.make("project-1"),
+      generation: 1,
+    },
+  });
+
+  const retireEarlierCardPrompt = Effect.fnUntraced(function* (
+    harness: Awaited<ReturnType<typeof createHarness>>,
+    threadId: ThreadId,
+    earlierJobId: string,
+    run: WorkflowRun,
+  ) {
+    const earlierPrompt = `workflow:${earlierJobId}:prompt`;
+    yield* enqueueContinuity(harness, earlierPrompt, run.modelSelection);
+    yield* harness.engine.dispatch({
+      type: "thread.prompt.claim",
+      commandId: CommandId.make("card-job-1-claim"),
+      threadId,
+      messageId: MessageId.make(earlierPrompt),
+      expectedRevision: 1,
+      expectedControlRevision: 0,
+      createdAt: run.createdAt,
+    });
+    yield* harness.engine.dispatch({
+      type: "thread.prompt.release",
+      commandId: CommandId.make("card-job-1-release"),
+      threadId,
+      attemptId: CommandId.make("card-job-1-claim"),
+      detail: "Finished in the earlier stage.",
+      createdAt: run.createdAt,
+    });
+    const queued = (yield* Effect.promise(harness.readModel)).threads[0]!.promptQueue!;
+    yield* harness.engine.dispatch({
+      type: "thread.prompt.remove",
+      commandId: CommandId.make("card-job-1-remove"),
+      threadId,
+      messageId: MessageId.make(earlierPrompt),
+      expectedRevision: queued.entries[0]!.revision,
+      createdAt: run.createdAt,
+    });
+    yield* harness.engine.dispatch({
+      type: "thread.message.user.append",
+      commandId: CommandId.make("card-job-1-message"),
+      threadId,
+      message: {
+        messageId: MessageId.make(`${earlierPrompt}:message`),
+        text: "Earlier stage",
+        attachments: [],
+      },
+      createdAt: run.createdAt,
+    });
+  });
+
   effectIt.effect("a later board card job pins its own baseline from the current workspace", () =>
     Effect.gen(function* () {
       const threadId = ThreadId.make("thread-1");
@@ -8536,29 +8605,8 @@ describe("ProviderCommandReactor", () => {
           resolvePinnedTree: () => Effect.succeed("card-job-2-tree"),
         }),
       );
-      const cardJob = (jobId: string) => ({
-        ...continuityQueueRun(jobId),
-        worktreePath: harness.stateDir,
-        providerContinuation: {
-          driver: ProviderDriverKind.make("codex"),
-          continuationKey: "codex:home:/shared-codex",
-        },
-        runtime: {
-          kind: "vm" as const,
-          jobId,
-          cardId: "card",
-          threadId,
-          organizationId: "org",
-          repositoryId: "repo",
-          allocationId: "allocation",
-          operationId: "operation",
-          environmentId: EnvironmentId.make("workflow-vm"),
-          projectId: ProjectId.make("project-1"),
-          generation: 1,
-        },
-      });
-      const earlier = cardJob("card-job-1");
-      const later = cardJob("card-job-2");
+      const earlier = vmCardJob(harness.stateDir, threadId, "card-job-1");
+      const later = vmCardJob(harness.stateDir, threadId, "card-job-2");
       const run: WorkflowRun = { ...later, previousCardJobId: earlier.jobId };
       yield* harness.sql`INSERT INTO thread_execution_fences
           (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
@@ -8571,45 +8619,7 @@ describe("ProviderCommandReactor", () => {
         progress: { ...earlier.progress, status: "done" },
       });
       yield* store.save(run);
-      const earlierPrompt = `workflow:${earlier.jobId}:prompt`;
-      yield* enqueueContinuity(harness, earlierPrompt, run.modelSelection);
-      yield* harness.engine.dispatch({
-        type: "thread.prompt.claim",
-        commandId: CommandId.make("card-job-1-claim"),
-        threadId,
-        messageId: MessageId.make(earlierPrompt),
-        expectedRevision: 1,
-        expectedControlRevision: 0,
-        createdAt: run.createdAt,
-      });
-      yield* harness.engine.dispatch({
-        type: "thread.prompt.release",
-        commandId: CommandId.make("card-job-1-release"),
-        threadId,
-        attemptId: CommandId.make("card-job-1-claim"),
-        detail: "Finished in the earlier stage.",
-        createdAt: run.createdAt,
-      });
-      const queued = (yield* Effect.promise(harness.readModel)).threads[0]!.promptQueue!;
-      yield* harness.engine.dispatch({
-        type: "thread.prompt.remove",
-        commandId: CommandId.make("card-job-1-remove"),
-        threadId,
-        messageId: MessageId.make(earlierPrompt),
-        expectedRevision: queued.entries[0]!.revision,
-        createdAt: run.createdAt,
-      });
-      yield* harness.engine.dispatch({
-        type: "thread.message.user.append",
-        commandId: CommandId.make("card-job-1-message"),
-        threadId,
-        message: {
-          messageId: MessageId.make(`${earlierPrompt}:message`),
-          text: "Earlier stage",
-          attachments: [],
-        },
-        createdAt: run.createdAt,
-      });
+      yield* retireEarlierCardPrompt(harness, threadId, earlier.jobId, run);
       const prompt = `workflow:${run.jobId}:prompt`;
       yield* enqueueContinuity(harness, prompt, run.modelSelection);
       const milestone = yield* queueMilestone(harness, prompt, "admitted");
