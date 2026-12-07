@@ -1,5 +1,9 @@
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
-import { intakeFormOf, type IntakeForm } from "@t3tools/client-runtime/relay/board";
+import {
+  intakeEditorDirty,
+  intakeFormOf,
+  type IntakeForm,
+} from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowSourceSelection } from "@t3tools/contracts/relay";
@@ -60,7 +64,10 @@ function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
 
 export function useBoardIntake(scope: WorkflowScope, board: Board) {
   const { editor } = useIntakeEditorEntry(scope);
-  const form = editor?.draft ?? intakeFormOf(board, "");
+  const form =
+    editor && intakeEditorDirty(editor)
+      ? editor.draft
+      : intakeFormOf(board, editor?.baseline.grantId ?? "");
   const names = useIntakeNames(scope, form);
   const match = [names.team, names.state, ...form.labelIds.map((id) => names.labels.get(id))]
     .filter(Boolean)
