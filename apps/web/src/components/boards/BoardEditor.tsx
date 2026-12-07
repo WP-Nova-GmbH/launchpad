@@ -20,7 +20,7 @@ import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BoardBaseBranch } from "./BoardBaseBranch";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave } from "./BoardSaveBar";
-import { useBoardEditorEntry } from "./editorEntries";
+import { useBoardEditorEntry, type BoardEditorChange } from "./editorEntries";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
 import { BASE_BRANCH_FIELDS, intakeField, stageField, stepField } from "./fieldKeys";
@@ -182,7 +182,7 @@ function BoardForm({
   children,
 }: {
   entry: BoardEditorEntry;
-  change: ReturnType<typeof useBoardEditorEntry>["change"];
+  change: BoardEditorChange;
   vmModels: VmModels;
   saveState: ReturnType<typeof useBoardSave>;
   problem: SaveProblem | null;

@@ -17,7 +17,7 @@ import type { Board, BoardSnapshot } from "@t3tools/contracts/boards";
 import { useId, useState } from "react";
 import { Button } from "../ui/button";
 import type { BoardCall } from "./boardHooks";
-import { useIntakeEditorEntry } from "./editorEntries";
+import { useIntakeEditorEntry, type BoardEditorChange } from "./editorEntries";
 import type { SaveProblem } from "./saveProblem";
 
 const settingsCalls = (
@@ -30,8 +30,6 @@ const settingsCalls = (
   saveIntake: (payload) =>
     call((client, token) => client.saveBoardIntake({ clerkToken: token, repositoryId, payload })),
 });
-
-type BoardChange = (update: (entry: BoardEditor) => BoardEditor) => void;
 
 export function useBoardSave({
   scope,
@@ -47,7 +45,7 @@ export function useBoardSave({
   store: PolledStore<BoardSnapshot>;
   board: Board;
   entry: BoardEditor | undefined;
-  change: BoardChange;
+  change: BoardEditorChange;
   intakeGrantAvailable: (grantId: string) => boolean;
 }) {
   const { editor: intake, change: changeIntake } = useIntakeEditorEntry(scope);

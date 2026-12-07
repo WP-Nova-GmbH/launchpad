@@ -1,10 +1,6 @@
 import {
-  boardEditorKey,
-  intakeFormOf,
-  openIntakeEditor,
   setLandingStage,
   stageDisplayName,
-  updateBoardIntakeEditors,
   type BoardDraft,
   type BoardIntakeEditor,
   type IntakeForm,
@@ -14,9 +10,8 @@ import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-sessi
 import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useId, type ReactNode, type Ref } from "react";
+import { useCallback, useId, type ReactNode, type Ref } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
 import { Label } from "../ui/label";
@@ -24,7 +19,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
-import { useIntakeEditorEntry, type IntakeEditorChange } from "./editorEntries";
+import { useIntakeEditor, type IntakeEditorChange } from "./editorEntries";
 import { IntakeFlow } from "./IntakeFlow";
 import type { FieldFocus } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
@@ -181,17 +176,6 @@ function MissingGrant({ needsGrant, granted }: { needsGrant: boolean; granted: b
         : "An organization admin must grant this repository access to a Linear workspace before issues can become cards."}
     </WorkflowAlert>
   );
-}
-
-function useIntakeEditor(scope: WorkflowScope, board: Board, grantId: string) {
-  const key = boardEditorKey(scope);
-  useEffect(() => {
-    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
-      const next = openIntakeEditor(editors[key], intakeFormOf(board, grantId));
-      return next === editors[key] ? editors : { ...editors, [key]: next };
-    });
-  }, [board, grantId, key, scope.accountId]);
-  return useIntakeEditorEntry(scope);
 }
 
 type IntakeFormProps = {

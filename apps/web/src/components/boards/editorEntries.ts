@@ -2,7 +2,9 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   boardEditorAtom,
   boardEditorKey,
+  intakeFormOf,
   openBoardEditor,
+  openIntakeEditor,
   updateBoardEditors,
   updateBoardIntakeEditors,
   type BoardEditor as BoardEditorEntry,
@@ -13,11 +15,10 @@ import type { Board } from "@t3tools/contracts/boards";
 import { useEffect } from "react";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 
-export function useBoardEditorEntry(scope: WorkflowScope, board: Board | null) {
+export function useBoardEditorEntry(scope: WorkflowScope, board: Board) {
   const key = boardEditorKey(scope);
   const state = useAtomValue(boardEditorAtom);
   useEffect(() => {
-    if (!board) return;
     updateBoardEditors(appAtomRegistry, scope.accountId, (editors) => {
       const next = openBoardEditor(editors[key], board);
       return next === editors[key] ? editors : { ...editors, [key]: next };
@@ -44,4 +45,16 @@ export function useIntakeEditorEntry(scope: WorkflowScope) {
   return { editor, change };
 }
 
+export function useIntakeEditor(scope: WorkflowScope, board: Board, grantId: string) {
+  const key = boardEditorKey(scope);
+  useEffect(() => {
+    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
+      const next = openIntakeEditor(editors[key], intakeFormOf(board, grantId));
+      return next === editors[key] ? editors : { ...editors, [key]: next };
+    });
+  }, [board, grantId, key, scope.accountId]);
+  return useIntakeEditorEntry(scope);
+}
+
+export type BoardEditorChange = ReturnType<typeof useBoardEditorEntry>["change"];
 export type IntakeEditorChange = ReturnType<typeof useIntakeEditorEntry>["change"];
