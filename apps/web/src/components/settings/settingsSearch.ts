@@ -848,6 +848,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "organization-claude-vms",
+    title: "Claude for VMs",
+    to: "/settings/organization",
+    cloudOnly: true,
+    searchTerms: [
+      "Claude Anthropic gateway organization shared token API key base URL connect disconnect virtual machine VM",
+    ],
+  },
+  {
     id: "organization-provider-accounts",
     title: "Machine provider accounts",
     to: "/settings/organization",

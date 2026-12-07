@@ -350,6 +350,39 @@ export const relayCodexVmConnections = pgTable(
   ],
 );
 
+export const relayClaudeVmGateways = pgTable(
+  "relay_claude_vm_gateways",
+  {
+    organizationId: varchar("organization_id", { length: 64 })
+      .primaryKey()
+      .references(() => relayOrganizations.organizationId, { onDelete: "cascade" }),
+    epoch: integer("epoch").notNull().default(0),
+    status: varchar("status", { length: 32 })
+      .notNull()
+      .$type<"disconnected" | "connected" | "failing">(),
+    errorCode: varchar("error_code", { length: 32 }),
+    baseUrl: text("base_url"),
+    tokenSealed: text("token_sealed"),
+    tokenHint: varchar("token_hint", { length: 8 }),
+    checkedAt: varchar("checked_at", { length: 64 }),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    check(
+      "relay_claude_vm_gateways_status",
+      sql`${table.status} IN ('disconnected','connected','failing')`,
+    ),
+    check(
+      "relay_claude_vm_gateways_configured",
+      sql`(${table.status} = 'disconnected') = (${table.baseUrl} IS NULL AND ${table.tokenSealed} IS NULL AND ${table.tokenHint} IS NULL)`,
+    ),
+    check(
+      "relay_claude_vm_gateways_error",
+      sql`(${table.errorCode} IS NOT NULL) = (${table.status} = 'failing')`,
+    ),
+  ],
+);
+
 /** Pending sign-ins cannot replace an active session before validated, fenced installation. */
 export const relayCodexVmOAuthAttempts = pgTable(
   "relay_codex_vm_oauth_attempts",

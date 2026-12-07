@@ -121,6 +121,14 @@ import {
 export * from "./issueTrackers.ts";
 export * from "./workflowSources.ts";
 export * from "./codexVmConnection.ts";
+export * from "./claudeVmGateway.ts";
+import {
+  ClaudeVmGatewayError,
+  RelayClaudeVmGateway,
+  RelayClaudeVmGatewayConnect,
+  RelayClaudeVmGatewayExpectedEpoch,
+  RelayClaudeVmGatewayUpdate,
+} from "./claudeVmGateway.ts";
 import {
   CodexVmConnectionError,
   RelayCodexVmConnection,
@@ -3054,6 +3062,29 @@ const RelayCodexVmConnectionsGroup = HttpApiGroup.make("codexVmConnections")
     }),
   )
   .middleware(RelayClientAuth);
+const claudeVmGatewayEndpoint = <const Name extends string, Payload extends Schema.Top>(
+  name: Name,
+  payload: Payload,
+) =>
+  HttpApiEndpoint.post(name, `/v1/organization/claude-vm-gateway/${name}`, {
+    headers: RelayBearerRequestHeaders,
+    payload,
+    success: RelayClaudeVmGateway,
+    error: [...RelayTenancyErrors, ClaudeVmGatewayError],
+  });
+const RelayClaudeVmGatewayGroup = HttpApiGroup.make("claudeVmGateway")
+  .add(
+    HttpApiEndpoint.get("status", "/v1/organization/claude-vm-gateway", {
+      headers: RelayBearerRequestHeaders,
+      success: RelayClaudeVmGateway,
+      error: [...RelayTenancyErrors, ClaudeVmGatewayError],
+    }),
+    claudeVmGatewayEndpoint("connect", RelayClaudeVmGatewayConnect),
+    claudeVmGatewayEndpoint("update", RelayClaudeVmGatewayUpdate),
+    claudeVmGatewayEndpoint("test", RelayClaudeVmGatewayExpectedEpoch),
+    claudeVmGatewayEndpoint("disconnect", RelayClaudeVmGatewayExpectedEpoch),
+  )
+  .middleware(RelayClientAuth);
 const RelayThreadGeneration = {
   generation: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
 };
@@ -5739,6 +5770,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayClientGroup,
     RelayOrganizationGroup,
     RelayCodexVmConnectionsGroup,
+    RelayClaudeVmGatewayGroup,
     RelayThreadVmPolicyGroup,
     RelayThreadHistoryGroup,
     RelayThreadCommandsGroup,

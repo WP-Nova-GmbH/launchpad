@@ -20,6 +20,7 @@ import { ScreenScrollView } from "../../components/ScreenScrollView";
 import { runtime } from "../../lib/runtime";
 import { decodedRelayClientError } from "../cloud/linkEnvironment";
 import { hasCloudPublicConfig, resolveRelayClerkTokenOptions } from "../cloud/publicConfig";
+import { ClaudeVmGatewayStatus } from "./ClaudeVmGatewayStatus";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { WorkflowVmPolicySettings } from "./WorkflowVmPolicySettings";
@@ -262,6 +263,7 @@ function SignedInThreadVmsSettings() {
           {organizationId ? (
             <WorkflowVmPolicySettings key={organizationId} organizationId={organizationId} />
           ) : null}
+          {organizationId ? <ClaudeVmGatewayStatus key={organizationId} /> : null}
         </>
       </ScreenScrollView>
     </SettingsScreen>

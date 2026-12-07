@@ -114,8 +114,10 @@ import { organizationProjectsApi, projectCatalogServerApi } from "../src/http/Pr
 import { executorReleaseServerApi } from "../src/http/ExecutorReleaseApi.ts";
 import { organizationSkillsServerApi } from "../src/http/OrganizationSkillsApi.ts";
 import { providerAccountsServerApi } from "../src/http/ProviderAccountsApi.ts";
+import { claudeVmGatewayApi } from "../src/http/ClaudeVmGatewayApi.ts";
 import { codexVmConnectionsApi } from "../src/http/CodexVmConnectionsApi.ts";
 import { threadVmCodexAuthApi } from "../src/http/ThreadVmCodexAuthApi.ts";
+import * as ClaudeGatewayHttp from "../src/tenancy/ClaudeGatewayHttp.ts";
 import * as CodexVmOAuth from "../src/tenancy/CodexVmOAuth.ts";
 import { issueTrackersApi, issueTrackersServerApi } from "../src/http/IssueTrackersApi.ts";
 import { turnAuthLayer } from "../src/issueTrackers/TurnAuthorization.ts";
@@ -449,6 +451,7 @@ const runtimeLayerBase = WorkflowWake.layer
         GithubInstallations.layer,
         ProviderAccounts.layer,
         CodexVmOAuth.layer,
+        ClaudeGatewayHttp.layerNode,
         IssueTrackerConnectionStore.layer,
         IssueTrackerWriteOperationStore.layer,
         OrganizationSkills.layer,
@@ -547,6 +550,7 @@ const relayApiLayer = Layer.mergeAll(
   repositoryAccessServerApi,
   providerAccountsServerApi,
   codexVmConnectionsApi,
+  claudeVmGatewayApi,
   threadVmCodexAuthApi,
   issueTrackersApi,
   workflowSourcesApi,

@@ -2,6 +2,7 @@ import type { RelayWorkflowVmFollowUpConnection } from "@t3tools/contracts/relay
 import { WorkflowConflictError, WorkflowInvalidError } from "@t3tools/contracts/workflows";
 import {
   RelayAccessTokenType,
+  ClaudeVmGatewayError,
   CodexVmConnectionError,
   RelayApi,
   type RelayClientEnvironmentRecord,
@@ -93,6 +94,11 @@ export const ManagedRelayRequestAction = Schema.Literals([
   "read Codex VM sign-in",
   "cancel Codex VM sign-in",
   "disconnect Codex VM sign-in",
+  "read Claude VM gateway",
+  "connect Claude VM gateway",
+  "update Claude VM gateway",
+  "test Claude VM gateway",
+  "disconnect Claude VM gateway",
   "workflow sources",
   "listWorkflowJobs",
   "pageWorkflowJobs",
@@ -230,6 +236,7 @@ export const ManagedRelayRequestActivity = Schema.Literals([
   "Codex VM sign-in status",
   "Codex VM sign-in cancellation",
   "Codex VM disconnection",
+  "Claude VM gateway",
   "Relay health read",
   "workflow sources",
   "listWorkflowJobs",
@@ -387,6 +394,7 @@ export class ManagedRelayUrlInvalidError extends Schema.TaggedError<ManagedRelay
 const isWorkflowConflictError = Schema.is(WorkflowConflictError);
 const isWorkflowInvalidError = Schema.is(WorkflowInvalidError);
 const isCodexVmConnectionError = Schema.is(CodexVmConnectionError);
+const isClaudeVmGatewayError = Schema.is(ClaudeVmGatewayError);
 
 export class ManagedRelayRequestFailedError extends Schema.TaggedError<ManagedRelayRequestFailedError>()(
   "ManagedRelayRequestFailedError",
@@ -402,7 +410,8 @@ export class ManagedRelayRequestFailedError extends Schema.TaggedError<ManagedRe
     if (
       isWorkflowConflictError(this.cause) ||
       isWorkflowInvalidError(this.cause) ||
-      isCodexVmConnectionError(this.cause)
+      isCodexVmConnectionError(this.cause) ||
+      isClaudeVmGatewayError(this.cause)
     )
       return this.cause.message;
     const message = `Could not ${this.action}.`;
@@ -461,6 +470,7 @@ export type ManagedRelayClientError = typeof ManagedRelayClientError.Type;
 
 export type RelayHttpRequestError =
   | import("@t3tools/contracts/relay").CodexVmConnectionError
+  | import("@t3tools/contracts/relay").ClaudeVmGatewayError
   | import("@t3tools/contracts/workflows").WorkflowConflictError
   | import("@t3tools/contracts/workflows").WorkflowInvalidError
   | RelayProtectedErrorType
@@ -589,12 +599,15 @@ function isRejectedDpopAccessToken(error: ManagedRelayClientError): boolean {
   );
 }
 
-export function timeoutRelayRequest(activity: ManagedRelayRequestActivity) {
+export function timeoutRelayRequest(
+  activity: ManagedRelayRequestActivity,
+  timeoutMs = MANAGED_RELAY_REQUEST_TIMEOUT_MS,
+) {
   return <A, E, R>(
     effect: Effect.Effect<A, E, R>,
   ): Effect.Effect<A, E | ManagedRelayClientError, R> =>
     effect.pipe(
-      Effect.timeoutOption(Duration.millis(MANAGED_RELAY_REQUEST_TIMEOUT_MS)),
+      Effect.timeoutOption(Duration.millis(timeoutMs)),
       Effect.flatMap(
         Option.match({
           onNone: () =>
@@ -605,7 +618,7 @@ export function timeoutRelayRequest(activity: ManagedRelayRequestActivity) {
                 Effect.fail(
                   new ManagedRelayRequestTimeoutError({
                     activity,
-                    timeoutMs: MANAGED_RELAY_REQUEST_TIMEOUT_MS,
+                    timeoutMs,
                     traceId,
                   }),
                 ),

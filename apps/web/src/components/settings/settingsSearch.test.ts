@@ -54,6 +54,13 @@ describe("searchSettings", () => {
     expect(searchSettings("automation status")[0]?.id).toBe("organization-thread-vms");
   });
 
+  it.each(["claude", "anthropic gateway", "claude vm token"])(
+    "finds Claude for VMs for %s",
+    (query) => {
+      expect(searchSettings(query).map((item) => item.id)).toContain("organization-claude-vms");
+    },
+  );
+
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
