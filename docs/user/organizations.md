@@ -207,9 +207,8 @@ the next, and a Done stage. Its intake is filled in from the workflows' Linear t
 had one, but starts off: nothing reaches the board until a maintainer or admin reviews **Intake**
 and turns it on. Turning intake on also adds cards for matching issues already in Linear. Machine
 workflows were not carried over, and workflows that could not become stages are listed in the
-board's **Settings** with the reason. **Earlier runs**, next to **Closed cards** on the board,
-keeps the repository's runs from before boards readable, newest first, for everyone who can see
-the board.
+board's **Settings** with the reason. The board's **Earlier runs** keeps the repository's runs
+from before boards readable, newest first, for everyone who can see the board.
 
 The board's **Settings** edit its stages. A stage without steps holds cards until someone moves
 them. A stage with steps runs them on a VM when a card arrives, then the agent sends the card to
@@ -220,7 +219,8 @@ someone saves the board while you edit, reload and choose whether to keep your e
 any labels it must have, and optionally an In Progress status the issue moves to when an agent
 first works on it. Intake needs a Linear workspace that an organization admin allowed for the
 repository under [Workflow sources](#workflow-sources). A card closes when its issue is completed,
-canceled, archived, moved to another team, or loses an intake label. **Closed cards** lists them.
+canceled, archived, moved to another team, or loses an intake label. Closed cards are listed
+under **Done**, below the stages.
 
 Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
 waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails

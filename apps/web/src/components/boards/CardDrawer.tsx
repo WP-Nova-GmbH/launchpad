@@ -34,7 +34,6 @@ export function CardDrawer({
   detail,
   snapshot,
   members,
-  readOnly,
   pending,
   workspace,
   onClose,
@@ -47,7 +46,6 @@ export function CardDrawer({
   detail: PolledState<BoardCardDetail>;
   snapshot: BoardSnapshot | null;
   members: ReadonlyMap<string, RelayOrganizationMember>;
-  readOnly: boolean;
   pending: boolean;
   workspace?: ReactNode;
   onClose: () => void;
@@ -58,7 +56,7 @@ export function CardDrawer({
   const card = detail.value?.card;
   const summary = snapshot?.cards.find(({ cardId }) => cardId === card?.cardId);
   const stage = snapshot && card ? boardStage(snapshot, card.stageId) : undefined;
-  const editable = !readOnly && card?.state === "open" && !!summary;
+  const editable = card?.state === "open" && !!summary;
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       <SheetPopup size="wide">

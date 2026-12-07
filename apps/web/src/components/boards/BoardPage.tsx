@@ -33,7 +33,7 @@ import {
 } from "./boardHooks";
 import { useCardActions } from "./useCardActions";
 
-type BoardView = "board" | "closed" | "settings" | "earlier";
+type BoardView = "board" | "settings" | "earlier";
 type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
 
 function useBoardRoute(
@@ -115,7 +115,6 @@ export function BoardPage({
           call={call}
           store={store}
           cardId={cardId}
-          readOnly={view === "closed"}
           members={members}
           pending={actions.pendingCardId === cardId}
           organizationAdmin={organizationAdmin}
@@ -178,15 +177,7 @@ function BoardContent({
     return <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />;
   if (view === "settings")
     return <BoardSettings scope={scope} call={call} store={store} snapshot={snapshot} />;
-  if (view === "closed")
-    return (
-      <ClosedCards
-        key={reloads}
-        scope={scope}
-        call={call}
-        onOpen={(card) => go({ view: "closed", cardId: card.cardId })}
-      />
-    );
+  const openCards = snapshot.cards.map(({ cardId }) => cardId).join(",");
   return (
     <>
       <BoardNotices snapshot={snapshot} onSettings={() => go({ view: "settings" })} />
@@ -196,6 +187,12 @@ function BoardContent({
         onOpen={(card) => go({ cardId: card.cardId })}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
+      />
+      <ClosedCards
+        key={`${reloads}:${openCards}`}
+        scope={scope}
+        call={call}
+        onOpen={(card) => go({ cardId: card.cardId })}
       />
     </>
   );
@@ -270,7 +267,6 @@ function BoardViewSwitch({
   const views: ReadonlyArray<readonly [BoardView, string]> = hasBoard
     ? [
         ["board", "Cards"],
-        ["closed", "Closed cards"],
         ["earlier", "Earlier runs"],
         ...(canEdit ? ([["settings", "Settings"]] as const) : []),
       ]
@@ -417,7 +413,6 @@ function CardDrawerContainer({
   call,
   store,
   cardId,
-  readOnly,
   members,
   pending,
   organizationAdmin,
@@ -429,7 +424,6 @@ function CardDrawerContainer({
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   cardId: string;
-  readOnly: boolean;
   members: ReadonlyMap<string, RelayOrganizationMember>;
   pending: boolean;
   organizationAdmin: boolean;
@@ -451,7 +445,6 @@ function CardDrawerContainer({
       detail={detail}
       snapshot={snapshot}
       members={members}
-      readOnly={readOnly}
       pending={pending}
       workspace={
         detail.value ? (

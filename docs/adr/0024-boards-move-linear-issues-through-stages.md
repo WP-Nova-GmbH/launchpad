@@ -111,8 +111,8 @@ starts off until a maintainer reviews it.
 Classic VM jobs admitted before the cutover finish normally under the definition they started
 with. Classic Machine jobs still queued or running are ended once by the relay, with a detail
 telling people to run the work from the repository's board. Every new job is a board job on its
-card's VM. Earlier runs stay readable to anyone with repository access from the board itself,
-next to its closed cards. The board replaces the old views outright; both are not offered side by side.
+card's VM. Earlier runs stay readable to anyone with repository access from the board itself.
+The board replaces the old views outright; both are not offered side by side.
 
 ## Consequences
 

@@ -133,7 +133,7 @@ A single execution of a stage's steps for one card, under the definition used at
 
 **Earlier run**:
 A job a repository workflow ran before boards replaced them. Earlier runs stay readable from the
-board, next to its closed cards.
+board.
 
 **Job handoff**:
 An offer of a job to the environment on its card VM, awaiting confirmation of acceptance.
