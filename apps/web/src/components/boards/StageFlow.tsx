@@ -192,7 +192,7 @@ export function StageFlow({
       <section className={styles.panel} aria-label={`${stageDisplayName(stage.name)} flow`}>
         <StageHeader stage={stage} menu={menu} />
         <div className={styles.canvas}>
-          <p className={styles.start}>When a card enters {stage.name.trim() || "this stage"}</p>
+          <p className={styles.start}>When a card enters {stageDisplayName(stage.name)}</p>
           <FlowSteps
             steps={stage.steps}
             selectedStepId={selectedStepId}

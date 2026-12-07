@@ -46,21 +46,21 @@ type StageFacts = {
   readonly problem: boolean;
 };
 
+function routeSummary(stage: BoardStage, names: ReadonlyMap<string, string>) {
+  if (stage.steps.length === 0) return "Holding stage: people move cards on from here.";
+  if (stage.routes.length === 0) return "No routes yet.";
+  const nameOf = (stageId: string) => stageDisplayName(names.get(stageId) ?? "");
+  return `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
+}
+
 export function stageDescription(
   stage: BoardStage,
   names: ReadonlyMap<string, string>,
   facts: StageFacts,
 ) {
-  const nameOf = (stageId: string) => stageDisplayName(names.get(stageId) ?? "");
-  const routes =
-    stage.steps.length === 0
-      ? "Holding stage: people move cards on from here."
-      : stage.routes.length === 0
-        ? "No routes yet."
-        : `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
   return [
     facts.landing ? "Landing stage." : null,
-    routes,
+    routeSummary(stage, names),
     `${cardCount(facts.count)}.`,
     facts.problem ? "Needs a fix before saving." : null,
   ]

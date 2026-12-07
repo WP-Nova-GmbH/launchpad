@@ -77,6 +77,11 @@ const closeReasons = (form: IntakeForm) => [
   "is deleted or archived",
 ];
 
+function labelPhrase(count: number) {
+  if (count === 0) return "";
+  return count === 1 ? " with the label" : " with the labels";
+}
+
 export function IntakeFlow({
   form,
   names,
@@ -93,9 +98,7 @@ export function IntakeFlow({
   headingRef: Ref<HTMLHeadingElement>;
 }) {
   const status = form.stateId ? (names.state ?? "the intake status") : "the intake status";
-  const labelCount = form.labelIds.length;
-  const withLabels =
-    labelCount === 0 ? "" : labelCount === 1 ? " with the label" : " with the labels";
+  const withLabels = labelPhrase(form.labelIds.length);
   return (
     <section className={styles.panel} aria-labelledby={headingId}>
       <header className={styles.header}>
