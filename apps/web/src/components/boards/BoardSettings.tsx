@@ -81,23 +81,18 @@ export function BoardSettings({
         cards={snapshot.cards}
         selection={selection}
         onSelect={onSelect}
-        intakeGrantAvailable={(grantId) =>
-          !intakeSources.snapshot ||
-          intakeSources.grants.some(({ grant }) => grant.grantId === grantId)
-        }
-        renderIntake={(landing, registerField, intake) => (
-          <BoardIntakeSettings
-            frame={{
-              scope,
-              landing,
-              registerField,
-              intake,
-              heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading },
-            }}
-            board={board}
-            sources={intakeSources}
-          />
-        )}
+        intake={{
+          grantAvailable: (grantId) =>
+            !intakeSources.snapshot ||
+            intakeSources.grants.some(({ grant }) => grant.grantId === grantId),
+          render: (frame) => (
+            <BoardIntakeSettings
+              frame={{ ...frame, scope, heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading } }}
+              board={board}
+              sources={intakeSources}
+            />
+          ),
+        }}
       />
       {board.leftOutWorkflows?.length ? (
         <LeftOutWorkflows workflows={board.leftOutWorkflows} />

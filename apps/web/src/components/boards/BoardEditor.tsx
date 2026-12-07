@@ -34,7 +34,7 @@ import {
   type SelectSettings,
   type SettingsSelection,
 } from "./settingsSelection";
-import { useFieldFocus, type RegisterField } from "./useFieldFocus";
+import { useFieldFocus, type FieldFocus } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
 
 const draftProblem = (draft: BoardDraft, models: VmModels) =>
@@ -52,8 +52,6 @@ const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
 };
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
-
-type FieldFocus = ReturnType<typeof useFieldFocus>;
 
 function selectionActions(
   draft: BoardDraft,
@@ -90,21 +88,28 @@ type BoardEditorProps = {
   cards: ReadonlyArray<BoardCardSummary>;
   selection: SettingsSelection;
   onSelect: SelectSettings;
-  intakeGrantAvailable: (grantId: string) => boolean;
-  renderIntake: (
-    landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void },
-    registerField: RegisterField,
-    intake: BoardIntake,
-  ) => ReactNode;
+  intake: {
+    grantAvailable: (grantId: string) => boolean;
+    render: (frame: {
+      landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
+      fields: FieldFocus;
+      intake: BoardIntake;
+    }) => ReactNode;
+  };
 };
 
 export function BoardEditor(props: BoardEditorProps) {
-  const { scope, call, board, cards, selection, onSelect, renderIntake } = props;
+  const { scope, call, board, cards, selection, onSelect } = props;
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
   const intake = useBoardIntake(scope, board);
-  const saveState = useBoardSave({ ...props, entry, change });
+  const saveState = useBoardSave({
+    ...props,
+    intakeGrantAvailable: props.intake.grantAvailable,
+    entry,
+    change,
+  });
   if (!entry) return <Spinner />;
   const { draft } = entry;
   const { saving } = saveState;
@@ -147,7 +152,11 @@ export function BoardEditor(props: BoardEditorProps) {
         returnFocus={actions.returnFocus}
       >
         {actions.selected.node === INTAKE_NODE ? (
-          renderIntake({ draft, disabled: saving, onChange: edit }, fields.registerField, intake)
+          props.intake.render({
+            landing: { draft, disabled: saving, onChange: edit },
+            fields,
+            intake,
+          })
         ) : (
           <StagePanel
             {...shared}
@@ -198,7 +207,10 @@ function BoardForm({
     >
       <StaleBoard
         entry={entry}
-        onReload={(keep) => change((current) => reloadBoardEditor(current, keep))}
+        onReload={(keep) => {
+          change((current) => reloadBoardEditor(current, keep));
+          returnFocus();
+        }}
       />
       <VmModelsError models={vmModels} />
       {children}

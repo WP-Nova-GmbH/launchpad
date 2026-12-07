@@ -31,3 +31,5 @@ export function useFieldFocus() {
   });
   return { registerField, requestFocus };
 }
+
+export type FieldFocus = ReturnType<typeof useFieldFocus>;

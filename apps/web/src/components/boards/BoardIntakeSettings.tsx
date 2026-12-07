@@ -26,7 +26,7 @@ import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { useIntakeEditorEntry, type IntakeEditorChange } from "./editorEntries";
 import { IntakeFlow } from "./IntakeFlow";
-import type { RegisterField } from "./useFieldFocus";
+import type { FieldFocus } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
 import type { BoardIntake } from "./intakeNames";
 
@@ -34,7 +34,7 @@ type IntakeFrame = {
   readonly scope: WorkflowScope;
   readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
   readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
-  readonly registerField: RegisterField;
+  readonly fields: FieldFocus;
   readonly intake: BoardIntake;
 };
 
@@ -250,7 +250,7 @@ function IntakeInspector({
           pickerProps={pickerProps}
           form={form}
           names={frame.intake.names}
-          registerField={frame.registerField}
+          fields={frame.fields}
           edit={edit}
         />
       )}
