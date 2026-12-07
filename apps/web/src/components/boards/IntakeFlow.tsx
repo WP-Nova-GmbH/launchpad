@@ -80,12 +80,14 @@ const closeReasons = (form: IntakeForm) => [
 export function IntakeFlow({
   form,
   names,
+  inProgressName,
   landingName,
   headingId,
   headingRef,
 }: {
   form: IntakeForm;
   names: IntakeNames;
+  inProgressName: string | undefined;
   landingName: string;
   headingId: string;
   headingRef: Ref<HTMLHeadingElement>;
@@ -131,7 +133,7 @@ export function IntakeFlow({
             <span className={styles.route}>
               Linear status
               <ArrowRightIcon aria-hidden />
-              {names.inProgress ?? "Selected status"}
+              {inProgressName ?? "Selected status"}
             </span>
           </FlowCard>
         ) : null}

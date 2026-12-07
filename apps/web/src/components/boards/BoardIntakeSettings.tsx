@@ -28,7 +28,7 @@ import { useIntakeEditorEntry, type IntakeEditorChange } from "./editorEntries";
 import { IntakeFlow } from "./IntakeFlow";
 import type { FieldFocus } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
-import type { BoardIntake } from "./intakeNames";
+import { useInProgressName, type BoardIntake } from "./intakeNames";
 
 type IntakeFrame = {
   readonly scope: WorkflowScope;
@@ -42,11 +42,13 @@ function IntakeLayout({ frame, children }: { frame: IntakeFrame; children: React
   const { form, names } = frame.intake;
   const { draft } = frame.landing;
   const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  const inProgressName = useInProgressName(frame.scope, form);
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
       <IntakeFlow
         form={form}
         names={names}
+        inProgressName={inProgressName}
         landingName={stageDisplayName(landing?.name ?? "")}
         headingId={frame.heading.id}
         headingRef={frame.heading.ref}
