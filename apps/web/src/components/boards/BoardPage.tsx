@@ -38,7 +38,7 @@ import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
 type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
-type GoOptions = { replace?: boolean; hash?: string };
+type GoOptions = { replace?: boolean; hash?: string; resetScroll?: boolean };
 
 function useBoardRoute(
   repositoryId: WorkflowScope["repositoryId"],
@@ -49,12 +49,13 @@ function useBoardRoute(
   const search = useSearch({ from: "/workflows/$repositoryId/" });
   const view: BoardView =
     search.view === "settings" && !canEdit && ready ? "board" : (search.view ?? "board");
-  const go = (next: BoardSearch, { replace = false, hash }: GoOptions = {}) =>
+  const go = (next: BoardSearch, { replace = false, hash, resetScroll = true }: GoOptions = {}) =>
     void navigate({
       to: "/workflows/$repositoryId",
       params: { repositoryId },
       search: next,
       replace,
+      resetScroll,
       ...(hash ? { hash, hashScrollIntoView: false } : {}),
     });
   return { cardId: search.cardId, view, go };
@@ -224,7 +225,7 @@ function BoardContent({
           call={call}
           store={store}
           snapshot={snapshot}
-          onTargetHandled={() => go({ view: "settings" }, { replace: true })}
+          onTargetHandled={() => go({ view: "settings" }, { replace: true, resetScroll: false })}
         />
       </div>
     );
