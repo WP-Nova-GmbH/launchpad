@@ -1,5 +1,4 @@
 import type {
-  BoardAttentionCard,
   BoardCardJob,
   BoardCardSummary,
   BoardCardTrail,
@@ -169,9 +168,6 @@ export function moveTargets(snapshot: BoardSnapshot, card: Pick<BoardCardSummary
 export function boardStage(snapshot: BoardSnapshot, stageId: string) {
   return snapshot.board?.stages.find((stage) => stage.stageId === stageId);
 }
-
-export const attentionLabel = (card: Pick<BoardAttentionCard, "stopReason">) =>
-  card.stopReason ? cardStopLabels[card.stopReason] : boardJobStateLabels.needs_you;
 
 export function intakeNotice(snapshot: BoardSnapshot): "missing" | "off" | "needs_grant" | null {
   const intake = snapshot.board?.intake;

@@ -4,14 +4,14 @@ export const attentionStopReasons: Record<CardStop["reason"], string> = {
   job_failed: "Failed",
   job_cancelled: "Cancelled",
   route_invalid: "Invalid route",
-  needs_attention: "Needs attention",
+  needs_attention: "Sent back too many times",
 };
 
 export function attentionReason(card: Pick<BoardAttentionCard, "stopReason" | "jobStatus">) {
   if (card.stopReason) return attentionStopReasons[card.stopReason];
   if (card.jobStatus === "awaiting_review") return "Review waiting";
   if (card.jobStatus === "awaiting_input") return "Input waiting";
-  return "Needs attention";
+  return "Waiting for you";
 }
 
 export interface AttentionStageGroup {

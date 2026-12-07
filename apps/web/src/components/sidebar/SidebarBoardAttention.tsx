@@ -1,5 +1,5 @@
 import { readBoardAttention, type ManagedRelaySession } from "@t3tools/client-runtime/relay";
-import { attentionLabel, createBoardAttentionStore } from "@t3tools/client-runtime/relay/board";
+import { attentionReason, createBoardAttentionStore } from "@t3tools/client-runtime/relay/board";
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
 import { Link } from "@tanstack/react-router";
 import { CircleStopIcon, HandIcon } from "lucide-react";
@@ -54,7 +54,7 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
             {card.issueIdentifier} · {card.title}
           </span>
           <span className="block truncate text-xs text-sidebar-muted-foreground">
-            {card.repositoryName} · {card.stageName} · {attentionLabel(card)}
+            {card.repositoryName} · {card.stageName} · {attentionReason(card)}
           </span>
         </span>
       </Link>

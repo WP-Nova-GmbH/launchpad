@@ -61,11 +61,11 @@ describe("cards that need a person", () => {
     expect(reason("job_failed", "failed")).toBe("Failed");
     expect(reason("job_cancelled", null)).toBe("Cancelled");
     expect(reason("route_invalid", "done")).toBe("Invalid route");
-    expect(reason("needs_attention", "awaiting_review")).toBe("Needs attention");
+    expect(reason("needs_attention", "awaiting_review")).toBe("Sent back too many times");
     expect(reason(null, "awaiting_review")).toBe("Review waiting");
     expect(reason(null, "awaiting_input")).toBe("Input waiting");
-    expect(reason(null, "preparing")).toBe("Needs attention");
-    expect(reason(null, null)).toBe("Needs attention");
+    expect(reason(null, "preparing")).toBe("Waiting for you");
+    expect(reason(null, null)).toBe("Waiting for you");
   });
 });
 
