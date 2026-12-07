@@ -78,7 +78,11 @@ import {
 import { AppText as Text } from "../../components/AppText";
 import { ScreenScrollView } from "../../components/ScreenScrollView";
 import { runtime } from "../../lib/runtime";
-import { boardCardDestination, needsYouDestination } from "../../lib/adaptive-navigation";
+import {
+  boardCardDestination,
+  isPreviousRoute,
+  needsYouDestination,
+} from "../../lib/adaptive-navigation";
 import { uuidv4 } from "../../lib/uuid";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { openPortableThreadChat } from "../../state/threads";
@@ -885,12 +889,19 @@ function WorkflowJobsContent(props: Props) {
                 label="Open card"
                 value={boardIssue?.identifier || selectedJob.board?.issueKey}
                 valuePosition="trailing"
-                onPress={() =>
-                  navigation.navigate(
-                    "SettingsSheet",
-                    boardCardDestination(boardOrigin.repositoryId, boardOrigin.cardId),
-                  )
-                }
+                onPress={() => {
+                  const card = {
+                    repositoryId: boardOrigin.repositoryId,
+                    cardId: boardOrigin.cardId,
+                  };
+                  if (isPreviousRoute(navigation.getState(), "SettingsBoardCard", card))
+                    navigation.goBack();
+                  else
+                    navigation.navigate(
+                      "SettingsSheet",
+                      boardCardDestination(card.repositoryId, card.cardId),
+                    );
+                }}
               />
             </SettingsSection>
           ) : null}

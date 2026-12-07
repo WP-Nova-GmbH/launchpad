@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/AppText";
 import { ErrorBanner } from "../../components/ErrorBanner";
 import { MaterialButton } from "../../components/MaterialButton";
-import { workflowJobsDestination } from "../../lib/adaptive-navigation";
+import { isPreviousRoute, workflowJobsDestination } from "../../lib/adaptive-navigation";
 import { SettingsActionRow } from "../settings/components/SettingsActionRow";
 import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
@@ -209,8 +209,11 @@ export function BoardCardScreen(props: Props) {
   const { call, snapshot, summary, value, error, refreshing, refresh } = card;
   const personName = useMemberNames(call);
   const actions = useCardActions(call, card.boardStore, repositoryId, card.refreshCard);
-  const openJob = (jobId: string) =>
-    navigation.navigate("SettingsSheet", workflowJobsDestination(repositoryId, jobId));
+  const openJob = (jobId: string) => {
+    if (isPreviousRoute(navigation.getState(), "SettingsWorkflowJobs", { repositoryId, jobId }))
+      navigation.goBack();
+    else navigation.navigate("SettingsSheet", workflowJobsDestination(repositoryId, jobId));
+  };
 
   return (
     <SettingsScreen title="Card">

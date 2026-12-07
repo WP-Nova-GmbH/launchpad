@@ -49,6 +49,17 @@ export function boardCardDestination(repositoryId: string, cardId: string) {
   } as const;
 }
 
+export function isPreviousRoute(
+  state: Pick<NavigationState, "routes" | "index"> | undefined,
+  name: string,
+  params: Readonly<Record<string, string>>,
+): boolean {
+  const previous = state?.routes[state.index - 1];
+  if (previous?.name !== name) return false;
+  const shown = new Map<string, unknown>(Object.entries(previous.params ?? {}));
+  return Object.entries(params).every(([key, value]) => shown.get(key) === value);
+}
+
 export function isBaseThreadRoute(pathname: string): boolean {
   return BASE_THREAD_ROUTE_PATTERN.test(pathname);
 }
