@@ -45,6 +45,7 @@ import { relayInternalErrorResponse, appendRelayCredentialResponseHeaders } from
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { tenancyNotFound, tenancyConflict } from "./tenancyErrors.ts";
 import { makeThreadVmCodexAuthStore } from "../threads/ThreadVmCodexAuthStore.ts";
+import { requireVmProviderAdmission } from "../threads/ThreadVmProviderAdmission.ts";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
 import {
   authorizeWorkflowVmGuest,
@@ -348,7 +349,7 @@ export const confirmInitialVmActivation = Effect.fn(
       Effect.gen(function* () {
         const placement = yield* makeThreadPlacementStore(sql).get(input.threadId);
         if (!placement) return yield* tenancyNotFound("thread_not_found");
-        yield* makeThreadVmCodexAuthStore(sql).requireAcknowledged({
+        yield* requireVmProviderAdmission(sql, {
           ...input,
           generation: 1,
           allocationId: receipt.scope.allocationId,

@@ -11,6 +11,7 @@ import {
   RelayHealthResponse,
   RelayPortableThreadPlacement,
   RelayThreadMove,
+  RelayThreadVmInitialThread,
   RelayThreadVmRepositoryBinding,
 } from "./relay.ts";
 
@@ -64,6 +65,25 @@ const device = {
     notifyOnFailure: true,
   },
 };
+
+describe("VM initial threads", () => {
+  const decode = Schema.decodeUnknownExit(RelayThreadVmInitialThread);
+  const thread = (instanceId: string) => ({
+    title: "Fix the build",
+    modelSelection: { instanceId, model: "model" },
+    createdAt: "2026-12-07T12:00:00.000Z",
+  });
+
+  it("accepts the providers a VM can run", () => {
+    expect(decode(thread("codex"))._tag).toBe("Success");
+    expect(decode(thread("claudeAgent"))._tag).toBe("Success");
+  });
+
+  it("refuses other providers and custom instances", () => {
+    expect(decode(thread("cursor"))._tag).toBe("Failure");
+    expect(decode(thread("claude_work"))._tag).toBe("Failure");
+  });
+});
 
 describe("portable thread return metadata", () => {
   const placement = {

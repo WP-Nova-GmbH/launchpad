@@ -2177,9 +2177,10 @@ export type RelayMachineEnrollProofPayload = typeof RelayMachineEnrollProofPaylo
 export const RelayThreadVmInitialThread = Schema.Struct({
   title: TrimmedNonEmptyString,
   modelSelection: ModelSelection.check(
-    Schema.makeFilter((selection) => selection.instanceId === "codex", {
-      message: "The VM runner supports the Codex instance only",
-    }),
+    Schema.makeFilter(
+      (selection) => selection.instanceId === "codex" || selection.instanceId === "claudeAgent",
+      { message: "The VM runner supports the Codex and Claude instances only" },
+    ),
   ),
   createdAt: IsoDateTime,
 });
@@ -3655,7 +3656,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
         params: RelayThreadOwnerParams,
         payload: RelayThreadVmRestoreImportReceipt,
         success: Schema.Struct({ ready: Schema.Boolean }),
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(
@@ -3883,7 +3884,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
         params: RelayThreadOwnerParams,
         payload: RelayThreadVmSetupReceipt,
         success: Schema.Struct({ ready: Schema.Boolean }),
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(
@@ -4363,7 +4364,7 @@ const RelayThreadMovesGroup = HttpApiGroup.make("threadMoves")
           destinationVerifiedCommit: Schema.optionalKey(Schema.Literal(true)),
         }),
         success: RelayThreadMove,
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(

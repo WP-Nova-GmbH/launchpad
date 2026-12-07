@@ -8,6 +8,7 @@ import { makeThreadVmPolicyStore } from "../threads/ThreadVmPolicy.ts";
 import { savedDiskHasCancelledRestorePlacement } from "../threads/ThreadVmSavedDiskPlacement.ts";
 import { threadVmSourceActivationPending } from "../threads/ThreadVmSourceActivation.ts";
 import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
+import { threadVmSeedAndModelSql } from "../threads/ThreadVmProviderAdmission.ts";
 import { attachmentRelativePath } from "@t3tools/shared/attachmentLayout";
 import {
   ThreadAttachmentCheckpointArchiveManifest,
@@ -129,16 +130,10 @@ export const listPortableThreads = Effect.fn("relay.api.thread_history.list")(
           COALESCE(model.value, seed.state->'modelSelection') AS "modelSelection",
           COALESCE(created.value, seed.state->>'createdAt') AS "createdAt",
           COALESCE(updated.value, seed.state->>'createdAt') AS "updatedAt"
-          FROM (SELECT ${threadId}::varchar AS thread_id) t
-          LEFT JOIN LATERAL(SELECT initial_state::jsonb AS state FROM relay_thread_vm_setups s
-            JOIN relay_thread_vm_allocations a USING(allocation_id)
-            WHERE a.thread_id=t.thread_id AND initial_state IS NOT NULL ORDER BY a.allocation_id LIMIT 1) seed ON true
+          FROM (SELECT ${threadId}::varchar AS thread_id) t ${threadVmSeedAndModelSql(sql)}
           LEFT JOIN LATERAL(SELECT event_json->'payload'->>'title' AS value FROM relay_thread_history
             WHERE thread_id=t.thread_id AND event_json->>'type' IN('thread.created','thread.meta-updated')
               AND event_json->'payload'->>'title' IS NOT NULL ORDER BY cursor DESC LIMIT 1) title ON true
-          LEFT JOIN LATERAL(SELECT event_json->'payload'->'modelSelection' AS value FROM relay_thread_history
-            WHERE thread_id=t.thread_id AND event_json->>'type' IN('thread.created','thread.meta-updated')
-              AND event_json->'payload'->'modelSelection' IS NOT NULL ORDER BY cursor DESC LIMIT 1) model ON true
           LEFT JOIN LATERAL(SELECT event_json->'payload'->>'createdAt' AS value FROM relay_thread_history
             WHERE thread_id=t.thread_id AND event_json->>'type'='thread.created' ORDER BY cursor LIMIT 1) created ON true
           LEFT JOIN LATERAL(SELECT event_json->>'occurredAt' AS value FROM relay_thread_history

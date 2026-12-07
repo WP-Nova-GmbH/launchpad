@@ -35,7 +35,7 @@ import { makeThreadVmRecoveryHistory } from "../threads/ThreadVmRecoveryHistory.
 import { withEnvironmentThread } from "./ThreadEnvironmentApi.ts";
 import { tenancyConflict, tenancyNotFound } from "./tenancyErrors.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
-import { makeThreadVmCodexAuthStore } from "../threads/ThreadVmCodexAuthStore.ts";
+import { requireVmProviderAdmission } from "../threads/ThreadVmProviderAdmission.ts";
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
 
 type Owner = { threadId: string; environmentId: string; generation: number };
@@ -299,7 +299,7 @@ export const confirmThreadVmRestoreActivation = Effect.fn("relay.api.restore.act
         const principal = yield* RelayEnvironmentPrincipal;
         const placement = yield* makeThreadPlacementStore(sql).getAny(input.threadId);
         if (!principal.threadVm || !placement) return yield* tenancyNotFound("thread_not_found");
-        yield* makeThreadVmCodexAuthStore(sql).requireAcknowledged({
+        yield* requireVmProviderAdmission(sql, {
           ...input,
           allocationId: principal.threadVm.allocationId,
           organizationId: placement.organizationId,

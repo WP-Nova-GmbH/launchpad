@@ -39,7 +39,7 @@ import { authorizeThreadEnvironment, withEnvironmentThread } from "./ThreadEnvir
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
 import { tenancyConflict, tenancyNotFound } from "./tenancyErrors.ts";
-import { makeThreadVmCodexAuthStore } from "../threads/ThreadVmCodexAuthStore.ts";
+import { requireVmProviderAdmission } from "../threads/ThreadVmProviderAdmission.ts";
 import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
 
 type Participant = {
@@ -748,9 +748,9 @@ export const readyPortableThreadMove = Effect.fn("relay.api.thread_moves.ready")
     yield* withThreadMoveParticipant(input, "destination", true, (move, placement) =>
       Effect.gen(function* () {
         const principal = yield* RelayEnvironmentPrincipal;
-        // Accepted readiness survives a later Codex disconnect; replays still validate the frozen handoff.
+        // Accepted readiness survives a later provider disconnect; replays still validate the frozen handoff.
         if (principal.threadVm && move.phase !== "ready")
-          yield* makeThreadVmCodexAuthStore(sql).requireAcknowledged({
+          yield* requireVmProviderAdmission(sql, {
             ...input,
             allocationId: principal.threadVm.allocationId,
             organizationId: placement.organizationId,
