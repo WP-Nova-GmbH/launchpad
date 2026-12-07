@@ -308,7 +308,7 @@ import { BranchToolbar } from "./BranchToolbar";
 import { NewPrivateVmDialog } from "./chat/NewPrivateVmDialog";
 import * as newPrivateVmEligibility from "../cloud/newPrivateVmEligibility";
 import * as attachmentUploadQueue from "../lib/attachmentUploadQueue";
-import { readPrivateVmLaunch } from "../lib/privateVmLaunch";
+import { readPrivateVmLaunch, writePrivateVmLaunch } from "../lib/privateVmLaunch";
 import * as moveSubmissions from "../state/thread-move-submissions";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
@@ -840,7 +840,10 @@ for (const [start, startFrom, label] of [
   ],
   ["a pushed branch", { remoteBranch: "fix/existing" }, "New private VM · fix/existing"],
 ] satisfies ReadonlyArray<[string, ThreadVmStartFrom | undefined, string]>) {
-  it(`starts a private VM from ${start}`, async ({ onTestFinished }) => {
+  it(`starts a private VM from ${start} and keeps that choice after setup is cancelled`, async ({
+    onTestFinished,
+  }) => {
+    const placeholder = mocks.thread!;
     mocks.thread = null;
     vi.spyOn(newPrivateVmEligibility, "useNewPrivateVmEligibility").mockReturnValue(null);
     vi.spyOn(moveSubmissions, "threadMoveRelayUrl").mockReturnValue("https://relay.example.test");
@@ -852,6 +855,9 @@ for (const [start, startFrom, label] of [
       saved.set(key, value),
     );
     vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
+    vi.spyOn(window.localStorage, "removeItem").mockImplementation((key) => {
+      saved.delete(key);
+    });
     const draftId = DraftId.make(`private-vm-start-${start}`);
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, {
@@ -884,6 +890,24 @@ for (const [start, startFrom, label] of [
       environmentFileSource: { environmentId, checkoutKey },
     });
     expect(launch?.branch).toBe(startFrom ? null : "feature/local");
+
+    mocks.thread = {
+      ...placeholder,
+      branch: launch!.branch,
+      interactionMode: "default",
+      proposedPlans: [],
+      latestTurn: null,
+    };
+    expect(renderedText()).toContain("Cancel setup");
+    await act(() => writePrivateVmLaunch(threadId, null));
+    expect(renderedText()).not.toContain("Cancel setup");
+    expect(renderedText()).toContain(label);
+
+    composerProps().promptRef.current = "Fix the relay timeout";
+    await act(async () => {
+      await composerProps().onSend();
+    });
+    expect(readPrivateVmLaunch(threadId)?.move.destination).toEqual(launch?.move.destination);
   });
 }
 

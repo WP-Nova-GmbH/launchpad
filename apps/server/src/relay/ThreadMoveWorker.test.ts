@@ -324,6 +324,8 @@ for (const lost of [
   "nested-worktree-private-vm-branch",
   "private-vm-branch-outdated",
   "private-vm-branch-missing",
+  "private-vm-branch-no-remote",
+  "private-vm-local-busy",
   "nested-worktree-machine",
   "machine-from-vm-git-backed",
   "unsafe-symlink-private-vm",
@@ -397,20 +399,25 @@ for (const lost of [
                                                         ? "asks to update a VM runner that can't start from a branch"
                                                         : lost === "private-vm-branch-missing"
                                                           ? "stops before uploading when the branch can't be fetched"
-                                                          : lost === "nested-worktree-private-vm"
-                                                            ? "uploads the selected checkout and environment files after a source retry"
-                                                            : lost === "nested-worktree-machine"
-                                                              ? "preserves strict export for nested worktrees in ordinary machine moves"
+                                                          : lost === "private-vm-branch-no-remote"
+                                                            ? "stops before fetching when no remote matches the project's repository"
+                                                            : lost === "private-vm-local-busy"
+                                                              ? "waits for threads on the checkout before copying it to a private VM"
                                                               : lost ===
-                                                                  "machine-from-vm-git-backed"
-                                                                ? "moves a VM thread to a desktop that restores unchanged files from Git"
-                                                                : lost ===
-                                                                    "unsafe-symlink-private-vm"
-                                                                  ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                                  "nested-worktree-private-vm"
+                                                                ? "uploads the selected checkout and environment files after a source retry"
+                                                                : lost === "nested-worktree-machine"
+                                                                  ? "preserves strict export for nested worktrees in ordinary machine moves"
                                                                   : lost ===
-                                                                      "unreadable-source-vm-identity"
-                                                                    ? "stops an unscoped VM move when it cannot read the source identity"
-                                                                    : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
+                                                                      "machine-from-vm-git-backed"
+                                                                    ? "moves a VM thread to a desktop that restores unchanged files from Git"
+                                                                    : lost ===
+                                                                        "unsafe-symlink-private-vm"
+                                                                      ? "reports an unsafe symlink and waits for manual action before saving again"
+                                                                      : lost ===
+                                                                          "unreadable-source-vm-identity"
+                                                                        ? "stops an unscoped VM move when it cannot read the source identity"
+                                                                        : `moves the complete workspace and queued prompt once despite a lost ${lost} reply`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -427,7 +434,10 @@ for (const lost of [
           const gitBackedCorrupt = lost === "nested-worktree-private-vm-git-backed-corrupt";
           const thin = lost === "nested-worktree-private-vm-thin";
           const branchOutdated = lost === "private-vm-branch-outdated";
-          const branchFailure = branchOutdated || lost === "private-vm-branch-missing";
+          const branchNoRemote = lost === "private-vm-branch-no-remote";
+          const branchFailure =
+            branchOutdated || branchNoRemote || lost === "private-vm-branch-missing";
+          const localBusy = lost === "private-vm-local-busy";
           const branchStart = lost === "nested-worktree-private-vm-branch" || branchFailure;
           const destinationFails = gitBackedCorrupt || thin;
           const gitBacked =
@@ -442,6 +452,7 @@ for (const lost of [
             lost === "nested-worktree-private-vm" ||
             gitBacked ||
             branchStart ||
+            localBusy ||
             unsafeSymlink ||
             invalidIdentity;
           const postInstallAuthLoss = lost.startsWith("vm-auth-");
@@ -646,7 +657,13 @@ for (const lost of [
                     ? { transferEncodingPolicy: null, sourceReopenRequired: true }
                     : {}),
                   ...(thin || branchStart
-                    ? { repositoryCanonicalKeys: ["github.com/test/enrollment"] }
+                    ? {
+                        repositoryCanonicalKeys: [
+                          branchNoRemote
+                            ? "github.com/test/elsewhere"
+                            : "github.com/test/enrollment",
+                        ],
+                      }
                     : {}),
                 };
                 return { status: "accepted" as const, move: remote };
@@ -1198,10 +1215,49 @@ for (const lost of [
             let source = yield* makeThreadMoveWorker(transport, history, commands).pipe(
               Effect.provideService(VmWorkloadTracking, fromVm),
             );
+            const busySibling = ThreadId.make("busy-sibling");
+            const occupyCheckout = Effect.gen(function* () {
+              yield* engine.dispatch({
+                type: "thread.create",
+                commandId: CommandId.make("busy-sibling"),
+                threadId: busySibling,
+                projectId,
+                title: "Busy",
+                modelSelection: { instanceId, model: "gpt-5" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                branch: "main",
+                worktreePath: null,
+                createdAt: at,
+              });
+              const admitted = yield* makeCheckoutCapture(sql).admit({
+                threadId: busySibling,
+                workId: "busy-turn",
+                kind: "provider",
+                checkoutRoot: yield* fs.realPath(src),
+              });
+              yield* makeCheckoutCapture(sql).bindTurn(admitted.admissionId, "busy-turn");
+              yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json,checkpoint_status)
+                VALUES(${busySibling},'busy-turn','running',${at},'[]','pending')`;
+            });
+            if (localBusy) {
+              yield* occupyCheckout;
+              yield* source.source(threadId);
+              expect((yield* queue).entries[0]).toMatchObject({
+                state: "moving",
+                waitingForCheckout: true,
+                detail: 'Waiting for "Busy" to finish its current turn.',
+              });
+              expect((yield* makeCheckoutCapture(sql).active)[0]?.phase).toBe("draining");
+              expect(uploadStarts).toBe(0);
+              return;
+            }
             if (branchFailure) {
               const detail = branchOutdated
                 ? "This private VM can't start from a branch yet. Update the VM runner, or start from your local checkout."
-                : 'Couldn\'t fetch "missing" from origin. Check that the branch is pushed and the remote is reachable, then retry.';
+                : branchNoRemote
+                  ? "This checkout has no Git remote for the project's repository, so it can't start from a branch."
+                  : 'Couldn\'t fetch "missing" from origin. Check that the branch is pushed and the remote is reachable, then retry.';
               expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
                 detail,
                 requiresRetry: true,
@@ -1251,31 +1307,7 @@ for (const lost of [
               return;
             }
             if (moveNestedWorktree) {
-              const busySibling = ThreadId.make("busy-sibling");
-              if (branchStart) {
-                yield* engine.dispatch({
-                  type: "thread.create",
-                  commandId: CommandId.make("busy-sibling"),
-                  threadId: busySibling,
-                  projectId,
-                  title: "Busy",
-                  modelSelection: { instanceId, model: "gpt-5" },
-                  runtimeMode: "full-access",
-                  interactionMode: "default",
-                  branch: "main",
-                  worktreePath: null,
-                  createdAt: at,
-                });
-                const admitted = yield* makeCheckoutCapture(sql).admit({
-                  threadId: busySibling,
-                  workId: "busy-turn",
-                  kind: "provider",
-                  checkoutRoot: yield* fs.realPath(src),
-                });
-                yield* makeCheckoutCapture(sql).bindTurn(admitted.admissionId, "busy-turn");
-                yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,checkpoint_files_json,checkpoint_status)
-                  VALUES(${busySibling},'busy-turn','running',${at},'[]','pending')`;
-              }
+              if (branchStart) yield* occupyCheckout;
               if (toPrivateVm) {
                 expect(yield* Effect.flip(source.source(threadId))).toMatchObject({
                   message: expect.stringContaining(
