@@ -14,7 +14,7 @@ import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { useManagedRelayOrganizationCatalog } from "../../cloud/managedRelayState";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import { WorkspacePageContainer } from "../WorkspacePageContainer";
+import { WorkspacePageContainer, type WorkspacePageWidth } from "../WorkspacePageContainer";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
@@ -30,9 +30,11 @@ type WorkflowView = "board" | "job";
 function WorkflowPageFrame({
   children,
   contentClassName,
+  width = "wide",
 }: {
   children: ReactNode;
   contentClassName?: string | undefined;
+  width?: Extract<WorkspacePageWidth, "wide" | "full">;
 }) {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col md:[--workflow-page-gutter:--spacing(12)] md:[[data-sidebar-state=collapsed]_&]:[--workflow-page-gutter:max(--spacing(12),var(--workspace-titlebar-content-left))]">
@@ -40,13 +42,19 @@ function WorkflowPageFrame({
         electron={isElectron}
         className="md:scrollbar-gutter-stable md:overflow-hidden md:[--workspace-gutter-start:0px] md:[--workspace-gutter-end:0px] md:[--workspace-titlebar-content-left:0px]"
       >
-        <h1 className="text-sm font-medium md:ms-[max(0px,calc((100%_+_var(--workspace-native-controls-inset)_-_var(--container-5xl))/2))] md:ps-(--workflow-page-gutter)">
+        <h1
+          className={cn(
+            "text-sm font-medium md:ps-(--workflow-page-gutter)",
+            width === "wide" &&
+              "md:ms-[max(0px,calc((100%_+_var(--workspace-native-controls-inset)_-_var(--container-5xl))/2))]",
+          )}
+        >
           Workflows
         </h1>
       </WorkspacePageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable">
         <WorkspacePageContainer
-          width="wide"
+          width={width}
           className={cn("md:ps-(--workflow-page-gutter)", contentClassName)}
         >
           {children}
@@ -253,7 +261,7 @@ function ConfiguredWorkflowsPage({ view }: { view: WorkflowView }) {
       </WorkflowPageFrame>
     );
   return (
-    <WorkflowPageFrame contentClassName="gap-3 md:pt-3">
+    <WorkflowPageFrame width="full" contentClassName="gap-3 md:pt-3">
       <BoardPage
         key={workflowSessionKey(scope, "board")}
         scope={scope}

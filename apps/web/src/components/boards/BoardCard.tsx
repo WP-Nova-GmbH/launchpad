@@ -1,5 +1,4 @@
 import { useDraggable } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
 import {
   boardJobState,
   boardJobStateLabels,
@@ -134,7 +133,7 @@ export function BoardCardTile({
   onMove: (stage: BoardStage) => void;
   onRunAgain: () => void;
 }) {
-  const { listeners, setNodeRef, transform, isDragging } = useDraggable({
+  const { listeners, setNodeRef, isDragging } = useDraggable({
     id: card.cardId,
     data: { card },
     disabled: pending || readOnly,
@@ -144,12 +143,10 @@ export function BoardCardTile({
   return (
     <li
       ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform) }}
       aria-busy={pending}
       className={cn(
         "group relative flex flex-col gap-2 rounded-lg border bg-card p-2.5 text-card-foreground shadow-xs/5",
-        isDragging && "z-10 shadow-lg",
-        pending && "opacity-64",
+        (isDragging || pending) && "opacity-64",
       )}
       {...listeners}
     >
@@ -179,6 +176,15 @@ export function BoardCardTile({
         <BoardJobBadge job={card.job} />
       </div>
     </li>
+  );
+}
+
+export function BoardCardPreview({ card }: { card: BoardCardSummary }) {
+  return (
+    <div className="flex h-full cursor-grabbing flex-col rounded-lg border bg-card p-2.5 text-card-foreground shadow-lg">
+      <span className="text-xs text-muted-foreground">{card.issue.identifier}</span>
+      <span className="line-clamp-2 text-sm font-medium">{card.issue.title}</span>
+    </div>
   );
 }
 

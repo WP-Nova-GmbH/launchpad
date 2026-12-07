@@ -93,7 +93,9 @@ export function BoardPage({
         />
       ) : null}
       {view === "earlier" ? (
-        <EarlierRuns key={reloads} scope={scope} call={call} />
+        <div className="max-w-5xl">
+          <EarlierRuns key={reloads} scope={scope} call={call} />
+        </div>
       ) : snapshot ? (
         <BoardContent
           scope={scope}
@@ -174,9 +176,17 @@ function BoardContent({
   go: (search: BoardSearch) => void;
 }) {
   if (!snapshot.board)
-    return <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />;
+    return (
+      <div className="max-w-5xl">
+        <NoBoard scope={scope} call={call} store={store} canEdit={snapshot.canEdit} />
+      </div>
+    );
   if (view === "settings")
-    return <BoardSettings scope={scope} call={call} store={store} snapshot={snapshot} />;
+    return (
+      <div className="max-w-5xl">
+        <BoardSettings scope={scope} call={call} store={store} snapshot={snapshot} />
+      </div>
+    );
   return (
     <>
       <BoardNotices snapshot={snapshot} onSettings={() => go({ view: "settings" })} />
@@ -187,13 +197,15 @@ function BoardContent({
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
       />
-      <ClosedCards
-        key={reloads}
-        scope={scope}
-        call={call}
-        openCards={snapshot.cards}
-        onOpen={(card) => go({ cardId: card.cardId })}
-      />
+      <div className="max-w-5xl">
+        <ClosedCards
+          key={reloads}
+          scope={scope}
+          call={call}
+          openCards={snapshot.cards}
+          onOpen={(card) => go({ cardId: card.cardId })}
+        />
+      </div>
     </>
   );
 }

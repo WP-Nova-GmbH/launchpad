@@ -1,17 +1,20 @@
 import {
   DndContext,
+  DragOverlay,
   PointerSensor,
   useDroppable,
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from "@dnd-kit/core";
 import { boardLanes, type BoardLane } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
-import { BoardCardTile } from "./BoardCard";
+import { BoardCardPreview, BoardCardTile } from "./BoardCard";
 
 export function BoardLanes({
   snapshot,
@@ -27,16 +30,25 @@ export function BoardLanes({
   onRunAgain: (card: BoardCardSummary) => void;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
+  const [draggingId, setDraggingId] = useState<string | null>(null);
   const lanes = boardLanes(snapshot);
   const stages = snapshot.board?.stages ?? [];
+  const dragging = snapshot.cards.find(({ cardId }) => cardId === draggingId);
+  const pick = ({ active }: DragStartEvent) => setDraggingId(String(active.id));
   const drop = ({ active, over }: DragEndEvent) => {
+    setDraggingId(null);
     const card = snapshot.cards.find(({ cardId }) => cardId === active.id);
     const stage = stages.find(({ stageId }) => stageId === over?.id);
     if (card && stage && card.stageId !== stage.stageId) onMove(card, stage);
   };
   return (
-    <DndContext sensors={sensors} onDragEnd={drop}>
-      <div className="-mx-1 flex min-h-0 gap-3 overflow-x-auto px-1 pb-3">
+    <DndContext
+      sensors={sensors}
+      onDragStart={pick}
+      onDragEnd={drop}
+      onDragCancel={() => setDraggingId(null)}
+    >
+      <div className="-mx-1 flex max-h-[max(20rem,calc(100dvh-var(--workspace-topbar-height)-8rem))] min-h-0 gap-3 overflow-x-auto px-1 pb-3">
         {lanes.map((lane) => (
           <Lane key={lane.stage.stageId} lane={lane}>
             {lane.cards.map((card) => (
@@ -56,6 +68,12 @@ export function BoardLanes({
           </Lane>
         ))}
       </div>
+      {createPortal(
+        <DragOverlay dropAnimation={null}>
+          {dragging ? <BoardCardPreview card={dragging} /> : null}
+        </DragOverlay>,
+        document.body,
+      )}
     </DndContext>
   );
 }
@@ -68,11 +86,11 @@ function Lane({ lane, children }: { lane: BoardLane; children: ReactNode }) {
       ref={setNodeRef}
       aria-labelledby={headingId}
       className={cn(
-        "flex w-72 shrink-0 flex-col gap-2 rounded-xl bg-muted/40 p-2",
+        "flex min-h-0 w-72 shrink-0 flex-col gap-2 rounded-xl bg-muted/40 p-2",
         isOver && "bg-accent ring-2 ring-ring",
       )}
     >
-      <header className="flex min-w-0 items-center gap-1.5 px-1 pt-0.5">
+      <header className="flex min-w-0 shrink-0 items-center gap-1.5 px-1 pt-0.5">
         <h2 id={headingId} className="truncate text-sm font-medium">
           {lane.stage.name}
         </h2>
@@ -91,7 +109,7 @@ function Lane({ lane, children }: { lane: BoardLane; children: ReactNode }) {
         </span>
       </header>
       {lane.cards.length > 0 ? (
-        <ul className="flex flex-col gap-2">{children}</ul>
+        <ul className="-m-1 flex min-h-0 flex-col gap-2 overflow-y-auto p-1">{children}</ul>
       ) : (
         <p className="rounded-lg border border-dashed px-2 py-4 text-center text-xs text-muted-foreground">
           No cards
