@@ -73,16 +73,15 @@ const cardDescription = (stop: CardStop | null, trail: RouteTrail) =>
     .filter(Boolean)
     .join(". ");
 
-export function RouteTrailView({ trail }: { trail: RouteTrail }) {
+export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen: () => void }) {
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span
-            role="img"
-            tabIndex={0}
-            aria-label={routeDescription(trail)}
-            className="relative z-10 flex min-w-0 items-center gap-1 rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            aria-hidden
+            onClick={onOpen}
+            className="relative z-10 flex min-w-0 cursor-pointer items-center gap-1"
           />
         }
       >
@@ -114,15 +113,15 @@ export function RouteTrailView({ trail }: { trail: RouteTrail }) {
   );
 }
 
-export function CardStopLine({ stop }: { stop: CardStop | null }) {
+export function CardStopLine({ stop, onOpen }: { stop: CardStop | null; onOpen: () => void }) {
   if (!stop) return null;
   return (
     <Tooltip>
       <TooltipTrigger
         render={
           <span
-            tabIndex={0}
-            className="relative z-10 flex items-start gap-1.5 self-start rounded-sm text-xs text-destructive-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={onOpen}
+            className="relative z-10 flex cursor-pointer items-start gap-1.5 self-start text-xs text-destructive-foreground"
           />
         }
       >
@@ -200,9 +199,9 @@ export function BoardCardTile({
           />
         )}
       </div>
-      <CardStopLine stop={card.stop} />
+      <CardStopLine stop={card.stop} onOpen={onOpen} />
       <div className="flex min-w-0 items-center justify-between gap-2">
-        <RouteTrailView trail={routeTrail} />
+        <RouteTrailView trail={routeTrail} onOpen={onOpen} />
         <BoardJobBadge card={card} />
       </div>
     </li>
