@@ -13,6 +13,7 @@ import { horizontalListSortingStrategy, SortableContext } from "@dnd-kit/sortabl
 import { CSS } from "@dnd-kit/utilities";
 import {
   boardRouteLayout,
+  intakeStatus,
   placeStage,
   setLandingStage,
   stageDisplayName,
@@ -305,7 +306,7 @@ export function BoardMap(props: BoardMapProps) {
   const landingIndex = draft.stages.findIndex((stage) => stage.stageId === draft.landingStageId);
   const geometry = mapGeometry(layout, draft.stages.length, landingIndex > 0);
   const drag = useMapDrag(draft, onChange);
-  const intakeOn = intake?.enabled === true && !intake.needsGrant;
+  const intakeOn = intakeStatus(intake) === "on";
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className={styles.map}>

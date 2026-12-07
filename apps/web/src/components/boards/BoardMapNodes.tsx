@@ -1,6 +1,11 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { addStage, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
+import {
+  addStage,
+  intakeStatus,
+  stageDisplayName,
+  stepStrip,
+} from "@t3tools/client-runtime/relay/board";
 import {
   BOARD_MAX_STAGES,
   type Board,
@@ -162,14 +167,12 @@ export function StageNode({
   );
 }
 
-function intakeStatus(intake: Board["intake"]) {
-  if (intake?.needsGrant) return "Needs Linear access";
-  if (!intake) return "Not set up";
-  return intake.enabled ? "On" : "Off";
-}
-
-const statusVariant = (intake: Board["intake"]) =>
-  intake?.needsGrant ? "warning" : intake?.enabled ? "success" : "outline";
+const INTAKE_STATUS = {
+  missing: { label: "Not set up", variant: "outline" },
+  off: { label: "Off", variant: "outline" },
+  needs_grant: { label: "Needs Linear access", variant: "warning" },
+  on: { label: "On", variant: "success" },
+} as const;
 
 export function IntakeNode({
   intake,
@@ -187,13 +190,14 @@ export function IntakeNode({
   onSelect: () => void;
 }) {
   const id = useId();
-  const status = intakeStatus(intake);
+  const kind = intakeStatus(intake);
+  const status = INTAKE_STATUS[kind];
   return (
     <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
       <button
         type="button"
         className={`${styles.node} ${styles.intake}`}
-        data-needs-access={intake?.needsGrant || undefined}
+        data-needs-access={kind === "needs_grant" || undefined}
         aria-label="Linear intake"
         aria-describedby={id}
         aria-pressed={selected}
@@ -204,17 +208,17 @@ export function IntakeNode({
           <LinearIcon aria-hidden className={styles.mark} />
           <span className={styles.name}>Linear intake</span>
         </span>
-        <span className={styles.summary}>{match || status}</span>
+        <span className={styles.summary}>{match || status.label}</span>
         <span className={styles.footer}>
           {match ? (
-            <Badge variant={statusVariant(intake)} size="sm">
-              {status}
+            <Badge variant={status.variant} size="sm">
+              {status.label}
             </Badge>
           ) : null}
         </span>
       </button>
       <span id={id} className="sr-only">
-        {status}. {match ? `Matches ${match}. ` : null}New cards land in {landingName}.
+        {status.label}. {match ? `Matches ${match}. ` : null}New cards land in {landingName}.
       </span>
     </li>
   );
