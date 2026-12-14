@@ -71,7 +71,8 @@ not be shared.
 Providers refresh their own sessions over time. If executors ever fall out of sign-in for a
 provider, share it again from a signed-in device.
 
-Private VMs have a separate [Codex for VMs](#codex-for-vms) connection.
+Private VMs have separate [Codex for VMs](#codex-for-vms) and [Claude for VMs](#claude-for-vms)
+connections.
 
 ## Codex for VMs
 
@@ -110,6 +111,23 @@ It does not stop VMs or cancel work already in progress, and previously issued a
 valid for a while. If revocation cannot be confirmed, review Launchpad's connection in ChatGPT
 Settings. Changing this connection does not remove personal VM sign-ins or the provider accounts
 shared with organization machines.
+
+## Claude for VMs
+
+Claude threads in private VMs run through your organization's Claude gateway, not through anyone's
+own Claude login. An admin connects it once in **Settings → Organization → Claude for VMs** with the
+gateway's base URL and a token. The token stays with Launchpad Connect and never reaches a VM.
+**Test again** checks the gateway; **Disconnect…** stops new Claude work in VMs.
+
+While Claude for VMs is not connected, Claude threads can't move into a private VM; ask an admin to
+connect it. A Claude thread already in a VM shows a note above the composer while the gateway is
+disconnected or failing, and its turns fail until an admin fixes it. The thread continues once the
+gateway works again, without restarting the VM.
+
+Before a Claude thread with earlier turns moves, Launchpad asks you to confirm who runs it next:
+the organization's gateway in a VM, or the Claude login on the machine it moves back to. Inside a
+VM a thread keeps its provider; move it back to a machine to switch. Titles, branch names and
+commit messages for Claude threads in VMs use Claude Haiku through the gateway.
 
 ## Skills
 
@@ -434,7 +452,7 @@ that is already pushed. With either branch, uncommitted changes stay on your mac
 three cases, Launchpad also copies the ignored `.env` files you choose and sends the message when
 the VM is ready. Cancelling setup keeps your draft and your choices.
 
-Start a thread with the default Codex provider on your machine, then use **Run on → Private VM**
+Start a thread with the default Codex or Claude provider on your machine, then use **Run on → Private VM**
 to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
 cloning its remote repository, so this move does not require a GitHub App. The move waits for
 the current turn to finish, then runs before waiting prompts. It keeps those prompts with the
@@ -457,7 +475,8 @@ local files or changes that must be preserved.
 Close local terminals when their work is finished. Programs detached from those terminals are outside
 this guard; stop any that could change the checkout during the move. If Launchpad cannot confirm
 that managed work has stopped, the move stays queued with an explanation. Cancel it to continue locally.
-During preparation, choose [the organization's Codex account or personal sign-in](#codex-for-vms).
+For a Codex thread, choose [the organization's Codex account or personal sign-in](#codex-for-vms)
+during preparation. Claude threads use [Claude for VMs](#claude-for-vms).
 For [Git access inside the VM](./source-control.md#git-inside-a-private-vm), connect the organization's
 GitHub App. New commits use its bot identity; moving the checkout itself still works without GitHub.
 Unsent drafts follow the thread on the device making the move. If both locations have a draft,

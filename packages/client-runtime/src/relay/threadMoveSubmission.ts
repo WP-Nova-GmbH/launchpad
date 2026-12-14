@@ -384,14 +384,14 @@ export function createThreadMoveSubmissionJournal(storage: ThreadMoveSubmissionS
   };
 }
 
-/** Fresh private guests have one default Codex instance; ordinary environments may share named ones. */
+/** Fresh private guests have one default instance per provider; ordinary environments may share named ones. */
 export function threadMoveProviderSupported(
   provider: { readonly instanceId: string; readonly driver: string } | undefined,
   destination: ThreadMoveDestination["kind"],
 ) {
   return (
-    provider?.driver === "codex" &&
-    (destination === "environment" || provider.instanceId === "codex")
+    (provider?.driver === "codex" || provider?.driver === "claudeAgent") &&
+    (destination === "environment" || provider.instanceId === provider.driver)
   );
 }
 

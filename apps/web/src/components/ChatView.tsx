@@ -6174,7 +6174,7 @@ export default function ChatView(props: ChatViewProps) {
     envMode !== "local" || activeWorktreePath !== null
       ? "Choose Current checkout to start in a private VM."
       : multipleModelSelections !== null
-        ? "Choose one Codex model to start in a private VM."
+        ? "Choose one model to start in a private VM."
         : privateVmEligibility;
   const privateVmFileScope = JSON.stringify([
     draftId,
@@ -11105,6 +11105,7 @@ export default function ChatView(props: ChatViewProps) {
                                           selected: privateVmSelected,
                                           sourceLabel: privateVmSourceLabel,
                                           disabledReason: privateVmDisabledReason,
+                                          driver: selectedProvider,
                                           startBranch: privateVmStartBranch(
                                             privateVmFileSelection?.scope === privateVmFileScope
                                               ? privateVmFileSelection.startFrom

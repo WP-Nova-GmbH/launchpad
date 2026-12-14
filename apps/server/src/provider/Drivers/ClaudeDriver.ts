@@ -390,7 +390,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         adapter,
         conversationEnvironment: accountAuthEnvironment,
         textGeneration,
-        accountAuth,
+        accountAuth: vmWorkloads ? undefined : accountAuth,
         accountExport,
         consumeResetCredit,
       } satisfies ProviderInstance;

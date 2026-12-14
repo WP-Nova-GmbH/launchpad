@@ -1,12 +1,18 @@
 import { workflowResultOrigin } from "@t3tools/client-runtime/relay/workflow-result";
 import { portableThreadPlacementsAtom } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import { MovedThreadDraftRecovery } from "./MovedThreadDraftRecovery";
+import { ThreadMoveNotice } from "./ThreadMoveNotice";
 import { threadMoveProgressPresentation } from "@t3tools/client-runtime/relay/threadVmControls";
 import { handoffMovedThreadDraft, type MovedThreadDraftConflict } from "../../composerDraftStore";
 import { recoverMovedDraftFile } from "../../lib/movedThreadDraft";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigate, useLocation } from "@tanstack/react-router";
-import { managedRelaySessionAtom, threadVmRepositoryBlocker } from "@t3tools/client-runtime/relay";
+import {
+  claudeVmGatewayBlock,
+  managedRelaySessionAtom,
+  threadMoveNotice,
+  threadVmRepositoryBlocker,
+} from "@t3tools/client-runtime/relay";
 import {
   threadMoveProjectTargets,
   threadMoveProjectTargetAvailability,
@@ -73,7 +79,10 @@ import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popov
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import { useCloudLinkController } from "../../cloud/useCloudLinkController";
-import { threadVmRepositoryEligibilityAtom } from "../../cloud/managedRelayState";
+import {
+  threadVmRepositoryEligibilityAtom,
+  useClaudeVmGatewayStatus,
+} from "../../cloud/managedRelayState";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { T3ConnectSignInButton } from "../clerk/T3ConnectSignInButton";
 import { environmentCatalog } from "../../connection/catalog";
@@ -575,6 +584,10 @@ function RunOnPicker({
   const checkLocation = useAtomCommand(threadVmControls.checkLocation, { reportFailure: false });
   const [open, setOpen] = useState(false),
     [vmFilePicker, setVmFilePicker] = useState<{ key: string; reselect: boolean } | null>(null),
+    [pendingMove, setPendingMove] = useState<{
+      readonly destination: ThreadMoveDestination;
+      readonly notice: string;
+    } | null>(null),
     [accountEditorGeneration, setAccountEditorGeneration] = useState<number | null>(null),
     [busy, setBusy] = useState(false),
     [saved, setSaved] = useState<ThreadMoveSubmission | null>(null),
@@ -788,8 +801,14 @@ function RunOnPicker({
   const provider = config?.providers.find(
     (item) => item.instanceId === thread?.modelSelection.instanceId,
   );
-  const codexSupported = threadMoveProviderSupported(provider, "environment");
+  const moveSupported = threadMoveProviderSupported(provider, "environment");
   const vmSupported = threadMoveProviderSupported(provider, "vm");
+  const gateway = useClaudeVmGatewayStatus(open && provider?.driver === "claudeAgent");
+  const vmGatewayBlock = claudeVmGatewayBlock(gateway.data, {
+    driver: provider?.driver,
+    inVm: false,
+    canOpenSettings: true,
+  });
   const status = threadRunOnStatus({
     queue,
     saved,
@@ -844,8 +863,8 @@ function RunOnPicker({
               ? threadRunOnText.archived
               : unavailable
                 ? threadRunOnText.reconnect
-                : !codexSupported
-                  ? threadRunOnText.codexOnly
+                : !moveSupported
+                  ? threadRunOnText.providerUnsupported
                   : config.environment.capabilities.threadMoves === false
                     ? "Connect this machine to move its threads."
                     : config.environment.capabilities.threadMoves !== true
@@ -876,6 +895,7 @@ function RunOnPicker({
   const vmRowDisabled =
     disabled ||
     !vmSupported ||
+    vmGatewayBlock !== null ||
     vmAccountPending ||
     host.unavailableReason !== null ||
     vmRepositoryBlocker !== null;
@@ -891,9 +911,18 @@ function RunOnPicker({
   ]);
   if (vmFilePicker !== null && vmFilePicker.key !== vmFilePickerKey) setVmFilePicker(null);
   const choosingVmFiles = open && !vmRowDisabled && vmFilePicker?.key === vmFilePickerKey;
+  if (!open && pendingMove !== null) setPendingMove(null);
+  const confirmingMove = !choosingVmFiles && pendingMove !== null ? pendingMove : null;
+  const replacingList = choosingVmFiles || confirmingMove !== null;
+  const hasTurns = thread?.latestTurn != null;
+  const vmNotice = threadMoveNotice({
+    driver: provider?.driver,
+    hasTurns,
+    destination: { kind: "vm" },
+  });
   useEffect(() => {
-    if (choosingVmFiles) vmFilePickerHeading.current?.focus();
-  }, [choosingVmFiles]);
+    if (replacingList) vmFilePickerHeading.current?.focus();
+  }, [replacingList]);
   const fileChoiceRequest = useSyncExternalStore(
     vmFileChoiceRequests.subscribe,
     vmFileChoiceRequests.get,
@@ -918,7 +947,12 @@ function RunOnPicker({
     if (fileChoiceOperation !== null && fileChoiceSettled) vmFileChoiceRequests.clear(threadId);
   }, [fileChoiceOperation, fileChoiceSettled, threadId]);
   const canChooseVmAccount =
-    session !== null && route?.phase === "active" && vmSupported && !isVm && !movedAway;
+    session !== null &&
+    route?.phase === "active" &&
+    vmSupported &&
+    provider?.driver === "codex" &&
+    !isVm &&
+    !movedAway;
   const originalLocationAttempted = useRef(false);
   const canCheckOriginalLocation =
     isVm &&
@@ -974,6 +1008,7 @@ function RunOnPicker({
       kind === "send" &&
       destination?.kind === "vm" &&
       (!vmSupported ||
+        vmGatewayBlock !== null ||
         host.unavailableReason !== null ||
         threadVmRepositoryBlocker(appAtomRegistry.get(vmRepositoryAtom)) !== null ||
         appAtomRegistry.get(threadVmControls.codexPreferencePendingAtom(environmentId, threadId)))
@@ -1096,15 +1131,19 @@ function RunOnPicker({
         <PopoverPopup
           side="top"
           align="start"
-          width={choosingVmFiles ? "lg" : "md"}
-          padding={choosingVmFiles ? "default" : "compact"}
+          width={replacingList ? "lg" : "md"}
+          padding={replacingList ? "default" : "compact"}
           {...composerFloatingLayerProps}
         >
           <div className="flex items-center justify-between gap-2 px-1 pb-2 pt-1">
-            <PopoverTitle ref={vmFilePickerHeading} tabIndex={choosingVmFiles ? -1 : undefined}>
-              {choosingVmFiles ? "Move to private VM" : "Run on"}
+            <PopoverTitle ref={vmFilePickerHeading} tabIndex={replacingList ? -1 : undefined}>
+              {choosingVmFiles
+                ? "Move to private VM"
+                : confirmingMove
+                  ? `Move to ${destinationMachine(confirmingMove.destination)}`
+                  : "Run on"}
             </PopoverTitle>
-            {!choosingVmFiles && <ThreadVmRefreshButton />}
+            {!replacingList && <ThreadVmRefreshButton />}
           </div>
           {choosingVmFiles ? (
             <div className="space-y-4 px-1">
@@ -1119,8 +1158,10 @@ function RunOnPicker({
                   {source ? ` / ${source.title}` : null}
                 </span>
               </p>
+              {vmNotice ? <ThreadMoveNotice notice={vmNotice} /> : null}
               <PrivateVmEnvironmentFiles
                 key={`${vmFilePickerKey}:${vmFilePicker?.reselect}`}
+                autoConfirm={vmNotice === null}
                 environmentId={environmentId}
                 target={{ threadId }}
                 projectId={source?.id}
@@ -1151,31 +1192,51 @@ function RunOnPicker({
                 }}
               />
             </div>
+          ) : confirmingMove ? (
+            <div className="space-y-4 px-1">
+              <ThreadMoveNotice notice={confirmingMove.notice} />
+              <div className="flex flex-wrap justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setPendingMove(null)}
+                >
+                  Back
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={disabled}
+                  onClick={() => {
+                    setPendingMove(null);
+                    void run("send", confirmingMove.destination);
+                  }}
+                >
+                  Move
+                </Button>
+              </div>
+            </div>
           ) : (
             <DestinationRow label={label} detail="Current location" machine={machine} current />
           )}
-          {!choosingVmFiles &&
-          !isVm &&
-          currentConfig?.environment.threadVm?.threadId !== threadId ? (
+          {!replacingList && !isVm && currentConfig?.environment.threadVm?.threadId !== threadId ? (
             <DestinationRow
               label="Private VM"
               detail={
-                (!blocker &&
-                !status &&
-                !movePending &&
-                !movedAway &&
-                vmSupported &&
-                vmAccountPending
-                  ? threadRunOnText.vmAccountPending
+                (!blocker && !status && !movePending && !movedAway && vmSupported
+                  ? (vmGatewayBlock?.message ??
+                    (vmAccountPending ? threadRunOnText.vmAccountPending : null))
                   : null) ??
                 (!blocker && !status && !movePending && !movedAway
                   ? host.unavailableReason
                   : null) ??
                 (choosingVm && !vmRepositorySetupRequired ? vmRepositoryBlocker : null) ??
-                (!blocker && !status && !movePending && !movedAway && !vmSupported && codexSupported
-                  ? threadRunOnText.vmRequiresDefaultCodex
+                (!blocker && !status && !movePending && !movedAway && !vmSupported && moveSupported
+                  ? threadRunOnText.vmRequiresDefaultProvider
                   : privateVmOptionDetail(
                       currentConfig?.environment.label ?? currentEnvironment?.label,
+                      provider?.driver,
                     ))
               }
               machine="cloud"
@@ -1185,7 +1246,7 @@ function RunOnPicker({
               }}
             />
           ) : null}
-          {!choosingVmFiles &&
+          {!replacingList &&
             targets
               .filter((target) => target.destination.environmentId !== currentEnvironmentId)
               .map((target) => {
@@ -1198,7 +1259,18 @@ function RunOnPicker({
                     target={target}
                     environment={targetEnvironment}
                     disabled={disabled}
-                    onMove={() => void run("send", target.destination)}
+                    onMove={() => {
+                      const notice = threadMoveNotice({
+                        driver: provider?.driver,
+                        hasTurns,
+                        destination: {
+                          kind: "environment",
+                          machine: destinationMachine(target.destination),
+                        },
+                      });
+                      if (notice) setPendingMove({ destination: target.destination, notice });
+                      else void run("send", target.destination);
+                    }}
                     onCheck={() => {
                       void reconnect(target.destination.environmentId).then((result) => {
                         if (result._tag === "Failure")
@@ -1210,7 +1282,7 @@ function RunOnPicker({
                   />
                 );
               })}
-          {!choosingVmFiles && canChooseVmAccount ? (
+          {!replacingList && canChooseVmAccount ? (
             <div className="border-t border-border pt-2">
               <Button
                 variant="ghost"
@@ -1225,9 +1297,9 @@ function RunOnPicker({
               </Button>
             </div>
           ) : null}
-          {!choosingVmFiles && <ThreadVmMenuActions onAction={() => setOpen(false)} />}
+          {!replacingList && <ThreadVmMenuActions onAction={() => setOpen(false)} />}
           <div
-            hidden={choosingVmFiles}
+            hidden={replacingList}
             className="mt-2 space-y-2 border-t border-border px-1 pb-1 pt-3 text-xs text-muted-foreground"
           >
             {movedAway ? (
@@ -1301,7 +1373,7 @@ function RunOnPicker({
                   !thread.archivedAt &&
                   !unavailable &&
                   config?.environment.capabilities.threadMoves === false &&
-                  codexSupported ? (
+                  moveSupported ? (
                   <ConnectForMoves environmentId={environmentId} />
                 ) : vmRepositorySetupRequired ? (
                   <Button

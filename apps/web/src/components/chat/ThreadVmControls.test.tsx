@@ -43,6 +43,7 @@ const fixture = vi.hoisted(() => ({
   lookupRepositoryAtom: vi.fn(),
   projectCanonicalKey: "github.com/org/project" as string | null,
   localThread: null as Record<string, unknown> | null,
+  claudeGateway: null as Record<string, unknown> | null,
   queue: null as ThreadPromptQueue | null,
   route: null as {
     phase: "active" | "retired";
@@ -105,9 +106,11 @@ vi.mock("@effect/atom-react", async () => {
   };
 });
 vi.mock("@t3tools/client-runtime/relay", async (importOriginal) => {
-  const { threadVmRepositoryBlocker } =
+  const { claudeVmGatewayBlock, threadMoveNotice, threadVmRepositoryBlocker } =
     await importOriginal<typeof import("@t3tools/client-runtime/relay")>();
   return {
+    claudeVmGatewayBlock,
+    threadMoveNotice,
     threadVmRepositoryBlocker,
     get managedRelaySessionAtom() {
       return fixture.signedIn ? fixture.session : null;
@@ -116,6 +119,11 @@ vi.mock("@t3tools/client-runtime/relay", async (importOriginal) => {
 });
 vi.mock("../../cloud/managedRelayState", () => ({
   threadVmRepositoryEligibilityAtom: fixture.lookupRepositoryAtom,
+  useClaudeVmGatewayStatus: (enabled: boolean) => ({
+    data: enabled ? fixture.claudeGateway : null,
+    error: null,
+    isPending: false,
+  }),
 }));
 vi.mock("../../state/thread-move-submissions", async () => {
   const { createVmEnvironmentFileMemory, createVmFileChoiceRequests } =
@@ -317,7 +325,10 @@ vi.mock("../../state/server", () => ({
         capabilities: fixture.cloudConfigured ? { threadMoves: true } : {},
         platform: { machine: "cloud" },
       },
-      providers: fixture.defaultCodex ? [{ instanceId: "codex", driver: "codex" }] : [],
+      providers: [
+        ...(fixture.defaultCodex ? [{ instanceId: "codex", driver: "codex" }] : []),
+        { instanceId: "claudeAgent", driver: "claudeAgent" },
+      ],
     }),
   },
 }));
@@ -562,6 +573,7 @@ beforeEach(() => {
     (input) => (input && fixture.vmRepository) || AsyncResult.initial(true),
   );
   fixture.localThread = null;
+  fixture.claudeGateway = null;
   fixture.queue = null;
   fixture.route = null;
   fixture.status = {};
@@ -864,6 +876,45 @@ describe("simplified VM controls", () => {
     expect(status.some((node) => node.children.join("").includes("Old VM setup failure"))).toBe(
       false,
     );
+  });
+  it("shows a Claude VM thread the gateway state instead of a Codex account", async () => {
+    fixture.signedIn = true;
+    fixture.defaultCodex = true;
+    fixture.authSource = { mode: "personal" };
+    fixture.claudeGateway = {
+      role: "admin",
+      organizationId: "organization",
+      gateway: {
+        status: "disconnected",
+        errorCode: null,
+        baseUrl: null,
+        tokenHint: null,
+        checkedAt: null,
+        epoch: 1,
+      },
+    };
+    const thread = (instanceId: string) => ({
+      id: "thread",
+      projectId: "project",
+      modelSelection: { instanceId },
+      archivedAt: null,
+    });
+    const text = () => JSON.stringify(renderer!.toJSON());
+    fixture.localThread = thread("codex");
+    await mount();
+    expect(text()).toContain("Personal Codex sign-in");
+    expect(
+      renderer!.root.findAllByProps({ "aria-label": "Claude for VMs needs attention" }),
+    ).toHaveLength(0);
+    fixture.localThread = thread("claudeAgent");
+    await act(async () => renderer!.update(view()));
+    expect(text()).not.toContain("Personal Codex sign-in");
+    expect(text()).toContain("Connect Claude for VMs in Organization settings.");
+    expect(button("Organization settings")).toBeDefined();
+    fixture.claudeGateway = { ...fixture.claudeGateway, gateway: { status: "connected" } };
+    await act(async () => renderer!.update(view()));
+    expect(text()).not.toContain("Claude for VMs");
+    expect(text()).not.toContain("Personal Codex sign-in");
   });
   it("offers the next VM account editor only for a registered current local chat", async () => {
     fixture.signedIn = true;

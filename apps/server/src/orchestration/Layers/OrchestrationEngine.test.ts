@@ -91,6 +91,24 @@ const asMessageId = (value: string): MessageId => MessageId.make(value);
 const asTurnId = (value: string): TurnId => TurnId.make(value);
 const asCheckpointRef = (value: string): CheckpointRef => CheckpointRef.make(value);
 
+function driverRegistryLayer(driverKind: (id: string) => string) {
+  const registry: ProviderInstanceRegistry["Service"] = {
+    getInstance: (id) =>
+      Effect.succeed({
+        enabled: true,
+        driverKind: driverKind(id),
+        instanceId: id,
+      } as unknown as ProviderInstance),
+    listInstances: Effect.succeed([]),
+    listUnavailable: Effect.succeed([]),
+    streamChanges: Stream.empty,
+    subscribeChanges: Effect.die("unused"),
+  };
+  return makeOrchestrationLayer().pipe(
+    Layer.provideMerge(Layer.succeed(ProviderInstanceRegistry, registry)),
+  );
+}
+
 function makeOrchestrationLayer(
   databasePath?: string,
   repositoryIdentityResolver?: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
@@ -4919,6 +4937,74 @@ describe("queued move provider admission", () => {
         detail: "Private VMs currently require the default Codex or Claude provider.",
       });
     }).pipe(Effect.provide(layer));
+  });
+  effectIt.effect("keeps a VM thread on its provider", () => {
+    const layer = driverRegistryLayer((id) => (id === "codex" ? "codex" : "claudeAgent"));
+    const projectId = ProjectId.make("vm-lock-project");
+    const threadId = ThreadId.make("vm-lock-thread");
+    const claude = (model: string) => ({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      model,
+    });
+    const codex = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" };
+    return Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      yield* engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("vm-lock-project"),
+        projectId,
+        title: "Test",
+        workspaceRoot: "/tmp/vm-lock",
+        createdAt: now(),
+      });
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("vm-lock-thread"),
+        threadId,
+        projectId,
+        title: "Claude",
+        modelSelection: claude("claude-sonnet-4-5"),
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: now(),
+      });
+      yield* engine.dispatch({
+        type: "thread.meta.update",
+        commandId: CommandId.make("vm-lock-model"),
+        threadId,
+        modelSelection: claude("claude-opus-4-5"),
+      });
+      const refusals = [
+        engine.dispatch({
+          type: "thread.meta.update",
+          commandId: CommandId.make("vm-lock-meta"),
+          threadId,
+          modelSelection: codex,
+        }),
+        engine.dispatch({
+          type: "thread.turn.start",
+          commandId: CommandId.make("vm-lock-turn"),
+          threadId,
+          message: {
+            messageId: MessageId.make("vm-lock-turn"),
+            role: "user",
+            text: "hello",
+            attachments: [],
+          },
+          modelSelection: codex,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          createdAt: now(),
+        }),
+      ];
+      for (const refusal of refusals)
+        expect(yield* Effect.flip(refusal)).toMatchObject({
+          _tag: "OrchestrationCommandInvariantError",
+          detail: "Move the thread out of the VM to change provider.",
+        });
+    }).pipe(Effect.provide(layer), Effect.provideService(VmWorkloadTracking, true));
   });
 });
 effectIt.effect(

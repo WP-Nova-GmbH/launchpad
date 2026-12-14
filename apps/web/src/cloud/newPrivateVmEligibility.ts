@@ -1,11 +1,13 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  claudeVmGatewayBlock,
   ManagedRelaySessionError,
   ManagedRelayTenancy,
   managedRelaySessionAtom,
   threadVmRepositoryBlocker,
 } from "@t3tools/client-runtime/relay";
 import { threadMoveProviderSupported } from "@t3tools/client-runtime/relay/threadMoveSubmission";
+import { threadRunOnText } from "@t3tools/client-runtime/relay/threadRunOn";
 import type { ServerConfig } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
@@ -14,6 +16,7 @@ import { useMemo } from "react";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { threadVmControls } from "../state/threads";
 import type { Project } from "../types";
+import { useClaudeVmGatewayStatus } from "./managedRelayState";
 import { hasCloudPublicConfig } from "./publicConfig";
 
 const inactiveHost = Atom.make({ unavailableReason: "Checking VM host…" });
@@ -36,7 +39,8 @@ function newPrivateVmSourceBlocker(
   if (!project) return "Choose a source project first.";
   if (!connected) return "Reconnect to the source machine before starting in a private VM.";
   if (!serverConfig) return "Checking the source machine…";
-  if (!threadMoveProviderSupported(provider, "vm")) return "Requires the default Codex provider.";
+  if (!threadMoveProviderSupported(provider, "vm"))
+    return threadRunOnText.vmRequiresDefaultProvider;
   const { threadMoves, threadMoveSourceMessageId } = serverConfig.environment.capabilities;
   if (threadMoves === false) return "Connect the source machine to use private VMs.";
   return threadMoves === true && threadMoveSourceMessageId === true
@@ -46,9 +50,17 @@ function newPrivateVmSourceBlocker(
 
 /** Checks a draft’s source project without creating a thread. The move still validates its checkout. */
 export function useNewPrivateVmEligibility(input: NewPrivateVmSource): string | null {
-  const { enabled, project } = input;
+  const { enabled, project, provider } = input;
   const session = useAtomValue(managedRelaySessionAtom);
-  const sourceBlocker = newPrivateVmSourceBlocker(input, session !== null);
+  const gateway = useClaudeVmGatewayStatus(enabled && provider?.driver === "claudeAgent");
+  const sourceBlocker =
+    newPrivateVmSourceBlocker(input, session !== null) ??
+    claudeVmGatewayBlock(gateway.data, {
+      driver: provider?.driver,
+      inVm: false,
+      canOpenSettings: true,
+    })?.message ??
+    null;
   const host = useAtomValue<{ readonly unavailableReason: string | null }>(
     enabled && sourceBlocker === null
       ? threadVmControls.draftLaunchConfigurationAtom

@@ -15,11 +15,19 @@ export const validateThreadQueueProviders = Effect.fn("validateThreadQueueProvid
   startsOnVm: boolean,
   commandType: OrchestrationCommand["type"],
   supportsTransfer: (id: ProviderInstanceId) => Effect.Effect<boolean>,
+  vmInstance?: ProviderInstanceId,
 ) {
   let onVm = startsOnVm;
+  let locked = vmInstance;
   let instanceId = thread.modelSelection.instanceId;
   const checked = new Set<ProviderInstanceId>();
   const requireMovable = Effect.fnUntraced(function* (id: ProviderInstanceId, vm = false) {
+    if (vm && locked && id !== locked)
+      return yield* new OrchestrationCommandInvariantError({
+        commandType,
+        reason: "queue-provider",
+        detail: "Move the thread out of the VM to change provider.",
+      });
     if (vm && !isThreadVmInstance(id))
       return yield* new OrchestrationCommandInvariantError({
         commandType,
@@ -41,6 +49,7 @@ export const validateThreadQueueProviders = Effect.fn("validateThreadQueueProvid
     if (entry.kind === "move") {
       yield* requireMovable(instanceId, onVm || entry.destination.kind === "vm");
       onVm = entry.destination.kind === "vm";
+      locked = undefined;
     } else {
       instanceId = entry.modelSelection?.instanceId ?? instanceId;
       if (onVm) yield* requireMovable(instanceId, true);

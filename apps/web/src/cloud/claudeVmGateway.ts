@@ -12,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { runtime } from "../lib/runtime";
+import { useClaudeVmGatewayStatus } from "./managedRelayState";
 import { resolveRelayClerkTokenOptions } from "./publicConfig";
 
 type Tenancy = ManagedRelayTenancy.ManagedRelayTenancyClient["Service"];
@@ -104,8 +105,6 @@ export const newestClaudeVmGateway = (
     ? next
     : previous;
 
-const readGateway: Operation = (client, clerkToken) => client.getClaudeVmGateway({ clerkToken });
-
 const gatewayActions = (
   mutate: (epoch: number, operation: Operation) => Promise<boolean>,
   epoch: number,
@@ -128,35 +127,23 @@ const gatewayActions = (
 
 export function useClaudeVmGateway(organizationId: string) {
   const run = useGatewayRunner(organizationId);
-  const [gateway, setGateway] = useState<RelayClaudeVmGateway | null>(null);
-  const [loading, setLoading] = useState(true);
+  const status = useClaudeVmGatewayStatus();
+  const refreshStatus = status.refresh;
+  const [applied, setApplied] = useState<RelayClaudeVmGateway | null>(null);
   const [busy, setBusy] = useState(false);
-  const [readError, setReadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<{
     readonly message: string;
     readonly epoch: number;
   } | null>(null);
-  const apply = useCallback((next: RelayClaudeVmGateway) => {
-    setGateway((previous) => newestClaudeVmGateway(previous, next));
-    setReadError(null);
-  }, []);
+  const read = status.data?.organizationId === organizationId ? status.data.gateway : null;
+  const gateway = read ? newestClaudeVmGateway(applied, read) : applied;
 
   const load = useCallback(async () => {
-    setLoading(true);
-    try {
-      const next = await run(readGateway, false);
-      apply(next);
-      return next;
-    } catch (error) {
-      setReadError(failureMessage(error));
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, [run, apply]);
-  const mounted = useRef(false);
+    const next = await refreshStatus();
+    return next?.organizationId === organizationId ? next.gateway : null;
+  }, [refreshStatus, organizationId]);
   const refresh = useCallback(async () => {
-    if (mounted.current) await load();
+    await load();
   }, [load]);
 
   const mutate = useCallback(
@@ -164,7 +151,9 @@ export function useClaudeVmGateway(organizationId: string) {
       setBusy(true);
       setActionError(null);
       try {
-        apply(await run(operation, true));
+        const next = await run(operation, true);
+        setApplied((previous) => newestClaudeVmGateway(previous, next));
+        void refreshStatus();
         return true;
       } catch (error) {
         const message = failureMessage(error);
@@ -175,25 +164,21 @@ export function useClaudeVmGateway(organizationId: string) {
         setBusy(false);
       }
     },
-    [run, apply, load],
+    [run, load, refreshStatus],
   );
 
   useEffect(() => {
-    mounted.current = true;
-    void refresh();
-    const focus = () => void refresh();
+    void refreshStatus();
+    const focus = () => void refreshStatus();
     window.addEventListener("focus", focus);
-    return () => {
-      mounted.current = false;
-      window.removeEventListener("focus", focus);
-    };
-  }, [refresh]);
+    return () => window.removeEventListener("focus", focus);
+  }, [refreshStatus]);
 
   return {
     gateway,
-    loading,
+    loading: status.isPending || (!gateway && !status.error),
     busy,
-    readError,
+    readError: status.error,
     actionError: actionError && actionError.epoch === gateway?.epoch ? actionError.message : null,
     refresh,
     ...gatewayActions(mutate, gateway?.epoch ?? 0),

@@ -109,7 +109,11 @@ vi.mock("../../mobile/src/features/settings/appearance/AppearancePreferencesProv
 vi.mock("../../mobile/src/state/entities", () => ({
   useProjects: () => [],
   useServerConfigs: () => fixture.configs,
+  useThreadShell: () => null,
   useThreadShells: () => fixture.navigation,
+}));
+vi.mock("../../mobile/src/features/cloud/managedRelayState", () => ({
+  useClaudeVmGatewayStatus: () => ({ data: null, error: null, isPending: false }),
 }));
 vi.mock("../../mobile/src/state/server", async () => {
   const { Atom } = await import("effect/unstable/reactivity");

@@ -43,12 +43,18 @@ const local: ThreadQueueEntry = {
     projectId: ProjectId.make("project"),
   },
 };
-const validate = (entries: readonly ThreadQueueEntry[], onVm = false, current = "codex") =>
+const validate = (
+  entries: readonly ThreadQueueEntry[],
+  onVm = false,
+  current = "codex",
+  vmInstance?: string,
+) =>
   validateThreadQueueProviders(
     { modelSelection: model(current), promptQueue: { ...emptyThreadPromptQueue(), entries } },
     onVm,
     "thread.queue.reorder",
     (id) => Effect.succeed(["custom-codex", "codex", "claudeAgent"].includes(id)),
+    vmInstance ? ProviderInstanceId.make(vmInstance) : undefined,
   );
 
 it.effect("allows ordinary queues without a VM-compatible provider", () =>
@@ -75,6 +81,20 @@ it.effect("admits the default Claude instance into and on a VM", () =>
     yield* validate([vm, prompt("claudeAgent")], false, "claudeAgent");
     yield* validate([prompt("claudeAgent"), vm, local], true);
     yield* validate([local, vm], false, "claudeAgent");
+  }),
+);
+it.effect("keeps a VM thread on its provider until it moves out", () =>
+  Effect.gen(function* () {
+    yield* validate([prompt("claudeAgent")], true, "claudeAgent", "claudeAgent");
+    yield* validate([local, prompt("codex")], true, "claudeAgent", "claudeAgent");
+    for (const [entries, current] of [
+      [[], "codex"],
+      [[prompt("codex")], "claudeAgent"],
+      [[prompt("codex"), local], "claudeAgent"],
+    ] as const)
+      expect((yield* Effect.flip(validate(entries, true, current, "claudeAgent"))).detail).toBe(
+        "Move the thread out of the VM to change provider.",
+      );
   }),
 );
 it.effect("keeps named Codex transfers and prompts on ordinary environments supported", () =>

@@ -59,6 +59,7 @@ import { OpenCodeRuntimeLive } from "../opencodeRuntime.ts";
 import * as ResetCreditCoordinator from "./resetCreditCoordinator.ts";
 import { NoOpProviderEventLoggers, ProviderEventLoggers } from "./ProviderEventLoggers.ts";
 import { makeProviderInstanceRegistry } from "./ProviderInstanceRegistryLive.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 
 const TestHttpClientLive = Layer.succeed(
   HttpClient.HttpClient,
@@ -518,6 +519,28 @@ describe("ProviderInstanceRegistryLive — multi-instance codex slice", () => {
       Effect.provideService(HostProcessPlatform, "linux"),
       Effect.provide(testLayer),
     );
+
+  it.live("offers no Claude sign-in inside a VM", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("claudeAgent");
+      const accountAuth = (vmWorkloads: boolean) =>
+        Effect.gen(function* () {
+          const { registry } = yield* makeProviderInstanceRegistry({
+            drivers: [ClaudeDriver],
+            configMap: {
+              [instanceId]: {
+                driver: ProviderDriverKind.make("claudeAgent"),
+                enabled: false,
+                config: makeClaudeConfig({ enabled: false }),
+              },
+            },
+          });
+          return (yield* registry.getInstance(instanceId))?.accountAuth;
+        }).pipe(Effect.scoped, Effect.provideService(VmWorkloadTracking, vmWorkloads));
+      expect(yield* accountAuth(false)).toBeDefined();
+      expect(yield* accountAuth(true)).toBeUndefined();
+    }).pipe(Effect.provide(testLayer)),
+  );
 
   it.live("refreshes Claude usage after redeeming a reset", () =>
     Effect.gen(function* () {

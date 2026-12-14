@@ -12,9 +12,26 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
 import { useNewPrivateVmEligibility } from "./newPrivateVmEligibility";
 
-const fixtures = vi.hoisted(() => ({ lookupRepository: vi.fn(), markHostReady: () => {} }));
+const fixtures = vi.hoisted(() => ({
+  lookupRepository: vi.fn(),
+  markHostReady: () => {},
+  gatewayStatus: "connected" as "connected" | "disconnected",
+}));
 
 vi.mock("./publicConfig", () => ({ hasCloudPublicConfig: () => true }));
+vi.mock("./managedRelayState", () => ({
+  useClaudeVmGatewayStatus: (enabled: boolean) => ({
+    data: enabled
+      ? {
+          role: "member",
+          organizationId: "org",
+          gateway: { status: fixtures.gatewayStatus, errorCode: null, epoch: 1 },
+        }
+      : null,
+    error: null,
+    isPending: false,
+  }),
+}));
 vi.mock("../state/threads", async () => {
   const { Atom } = await import("effect/unstable/reactivity");
   const { appAtomRegistry } = await import("../rpc/atomRegistry");
@@ -60,10 +77,16 @@ const source = {
 
 let renderer: ReactTestRenderer | undefined;
 
-function show(enabled: boolean, serverConfig = source.serverConfig) {
+const claude = { instanceId: "claudeAgent", driver: "claudeAgent" };
+
+function show(
+  enabled: boolean,
+  serverConfig = source.serverConfig,
+  provider: { readonly instanceId: string; readonly driver: string } = source.provider,
+) {
   return (
     <AppAtomRegistryProvider>
-      <Probe enabled={enabled} serverConfig={serverConfig} />
+      <Probe enabled={enabled} serverConfig={serverConfig} provider={provider} />
     </AppAtomRegistryProvider>
   );
 }
@@ -71,13 +94,16 @@ function show(enabled: boolean, serverConfig = source.serverConfig) {
 function Probe({
   enabled,
   serverConfig,
+  provider,
 }: {
   readonly enabled: boolean;
   readonly serverConfig: ServerConfig;
+  readonly provider: { readonly instanceId: string; readonly driver: string };
 }) {
   return (
     <p>
-      {useNewPrivateVmEligibility({ ...source, enabled, serverConfig }) ?? "Private VM available"}
+      {useNewPrivateVmEligibility({ ...source, enabled, serverConfig, provider }) ??
+        "Private VM available"}
     </p>
   );
 }
@@ -87,6 +113,7 @@ afterEach(async () => {
   appAtomRegistry.reset();
   vi.unstubAllGlobals();
   fixtures.lookupRepository.mockReset();
+  fixtures.gatewayStatus = "connected";
 });
 
 it("only checks repository access after the picker is open and the VM host is ready", async () => {
@@ -150,5 +177,28 @@ it("keeps new private VMs unavailable on sources that cannot identify the queued
   expect(renderer?.root.findByType("p").children).toEqual([
     "Update the source machine’s server to use private VMs.",
   ]);
+  expect(fixtures.lookupRepository).not.toHaveBeenCalled();
+});
+
+it("holds a new Claude VM thread until Claude for VMs is connected", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  setManagedRelaySession(appAtomRegistry, {
+    accountId: "account",
+    readClerkToken: async () => "test-token",
+  });
+  fixtures.gatewayStatus = "disconnected";
+
+  await act(async () => {
+    renderer = create(show(true, source.serverConfig, claude));
+  });
+  expect(renderer?.root.findByType("p").children).toEqual([
+    "Ask an admin to connect Claude for VMs.",
+  ]);
+  await act(async () => renderer?.update(show(true, source.serverConfig, source.provider)));
+  expect(renderer?.root.findByType("p").children).toEqual(["VM host not configured"]);
+
+  fixtures.gatewayStatus = "connected";
+  await act(async () => renderer?.update(show(true, source.serverConfig, claude)));
+  expect(renderer?.root.findByType("p").children).toEqual(["VM host not configured"]);
   expect(fixtures.lookupRepository).not.toHaveBeenCalled();
 });

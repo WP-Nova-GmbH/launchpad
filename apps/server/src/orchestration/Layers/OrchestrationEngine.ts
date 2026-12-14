@@ -576,7 +576,13 @@ const makeOrchestrationEngine = Effect.gen(function* () {
           ),
         );
         const plannedEvents = Array.isArray(eventBase) ? eventBase : [eventBase];
-        if ("threadId" in envelope.command && changesQueueProviders(envelope.command)) {
+        if (
+          "threadId" in envelope.command &&
+          (changesQueueProviders(envelope.command) ||
+            (vmMode &&
+              envelope.command.type === "thread.turn.start" &&
+              envelope.command.modelSelection !== undefined))
+        ) {
           const thread = commandReadModel.threads.find(
             (entry) => entry.id === aggregateRef.aggregateId,
           );
@@ -586,7 +592,11 @@ const makeOrchestrationEngine = Effect.gen(function* () {
             for (const event of plannedEvents) {
               if (event.type === "thread.prompt-queue-changed")
                 proposedQueue = applyThreadPromptQueueChange(proposedQueue, event.payload, 0);
-              else if (event.type === "thread.meta-updated" && event.payload.modelSelection)
+              else if (
+                (event.type === "thread.meta-updated" ||
+                  event.type === "thread.turn-start-requested") &&
+                event.payload.modelSelection
+              )
                 proposedModelSelection = event.payload.modelSelection;
             }
             const cancelling =
@@ -615,6 +625,7 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                           ),
                         )
                     : Effect.succeed(false),
+                vmMode ? thread.modelSelection.instanceId : undefined,
               );
           }
         }
