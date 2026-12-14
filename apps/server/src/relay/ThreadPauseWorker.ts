@@ -159,12 +159,14 @@ export const makeThreadPauseWorker = Effect.fn("ThreadPauseWorker.make")(functio
                 json_extract(runtime_payload_json,'$.providerContinuation.runtimeEpisode') AS episode,
                 status='stopped' AND json_type(runtime_payload_json,'$.stoppedRuntimeEventsDrained')='true' AS drained
                 FROM provider_session_runtime WHERE thread_id=${threadId}
-                  AND provider_name='codex' AND provider_instance_id='codex' AND adapter_key='codex'
+                  AND provider_name IN ('codex','claudeAgent')
+                  AND provider_instance_id=provider_name AND adapter_key=provider_name
                   AND json_valid(runtime_payload_json)
                   AND json_type(runtime_payload_json,'$.providerContinuation.continuationKey')='text'
                   AND json_type(runtime_payload_json,'$.providerContinuation.runtimeEpisode')='text'`;
               const [writer] = yield* readWriter();
-              if (!writer?.episode) return yield* fail("The stopped Codex episode is unavailable.");
+              if (!writer?.episode)
+                return yield* fail("The stopped provider episode is unavailable.");
               if (writer.drained !== 1) {
                 // The adapter may still be draining after it stops advertising the session.
                 // A new coordinator can flush its own queue without proving the old writer drained.

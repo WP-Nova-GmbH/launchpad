@@ -274,8 +274,8 @@ export const makeThreadVmSourceRecovery = Effect.fn("ThreadVmSourceRecovery.make
           if (!latest.cancelledWithoutNativeCheckpoint)
             return yield* fail(threadId, "A native turn needs recovery before saving this VM.");
           const [stopped] = yield* sql`SELECT 1 FROM provider_session_runtime
-            WHERE thread_id=${threadId} AND provider_name='codex' AND adapter_key='codex'
-              AND provider_instance_id='codex' AND status='stopped'
+            WHERE thread_id=${threadId} AND provider_name IN ('codex','claudeAgent')
+              AND adapter_key=provider_name AND provider_instance_id=provider_name AND status='stopped'
               AND json_extract(runtime_payload_json,'$.providerContinuation.workflowJobId')=${workflowCheckpoint.jobId}
               AND json_type(runtime_payload_json,'$.providerContinuation.shutdownConfirmed')='true'
               AND json_extract(runtime_payload_json,'$.providerContinuation.shutdownEvidenceVersion')=2
@@ -284,7 +284,10 @@ export const makeThreadVmSourceRecovery = Effect.fn("ThreadVmSourceRecovery.make
                 AND environment_id=${input.environmentId} AND generation=${input.generation}
                 AND operation_id=${input.operationId} AND phase='draining')`;
           if (!stopped)
-            return yield* fail(threadId, "The cancelled Codex startup is not confirmed stopped.");
+            return yield* fail(
+              threadId,
+              "The cancelled provider startup is not confirmed stopped.",
+            );
           // A send may have reached Codex even when no turn was published. The
           // warm native pause retains that runtime and its files for follow-up.
           if (!latest.cancelledBeforeNativeTurn)

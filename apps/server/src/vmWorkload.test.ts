@@ -608,13 +608,16 @@ it.effect(
             "/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py",
             "conversation-files",
           ];
-          const codexHome = "/home/launchpad-workflow/.codex";
-          yield* withSealedVmWorkloads(
-            operationId,
-            captured.run({ command: "/usr/bin/python3", args: reader, cwd: codexHome }),
-            { bootId, epoch: 7 },
-            true,
-          );
+          for (const home of [
+            "/home/launchpad-workflow/.codex",
+            "/home/launchpad-workflow/.claude",
+          ])
+            yield* withSealedVmWorkloads(
+              operationId,
+              captured.run({ command: "/usr/bin/python3", args: reader, cwd: home }),
+              { bootId, epoch: 7 },
+              true,
+            );
           for (const [command, args] of [
             ["codex", ["app-server"]],
             ["/bin/bash", []],
@@ -633,7 +636,7 @@ it.effect(
         }),
         true,
       ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, raw));
-      expect(commands).toHaveLength(2);
+      expect(commands).toHaveLength(3);
       expect(commands[0]!.args.slice(0, 4)).toEqual(["run-transfer", bootId, sealedBy, "7"]);
       expect(commands[0]!.args.slice(5)).toEqual([
         "--",
@@ -660,6 +663,7 @@ it.effect(
         "/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py",
         "conversation-files",
       ]);
+      expect(commands[2]!.args[6]).toBe("/home/launchpad-workflow/.claude");
     }),
 );
 

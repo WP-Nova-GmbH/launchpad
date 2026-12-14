@@ -218,8 +218,10 @@ export function makeThreadExecutionFence(sql: SqlClient.SqlClient) {
             WHERE b.operation_id=${input.operationId} AND b.generation=${input.generation}
               AND j.job_id=${binding.jobId} AND (
                 (${lifecycle?.beforeAgent === true} AND p.thread_id IS NULL)
-                OR (p.status='stopped' AND p.provider_name='codex' AND p.provider_instance_id='codex' AND p.adapter_key='codex'
-                  AND json_extract(p.resume_cursor_json,'$.resumePolicy')='require-existing'
+                OR (p.status='stopped' AND p.provider_name IN ('codex','claudeAgent')
+                  AND p.provider_instance_id=p.provider_name AND p.adapter_key=p.provider_name
+                  AND (p.provider_name='claudeAgent'
+                    OR json_extract(p.resume_cursor_json,'$.resumePolicy')='require-existing')
                   AND (${finished} OR json_extract(p.runtime_payload_json,'$.providerContinuation.workflowJobId')=j.job_id)
                   AND json_extract(p.runtime_payload_json,'$.stoppedRuntimeEventsDrained')=1)
               )`;

@@ -47,6 +47,7 @@ import { materializeThreadVmIndependentHistory } from "./ThreadVmIndependentHist
 import { inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import { prepareThreadVmWorkspace } from "./ThreadVmWorkspace.ts";
 import { isWorkflowBeforeAgent } from "../jobs/workflowSequence.ts";
+import { isWorkflowVmProvider } from "../jobs/workflowVmProviders.ts";
 import { downloadThreadVmRepositoryUpload } from "./ThreadVmRepositoryUpload.ts";
 import { mintThreadVmRepositoryCredential } from "./ThreadVmRepositoryCredentials.ts";
 import { adoptThreadVmRestoreCheckout } from "./ThreadVmRestoreCheckout.ts";
@@ -235,7 +236,11 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
       capsule &&
       (capsule.run.worktreePath !== workspaceRoot ||
         (!finished &&
-          (capsule.run.providerContinuation?.driver !== "codex" ||
+          (!capsule.run.providerContinuation ||
+            !isWorkflowVmProvider(
+              capsule.run.providerContinuation.driver,
+              capsule.run.modelSelection.instanceId,
+            ) ||
             (!point && !isWorkflowBeforeAgent(capsule.run)))))
     )
       return yield* fail();
@@ -357,7 +362,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
           nativeManifest?.format === "claude-session-v1" ? nativeManifest : undefined;
         const codexManifest =
           nativeManifest?.format === "claude-session-v1" ? undefined : nativeManifest;
-        if (workflow && claudeManifest) return yield* fail();
+        const nativeProvider = claudeManifest ? "claudeAgent" : "codex";
         if (
           native &&
           point &&
@@ -366,8 +371,8 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
             (claudeManifest?.sessionId ?? codexManifest?.threadId) !== point.nativeThreadId)
         )
           return yield* fail();
-        if (workflow && codexManifest)
-          yield* verifyRestoredWorkflowNativeHome(codexManifest, scratch);
+        if (workflow && nativeManifest)
+          yield* verifyRestoredWorkflowNativeHome(nativeManifest, scratch);
         const chatChunks = chat
           ? yield* index(
               chat,
@@ -446,8 +451,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
           !provider ||
           (claudeManifest
             ? provider !== "claudeAgent"
-            : provider !== "codex" &&
-              (provider !== "claudeAgent" || workflow || codexManifest !== undefined))
+            : provider !== "codex" && (provider !== "claudeAgent" || codexManifest !== undefined))
         )
           return yield* fail();
         const manifestSha256 = NodeCrypto.createHash("sha256")
@@ -500,7 +504,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
               })
             : null;
         const claude =
-          native && claudeManifest
+          !workflow && native && claudeManifest
             ? yield* installTransferredClaude({
                 manifest: claudeManifest,
                 archiveDirectory: native.nativeDirectory,
@@ -580,9 +584,17 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
               if (point && writer)
                 yield* sql`INSERT INTO provider_session_runtime
                 (thread_id,provider_name,provider_instance_id,adapter_key,runtime_mode,status,last_seen_at,resume_cursor_json,runtime_payload_json)
-                SELECT ${owner.threadId},'codex','codex','codex',runtime_mode,'stopped',
-                  ${DateTime.formatIso(yield* DateTime.now)},
-                  ${yield* encodeIdentity({ threadId: point.nativeThreadId, resumePolicy: "require-existing" })},
+                SELECT ${owner.threadId},${nativeProvider},${nativeProvider},${nativeProvider},
+                  runtime_mode,'stopped',${DateTime.formatIso(yield* DateTime.now)},
+                  ${yield* encodeIdentity(
+                    claudeManifest
+                      ? {
+                          threadId: owner.threadId,
+                          resume: claudeManifest.sessionId,
+                          ...claudeManifest.resume,
+                        }
+                      : { threadId: point.nativeThreadId, resumePolicy: "require-existing" },
+                  )},
                   ${yield* encodeIdentity(writer)}
                 FROM projection_threads WHERE thread_id=${owner.threadId}
                 ON CONFLICT(thread_id) DO NOTHING`;

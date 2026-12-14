@@ -1093,10 +1093,10 @@ def main(args):
                           command[0] in ("git", "/usr/bin/git") and
                           command[1:len(git_prefix) + 1] == git_prefix and
                           tuple(command[len(git_prefix) + 1:]) in git_queries)
-            codex_recovery = (cwd == WORKFLOW_CODEX_HOME and len(command) == 4 and
+            native_recovery = (cwd in {WORKFLOW_CODEX_HOME, WORKFLOW_CLAUDE_HOME} and len(command) == 4 and
                               command[:3] == ["/usr/bin/python3", "-IS", str(CHECKPOINT_READER)] and
                               command[3] in {"capture", "conversation-files"})
-            if kind != "process" or not os.path.isabs(cwd) or not (sealed_git or codex_recovery):
+            if kind != "process" or not os.path.isabs(cwd) or not (sealed_git or native_recovery):
                 raise ValueError("Invalid sealed workflow maintenance command")
         elif transfer:
             _, boot_id, operation_id, epoch, work_id, separator, *command = args
@@ -1154,7 +1154,8 @@ def main(args):
             if kind == 'process' and command[:3] == ['/usr/bin/python3', '-IS', str(CHECKPOINT_READER)]:
                 require_workflow_dump_policy()
                 if (len(command) != 4 or command[3] not in {'capture', 'exclude', 'paths', 'conversation-files'}
-                        or (command[3] == 'conversation-files' and cwd != WORKFLOW_CODEX_HOME)):
+                        or (command[3] == 'conversation-files'
+                            and cwd not in {WORKFLOW_CODEX_HOME, WORKFLOW_CLAUDE_HOME})):
                     raise RuntimeError('Invalid workflow checkpoint reader launch')
                 require_workflow_executable(immutable(CHECKPOINT_PYTHON))
                 immutable(CHECKPOINT_READER)

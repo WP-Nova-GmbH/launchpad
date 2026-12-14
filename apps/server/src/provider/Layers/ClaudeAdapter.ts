@@ -15,7 +15,11 @@ import * as NodeCrypto from "node:crypto";
 import { makeClaudeNativeProcess, type ClaudeNativeProcess } from "./ClaudeNativeProcess.ts";
 import { openClaudeWorkflowVmSession, type ClaudeWorkflowVmSession } from "./ClaudeWorkflowVm.ts";
 import { WorkflowClaudeGateway } from "../../relay/ThreadVmClaudePass.ts";
-import { VmWorkloadTracking, WorkflowVmGuest } from "../../vmWorkloadCommand.ts";
+import {
+  VmWorkloadTracking,
+  WORKFLOW_VM_CLAUDE_HOME,
+  WorkflowVmGuest,
+} from "../../vmWorkloadCommand.ts";
 import { stopIdleClaudeVmSession } from "./ClaudeVmIdle.ts";
 import {
   type CanUseTool,
@@ -100,6 +104,7 @@ import { ServerConfig } from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { resolveClaudeSdkExecutablePath } from "../Drivers/ClaudeExecutable.ts";
 import { exportClaudeConversation } from "../Drivers/ClaudeConversationTransfer.ts";
+import { exportWorkflowClaudeConversation } from "../Drivers/WorkflowClaudeConversation.ts";
 import { claudeSignedOutMessage, makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
 import { planClaudeSkillDispatch } from "../Drivers/ClaudeSkillDispatch.ts";
 import {
@@ -2119,7 +2124,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const crypto = yield* Crypto.Crypto;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const vmWorkloads = yield* VmWorkloadTracking;
-  const workflowGateway = (yield* WorkflowVmGuest) ? yield* WorkflowClaudeGateway : undefined;
+  const workflowGuest = yield* WorkflowVmGuest;
+  const workflowGateway = workflowGuest ? yield* WorkflowClaudeGateway : undefined;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
   );
@@ -5891,11 +5897,19 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const checkpointConversation: NonNullable<ClaudeAdapterShape["checkpointConversation"]> =
     Effect.fn("ClaudeAdapter.checkpointConversation")(function* (input) {
       const source = yield* settledCheckpointSource(input);
-      const archive = yield* exportClaudeConversation({
-        environment: claudeEnvironment,
-        ...source,
-        artifactRoot: input.artifactRoot,
-      }).pipe(
+      const archive = yield* (
+        workflowGuest
+          ? exportWorkflowClaudeConversation(spawner, {
+              claudeHome: WORKFLOW_VM_CLAUDE_HOME,
+              ...source,
+              artifactRoot: input.artifactRoot,
+            })
+          : exportClaudeConversation({
+              environment: claudeEnvironment,
+              ...source,
+              artifactRoot: input.artifactRoot,
+            })
+      ).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

@@ -1111,7 +1111,8 @@ int main(void) {
 #define STDIN_FILENO 0
 #define CHECKPOINT_PYTHON "python"
 #define CHECKPOINT_READER "reader"
-#define WORKFLOW_CODEX_HOME "/home/launchpad-workflow/.codex"
+#define WORKFLOW_HOME "/home/launchpad-workflow"
+#define WORKFLOW_CODEX_HOME WORKFLOW_HOME "/.codex"
 #define WORKFLOW_GIT "git"
 #define SETUP_OWNER "owner"
 enum workload_kind { ordinary, provider, claude_provider, checkpoint_reader, workflow_git, setup_owner };
@@ -1129,7 +1130,7 @@ static int open_setup_script(char *s){(void)s;return -1;}
 static int reader_calls=0;
 static int exec_workload(char *cwd,char **cmd,enum workload_kind kind){
  assert(kind==checkpoint_reader);
- assert(!strcmp(cwd,WORKFLOW_CODEX_HOME));
+ assert(!strcmp(cwd,reader_calls?WORKFLOW_HOME "/.claude":WORKFLOW_CODEX_HOME));
  assert(!strcmp(cmd[3],"conversation-files"));
  reader_calls++;
  return -1;
@@ -1164,6 +1165,8 @@ int main(void){
  uid=1000;euid=0;marked=1;broker_main(4,reader);assert(reader_calls==1);
  reader[2]="/workspace/project";broker_main(4,reader);assert(reader_calls==1);
  uid=10001;reader[2]=WORKFLOW_CODEX_HOME;broker_main(4,reader);assert(reader_calls==1);
+ uid=1000;reader[2]="/home/launchpad-workflow/.claude";broker_main(4,reader);assert(reader_calls==2);
+ reader[2]="/home/launchpad-workflow/.claude-other";broker_main(4,reader);assert(reader_calls==2);
  return 0;
 }
 '''
@@ -1253,7 +1256,7 @@ class WorkflowWorkloadTest(unittest.TestCase):
             [workload.WORKFLOW_EXEC, 'exec-git', cwd, '--', *git_args, 'rev-parse', 'HEAD^{commit}'],
         )
 
-    def test_sealed_workflow_codex_proof_only_launches_the_fixed_reader_at_the_native_home(self):
+    def test_sealed_workflow_proof_only_launches_the_fixed_reader_at_a_native_home(self):
         self.gate['sealedBy'] = 'b' * 32
         self.gate['epoch'] = 2
         prefix = ['run-workflow-transfer', self.gate['bootId'], 'b' * 32,
@@ -1267,18 +1270,20 @@ class WorkflowWorkloadTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Invalid sealed workflow maintenance command'):
                 workload.main(command)
         self.assertFalse(self.group.exists())
-        with (
-            mock.patch.object(workload, 'require_workflow_dump_policy'),
-            mock.patch.object(workload, 'require_workflow_executable'),
-            mock.patch.object(workload, 'immutable'),
-            mock.patch.object(os, 'execv', side_effect=RuntimeError('exec captured')) as execute,
-        ):
-            with self.assertRaisesRegex(RuntimeError, 'exec captured'):
-                workload.main([*prefix, home, *reader, 'conversation-files'])
-        execute.assert_called_once_with(
-            workload.WORKFLOW_EXEC,
-            [workload.WORKFLOW_EXEC, 'exec-checkpoint-reader', home, 'conversation-files'],
-        )
+        for native_home in (home, '/home/launchpad-workflow/.claude'):
+            shutil.rmtree(self.group, ignore_errors=True)
+            with (
+                mock.patch.object(workload, 'require_workflow_dump_policy'),
+                mock.patch.object(workload, 'require_workflow_executable'),
+                mock.patch.object(workload, 'immutable'),
+                mock.patch.object(os, 'execv', side_effect=RuntimeError('exec captured')) as execute,
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'exec captured'):
+                    workload.main([*prefix, native_home, *reader, 'conversation-files'])
+            execute.assert_called_once_with(
+                workload.WORKFLOW_EXEC,
+                [workload.WORKFLOW_EXEC, 'exec-checkpoint-reader', native_home, 'conversation-files'],
+            )
 
     def test_signal_matches_current_group_and_leader_or_kills_only_owned_descendants(self):
         self.group.mkdir()

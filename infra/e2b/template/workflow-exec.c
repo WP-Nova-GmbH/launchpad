@@ -339,7 +339,8 @@ int main(int argc, char **argv) {
         }
         if (argc == 4 && strcmp(argv[1], "exec-checkpoint-reader") == 0 &&
             (strcmp(argv[3], "capture") == 0 || strcmp(argv[3], "exclude") == 0 || strcmp(argv[3], "paths") == 0 ||
-             (strcmp(argv[3], "conversation-files") == 0 && strcmp(argv[2], WORKFLOW_CODEX_HOME) == 0))) {
+             (strcmp(argv[3], "conversation-files") == 0 &&
+              (strcmp(argv[2], WORKFLOW_CODEX_HOME) == 0 || strcmp(argv[2], WORKFLOW_HOME "/.claude") == 0)))) {
             char *command[] = {CHECKPOINT_PYTHON, "-IS", CHECKPOINT_READER, argv[3], NULL};
             exec_workload(argv[2], command, checkpoint_reader);
         }
