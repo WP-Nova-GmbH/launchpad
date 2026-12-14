@@ -1075,7 +1075,7 @@ export function WorkflowJob({
               variant="ghost"
               size="icon-sm"
               aria-label="Refresh run"
-              disabled={read.reading || busy}
+              disabled={busy}
               onClick={refreshRun}
             />
           }
@@ -1094,7 +1094,7 @@ export function WorkflowJob({
           <WorkflowAlert
             title="Could not load this run"
             actions={
-              <Button variant="outline" disabled={read.reading} onClick={refreshRun}>
+              <Button variant="outline" onClick={refreshRun}>
                 Retry refresh
               </Button>
             }
@@ -2317,7 +2317,7 @@ export function WorkflowJob({
           <WorkflowAlert
             title="Could not refresh this run"
             actions={
-              <Button variant="outline" size="sm" disabled={read.reading} onClick={refreshRun}>
+              <Button variant="outline" size="sm" onClick={refreshRun}>
                 Retry refresh
               </Button>
             }
