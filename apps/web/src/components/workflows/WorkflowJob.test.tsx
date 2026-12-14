@@ -4933,6 +4933,70 @@ it("keeps focus on Resume workflow when the run pauses", async () => {
   expect(fixture.refreshCatalog).not.toHaveBeenCalled();
 });
 
+it("moves focus to the run heading once Resume workflow removes its button", async () => {
+  const paused = {
+    ...job,
+    status: "paused",
+    progress: {
+      ...job.progress!,
+      status: "paused",
+      underlyingStatus: "waiting_capacity",
+      checkpoint: null,
+      manualPauseSupported: true,
+      manualPause: { state: "paused" },
+    },
+  } satisfies RepositoryWorkflowJob;
+  const running = {
+    ...job,
+    status: "running",
+    progress: {
+      ...job.progress!,
+      revision: paused.progress.revision + 1,
+      status: "running",
+      checkpoint: null,
+      manualPauseSupported: true,
+    },
+  } satisfies RepositoryWorkflowJob;
+  fixture.call.mockResolvedValue(paused);
+  const body = {};
+  let focused = body;
+  const ownerDocument = {
+    body,
+    get activeElement() {
+      const removed = !text(renderer?.toJSON() ?? null).includes("Resume workflow");
+      return focused === resumeButton && removed ? body : focused;
+    },
+  };
+  const resumeButton = { ownerDocument, disabled: false };
+  const heading = {
+    ownerDocument,
+    focus() {
+      focused = heading;
+    },
+  };
+  await mount(true, {
+    createNodeMock(element) {
+      if (element.type === "h1") return heading;
+      const { children } = element.props as PropsWithChildren;
+      return element.type === "button" &&
+        Array.isArray(children) &&
+        children.includes("Resume workflow")
+        ? resumeButton
+        : null;
+    },
+  });
+  focused = resumeButton;
+  const resume = vi.fn().mockResolvedValue(running);
+  fixture.call
+    .mockResolvedValue(running)
+    .mockImplementationOnce((request) => request({ respondToWorkflowJob: resume }, "token"));
+  await press("Resume workflow");
+
+  expect(resume).toHaveBeenCalledOnce();
+  expect(text(renderer!.toJSON())).not.toContain("Resume workflow");
+  expect(ownerDocument.activeElement).toBe(heading);
+});
+
 it("shows the manual hold instead of a stale capacity wait and keeps recovery details", async () => {
   const capacityDetail = "Waiting for executor capacity.";
   const paused = {

@@ -433,7 +433,8 @@ export function WorkflowJob({
   const key = workflowSessionKey(scope, jobId);
   const runHeading = useRef<HTMLHeadingElement>(null);
   const conversationButton = useRunActionFocus(key, resultError ? retryResultButton : runHeading);
-  const resumeButton = useRunActionFocus(key);
+  const resumeButton = useRunActionFocus(key, runHeading);
+  const approveButton = useRunActionFocus(key, runHeading);
   const reviewSection = useRef<HTMLElement>(null);
   const retryReviewCheckButton = useRunActionFocus(key, reviewSection);
   const handledReviewReturn = useRef<{ key: string; entryKey: string | undefined } | null>(null);
@@ -1815,6 +1816,7 @@ export function WorkflowJob({
         {viewChanges ??
           (approval ? (
             <Button
+              ref={approveButton}
               disabled={
                 busy ||
                 reviewNeedsInspection ||
