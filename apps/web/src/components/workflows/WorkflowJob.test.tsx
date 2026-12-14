@@ -4997,6 +4997,51 @@ it("moves focus to the run heading once Resume workflow removes its button", asy
   expect(ownerDocument.activeElement).toBe(heading);
 });
 
+it("names teammates in checkpoint history instead of showing their account ids", async () => {
+  const response = {
+    checkpointId: "checkpoint",
+    stepId: "review",
+    generation: 0,
+    operation: "approve" as const,
+    text: null,
+    createdAt: "2026-10-27T10:00:00Z",
+  };
+  const answered = {
+    ...job,
+    progress: {
+      ...job.progress!,
+      responses: [
+        { ...response, userId: "teammate-account" },
+        { ...response, checkpointId: "second", userId: "former-member-account" },
+        { ...response, checkpointId: "third", userId: scope.accountId },
+      ],
+    },
+  } satisfies RepositoryWorkflowJob;
+  const listMembers = vi.fn().mockResolvedValue([
+    {
+      userId: "teammate-account",
+      role: "member",
+      joinedAt: "2026-10-01",
+      identity: { displayName: "Maya Chen", email: null, imageUrl: null },
+    },
+  ]);
+  fixture.call.mockImplementation((request) =>
+    request({ getWorkflowJob: () => Promise.resolve(answered), listMembers }, "token"),
+  );
+  await mount();
+
+  const history = text(
+    renderer!.root
+      .findAllByType("details")
+      .find((details) => text(details).includes("Checkpoint history"))!,
+  );
+  expect(listMembers).toHaveBeenCalledOnce();
+  expect(history).toContain("Maya Chen");
+  expect(history).toContain("A person");
+  expect(history).toContain("You");
+  expect(history).not.toContain("-account");
+});
+
 it("shows the manual hold instead of a stale capacity wait and keeps recovery details", async () => {
   const capacityDetail = "Waiting for executor capacity.";
   const paused = {

@@ -32,6 +32,7 @@ import { formatAbsoluteTimestamp } from "../../timestampFormat";
 import { useClientSettings } from "../../hooks/useSettings";
 import { WorkflowAlert } from "./WorkflowAlert";
 import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
+import { useOrganizationMembers } from "../boards/boardHooks";
 import { WorkflowOutcome } from "./WorkflowOutcome";
 import {
   WorkflowCompletionRecovery,
@@ -471,6 +472,10 @@ export function WorkflowJob({
   const onWorkspaceUnavailable = useCallback(() => setUnavailableWorkspaceKey(key), [key]);
   const read = reads.jobs[key] ?? emptyWorkflowJobRead;
   const selectedJob = read.job;
+  const members = useOrganizationMembers(
+    call,
+    !!selectedJob?.progress?.responses?.some(({ userId }) => userId !== scope.accountId),
+  );
   const canContinueInVm = selectedJob?.viewerControls?.canContinueInVm === true;
   const workspaceUnavailable = unavailableWorkspaceKey === key;
   if (unavailableWorkspaceKey !== null && (!workspaceUnavailable || !canContinueInVm)) {
@@ -1907,7 +1912,7 @@ export function WorkflowJob({
           instruction={checkpointStep.instruction}
         />
       ) : null}
-      <WorkflowAgentReplies job={selectedJob} accountId={scope.accountId} />
+      <WorkflowAgentReplies job={selectedJob} accountId={scope.accountId} members={members} />
       <WorkflowAgentMessages
         name={agentName}
         activity={selectedJob.agentActivity}
@@ -2580,6 +2585,7 @@ export function WorkflowJob({
               responses={selectedJob.progress?.responses}
               steps={selectedJob.workflow?.definition.steps}
               accountId={scope.accountId}
+              members={members}
             />
             {!completed && !publicationOutcome && pullRequestUrl ? (
               <a href={pullRequestUrl} target="_blank" rel="noreferrer">

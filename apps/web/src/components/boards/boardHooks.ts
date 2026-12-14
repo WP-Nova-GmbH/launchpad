@@ -106,9 +106,10 @@ export function useBoardSources(accountId: string | null | undefined) {
   return { sources: list, error, refresh };
 }
 
-export function useOrganizationMembers(call: BoardCall) {
+export function useOrganizationMembers(call: BoardCall, enabled = true) {
   const [members, setMembers] = useState<ReadonlyMap<string, RelayOrganizationMember>>(new Map());
   useEffect(() => {
+    if (!enabled) return;
     let current = true;
     call((client, token) => client.listMembers({ clerkToken: token })).then(
       (list) => {
@@ -119,7 +120,7 @@ export function useOrganizationMembers(call: BoardCall) {
     return () => {
       current = false;
     };
-  }, [call]);
+  }, [call, enabled]);
   return members;
 }
 
