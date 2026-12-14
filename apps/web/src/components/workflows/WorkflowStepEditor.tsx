@@ -24,8 +24,8 @@ import {
 import {
   WORKFLOW_COMMIT_SUBJECT_LIMIT,
   WORKFLOW_MAX_STEPS,
-  workflowCommitSubjectError,
   workflowPublishingPrerequisites,
+  workflowStepFieldError,
   type WorkflowStep,
   type WorkflowDefinition,
   type WorkflowVmModelCatalog,
@@ -234,10 +234,7 @@ export function WorkflowStepEditor({
     change(definition.steps.map((entry) => (entry.id === update.id ? update : entry)));
   };
   const vm = definition.target.kind === "vm";
-  const commitSubjectError =
-    step?.kind === "action" && step.action === "push" && step.commitSubject
-      ? workflowCommitSubjectError(step.commitSubject)
-      : null;
+  const commitSubjectError = step ? workflowStepFieldError(step, "commitSubject") : null;
   const roleField = (
     role: "member" | "maintainer",
     onRole: (role: "member" | "maintainer") => void,
@@ -277,11 +274,8 @@ export function WorkflowStepEditor({
     </div>
   );
   const promptError =
-    step?.kind === "agent" && !step.instruction.trim()
-      ? "Enter instructions for this Agent step."
-      : step?.kind === "input" && !step.question.trim()
-        ? "Enter a question for this Input step."
-        : undefined;
+    (step && workflowStepFieldError(step, step.kind === "input" ? "question" : "instruction")) ??
+    undefined;
   return (
     <div className="space-y-3">
       {step ? (

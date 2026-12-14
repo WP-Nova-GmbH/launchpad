@@ -53,7 +53,7 @@ export function ClosedCards({
   return (
     <section aria-labelledby="closed-cards" className="flex flex-col gap-3">
       <h2 id="closed-cards" className="text-sm font-medium">
-        Done
+        Closed
       </h2>
       {state.cards.length > 0 ? (
         <ul className="flex flex-col divide-y rounded-lg border">
@@ -71,7 +71,7 @@ export function ClosedCards({
       ) : null}
       {state.error ? (
         <WorkflowAlert
-          title="Could not load done cards"
+          title="Could not load closed cards"
           actions={
             <Button variant="outline" size="sm" onClick={() => void closed.loadMore()}>
               Retry
@@ -89,7 +89,7 @@ export function ClosedCards({
           className="self-start"
           onClick={() => void closed.loadMore()}
         >
-          Show more done cards
+          Show more closed cards
         </Button>
       ) : null}
     </section>

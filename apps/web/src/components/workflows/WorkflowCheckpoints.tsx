@@ -6,6 +6,7 @@ import {
   type WorkflowStep,
 } from "@t3tools/contracts/workflows";
 import type { WorkflowResponseContext } from "@t3tools/client-runtime/relay/workflow-session";
+import type { RelayOrganizationMember } from "@t3tools/contracts/relay";
 import {
   CheckIcon,
   ChevronRightIcon,
@@ -21,8 +22,13 @@ import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { cn } from "../../lib/utils";
 import { parseTimestampDate } from "../../timestampFormat";
 import { Button } from "../ui/button";
+import { memberName } from "../boards/boardHooks";
 
 type Response = typeof WorkflowResponseSummary.Type;
+type Members = ReadonlyMap<string, RelayOrganizationMember>;
+
+const responderName = (response: Response, accountId: string, members: Members) =>
+  response.userId === accountId ? "You" : memberName(members, response.userId);
 
 const responseOutcomes = {
   input: { label: "Answered", Icon: MessageSquareIcon, tone: "" },
@@ -47,9 +53,11 @@ const responseTime = new Intl.DateTimeFormat(undefined, {
 export function WorkflowAgentReplies({
   job,
   accountId,
+  members,
 }: {
   job: RepositoryWorkflowJob;
   accountId: string;
+  members: Members;
 }) {
   const progress = job.progress;
   const steps = job.workflow?.definition.steps;
@@ -107,9 +115,7 @@ export function WorkflowAgentReplies({
         className="ms-auto w-fit max-w-[93%] space-y-1 rounded-xl rounded-ee-sm bg-(--run-layer) px-3.5 py-2.5 wrap-anywhere @[651px]/run-detail:max-w-[84%]"
       >
         <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-          <span className="font-semibold">
-            {response.userId === accountId ? "You" : response.userId}
-          </span>
+          <span className="font-semibold">{responderName(response, accountId, members)}</span>
           <span className="text-muted-foreground">{label}</span>
         </div>
         <p className="text-sm leading-relaxed whitespace-pre-wrap">{response.text}</p>
@@ -125,10 +131,12 @@ export function WorkflowCheckpointHistory({
   responses,
   steps,
   accountId,
+  members,
 }: {
   responses: readonly Response[] | undefined;
   steps: readonly WorkflowStep[] | undefined;
   accountId: string;
+  members: Members;
 }) {
   if (!responses?.length) return null;
 
@@ -193,7 +201,7 @@ export function WorkflowCheckpointHistory({
                         </div>
                       ) : null}
                       <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                        <span>{response.userId === accountId ? "You" : response.userId}</span>
+                        <span>{responderName(response, accountId, members)}</span>
                         {date ? (
                           <time dateTime={response.createdAt}>{responseTime.format(date)}</time>
                         ) : null}

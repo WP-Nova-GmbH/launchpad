@@ -1,5 +1,6 @@
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import {
+  intakeDraftStatus,
   intakeEditorDirty,
   intakeFormOf,
   type IntakeForm,
@@ -64,7 +65,11 @@ export function useInProgressName(scope: WorkflowScope, form: IntakeForm) {
   return nameOf(selection?.state, inProgressStateId);
 }
 
-export function useBoardIntake(scope: WorkflowScope, board: Board) {
+export function useBoardIntake(
+  scope: WorkflowScope,
+  board: Board,
+  grantAvailable: (grantId: string) => boolean,
+) {
   const { editor } = useIntakeEditorEntry(scope);
   const form =
     editor && intakeEditorDirty(editor)
@@ -74,7 +79,8 @@ export function useBoardIntake(scope: WorkflowScope, board: Board) {
   const match = [names.team, names.state, ...form.labelIds.map((id) => names.labels.get(id))]
     .filter(Boolean)
     .join(" · ");
-  return { form, names, match };
+  const status = intakeDraftStatus(board.intake, editor, grantAvailable);
+  return { form, names, match, status } as const;
 }
 
 export type BoardIntake = ReturnType<typeof useBoardIntake>;

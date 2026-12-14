@@ -1,22 +1,15 @@
-import type { BoardAttentionCard, BoardAttentionList, CardStop } from "@t3tools/contracts/boards";
-import { WAITING_FOR_YOU } from "./selectors.ts";
+import type { BoardAttentionCard, BoardAttentionList } from "@t3tools/contracts/boards";
+import { cardStopLabels, jobAttentionAction } from "./selectors.ts";
 
-const attentionStopReasons: Record<CardStop["reason"], string> = {
-  job_failed: "Failed",
-  job_cancelled: "Cancelled",
-  route_invalid: "Invalid route",
-  needs_attention: "Sent back too many times",
-};
-
-export function attentionReason(card: Pick<BoardAttentionCard, "stopReason" | "jobStatus">) {
-  if (card.stopReason) return attentionStopReasons[card.stopReason];
-  if (card.jobStatus === "awaiting_review") return "Review waiting";
-  if (card.jobStatus === "awaiting_input") return "Input waiting";
-  return WAITING_FOR_YOU;
-}
+export const attentionReason = (card: Pick<BoardAttentionCard, "stopReason" | "jobStatus">) =>
+  card.stopReason ? cardStopLabels[card.stopReason] : jobAttentionAction(card.jobStatus);
 
 export const attentionCardTitle = (card: Pick<BoardAttentionCard, "issueIdentifier" | "title">) =>
   [card.issueIdentifier, card.title].filter(Boolean).join(" · ");
+
+export const attentionCardDetail = (
+  card: Pick<BoardAttentionCard, "stopReason" | "jobStatus" | "repositoryName" | "stageName">,
+) => [attentionReason(card), card.repositoryName, card.stageName].filter(Boolean).join(" · ");
 
 export interface AttentionStageGroup {
   readonly stageId: string;

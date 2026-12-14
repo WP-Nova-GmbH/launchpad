@@ -48,11 +48,14 @@ export function EarlierRuns({ scope, call }: { scope: WorkflowScope; call: Board
           ))}
         </ul>
       ) : state.loaded && !state.error ? (
-        <p className="text-sm text-muted-foreground">No earlier runs.</p>
+        <p className="text-sm text-muted-foreground">
+          No runs from before this repository had a board. Open a card to find its own runs in its
+          Timeline.
+        </p>
       ) : null}
       {state.error ? (
         <WorkflowAlert
-          title="Could not load earlier runs"
+          title="Could not load the history"
           actions={
             <Button variant="outline" size="sm" onClick={() => void runs.loadMore()}>
               Retry

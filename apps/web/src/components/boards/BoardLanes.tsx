@@ -12,11 +12,13 @@ import {
 } from "@dnd-kit/core";
 import { boardLanes, moveCancellation, type BoardLane } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { BoardCardPreview, BoardCardTile } from "./BoardCard";
+import { HOLDING_STAGE_HINT, LANDING_STAGE_HINT } from "./stageHints";
 import { useFieldFocus } from "./useFieldFocus";
 
 function dragAnnouncements(snapshot: BoardSnapshot): Announcements {
@@ -121,6 +123,31 @@ export function BoardLanes({
   );
 }
 
+function LaneBadge({
+  variant,
+  hint,
+  children,
+}: {
+  variant: "info" | "outline";
+  hint: string;
+  children: ReactNode;
+}) {
+  const hintId = useId();
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={<Badge variant={variant} size="sm" tabIndex={0} aria-describedby={hintId} />}
+      >
+        {children}
+        <span id={hintId} hidden>
+          {hint}
+        </span>
+      </TooltipTrigger>
+      <TooltipPopup>{hint}</TooltipPopup>
+    </Tooltip>
+  );
+}
+
 function Lane({ lane, children }: { lane: BoardLane; children: ReactNode }) {
   const { setNodeRef, isOver } = useDroppable({ id: lane.stage.stageId });
   const headingId = `board-lane-${lane.stage.stageId}`;
@@ -140,14 +167,14 @@ function Lane({ lane, children }: { lane: BoardLane; children: ReactNode }) {
         <span className="text-xs text-muted-foreground">{lane.cards.length}</span>
         <span className="ms-auto flex shrink-0 gap-1">
           {lane.landing ? (
-            <Badge variant="info" size="sm">
+            <LaneBadge variant="info" hint={LANDING_STAGE_HINT}>
               Landing
-            </Badge>
+            </LaneBadge>
           ) : null}
           {lane.holding ? (
-            <Badge variant="outline" size="sm">
+            <LaneBadge variant="outline" hint={HOLDING_STAGE_HINT}>
               Holding
-            </Badge>
+            </LaneBadge>
           ) : null}
         </span>
       </header>

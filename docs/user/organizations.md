@@ -248,7 +248,8 @@ card, any labels it must have, and optionally, under **Set the issue to**, the s
 moves to when an agent first works on it. Intake needs a Linear workspace that an organization admin
 allowed for the repository under [Workflow sources](#workflow-sources). A card closes when its issue
 is completed, canceled, archived, moved to another team, or loses an intake label. Closed cards are
-listed under **Done**, below the stages.
+listed under **Closed**, below the stages. A closed card returns to the landing stage when its issue
+matches the intake again.
 
 Drag a card to another stage or choose **Move to** in its menu. Moving a card whose job is still
 running, or waits on a Review or Input, cancels that work after you confirm. A card stops when its

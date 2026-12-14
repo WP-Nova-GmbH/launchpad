@@ -1,7 +1,7 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { intakeStatus, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
-import { BOARD_MAX_STAGES, type Board, type BoardStage } from "@t3tools/contracts/boards";
+import { stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
+import { BOARD_MAX_STAGES, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useId } from "react";
 import { LinearIcon } from "../Icons";
@@ -14,6 +14,7 @@ import {
   type StageMenuProps,
 } from "./BoardMapStageMenu";
 import { ADD_STAGE_FIELD, stageField } from "./fieldKeys";
+import { HOLDING_STAGE_HINT, LANDING_STAGE_HINT } from "./stageHints";
 
 export const NODE_WIDTH = 152;
 export const NODE_HEIGHT = 92;
@@ -33,8 +34,16 @@ type StageFacts = {
   readonly problem: boolean;
 };
 
+const STEP_ACTORS = { agent: "Agent", person: "Person", action: "Push or PR" } as const;
+
+function stepActorSummary(stage: BoardStage) {
+  const strip = stepStrip(stage);
+  if (strip.length === 0) return null;
+  return `Steps: ${strip.map(({ actor }) => STEP_ACTORS[actor]).join(", ")}.`;
+}
+
 function routeSummary(stage: BoardStage, names: ReadonlyMap<string, string>) {
-  if (stage.steps.length === 0) return "Holding stage: people move cards on from here.";
+  if (stage.steps.length === 0) return HOLDING_STAGE_HINT;
   if (stage.routes.length === 0) return "No routes yet.";
   const nameOf = (stageId: string) => stageDisplayName(names.get(stageId) ?? "");
   return `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
@@ -46,7 +55,8 @@ export function stageDescription(
   facts: StageFacts,
 ) {
   return [
-    facts.landing ? "Landing stage." : null,
+    facts.landing ? LANDING_STAGE_HINT : null,
+    stepActorSummary(stage),
     routeSummary(stage, names),
     `${cardCount(facts.count)}.`,
     facts.problem ? "Needs a fix before saving." : null,
@@ -156,15 +166,17 @@ const INTAKE_STATUS = {
   on: { label: "On", variant: "success" },
 } as const;
 
+export type IntakeNodeStatus = keyof typeof INTAKE_STATUS;
+
 export function IntakeNode({
-  intake,
+  status: kind,
   match,
   landingName,
   selected,
   register,
   onSelect,
 }: {
-  intake: Board["intake"];
+  status: IntakeNodeStatus;
   match: string;
   landingName: string;
   selected: boolean;
@@ -172,7 +184,6 @@ export function IntakeNode({
   onSelect: () => void;
 }) {
   const id = useId();
-  const kind = intakeStatus(intake);
   const status = INTAKE_STATUS[kind];
   return (
     <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>
@@ -250,6 +261,12 @@ export function MapLegend() {
         <span className={styles.swatch} data-kind="person" />
         Moved by a person
       </span>
+      {Object.entries(STEP_ACTORS).map(([actor, label]) => (
+        <span key={actor}>
+          <span className={styles.swatch} data-actor={actor} />
+          {label} step
+        </span>
+      ))}
     </div>
   );
 }

@@ -3611,6 +3611,7 @@ describe("workflow run outcomes", () => {
     expect(text(currentRunTask())).toContain("Couldn’t prepare the workspace");
     expect(text(currentRunTask())).toContain(preparationFailure.progress.detail);
     expect(findButton("Retry preparation")).toBeUndefined();
+    expect(text(currentRunTask())).toContain("Waiting for a repository maintainer to retry.");
 
     await act(() => renderer!.update(view()));
     fixture.call.mockResolvedValue({
@@ -3862,6 +3863,7 @@ describe("workflow run outcomes", () => {
     expect(text(currentRunTask())).toContain("Agent");
     expect(text(currentRunTask())).toContain("Review changes");
     expect(findButton("Retry saving")).toBeUndefined();
+    expect(text(currentRunTask())).toContain("Waiting for a repository maintainer to retry.");
     expect(findButton("Approve result")).toBeUndefined();
     expect(findButton("Request changes")).toBeUndefined();
     expect(renderer!.root.findByType(SavedWorkflowResults)).toBeDefined();
@@ -4294,7 +4296,11 @@ describe("workflow run outcomes", () => {
 
       expect(text(renderer!.toJSON())).toContain(title);
       expect(text(renderer!.toJSON())).not.toContain("Retry publishing action");
+      expect(text(renderer!.toJSON())).toContain("Waiting for a repository maintainer to retry.");
       await act(() => renderer!.update(view("job", true)));
+      expect(text(renderer!.toJSON())).not.toContain(
+        "Waiting for a repository maintainer to retry.",
+      );
       expect(text(renderer!.toJSON())).toContain("The remote is unavailable.");
       expect(text(renderer!.toJSON())).not.toContain("The remote stopped responding.");
 
@@ -4324,6 +4330,36 @@ describe("workflow run outcomes", () => {
       expect(text(renderer!.toJSON())).not.toContain("Retry publishing action");
     },
   );
+
+  it("keeps a failed publishing retry on screen after the run refreshes", async () => {
+    fixture.call.mockResolvedValue(publishingFailure("failed"));
+    await mount();
+    fixture.call.mockRejectedValueOnce(new Error("Relay unavailable"));
+    await press("Retry publishing action");
+    await pollRun();
+
+    const content = text(renderer!.toJSON());
+    expect(content).toContain("Couldn’t retry publishing");
+    expect(content).toContain("Relay unavailable");
+    expect(content).not.toContain("Could not refresh this run");
+  });
+
+  it("forgets a retry that failed after the person left the run", async () => {
+    fixture.call.mockResolvedValue(publishingFailure("failed"));
+    await mount();
+    let fail!: (cause: Error) => void;
+    fixture.call.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    await press("Retry publishing action");
+    await act(() => renderer!.unmount());
+    await act(async () => fail(new Error("Relay unavailable")));
+    await mount();
+
+    expect(text(renderer!.toJSON())).not.toContain("Couldn’t retry publishing");
+  });
 
   it("resumes a manual hold before retrying a failed publishing action", async () => {
     const failed = publishingFailure("failed");
@@ -4912,6 +4948,115 @@ it("keeps focus on Resume workflow when the run pauses", async () => {
   expect(nodes).toHaveLength(2);
   expect(ownerDocument.activeElement).toBe(nodes[1]);
   expect(fixture.refreshCatalog).not.toHaveBeenCalled();
+});
+
+it("moves focus to the run heading once Resume workflow removes its button", async () => {
+  const paused = {
+    ...job,
+    status: "paused",
+    progress: {
+      ...job.progress!,
+      status: "paused",
+      underlyingStatus: "waiting_capacity",
+      checkpoint: null,
+      manualPauseSupported: true,
+      manualPause: { state: "paused" },
+    },
+  } satisfies RepositoryWorkflowJob;
+  const running = {
+    ...job,
+    status: "running",
+    progress: {
+      ...job.progress!,
+      revision: paused.progress.revision + 1,
+      status: "running",
+      checkpoint: null,
+      manualPauseSupported: true,
+    },
+  } satisfies RepositoryWorkflowJob;
+  fixture.call.mockResolvedValue(paused);
+  const body = {};
+  let focused = body;
+  const ownerDocument = {
+    body,
+    get activeElement() {
+      const removed = !text(renderer?.toJSON() ?? null).includes("Resume workflow");
+      return focused === resumeButton && removed ? body : focused;
+    },
+  };
+  const resumeButton = { ownerDocument, disabled: false };
+  const heading = {
+    ownerDocument,
+    focus() {
+      focused = heading;
+    },
+  };
+  await mount(true, {
+    createNodeMock(element) {
+      if (element.type === "h1") return heading;
+      const { children } = element.props as PropsWithChildren;
+      return element.type === "button" &&
+        Array.isArray(children) &&
+        children.includes("Resume workflow")
+        ? resumeButton
+        : null;
+    },
+  });
+  focused = resumeButton;
+  const resume = vi.fn().mockResolvedValue(running);
+  fixture.call
+    .mockResolvedValue(running)
+    .mockImplementationOnce((request) => request({ respondToWorkflowJob: resume }, "token"));
+  await press("Resume workflow");
+
+  expect(resume).toHaveBeenCalledOnce();
+  expect(text(renderer!.toJSON())).not.toContain("Resume workflow");
+  expect(ownerDocument.activeElement).toBe(heading);
+});
+
+it("names teammates in checkpoint history instead of showing their account ids", async () => {
+  const response = {
+    checkpointId: "checkpoint",
+    stepId: "review",
+    generation: 0,
+    operation: "approve" as const,
+    text: null,
+    createdAt: "2026-10-27T10:00:00Z",
+  };
+  const answered = {
+    ...job,
+    progress: {
+      ...job.progress!,
+      responses: [
+        { ...response, userId: "teammate-account" },
+        { ...response, checkpointId: "second", userId: "former-member-account" },
+        { ...response, checkpointId: "third", userId: scope.accountId },
+      ],
+    },
+  } satisfies RepositoryWorkflowJob;
+  const listMembers = vi.fn().mockResolvedValue([
+    {
+      userId: "teammate-account",
+      role: "member",
+      joinedAt: "2026-10-01",
+      identity: { displayName: "Maya Chen", email: null, imageUrl: null },
+    },
+  ]);
+  fixture.call.mockImplementation((request) =>
+    request({ getWorkflowJob: () => Promise.resolve(answered), listMembers }, "token"),
+  );
+  await mount();
+
+  const history = text(
+    renderer!.root
+      .findAllByType("details")
+      .find((details) => text(details).includes("Checkpoint history"))!,
+  );
+  expect(listMembers).toHaveBeenCalledOnce();
+  expect(history).toContain("Maya Chen");
+  expect(history).toContain("A person");
+  expect(history).toContain("You");
+  expect(history).not.toContain("-account");
 });
 
 it("shows the manual hold instead of a stale capacity wait and keeps recovery details", async () => {

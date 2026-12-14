@@ -86,14 +86,16 @@ export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit
   const who = stage.steps.some((step) => step.kind === "review")
     ? "Picked by the agent, or by you at the Review."
     : "Picked by the agent.";
+  const missing =
+    draft.stages.length > 1
+      ? "No routes yet. Add one so the agent can send cards on."
+      : "No routes yet. Add another stage to send cards to.";
   return (
     <section className={styles.card} aria-labelledby={id}>
       <h3 id={id} className="font-medium text-sm">
         Then the card moves to
       </h3>
-      <p className="text-muted-foreground text-xs">
-        {routes.length > 0 ? who : "No routes yet. Add one so the agent can send cards on."}
-      </p>
+      <p className="text-muted-foreground text-xs">{routes.length > 0 ? who : missing}</p>
       <ul className={styles.routes}>
         {routes.map((route) => (
           <li key={route.stageId}>

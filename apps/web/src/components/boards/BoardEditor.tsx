@@ -56,7 +56,10 @@ const draftProblem = (draft: BoardDraft, models: VmModels) =>
 const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
   if (field === "baseBranch" || !stageId) return BASE_BRANCH_FIELDS;
   const stage = stageField(stageId, "select");
-  return stepId ? [stepField(stepId, "model"), stepField(stepId, "title"), stage] : [stage];
+  if (field === "stageName") return [stageField(stageId, "name"), stage];
+  if (!stepId) return [stage];
+  const names = field ? [field, "title"] : ["rework", "repair", "repair-warning", "model", "title"];
+  return [...names.map((name) => stepField(stepId, name)), stage];
 };
 
 function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
@@ -135,13 +138,9 @@ export function BoardEditor(props: BoardEditorProps) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
-  const intake = useBoardIntake(scope, board);
-  const saveState = useBoardSave({
-    ...props,
-    intakeGrantAvailable: grantAvailable(props.intake.sources),
-    entry,
-    change,
-  });
+  const intakeGrantAvailable = grantAvailable(props.intake.sources);
+  const intake = useBoardIntake(scope, board, intakeGrantAvailable);
+  const saveState = useBoardSave({ ...props, intakeGrantAvailable, entry, change });
   if (!entry) return <Spinner />;
   const { draft } = entry;
   const actions = selectionActions(draft, selection, onSelect, fields);
@@ -166,7 +165,7 @@ export function BoardEditor(props: BoardEditorProps) {
           {...editing}
           openCards={openCards}
           fields={fields}
-          intake={board.intake}
+          intakeStatus={intake.status}
           intakeMatch={intake.match}
           selectedStageId={stage?.stageId ?? null}
           problemStageId={problems.shown?.stageId ?? null}
@@ -258,6 +257,7 @@ function BoardForm({
         problem={problem}
         error={saveState.error}
         notice={saveState.notice}
+        shownNotice={saveState.shownNotice}
         onDiscard={() => {
           saveState.discard();
           returnFocus();

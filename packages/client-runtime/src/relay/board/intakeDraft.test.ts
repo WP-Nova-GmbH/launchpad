@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { hasUnsavedBoardWork } from "./editorState.ts";
 import {
   discardIntakeDraft,
+  intakeDraftStatus,
   intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
@@ -66,6 +67,35 @@ describe("intake draft", () => {
     );
     expect(saved).toMatchObject({ error: null, draft: refreshed.draft });
     expect(intakeEditorDirty(saved)).toBe(false);
+  });
+
+  it("reports the draft's On or Off when Save would store it, and the saved state otherwise", () => {
+    const granted = () => true;
+    const off = { ...intake, enabled: false };
+    const opened = openIntakeEditor(undefined, form({ ...board, intake: off }));
+    expect(intakeDraftStatus(off, opened, granted)).toBe("off");
+    const turnedOn = { ...opened, draft: { ...opened.draft, enabled: true } };
+    expect(intakeDraftStatus(off, turnedOn, granted)).toBe("on");
+    expect(intakeDraftStatus(off, turnedOn, () => false)).toBe("off");
+    expect(intakeDraftStatus({ ...intake, needsGrant: true }, undefined, granted)).toBe(
+      "needs_grant",
+    );
+    const turnedOff = { ...turnedOn, baseline: turnedOn.draft, draft: opened.draft };
+    expect(intakeDraftStatus(intake, turnedOff, granted)).toBe("off");
+    expect(intakeDraftStatus(null, undefined, granted)).toBe("missing");
+  });
+
+  it("keeps the saved state while the draft can't be saved yet", () => {
+    const granted = () => true;
+    const empty = openIntakeEditor(undefined, intakeFormOf({ ...board, intake: null }, "grant"));
+    const switchedOn = { ...empty, draft: { ...empty.draft, enabled: true } };
+    expect(intakeDraftStatus(null, switchedOn, granted)).toBe("missing");
+    const ungranted = { ...intake, needsGrant: true };
+    const opened = openIntakeEditor(undefined, form({ ...board, intake: ungranted }));
+    const relabelled = { ...opened, draft: { ...opened.draft, labelIds: ["agent"] } };
+    expect(intakeDraftStatus(ungranted, relabelled, granted)).toBe("needs_grant");
+    const otherGrant = { ...relabelled, draft: { ...relabelled.draft, grantId: "other" } };
+    expect(intakeDraftStatus(ungranted, otherGrant, granted)).toBe("on");
   });
 
   it("names the first missing choice that keeps intake from saving", () => {

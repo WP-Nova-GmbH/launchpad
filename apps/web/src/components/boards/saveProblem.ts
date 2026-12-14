@@ -8,6 +8,7 @@ export type SaveProblem = {
   readonly message: string;
   readonly show: (() => void) | null;
   readonly blocksSave: boolean;
+  readonly skipsIntake: boolean;
 };
 
 export function saveProblemOf(
@@ -24,11 +25,13 @@ export function saveProblemOf(
       message: problem.message,
       show: problem.stageId || problem.field ? () => show.problem(problem) : null,
       blocksSave: true,
+      skipsIntake: false,
     };
   if (!intakeProblem) return null;
   return {
     message: intakeProblem.message,
     show: () => show.intake(intakeProblem.field),
     blocksSave: !board.changed,
+    skipsIntake: board.changed,
   };
 }

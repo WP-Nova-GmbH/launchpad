@@ -187,6 +187,32 @@ export const WorkflowStep = Schema.Union([
 ]);
 export type WorkflowStep = typeof WorkflowStep.Type;
 
+const WORKFLOW_STEP_FIELDS = ["title", "instruction", "question", "commitSubject"] as const;
+export type WorkflowStepField = (typeof WORKFLOW_STEP_FIELDS)[number];
+
+export function workflowStepFieldError(step: WorkflowStep, field: WorkflowStepField) {
+  if (field === "title") return step.title.trim() ? null : "Enter a name for this step.";
+  if (field === "instruction")
+    return step.kind === "agent" && !step.instruction.trim()
+      ? "Enter instructions for this Agent step."
+      : null;
+  if (field === "question")
+    return step.kind === "input" && !step.question.trim()
+      ? "Enter a question for this Input step."
+      : null;
+  return step.kind === "action" && step.commitSubject
+    ? workflowCommitSubjectError(step.commitSubject)
+    : null;
+}
+
+export function workflowStepFieldProblem(step: WorkflowStep) {
+  for (const field of WORKFLOW_STEP_FIELDS) {
+    const message = workflowStepFieldError(step, field);
+    if (message) return { field, message };
+  }
+  return null;
+}
+
 export function workflowPublishingPrerequisites(steps: ReadonlyArray<WorkflowStep>, index: number) {
   const preceding = steps.slice(0, index);
   const agentIndex = preceding.findLastIndex((step) => step.kind === "agent");
@@ -201,26 +227,38 @@ export function workflowPublishingPrerequisites(steps: ReadonlyArray<WorkflowSte
   };
 }
 
-/** Sequential workflows use stable IDs; reviews can send work to an earlier Agent. */
-export function workflowDefinitionError(steps: ReadonlyArray<WorkflowStep>): string | null {
-  if (!steps.some((step) => step.kind === "agent")) return "A workflow needs an Agent step.";
+function workflowStepOrderError(steps: ReadonlyArray<WorkflowStep>, index: number) {
+  const step = steps[index];
+  if (step?.kind === "action") {
+    const { agent, push } = workflowPublishingPrerequisites(steps, index);
+    if (!agent) return "Publishing must follow an Agent step.";
+    if (step.action === "open_pull_request" && !push)
+      return "Open PR needs a Push branch step after the latest Agent.";
+  }
+  if (step?.kind !== "review") return null;
+  const earlier = steps.slice(0, index).filter((candidate) => candidate.kind === "agent");
+  if (!earlier.length) return "Review must follow an Agent step.";
+  if (step.reworkStepId && !earlier.some((candidate) => candidate.id === step.reworkStepId))
+    return "Request changes must return to an earlier Agent step.";
+  return null;
+}
+
+export function workflowDefinitionProblem(steps: ReadonlyArray<WorkflowStep>) {
+  if (!steps.some((step) => step.kind === "agent"))
+    return { message: "A workflow needs an Agent step.", stepId: null };
   const ids = new Set<string>();
   for (const [index, step] of steps.entries()) {
-    if (ids.has(step.id)) return "Each workflow step needs a unique ID.";
+    if (ids.has(step.id)) return { message: "Each workflow step needs a unique ID.", stepId: null };
     ids.add(step.id);
-    if (step.kind === "action") {
-      const { agent, push } = workflowPublishingPrerequisites(steps, index);
-      if (!agent) return "Publishing must follow an Agent step.";
-      if (step.action === "open_pull_request" && !push)
-        return "Open PR needs a Push branch step after the latest Agent.";
-    }
-    if (step.kind !== "review") continue;
-    const earlier = steps.slice(0, index).filter((candidate) => candidate.kind === "agent");
-    if (!earlier.length) return "Review must follow an Agent step.";
-    if (step.reworkStepId && !earlier.some((candidate) => candidate.id === step.reworkStepId))
-      return "Request changes must return to an earlier Agent step.";
+    const message = workflowStepOrderError(steps, index);
+    if (message) return { message, stepId: step.id };
   }
   return null;
+}
+
+/** Sequential workflows use stable IDs; reviews can send work to an earlier Agent. */
+export function workflowDefinitionError(steps: ReadonlyArray<WorkflowStep>): string | null {
+  return workflowDefinitionProblem(steps)?.message ?? null;
 }
 const MachineTargetRecord = Schema.Struct({
   kind: Schema.Literal("machine"),

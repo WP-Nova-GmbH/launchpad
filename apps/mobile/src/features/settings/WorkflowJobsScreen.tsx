@@ -15,6 +15,7 @@ import {
   updateWorkflowDrafts,
   activateWorkflowJobView,
   beginWorkflowJobRequest,
+  clearWorkflowActionError,
   recordWorkflowResponse,
   setWorkflowResponseDraft,
   settleWorkflowJobRequest,
@@ -434,6 +435,11 @@ function WorkflowJobsContent(props: Props) {
       requireFreshWorkflowReviewRead(appAtomRegistry, scope, selectedJobId);
     }
   }, [scope, selectedJobId, focused]);
+  useLayoutEffect(() => {
+    if (!scope || !selectedJobId) return;
+    clearWorkflowActionError(appAtomRegistry, scope, selectedJobId);
+    return () => clearWorkflowActionError(appAtomRegistry, scope, selectedJobId);
+  }, [scope, selectedJobId]);
   useEffect(() => {
     if (!scope || !selectedJobId || read.mutation || !focused) return;
     void refreshJob();
@@ -826,6 +832,11 @@ function WorkflowJobsContent(props: Props) {
               onPress={() => void refreshJob()}
             />
           </ErrorBanner>
+        </View>
+      ) : null}
+      {read.actionError && selectedJob ? (
+        <View className="mx-5 mb-3">
+          <ErrorBanner title="Workflow request failed" message={read.actionError.message} />
         </View>
       ) : null}
       {!isSignedIn ? (

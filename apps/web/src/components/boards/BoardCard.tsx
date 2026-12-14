@@ -68,10 +68,17 @@ const toneWords: Record<TrailTone, string> = {
 const routeDescription = (trail: RouteTrail) =>
   `Route: ${trail.steps.map((step) => `${step.stageName}, ${toneWords[step.tone]}`).join("; ")}`;
 
-const cardDescription = (stop: CardStop | null, trail: RouteTrail) =>
-  [stop ? `${cardStopLabels[stop.reason]}: ${stop.detail}` : null, routeDescription(trail)]
+const cardDescription = (card: Pick<BoardCardSummary, "job" | "stop">, trail: RouteTrail) => {
+  const { stop } = card;
+  const state = cardJobState(card);
+  return [
+    stop ? `${cardStopLabels[stop.reason]}: ${stop.detail}` : null,
+    state ? boardJobStateLabels[state] : null,
+    routeDescription(trail),
+  ]
     .filter(Boolean)
     .join(". ");
+};
 
 export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen?: () => void }) {
   return (
@@ -194,7 +201,7 @@ export function BoardCardTile({
           <span className="line-clamp-2 text-sm font-medium">{card.issue.title}</span>
         </button>
         <span id={descriptionId} hidden>
-          {cardDescription(card.stop, routeTrail)}
+          {cardDescription(card, routeTrail)}
         </span>
         {readOnly ? null : (
           <CardMenu

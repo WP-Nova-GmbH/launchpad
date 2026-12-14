@@ -35,6 +35,7 @@ import { formatAbsoluteTimestamp } from "../../timestampFormat";
 import { useClientSettings } from "../../hooks/useSettings";
 import { WorkflowAlert } from "./WorkflowAlert";
 import { ReviewRouteChoice, useReviewRoute } from "../boards/ReviewRouteChoice";
+import { useOrganizationMembers } from "../boards/boardHooks";
 import { WorkflowOutcome } from "./WorkflowOutcome";
 import {
   WorkflowCompletionRecovery,
@@ -91,6 +92,7 @@ import {
   updateWorkflowDrafts,
   activateWorkflowJobView,
   beginWorkflowJobRequest,
+  clearWorkflowActionError,
   recordWorkflowResponse,
   setWorkflowResponseDraft,
   settleWorkflowJobRequest,
@@ -150,6 +152,23 @@ type Operation = Exclude<WorkflowControl["operation"], "start" | "status">;
 type SavedReviewRender = { key: string; visitId: string };
 type WorkflowResultOpening = { status: "opening" } | { status: "failed"; detail: string };
 
+const actionFailureTitles = new Map(
+  Object.entries({
+    approve: "Couldn’t approve the result",
+    input: "Couldn’t send your answer",
+    finish: "Couldn’t end planning",
+    request_changes: "Couldn’t send feedback",
+    cancel: "Couldn’t cancel the run",
+    pause: "Couldn’t pause the run",
+    resume: "Couldn’t resume the run",
+    retry_saving: "Couldn’t retry saving",
+    retry_action: "Couldn’t retry publishing",
+    retry_preparation: "Couldn’t retry preparation",
+    retry_cancellation: "Couldn’t retry cancellation",
+  } satisfies Record<Operation | "finish", string>),
+);
+const waitingForMaintainer = (action: string) =>
+  `Waiting for a repository maintainer to ${action}.`;
 const checkingCheckpointAccess = "Checking who can respond…";
 const resultOpeningLabel = "Opening conversation…";
 const unconfirmedCheckpointAccess =
@@ -417,7 +436,8 @@ export function WorkflowJob({
   const key = workflowSessionKey(scope, jobId);
   const runHeading = useRef<HTMLHeadingElement>(null);
   const conversationButton = useRunActionFocus(key, resultError ? retryResultButton : runHeading);
-  const resumeButton = useRunActionFocus(key);
+  const resumeButton = useRunActionFocus(key, runHeading);
+  const approveButton = useRunActionFocus(key, runHeading);
   const reviewSection = useRef<HTMLElement>(null);
   const retryReviewCheckButton = useRunActionFocus(key, reviewSection);
   const handledReviewReturn = useRef<{ key: string; entryKey: string | undefined } | null>(null);
@@ -454,6 +474,10 @@ export function WorkflowJob({
   const onWorkspaceUnavailable = useCallback(() => setUnavailableWorkspaceKey(key), [key]);
   const read = reads.jobs[key] ?? emptyWorkflowJobRead;
   const selectedJob = read.job;
+  const members = useOrganizationMembers(
+    call,
+    !!selectedJob?.progress?.responses?.some(({ userId }) => userId !== scope.accountId),
+  );
   const canContinueInVm = selectedJob?.viewerControls?.canContinueInVm === true;
   const workspaceUnavailable = unavailableWorkspaceKey === key;
   if (unavailableWorkspaceKey !== null && (!workspaceUnavailable || !canContinueInVm)) {
@@ -740,6 +764,10 @@ export function WorkflowJob({
     activateWorkflowJobView(appAtomRegistry, scope, jobId);
     requireFreshWorkflowReviewRead(appAtomRegistry, scope, jobId);
   }, [scope, jobId, isRunEntryCurrent]);
+  useLayoutEffect(() => {
+    clearWorkflowActionError(appAtomRegistry, scope, jobId);
+    return () => clearWorkflowActionError(appAtomRegistry, scope, jobId);
+  }, [scope, jobId]);
   useEffect(() => {
     if (read.mutation) return;
     void refresh();
@@ -863,7 +891,12 @@ export function WorkflowJob({
         vmRecovery)
     )
       return;
-    const request = beginWorkflowJobRequest(appAtomRegistry, scope, jobId, randomUUID());
+    const request = beginWorkflowJobRequest(
+      appAtomRegistry,
+      scope,
+      jobId,
+      answer && "finish" in answer ? "finish" : operation,
+    );
     if (!request) return;
     if (
       operation === "retry_preparation" ||
@@ -1055,7 +1088,7 @@ export function WorkflowJob({
               variant="ghost"
               size="icon-sm"
               aria-label="Refresh run"
-              disabled={read.reading || busy}
+              disabled={busy}
               onClick={refreshRun}
             />
           }
@@ -1074,7 +1107,7 @@ export function WorkflowJob({
           <WorkflowAlert
             title="Could not load this run"
             actions={
-              <Button variant="outline" disabled={read.reading} onClick={refreshRun}>
+              <Button variant="outline" onClick={refreshRun}>
                 Retry refresh
               </Button>
             }
@@ -1274,7 +1307,7 @@ export function WorkflowJob({
         : maintainerRequired
           ? manualHold
             ? `Only a repository maintainer can ${maintainerAction}.`
-            : `Waiting for a repository maintainer to ${maintainerAction}.`
+            : waitingForMaintainer(maintainerAction)
           : input
             ? "You don’t have access to answer this checkpoint."
             : "You don’t have access to respond to this review."
@@ -1305,11 +1338,19 @@ export function WorkflowJob({
   const canRetryRecovery = hasResultSave
     ? canConfigure && saving.state === "failed" && saving.retryable
     : approval && (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult);
+  const recoveryAwaitsMaintainer =
+    !canConfigure &&
+    !!recovery?.blocked &&
+    (hasResultSave
+      ? saving.state === "failed" && saving.retryable
+      : completionRetryable && !approval);
   const recoveryCard = recovery ? (
     <WorkflowCompletionRecovery
       recovery={recovery}
       action={
-        canRetryRecovery && (recovery.blocked || recovery.retrying) ? (
+        recoveryAwaitsMaintainer ? (
+          <p className="text-sm text-muted-foreground">{waitingForMaintainer("retry")}</p>
+        ) : canRetryRecovery && (recovery.blocked || recovery.retrying) ? (
           <Button
             ref={hasResultSave ? retrySavingButton : retryCompletionButton}
             aria-disabled={
@@ -1773,6 +1814,7 @@ export function WorkflowJob({
         {viewChanges ??
           (approval ? (
             <Button
+              ref={approveButton}
               disabled={
                 busy ||
                 reviewNeedsInspection ||
@@ -1863,7 +1905,7 @@ export function WorkflowJob({
           instruction={checkpointStep.instruction}
         />
       ) : null}
-      <WorkflowAgentReplies job={selectedJob} accountId={scope.accountId} />
+      <WorkflowAgentReplies job={selectedJob} accountId={scope.accountId} members={members} />
       <WorkflowAgentMessages
         name={agentName}
         activity={selectedJob.agentActivity}
@@ -1949,7 +1991,11 @@ export function WorkflowJob({
       }
     >
       {detail ? <p>{detail}</p> : null}
-      {canRetryPublishing ? <p>Retry starts at {publishingStep}.</p> : null}
+      {canRetryPublishing ? (
+        <p>Retry starts at {publishingStep}.</p>
+      ) : actionState.canRetry ? (
+        <p>{waitingForMaintainer("retry")}</p>
+      ) : null}
     </WorkflowOutcome>
   ) : recoveryInTask ? (
     recoveryCard
@@ -1990,6 +2036,9 @@ export function WorkflowJob({
       </p>
       {preparationFailed && preparationRelayDetail ? (
         <p className="wrap-anywhere">{preparationRelayDetail}</p>
+      ) : null}
+      {preparationFailed && !preparationRetrying && !canConfigure ? (
+        <p>{waitingForMaintainer("retry")}</p>
       ) : null}
     </WorkflowOutcome>
   ) : completed && vmReview ? (
@@ -2285,12 +2334,19 @@ export function WorkflowJob({
           <WorkflowAlert
             title="Could not refresh this run"
             actions={
-              <Button variant="outline" size="sm" disabled={read.reading} onClick={refreshRun}>
+              <Button variant="outline" size="sm" onClick={refreshRun}>
                 Retry refresh
               </Button>
             }
           >
             {read.error} Showing the last acknowledged state.
+          </WorkflowAlert>
+        ) : null}
+        {read.actionError ? (
+          <WorkflowAlert
+            title={actionFailureTitles.get(read.actionError.action) ?? "That didn’t go through"}
+          >
+            {read.actionError.message}
           </WorkflowAlert>
         ) : null}
         <div className={layout["workflow-run-grid"]}>
@@ -2522,6 +2578,7 @@ export function WorkflowJob({
               responses={selectedJob.progress?.responses}
               steps={selectedJob.workflow?.definition.steps}
               accountId={scope.accountId}
+              members={members}
             />
             {!completed && !publicationOutcome && pullRequestUrl ? (
               <a href={pullRequestUrl} target="_blank" rel="noreferrer">

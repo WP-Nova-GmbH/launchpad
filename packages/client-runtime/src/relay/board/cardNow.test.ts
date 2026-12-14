@@ -92,7 +92,7 @@ describe("card now", () => {
     expect(nowFor("cancelling", { stop: failed }).action).toBeNull();
   });
 
-  it("shows a closed card as closed whatever else it carries", () => {
+  it("shows a closed card as closed, and how it comes back, whatever else it carries", () => {
     expect(
       nowFor("awaiting_review", {
         state: "closed",
@@ -102,7 +102,8 @@ describe("card now", () => {
     ).toEqual({
       tone: "closed",
       title: "Closed",
-      detail: null,
+      detail:
+        "It reopens in the landing stage when its Linear issue matches the board's intake again.",
       since: "2026-12-14T11:00:00.000Z",
       action: null,
     });

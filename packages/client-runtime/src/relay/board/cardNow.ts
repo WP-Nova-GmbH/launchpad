@@ -28,6 +28,9 @@ export const cardNowActionLabels: Record<CardNowAction["kind"], string> = {
   run_again: "Run this stage again",
 };
 
+const closedCardReturn =
+  "It reopens in the landing stage when its Linear issue matches the board's intake again.";
+
 const newCardNow = (
   tone: CardNowTone,
   title: string,
@@ -39,7 +42,8 @@ export function cardNow(
   job: BoardCardJob | null,
   stage: Pick<BoardStage, "name" | "steps"> | undefined,
 ): CardNow {
-  if (card.state === "closed") return newCardNow("closed", "Closed", { since: card.closedAt });
+  if (card.state === "closed")
+    return newCardNow("closed", "Closed", { detail: closedCardReturn, since: card.closedAt });
   if (card.stop)
     return newCardNow("stopped", cardStopLabels[card.stop.reason], {
       detail: card.stop.detail,
