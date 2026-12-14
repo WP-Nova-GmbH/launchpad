@@ -68,8 +68,10 @@ export function intakeDraftStatus(
   grantAvailable: (grantId: string) => boolean,
 ) {
   if (!editor || !intakeEditorDirty(editor)) return intakeStatus(saved);
-  const { enabled, grantId } = editor.draft;
-  return intakeStatus({ enabled, needsGrant: !grantAvailable(grantId) });
+  const { draft } = editor;
+  if (intakeFormProblem(draft, grantAvailable(draft.grantId))) return intakeStatus(saved);
+  const needsGrant = saved?.grantId === draft.grantId && saved.needsGrant;
+  return intakeStatus({ enabled: draft.enabled, needsGrant });
 }
 
 export function openIntakeEditor(
