@@ -77,7 +77,7 @@ const DESCRIPTION_COUNTER_FROM = BOARD_STAGE_DESCRIPTION_LIMIT - 100;
 
 function StageHeader({ stage, edit }: { stage: BoardStage; edit: StageMenuProps }) {
   const id = useId();
-  const { draft, disabled, openCards, onChange } = edit;
+  const { draft, disabled, openCards, registerField, onChange } = edit;
   const counted = stage.description.length >= DESCRIPTION_COUNTER_FROM;
   return (
     <header className={styles.header}>
@@ -85,6 +85,7 @@ function StageHeader({ stage, edit }: { stage: BoardStage; edit: StageMenuProps 
         <input
           className={styles.name}
           aria-label="Stage name"
+          ref={(node) => registerField(stageField(stage.stageId, "name"), node)}
           placeholder="Untitled stage"
           value={stage.name}
           maxLength={120}

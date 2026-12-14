@@ -56,9 +56,10 @@ const draftProblem = (draft: BoardDraft, models: VmModels) =>
 const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
   if (field === "baseBranch" || !stageId) return BASE_BRANCH_FIELDS;
   const stage = stageField(stageId, "select");
+  if (field === "stageName") return [stageField(stageId, "name"), stage];
   if (!stepId) return [stage];
-  const named = field ? [stepField(stepId, field)] : [];
-  return [...named, stepField(stepId, "model"), stepField(stepId, "title"), stage];
+  const names = field ? [field, "title"] : ["rework", "repair", "repair-warning", "model", "title"];
+  return [...names.map((name) => stepField(stepId, name)), stage];
 };
 
 function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {

@@ -6,6 +6,7 @@ import {
   type BoardStage,
 } from "@t3tools/contracts/boards";
 import {
+  workflowDefinitionProblem,
   workflowStepFieldProblem,
   type WorkflowStep,
   type WorkflowStepField,
@@ -222,7 +223,7 @@ export interface BoardDraftProblem {
   readonly message: string;
   readonly stageId: string | null;
   readonly stepId: string | null;
-  readonly field?: "baseBranch" | WorkflowStepField;
+  readonly field?: "baseBranch" | "stageName" | WorkflowStepField;
 }
 
 export interface BoardStepIssue {
@@ -236,6 +237,9 @@ const atStage = (stage: BoardStage, message: string, stepId: string | null = nul
   stageId: stage.stageId,
   stepId,
 });
+
+const stepOrderStepId = (stage: BoardStage) =>
+  stage.steps.length > 0 ? (workflowDefinitionProblem(stage.steps)?.stepId ?? null) : null;
 
 const stepMessage = (stage: BoardStage, title: string, detail: string) =>
   `"${stageDisplayName(stage.name)}", step "${stepDisplayName(title)}": ${detail}`;
@@ -253,13 +257,18 @@ function stepFieldProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem 
   return null;
 }
 
+const atStageName = (stage: BoardStage, message: string): BoardDraftProblem => ({
+  ...atStage(stage, message),
+  field: "stageName",
+});
+
 function stageNameProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem | null {
   const names = new Set<string>();
   for (const [index, stage] of stages.entries()) {
-    if (!stage.name) return atStage(stage, `Stage ${index + 1} needs a name.`);
+    if (!stage.name) return atStageName(stage, `Stage ${index + 1} needs a name.`);
     const key = stage.name.toLowerCase();
     if (names.has(key))
-      return atStage(stage, `Each stage needs a unique name; "${stage.name}" is used twice.`);
+      return atStageName(stage, `Each stage needs a unique name; "${stage.name}" is used twice.`);
     names.add(key);
   }
   return null;
@@ -285,7 +294,7 @@ export function boardDraftProblem(
   const ids = new Set(stages.map((stage) => stage.stageId));
   for (const stage of stages) {
     const error = boardStageError(stage, ids);
-    if (error) return atStage(stage, error);
+    if (error) return atStage(stage, error, stepOrderStepId(stage));
   }
   const definitionError = boardDefinitionError(normalized);
   if (definitionError) return { message: definitionError, stageId: null, stepId: null };

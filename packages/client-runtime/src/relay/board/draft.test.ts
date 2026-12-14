@@ -164,9 +164,11 @@ describe("board draft", () => {
     expect(boardDraftProblem(renameStage(draft, "review", "  "))).toMatchObject({
       message: "Stage 3 needs a name.",
       stageId: "review",
+      field: "stageName",
     });
     expect(boardDraftProblem(renameStage(draft, "done", " review "))).toMatchObject({
       stageId: "done",
+      field: "stageName",
     });
     expect(
       boardDraftProblem(draft, (current) => (current.stageId === "review" ? workIssue : null)),
@@ -228,6 +230,33 @@ describe("board draft", () => {
     expect(
       boardDraftError(withSteps([agentStep, ask("Why?"), push("fix: {{issueKey}}")])),
     ).toBeNull();
+  });
+
+  it("names the step that is out of order", () => {
+    const review: WorkflowStep = { id: "check", kind: "review", title: "Check", role: "member" };
+    const pullRequest = newStep("open_pull_request", "pr");
+    const problemFor = (steps: ReadonlyArray<WorkflowStep>) =>
+      boardDraftProblem(setStageSteps(draft, "implement", steps));
+    expect(problemFor([review, agentStep])).toEqual({
+      message: '"Implement": Review must follow an Agent step.',
+      stageId: "implement",
+      stepId: "check",
+    });
+    expect(problemFor([agentStep, { ...review, reworkStepId: "later" }])).toMatchObject({
+      stepId: "check",
+    });
+    expect(problemFor([agentStep, pullRequest])).toMatchObject({
+      message: '"Implement": Open PR needs a Push branch step after the latest Agent.',
+      stepId: "pr",
+    });
+    expect(problemFor([review])).toMatchObject({
+      message: '"Implement": A workflow needs an Agent step.',
+      stepId: null,
+    });
+    expect(boardDraftProblem(setStageRoutes(draft, "implement", []))).toMatchObject({
+      message: '"Implement" needs at least one route.',
+      stepId: null,
+    });
   });
 
   it("sets the landing stage and base branch, and notices any change", () => {
