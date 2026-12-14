@@ -208,9 +208,6 @@ function FlowZones({
     return (
       <Fragment key={first.id}>
         <section className={styles.zone} data-kind={kind} aria-label={zoneLabels[kind]}>
-          <span className={styles.zoneLabel} aria-hidden>
-            {zoneLabels[kind]}
-          </span>
           {zone.map((step) => (
             <Fragment key={step.id}>
               <StepNode
