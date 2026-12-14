@@ -161,7 +161,7 @@ export function BoardSaveBar({
               disabled={saving || problem?.blocksSave}
               aria-describedby={problem ? problemId : undefined}
             >
-              {saving ? "Saving…" : problem?.skipsIntake ? "Save stages" : "Save"}
+              {saving ? "Saving…" : problem?.skipsIntake ? "Save without intake" : "Save"}
             </Button>
           </div>
           {shownNotice ? <p className="text-sm text-muted-foreground">{shownNotice}</p> : null}
