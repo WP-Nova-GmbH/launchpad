@@ -144,7 +144,7 @@ function StageInspector({
       <p className={styles.inspectorEmpty}>
         {stage.steps.length === 0
           ? "Add a first step to start work when a card arrives here."
-          : "Select a step to edit it."}
+          : `Each card that arrives here runs ${stage.steps.length === 1 ? "this stage's step" : `this stage's ${stage.steps.length} steps`} in its VM. Select a step to edit it.`}
       </p>
     );
   return (
