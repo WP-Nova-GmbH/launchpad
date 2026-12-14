@@ -14,6 +14,7 @@ import {
   type StageMenuProps,
 } from "./BoardMapStageMenu";
 import { ADD_STAGE_FIELD, stageField } from "./fieldKeys";
+import { HOLDING_STAGE_HINT, LANDING_STAGE_HINT } from "./stageHints";
 
 export const NODE_WIDTH = 152;
 export const NODE_HEIGHT = 92;
@@ -42,7 +43,7 @@ function stepActorSummary(stage: BoardStage) {
 }
 
 function routeSummary(stage: BoardStage, names: ReadonlyMap<string, string>) {
-  if (stage.steps.length === 0) return "Holding stage: people move cards on from here.";
+  if (stage.steps.length === 0) return HOLDING_STAGE_HINT;
   if (stage.routes.length === 0) return "No routes yet.";
   const nameOf = (stageId: string) => stageDisplayName(names.get(stageId) ?? "");
   return `Routes: ${stage.routes.map(nameOf).join(", ")}. Default: ${nameOf(stage.defaultRoute ?? stage.routes[0] ?? "")}.`;
@@ -54,7 +55,7 @@ export function stageDescription(
   facts: StageFacts,
 ) {
   return [
-    facts.landing ? "Landing stage." : null,
+    facts.landing ? LANDING_STAGE_HINT : null,
     stepActorSummary(stage),
     routeSummary(stage, names),
     `${cardCount(facts.count)}.`,
