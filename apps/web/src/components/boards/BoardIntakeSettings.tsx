@@ -1,47 +1,60 @@
-import { useAtomValue } from "@effect/atom-react";
 import {
-  boardEditorAtom,
-  boardEditorKey,
-  boardRequestError,
-  completeIntakeForm,
-  discardIntakeDraft,
-  intakeEditorDirty,
-  intakeFormOf,
-  intakeFormProblem,
-  openIntakeEditor,
-  settleIntakeSave,
-  updateBoardIntakeEditors,
+  setLandingStage,
+  stageDisplayName,
+  type BoardDraft,
   type BoardIntakeEditor,
   type IntakeForm,
-  type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardIntakeBackfill, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { Board } from "@t3tools/contracts/boards";
 import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useEffect, useId } from "react";
+import { useCallback, useId, type ReactNode, type Ref } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
+import { Label } from "../ui/label";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
-import type { BoardCall } from "./boardHooks";
+import { useIntakeEditor, type IntakeEditorChange } from "./editorEntries";
+import { IntakeFlow } from "./IntakeFlow";
+import type { FieldFocus } from "./useFieldFocus";
 import { IntakePickers, type Grants, type PickerAccess } from "./IntakePickers";
+import { useInProgressName, type BoardIntake } from "./intakeNames";
 
-export function BoardIntakeSettings({
-  scope,
-  call,
-  store,
-  board,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  board: Board;
-}) {
+type IntakeFrame = {
+  readonly scope: WorkflowScope;
+  readonly landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
+  readonly heading: { id: string; ref: Ref<HTMLHeadingElement> };
+  readonly fields: FieldFocus;
+  readonly intake: BoardIntake;
+};
+
+type PanelFrame = IntakeFrame & { readonly inProgressName: string | undefined };
+
+function IntakeLayout({ frame, children }: { frame: PanelFrame; children: ReactNode }) {
+  const { form, names } = frame.intake;
+  const { draft } = frame.landing;
+  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+      <IntakeFlow
+        form={form}
+        names={names}
+        inProgressName={frame.inProgressName}
+        landingName={stageDisplayName(landing?.name ?? "")}
+        headingId={frame.heading.id}
+        headingRef={frame.heading.ref}
+      />
+      <div className="flex min-w-0 flex-col gap-4 rounded-xl border p-4">{children}</div>
+    </div>
+  );
+}
+
+export function useIntakeSources(scope: WorkflowScope) {
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) => client.repository(token, scope.repositoryId),
     [scope.repositoryId],
@@ -51,6 +64,23 @@ export function BoardIntakeSettings({
     sources.snapshot?.sources.filter(
       ({ source, grant }) => source.organizationId === scope.organizationId && !grant.revoked,
     ) ?? [];
+  return { ...sources, grants };
+}
+
+type IntakeSources = ReturnType<typeof useIntakeSources>;
+
+export function BoardIntakeSettings({
+  frame: base,
+  board,
+  sources,
+}: {
+  frame: IntakeFrame;
+  board: Board;
+  sources: IntakeSources;
+}) {
+  const inProgressName = useInProgressName(base.scope, base.intake.form);
+  const frame = { ...base, inProgressName };
+  const { grants } = sources;
   const sourcesError = sources.error ? (
     <SourcesError
       error={sources.error}
@@ -59,30 +89,32 @@ export function BoardIntakeSettings({
       onRetry={() => void sources.refresh()}
     />
   ) : null;
-  if (!sources.snapshot) return sourcesError ?? <Spinner />;
   const needsGrant = board.intake?.needsGrant === true;
   const offOnly = grants.length === 0;
-  if (offOnly && board.intake?.enabled !== true)
+  if (!sources.snapshot || (offOnly && board.intake?.enabled !== true))
     return (
-      <>
-        {sourcesError}
-        <MissingGrant needsGrant={needsGrant} granted={false} />
-      </>
+      <IntakeLayout frame={frame}>
+        {sourcesError ?? (sources.snapshot ? null : <Spinner />)}
+        {sources.snapshot ? <MissingGrant needsGrant={needsGrant} granted={false} /> : null}
+        <LandsIn {...frame.landing} />
+      </IntakeLayout>
     );
   return (
-    <>
-      {sourcesError}
-      {offOnly || needsGrant ? <MissingGrant needsGrant={needsGrant} granted={!offOnly} /> : null}
-      <IntakeSettingsForm
-        scope={scope}
-        call={call}
-        store={store}
-        board={board}
-        grants={grants}
-        offOnly={offOnly}
-        refreshSources={sources.refresh}
-      />
-    </>
+    <IntakeSettingsForm
+      frame={frame}
+      board={board}
+      grants={grants}
+      offOnly={offOnly}
+      alerts={
+        <>
+          {sourcesError}
+          {offOnly || needsGrant ? (
+            <MissingGrant needsGrant={needsGrant} granted={!offOnly} />
+          ) : null}
+        </>
+      }
+      refreshSources={sources.refresh}
+    />
   );
 }
 
@@ -146,92 +178,43 @@ function MissingGrant({ needsGrant, granted }: { needsGrant: boolean; granted: b
   );
 }
 
-function useIntakeEditor(scope: WorkflowScope, board: Board, grantId: string) {
-  const key = boardEditorKey(scope);
-  const state = useAtomValue(boardEditorAtom);
-  useEffect(() => {
-    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
-      const next = openIntakeEditor(editors[key], intakeFormOf(board, grantId));
-      return next === editors[key] ? editors : { ...editors, [key]: next };
-    });
-  }, [board, grantId, key, scope.accountId]);
-  const editor = state.accountId === scope.accountId ? state.intake[key] : undefined;
-  const change = (update: (editor: BoardIntakeEditor) => BoardIntakeEditor) =>
-    updateBoardIntakeEditors(appAtomRegistry, scope.accountId, (editors) => {
-      const current = editors[key];
-      return current ? { ...editors, [key]: update(current) } : editors;
-    });
-  return { editor, change };
-}
-
-type IntakeChange = ReturnType<typeof useIntakeEditor>["change"];
-
-async function saveIntake({
-  scope,
-  call,
-  store,
-  board,
-  grantId,
-  draft,
-  change,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  board: Board;
-  grantId: string;
-  draft: IntakeForm;
-  change: IntakeChange;
-}) {
-  const intake = completeIntakeForm(draft);
-  if (!intake) return;
-  change((current) => ({ ...current, saving: true, error: null }));
-  try {
-    const snapshot = await call((client, token) =>
-      client.saveBoardIntake({
-        clerkToken: token,
-        repositoryId: scope.repositoryId,
-        payload: { expectedRevision: board.revision, intake },
-      }),
-    );
-    const saved = snapshot.board ? intakeFormOf(snapshot.board, grantId) : draft;
-    const revision = snapshot.board?.revision ?? null;
-    change((current) => settleIntakeSave(current, { kind: "saved", saved, revision }));
-    store.update(() => snapshot);
-  } catch (cause) {
-    const error = boardRequestError(cause, "Could not save intake. Try again.");
-    change((current) => settleIntakeSave(current, { kind: "refused", error }));
-  } finally {
-    void store.refresh();
-  }
-}
-
-function IntakeSettingsForm({
-  scope,
-  call,
-  store,
-  board,
-  grants,
-  offOnly,
-  refreshSources,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
+type IntakeFormProps = {
+  frame: PanelFrame;
   board: Board;
   grants: Grants;
   offOnly: boolean;
+  alerts: ReactNode;
   refreshSources: () => Promise<void>;
+};
+
+function IntakeSettingsForm(props: IntakeFormProps) {
+  const grantId = props.grants[0]?.grant.grantId ?? "";
+  const { editor, change } = useIntakeEditor(props.frame.scope, props.board, grantId);
+  return (
+    <IntakeLayout frame={props.frame}>
+      {editor ? <IntakeInspector {...props} editor={editor} change={change} /> : <Spinner />}
+    </IntakeLayout>
+  );
+}
+
+function IntakeInspector({
+  frame,
+  board,
+  grants,
+  offOnly,
+  alerts,
+  refreshSources,
+  editor,
+  change,
+}: IntakeFormProps & {
+  editor: BoardIntakeEditor;
+  change: IntakeEditorChange;
 }) {
-  const grantId = grants[0]?.grant.grantId ?? "";
-  const { editor, change } = useIntakeEditor(scope, board, grantId);
-  if (!editor) return <Spinner />;
-  const { draft: form, saving, error } = editor;
-  const dirty = intakeEditorDirty(editor);
-  const grantAvailable = grants.some(({ grant }) => grant.grantId === form.grantId);
+  const { scope } = frame;
+  const { draft: form, saving } = editor;
+  const grant = grants.find((entry) => entry.grant.grantId === form.grantId);
   const edit = (patch: Partial<IntakeForm>) =>
     change((current) => ({ ...current, draft: { ...current.draft, ...patch }, error: null }));
-  const problem = intakeFormProblem(form, grantAvailable);
   const pickerProps: PickerAccess = {
     scope,
     grantId: form.grantId,
@@ -240,17 +223,10 @@ function IntakeSettingsForm({
     refreshSource: refreshSources,
     onReconnectRequired: () => void refreshSources(),
   };
+  const backfill = board.intake?.enabled ? board.intake.backfill : null;
   return (
-    <form
-      noValidate
-      className="flex flex-col gap-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (saving || !dirty || problem) return;
-        void saveIntake({ scope, call, store, board, grantId, draft: form, change });
-      }}
-    >
-      {error ? <WorkflowAlert title="Could not save intake">{error}</WorkflowAlert> : null}
+    <>
+      {alerts}
       <IntakeSwitch
         enabled={form.enabled}
         disabled={saving || (offOnly && !editor.baseline.enabled)}
@@ -259,23 +235,47 @@ function IntakeSettingsForm({
       {offOnly ? null : (
         <IntakePickers
           grants={grants}
-          grantAvailable={grantAvailable}
+          grantAvailable={!!grant}
           pickerProps={pickerProps}
           form={form}
+          names={frame.intake.names}
+          inProgressName={frame.inProgressName}
+          fields={frame.fields}
           edit={edit}
         />
       )}
-      <IntakeFooter
-        board={board}
-        saved={!dirty && editor.savedRevision === board.revision}
-        saving={saving}
-        dirty={dirty}
-        problem={dirty ? problem : null}
-        onDiscard={() =>
-          change((current) => discardIntakeDraft(current, intakeFormOf(board, grantId)))
+      <LandsIn {...frame.landing} />
+      {backfill ? (
+        <p
+          role="status"
+          className={
+            backfill.outcome === "failed"
+              ? "text-xs text-warning-foreground"
+              : "text-xs text-muted-foreground"
+          }
+        >
+          {backfill.detail}
+        </p>
+      ) : null}
+      {grant && grants.length === 1 ? <WorkspaceFooter name={grant.source.workspaceName} /> : null}
+    </>
+  );
+}
+
+function WorkspaceFooter({ name }: { name: string }) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs">
+      <span className="min-w-0 truncate text-muted-foreground">Linear workspace: {name}</span>
+      <Button
+        size="xs"
+        variant="ghost"
+        render={
+          <Link to="/settings/organization" hash={searchableSetting("workflow-sources").id} />
         }
-      />
-    </form>
+      >
+        Change
+      </Button>
+    </div>
   );
 }
 
@@ -296,68 +296,41 @@ function IntakeSwitch({
   );
 }
 
-function IntakeFooter({
-  board,
-  saved,
-  saving,
-  dirty,
-  problem,
-  onDiscard,
+function LandsIn({
+  draft,
+  disabled,
+  onChange,
 }: {
-  board: Board;
-  saved: boolean;
-  saving: boolean;
-  dirty: boolean;
-  problem: string | null;
-  onDiscard: () => void;
+  draft: BoardDraft;
+  disabled: boolean;
+  onChange: (draft: BoardDraft) => void;
 }) {
-  const problemId = useId();
-  const backfill = board.intake?.enabled ? board.intake.backfill : null;
+  const id = useId();
+  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-3">
-      <div className="grid gap-0.5 text-xs">
-        {problem ? (
-          <p id={problemId} className="text-muted-foreground">
-            {problem}
-          </p>
-        ) : null}
-        <IntakeStatus saved={saved} backfill={backfill} />
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" variant="outline" disabled={!dirty || saving} onClick={onDiscard}>
-          Discard changes
-        </Button>
-        <Button
-          type="submit"
-          disabled={!dirty || saving || problem !== null}
-          aria-describedby={problem ? problemId : undefined}
-        >
-          {saving ? "Saving…" : "Save intake"}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-function IntakeStatus({
-  saved,
-  backfill,
-}: {
-  saved: boolean;
-  backfill: BoardIntakeBackfill | null;
-}) {
-  return (
-    <div role="status" className="grid gap-0.5">
-      {saved ? <p className="text-muted-foreground">Intake saved.</p> : null}
-      {backfill ? (
-        <p
-          className={
-            backfill.outcome === "failed" ? "text-warning-foreground" : "text-muted-foreground"
-          }
-        >
-          {backfill.detail}
-        </p>
-      ) : null}
+    <div className="grid gap-1.5">
+      <Label id={id}>Lands in</Label>
+      <Select
+        value={draft.landingStageId}
+        disabled={disabled}
+        onValueChange={(value) => {
+          if (typeof value === "string") onChange(setLandingStage(draft, value));
+        }}
+      >
+        <SelectTrigger aria-labelledby={id} aria-describedby={`${id}-help`}>
+          <SelectValue>{landing ? stageDisplayName(landing.name) : "Choose a stage"}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup>
+          {draft.stages.map((stage) => (
+            <SelectItem key={stage.stageId} value={stage.stageId}>
+              {stageDisplayName(stage.name)}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+      <p id={`${id}-help`} className="text-xs text-muted-foreground">
+        New cards from Linear start here. You can also drag the intake arrow onto a stage.
+      </p>
     </div>
   );
 }

@@ -28,8 +28,15 @@ const comparedDraft = (draft: BoardDraft) => ({
   stages: draft.stages.map(withoutHoldingRoutes),
 });
 
+export const stageDisplayName = (name: string) => name.trim() || "Untitled stage";
+
+export const stepDisplayName = (title: string) => title.trim() || "Untitled step";
+
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
   Equal.equals(comparedDraft(left), comparedDraft(right));
+
+export const sameBoardStage = (left: BoardStage, right: BoardStage) =>
+  Equal.equals(withoutHoldingRoutes(left), withoutHoldingRoutes(right));
 
 export function nextStageName(draft: BoardDraft) {
   const taken = new Set(draft.stages.map((stage) => stage.name.toLowerCase()));
@@ -39,17 +46,19 @@ export function nextStageName(draft: BoardDraft) {
   }
 }
 
-export function addStage(draft: BoardDraft, stageId: string, name = nextStageName(draft)) {
+export function addStage(draft: BoardDraft, stageId: string, afterStageId?: string) {
   if (draft.stages.length >= BOARD_MAX_STAGES) return draft;
   const stage: BoardStage = {
     stageId,
-    name,
+    name: nextStageName(draft),
     description: "",
     steps: [],
     routes: [],
     defaultRoute: null,
   };
-  return { ...draft, stages: [...draft.stages, stage] };
+  const after = draft.stages.findIndex((entry) => entry.stageId === afterStageId);
+  const at = after < 0 ? draft.stages.length : after + 1;
+  return { ...draft, stages: [...draft.stages.slice(0, at), stage, ...draft.stages.slice(at)] };
 }
 
 const withoutRoute = (stage: BoardStage, stageId: string): BoardStage => {
@@ -70,15 +79,17 @@ export function removeStage(draft: BoardDraft, stageId: string): BoardDraft {
   };
 }
 
-export function moveStage(draft: BoardDraft, stageId: string, offset: -1 | 1): BoardDraft {
+export function placeStage(draft: BoardDraft, stageId: string, index: number): BoardDraft {
   const from = draft.stages.findIndex((stage) => stage.stageId === stageId);
-  const to = from + offset;
   const moving = draft.stages[from];
-  if (from < 0 || to < 0 || to >= draft.stages.length || !moving) return draft;
+  if (!moving || index === from || index < 0 || index >= draft.stages.length) return draft;
   const stages = draft.stages.filter((stage) => stage.stageId !== stageId);
-  stages.splice(to, 0, moving);
+  stages.splice(index, 0, moving);
   return { ...draft, stages: orderRoutes(stages) };
 }
+
+export const moveStage = (draft: BoardDraft, stageId: string, offset: -1 | 1) =>
+  placeStage(draft, stageId, draft.stages.findIndex((stage) => stage.stageId === stageId) + offset);
 
 function orderRoutes(stages: ReadonlyArray<BoardStage>) {
   const position = new Map(stages.map((stage, index) => [stage.stageId, index]));
@@ -145,7 +156,7 @@ export const setDefaultRoute = (draft: BoardDraft, stageId: string, routeId: str
   );
 
 export const setLandingStage = (draft: BoardDraft, stageId: string): BoardDraft =>
-  draft.stages.some((stage) => stage.stageId === stageId)
+  draft.landingStageId !== stageId && draft.stages.some((stage) => stage.stageId === stageId)
     ? { ...draft, landingStageId: stageId }
     : draft;
 
@@ -212,7 +223,7 @@ export function boardDraftProblem(
     if (issue)
       return atStage(
         stage,
-        `"${stage.name}", step "${issue.title.trim() || "Untitled step"}": ${issue.detail}`,
+        `"${stageDisplayName(stage.name)}", step "${stepDisplayName(issue.title)}": ${issue.detail}`,
         issue.stepId,
       );
   }

@@ -205,29 +205,37 @@ board's stages. A copy brings no cards, and its intake starts off.
 If a repository had workflows before boards, Launchpad generated its board from them: a Todo
 stage where new cards land, one stage per VM workflow in their old order, each sending cards on to
 the next, and a Done stage. Its intake is filled in from the workflows' Linear trigger where they
-had one, but starts off: nothing reaches the board until a maintainer or admin reviews **Intake**
-and turns it on. Turning intake on also adds cards for matching issues already in Linear. Machine
-workflows were not carried over, and workflows that could not become stages are listed in the
-board's **Settings** with the reason. The board's **Earlier runs** keeps the repository's runs
-from before boards readable, newest first, for everyone who can see the board.
+had one, but starts off: nothing reaches the board until a maintainer or admin reviews
+**Linear intake** and turns it on. Turning intake on also adds cards for matching issues already
+in Linear. Machine workflows were not carried over, and workflows that could not become stages are
+listed in the board's **Configure** tab with the reason. The board's **History** keeps the
+repository's runs from before boards readable, newest first, for everyone who can see the board.
 
-The board's **Settings** edit its stages. A stage without steps holds cards until someone moves
-them. A stage with steps runs them on a VM when a card arrives, then the agent sends the card to
-one of the stage's routes, or to its default route. New cards start in the landing stage. If
-someone saves the board while you edit, reload and choose whether to keep your edits.
+The board's **Configure** tab shows **Linear intake** and the stages as a map. Select a stage to rename
+it, edit its steps, and choose which stages its cards can move to and which of them is the default.
+Reorder stages and steps by dragging them or from their menus.
 
-**Intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
+A stage without steps holds cards until someone moves them. A stage with steps runs them on a VM
+when a card arrives, then the agent sends the card to one of the stage's routes, or to its default
+route. New cards start in the landing stage: drag the intake arrow onto another stage, or select
+**Linear intake** and choose **Lands in**.
+
+Changes to stages and intake are kept until you choose **Save** or **Discard**. Save stores them
+all, except intake settings that are still unfinished. If someone saves the board while you edit,
+reload and choose whether to keep your edits.
+
+**Linear intake** turns Linear issues into cards. Choose a team, the status that makes an issue a card,
 any labels it must have, and optionally an In Progress status the issue moves to when an agent
 first works on it. Intake needs a Linear workspace that an organization admin allowed for the
 repository under [Workflow sources](#workflow-sources). A card closes when its issue is completed,
 canceled, archived, moved to another team, or loses an intake label. Closed cards are listed
 under **Done**, below the stages.
 
-Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
-waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails
-or is cancelled, when the agent gives no usable route, or after being sent back too many times.
-Move it or choose **Run this stage again**. Each card shows its recent moves and whether an agent
-or a person made them.
+Drag a card to another stage or choose **Move to** in its menu. Moving a card whose job is still
+running, or waits on a Review or Input, cancels that work after you confirm. A card stops when its
+job fails or is cancelled, when the agent gives no usable route, or after being sent back too many
+times. Move it or choose **Run this stage again**. Each card shows its recent moves and whether an
+agent or a person made them.
 
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
 to see its stage history, handoff notes, branch and pull request, and to continue its

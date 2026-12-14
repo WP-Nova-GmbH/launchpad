@@ -26,8 +26,11 @@ export const boardEditorKey = (scope: {
   readonly repositoryId: string;
 }) => `${scope.organizationId}/${scope.repositoryId}`;
 
-export const boardEditorDirty = (editor: BoardEditor | undefined) =>
-  !!editor && (editor.saving || !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft));
+export const changedBoard = (editor: BoardEditor | undefined): editor is BoardEditor =>
+  !!editor && !sameBoardDraft(boardDraftOf(editor.baseline), editor.draft);
+
+export const boardEditorDirty = (editor: BoardEditor | undefined): boolean =>
+  !!editor && (editor.saving || changedBoard(editor));
 
 export const hasUnsavedBoardWork = (state: BoardEditorState) =>
   Object.values(state.editors).some(boardEditorDirty) ||
@@ -49,13 +52,12 @@ export function openBoardEditor(editor: BoardEditor | undefined, board: Board): 
   return { baseline: board, draft: boardDraftOf(board), saving: false, error: null, latest: null };
 }
 
-export function settleBoardSave(
-  editor: BoardEditor,
-  outcome:
-    | { readonly kind: "saved"; readonly board: Board }
-    | { readonly kind: "stale"; readonly latest: Board | null; readonly error: string }
-    | { readonly kind: "refused"; readonly error: string },
-): BoardEditor {
+export type BoardSaveOutcome =
+  | { readonly kind: "saved"; readonly board: Board }
+  | { readonly kind: "stale"; readonly latest: Board | null; readonly error: string }
+  | { readonly kind: "refused"; readonly error: string };
+
+export function settleBoardSave(editor: BoardEditor, outcome: BoardSaveOutcome): BoardEditor {
   if (outcome.kind === "saved")
     return {
       baseline: outcome.board,
@@ -79,6 +81,14 @@ export function reloadBoardEditor(editor: BoardEditor, keepEdits: boolean): Boar
     error: null,
     latest: null,
   };
+}
+
+export function discardBoardDraft(editor: BoardEditor, board: Board) {
+  const newest = [board, editor.latest].reduce<Board>(
+    (left, right) => (right && right.revision > left.revision ? right : left),
+    editor.baseline,
+  );
+  return openBoardEditor(undefined, newest);
 }
 
 function accountEditors(registry: AtomRegistry.AtomRegistry, accountId: string) {

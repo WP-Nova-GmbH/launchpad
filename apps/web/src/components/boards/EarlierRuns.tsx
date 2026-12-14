@@ -35,7 +35,7 @@ export function EarlierRuns({ scope, call }: { scope: WorkflowScope; call: Board
     <section aria-labelledby="earlier-runs" className="flex flex-col gap-3">
       <div className="space-y-1">
         <h2 id="earlier-runs" className="text-sm font-medium">
-          Earlier runs
+          History
         </h2>
         <p className="text-sm text-muted-foreground">
           Runs of this repository&apos;s workflows from before it had a board, newest first.

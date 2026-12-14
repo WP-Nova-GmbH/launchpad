@@ -1,3 +1,4 @@
+import { IntakePickers } from "../boards/IntakePickers";
 import { MetadataPicker } from "../boards/MetadataPicker";
 import {
   act,
@@ -1742,24 +1743,21 @@ const pickerScope = {
   repositoryId: RelayRepositoryId.make("repo"),
 };
 const refreshSource = vi.fn(async () => {});
-async function mountTeamPicker() {
-  fixture.repo = {
-    ...fixture.repo,
-    eligible: [],
-    sources: [
-      {
-        source,
-        grant: {
-          grantId: "grant",
-          connectionId: "connection",
-          organizationId: "org",
-          repositoryId: "repo",
-          generation: 1,
-          revoked: false,
-        },
-      },
-    ],
-  };
+const pickerGrants: WorkflowRepositorySources["sources"] = [
+  {
+    source,
+    grant: {
+      grantId: "grant",
+      connectionId: "connection",
+      organizationId: "org",
+      repositoryId: "repo",
+      generation: 1,
+      revoked: false,
+    },
+  },
+];
+async function mountTeamPicker(open = true) {
+  fixture.repo = { ...fixture.repo, eligible: [], sources: pickerGrants };
   await act(() => {
     renderer = create(
       <MetadataPicker
@@ -1776,11 +1774,99 @@ async function mountTeamPicker() {
     );
   });
   await drain();
+  if (!open) return;
+  await openTeamPicker(true);
+  await drain();
 }
+const openTeamPicker = (open: boolean) =>
+  act(() => renderer.root.findAllByProps({ "data-picker": true })[0]!.props.onOpenChange(open));
 const teamPicker = () =>
   renderer.root
     .findAllByProps({ "data-picker": true })
     .find((node) => node.props.value === "saved-team");
+
+it.effect("loads picker options only once the picker opens", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      const reads: string[] = [];
+      fixture.metadataReply = (kind) => {
+        reads.push(kind);
+        return Response.json({
+          items: [{ id: "saved-team", name: "Saved team" }],
+          nextCursor: null,
+        });
+      };
+      await mountTeamPicker(false);
+      expect(reads).toEqual([]);
+      await openTeamPicker(true);
+      await drain();
+      expect(reads).toEqual(["teams"]);
+      expect(teamPicker()?.props["data-options"]).toEqual(["Saved team"]);
+    });
+  }),
+);
+
+const intakePickers = (teamId: string) => (
+  <IntakePickers
+    grants={pickerGrants}
+    grantAvailable
+    pickerProps={{
+      scope: pickerScope,
+      grantId: "grant",
+      disabled: false,
+      checkingAccess: false,
+      refreshSource,
+      onReconnectRequired: () => {},
+    }}
+    form={{
+      enabled: true,
+      grantId: "grant",
+      teamId,
+      stateId: "",
+      labelIds: [],
+      inProgressStateId: null,
+    }}
+    names={{ team: undefined, state: undefined, labels: new Map() }}
+    inProgressName={undefined}
+    fields={{ registerField: () => {}, requestFocus: () => {} }}
+    edit={() => {}}
+  />
+);
+const statusPicker = () =>
+  renderer.root
+    .findAllByProps({ "data-picker": true })
+    .find((node) => node.findAllByProps({ label: "Intake status" }).length > 0)!;
+
+it.effect("drops the previous team's statuses when the team changes", () =>
+  Effect.gen(function* () {
+    yield* serveRequests;
+    yield* Effect.promise(async () => {
+      let statusReads = 0;
+      fixture.metadataReply = (kind) => {
+        if (kind !== "states") return Response.json({ items: [], nextCursor: null });
+        statusReads += 1;
+        return statusReads === 1
+          ? Response.json({ items: [{ id: "a-triage", name: "Team A triage" }], nextCursor: null })
+          : new Response("temporarily unavailable", { status: 503 });
+      };
+      await act(() => {
+        renderer = create(intakePickers("team-a"));
+      });
+      await act(() => statusPicker().props.onOpenChange(true));
+      await drain();
+      expect(statusPicker().props["data-options"]).toEqual(["Team A triage"]);
+      await act(() => statusPicker().props.onOpenChange(false));
+
+      await act(() => renderer.update(intakePickers("team-b")));
+      await act(() => statusPicker().props.onOpenChange(true));
+      await drain();
+
+      expect(statusReads).toBe(2);
+      expect(statusPicker().props["data-options"]).toEqual([]);
+    });
+  }),
+);
 
 it.effect("keeps picker results and query while retrying the same metadata page", () =>
   Effect.gen(function* () {

@@ -11,7 +11,6 @@ export interface BoardIntakeEditor {
   readonly draft: IntakeForm;
   readonly saving: boolean;
   readonly error: string | null;
-  readonly savedRevision: number | null;
 }
 
 export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
@@ -29,12 +28,21 @@ export const intakeFormOf = (board: Board, grantId: string): IntakeForm =>
 export const completeIntakeForm = (form: IntakeForm): BoardIntakeSettings | null =>
   form.grantId && form.teamId && form.stateId ? form : null;
 
-export function intakeFormProblem(form: IntakeForm, grantAvailable: boolean): string | null {
-  if (!form.grantId || (form.enabled && !grantAvailable)) return "Choose a Linear workspace.";
-  if (!form.teamId) return "Choose a team.";
-  if (!form.stateId) return "Choose an intake status.";
+export type IntakeFormProblem = { readonly message: string; readonly field: keyof IntakeForm };
+
+export function intakeFormProblem(
+  form: IntakeForm,
+  grantAvailable: boolean,
+): IntakeFormProblem | null {
+  if (!form.grantId || (form.enabled && !grantAvailable))
+    return { message: "Choose a Linear workspace.", field: "grantId" };
+  if (!form.teamId) return { message: "Choose a team.", field: "teamId" };
+  if (!form.stateId) return { message: "Choose an intake status.", field: "stateId" };
   if (form.inProgressStateId === form.stateId)
-    return "Choose an In Progress status other than the intake status.";
+    return {
+      message: "Choose an In Progress status other than the intake status.",
+      field: "inProgressStateId",
+    };
   return null;
 }
 
@@ -47,8 +55,11 @@ export const sameIntakeForm = (left: IntakeForm, right: IntakeForm) =>
   left.labelIds.length === right.labelIds.length &&
   left.labelIds.every((labelId, index) => right.labelIds[index] === labelId);
 
-export const intakeEditorDirty = (editor: BoardIntakeEditor | undefined) =>
-  !!editor && (editor.saving || !sameIntakeForm(editor.baseline, editor.draft));
+export const changedIntake = (editor: BoardIntakeEditor | undefined): editor is BoardIntakeEditor =>
+  !!editor && !sameIntakeForm(editor.baseline, editor.draft);
+
+export const intakeEditorDirty = (editor: BoardIntakeEditor | undefined): boolean =>
+  !!editor && (editor.saving || changedIntake(editor));
 
 export function openIntakeEditor(
   editor: BoardIntakeEditor | undefined,
@@ -61,26 +72,20 @@ export function openIntakeEditor(
     draft: saved,
     saving: false,
     error: editor?.error ?? null,
-    savedRevision: editor?.savedRevision ?? null,
   };
 }
 
-export function discardIntakeDraft(editor: BoardIntakeEditor, saved: IntakeForm) {
-  return { ...openIntakeEditor(undefined, saved), savedRevision: editor.savedRevision };
-}
+export const discardIntakeDraft = (editor: BoardIntakeEditor, board: Board) =>
+  openIntakeEditor(undefined, intakeFormOf(board, editor.baseline.grantId));
+
+export type IntakeSaveOutcome =
+  | { readonly kind: "saved"; readonly saved: IntakeForm }
+  | { readonly kind: "refused"; readonly error: string };
 
 export function settleIntakeSave(
   editor: BoardIntakeEditor,
-  outcome:
-    | { readonly kind: "saved"; readonly saved: IntakeForm; readonly revision: number | null }
-    | { readonly kind: "refused"; readonly error: string },
+  outcome: IntakeSaveOutcome,
 ): BoardIntakeEditor {
   if (outcome.kind === "refused") return { ...editor, saving: false, error: outcome.error };
-  return {
-    baseline: outcome.saved,
-    draft: outcome.saved,
-    saving: false,
-    error: null,
-    savedRevision: outcome.revision,
-  };
+  return openIntakeEditor(undefined, outcome.saved);
 }

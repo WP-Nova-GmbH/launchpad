@@ -2,7 +2,6 @@ import type { BoardIntake } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
 import { hasUnsavedBoardWork } from "./editorState.ts";
 import {
-  discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
@@ -58,25 +57,32 @@ describe("intake draft", () => {
     expect(refreshed.draft.teamId).toBe("platform");
     const saved = settleIntakeSave(
       { ...refreshed, saving: true },
-      { kind: "saved", saved: refreshed.draft, revision: 9 },
+      { kind: "saved", saved: refreshed.draft },
     );
-    expect(saved).toMatchObject({ error: null, savedRevision: 9, draft: refreshed.draft });
+    expect(saved).toMatchObject({ error: null, draft: refreshed.draft });
     expect(intakeEditorDirty(saved)).toBe(false);
-    const discarded = discardIntakeDraft(refreshed, form(intakeChanged));
-    expect(intakeEditorDirty(discarded)).toBe(false);
-    expect(discarded).toMatchObject({ error: null, draft: form(intakeChanged) });
   });
 
   it("names the first missing choice that keeps intake from saving", () => {
     const saved = form(board);
     expect(intakeFormProblem(saved, true)).toBeNull();
-    expect(intakeFormProblem(saved, false)).toBe("Choose a Linear workspace.");
+    expect(intakeFormProblem(saved, false)).toEqual({
+      message: "Choose a Linear workspace.",
+      field: "grantId",
+    });
     expect(intakeFormProblem({ ...saved, enabled: false }, false)).toBeNull();
-    expect(intakeFormProblem({ ...saved, teamId: "", stateId: "" }, true)).toBe("Choose a team.");
-    expect(intakeFormProblem({ ...saved, stateId: "" }, true)).toBe("Choose an intake status.");
-    expect(intakeFormProblem({ ...saved, inProgressStateId: "triage" }, true)).toBe(
-      "Choose an In Progress status other than the intake status.",
-    );
+    expect(intakeFormProblem({ ...saved, teamId: "", stateId: "" }, true)).toEqual({
+      message: "Choose a team.",
+      field: "teamId",
+    });
+    expect(intakeFormProblem({ ...saved, stateId: "" }, true)).toEqual({
+      message: "Choose an intake status.",
+      field: "stateId",
+    });
+    expect(intakeFormProblem({ ...saved, inProgressStateId: "triage" }, true)).toEqual({
+      message: "Choose an In Progress status other than the intake status.",
+      field: "inProgressStateId",
+    });
   });
 
   it("starts a board without intake on the first granted workspace", () => {

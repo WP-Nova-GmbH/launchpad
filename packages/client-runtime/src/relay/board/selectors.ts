@@ -1,4 +1,5 @@
 import type {
+  Board,
   BoardCardJob,
   BoardCardSummary,
   BoardCardTrail,
@@ -180,12 +181,16 @@ export function boardStage(snapshot: BoardSnapshot, stageId: string) {
   return snapshot.board?.stages.find((stage) => stage.stageId === stageId);
 }
 
-export function intakeNotice(snapshot: BoardSnapshot): "missing" | "off" | "needs_grant" | null {
-  const intake = snapshot.board?.intake;
-  if (!snapshot.board || !snapshot.canEdit) return null;
+export function intakeStatus(intake: Board["intake"]) {
   if (!intake) return "missing";
   if (!intake.enabled) return "off";
-  return intake.needsGrant ? "needs_grant" : null;
+  return intake.needsGrant ? "needs_grant" : "on";
+}
+
+export function intakeNotice(snapshot: BoardSnapshot) {
+  if (!snapshot.board || !snapshot.canEdit) return null;
+  const status = intakeStatus(snapshot.board.intake);
+  return status === "on" ? null : status;
 }
 
 export function agentRouteChoice(

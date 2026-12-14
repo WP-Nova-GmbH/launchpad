@@ -44,7 +44,7 @@ export function CardHistory({
   onOpenJob: (jobId: string) => void;
 }) {
   return (
-    <SettingsSection title="History">
+    <SettingsSection title="Timeline">
       {visitsNewestFirst(visits).map((visit, index) => (
         <View
           key={visit.visitId}
@@ -69,7 +69,7 @@ export function CardHistory({
                   onPress={() => onOpenJob(jobId)}
                 >
                   <Text className="text-sm font-t3-medium text-primary-text">
-                    {visit.jobIds.length > 1 ? `Job ${jobIndex + 1}` : "Open job"}
+                    {visit.jobIds.length > 1 ? `Job ${jobIndex + 1}` : "Job"}
                   </Text>
                 </Pressable>
               ))}

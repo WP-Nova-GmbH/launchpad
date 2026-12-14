@@ -34,10 +34,12 @@ export const reloadClosedCards = (closed: ClosedCardsPager, openCards: BoardSnap
 export function ClosedCards({
   closed,
   openCards,
+  selectedCardId,
   onOpen,
 }: {
   closed: ClosedCardsPager;
   openCards: BoardSnapshot["cards"];
+  selectedCardId: string | undefined;
   onOpen: (card: BoardCard) => void;
 }) {
   const state = useSyncExternalStore(closed.subscribe, closed.getSnapshot, closed.getSnapshot);
@@ -56,7 +58,12 @@ export function ClosedCards({
       {state.cards.length > 0 ? (
         <ul className="flex flex-col divide-y rounded-lg border">
           {state.cards.map((card) => (
-            <ClosedCardRow key={card.cardId} card={card} onOpen={onOpen} />
+            <ClosedCardRow
+              key={card.cardId}
+              card={card}
+              selected={card.cardId === selectedCardId}
+              onOpen={onOpen}
+            />
           ))}
         </ul>
       ) : state.loaded && !state.error ? (
@@ -89,13 +96,23 @@ export function ClosedCards({
   );
 }
 
-function ClosedCardRow({ card, onOpen }: { card: BoardCard; onOpen: (card: BoardCard) => void }) {
+function ClosedCardRow({
+  card,
+  selected,
+  onOpen,
+}: {
+  card: BoardCard;
+  selected: boolean;
+  onOpen: (card: BoardCard) => void;
+}) {
   return (
     <li>
       <button
         type="button"
+        data-card-id={card.cardId}
+        aria-current={selected || undefined}
         onClick={() => onOpen(card)}
-        className="flex w-full cursor-pointer items-baseline gap-3 px-3 py-2 text-left text-sm hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+        className="flex w-full cursor-pointer items-baseline gap-3 px-3 py-2 text-left text-sm hover:bg-accent/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none aria-[current]:bg-accent"
       >
         <span className="shrink-0 text-xs text-muted-foreground">{card.issue.identifier}</span>
         <span className="min-w-0 flex-1 truncate">{card.issue.title}</span>

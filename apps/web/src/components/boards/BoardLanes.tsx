@@ -52,12 +52,14 @@ const focusInDialog = () => !!document.activeElement?.closest('[role="dialog"]')
 export function BoardLanes({
   snapshot,
   pendingCardIds,
+  selectedCardId,
   onOpen,
   onMove,
   onRunAgain,
 }: {
   snapshot: BoardSnapshot;
   pendingCardIds: ReadonlySet<string>;
+  selectedCardId: string | undefined;
   onOpen: (card: BoardCardSummary) => void;
   onMove: (card: BoardCardSummary, stage: BoardStage) => Promise<boolean>;
   onRunAgain: (card: BoardCardSummary) => void;
@@ -99,6 +101,7 @@ export function BoardLanes({
                 trail={snapshot.trails?.[card.cardId]}
                 pending={pendingCardIds.has(card.cardId)}
                 readOnly={false}
+                selected={card.cardId === selectedCardId}
                 registerOpen={(node) => registerField(cardField(card.cardId), node)}
                 onOpen={() => onOpen(card)}
                 onMove={(stage) => move(card, stage)}

@@ -1,16 +1,16 @@
-import type { WorkflowSources } from "@t3tools/client-runtime/relay";
 import type { IntakeForm } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { WorkflowRepositorySources, WorkflowSourceSelection } from "@t3tools/contracts/relay";
-import * as Effect from "effect/Effect";
+import type { WorkflowRepositorySources } from "@t3tools/contracts/relay";
 import { XIcon } from "lucide-react";
-import { useCallback, useId, type ReactNode } from "react";
-import { useWorkflowSources } from "../../cloud/workflowSources";
+import { useId, type ReactNode } from "react";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { intakeField, labelField } from "./fieldKeys";
+import type { IntakeNames } from "./intakeNames";
 import { MetadataPicker } from "./MetadataPicker";
+import type { FieldFocus } from "./useFieldFocus";
 
 export type PickerAccess = {
   readonly scope: WorkflowScope;
@@ -23,17 +23,26 @@ export type PickerAccess = {
 
 export type Grants = WorkflowRepositorySources["sources"];
 
+const registerAs = (fields: FieldFocus, field: string) => (node: HTMLElement | null) =>
+  fields.registerField(field, node);
+
 export function IntakePickers({
   grants,
   grantAvailable,
   pickerProps,
   form,
+  names,
+  inProgressName,
+  fields,
   edit,
 }: {
   grants: Grants;
   grantAvailable: boolean;
   pickerProps: PickerAccess;
   form: IntakeForm;
+  names: IntakeNames;
+  inProgressName: string | undefined;
+  fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
@@ -43,23 +52,38 @@ export function IntakePickers({
           grants={grants}
           value={form.grantId}
           disabled={pickerProps.disabled}
-          onChange={(next) =>
-            edit({ grantId: next, teamId: "", stateId: "", labelIds: [], inProgressStateId: null })
-          }
+          triggerRef={registerAs(fields, intakeField("grantId"))}
+          onChange={(next) => {
+            edit({ grantId: next, teamId: "", stateId: "", labelIds: [], inProgressStateId: null });
+            fields.requestFocus(intakeField("grantId"), intakeField("teamId"));
+          }}
         />
       ) : null}
       {grantAvailable ? (
         <>
           <MetadataPicker
+            key={form.grantId}
             {...pickerProps}
             kind="teams"
             label="Team"
             value={form.teamId}
+            selectedName={names.team}
+            triggerRef={registerAs(fields, intakeField("teamId"))}
             onChoose={(teamId) =>
               edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
             }
           />
-          {form.teamId ? <TeamPickers pickerProps={pickerProps} form={form} edit={edit} /> : null}
+          {form.teamId ? (
+            <TeamPickers
+              key={`${form.grantId}:${form.teamId}`}
+              pickerProps={pickerProps}
+              form={form}
+              names={names}
+              inProgressName={inProgressName}
+              fields={fields}
+              edit={edit}
+            />
+          ) : null}
         </>
       ) : null}
     </>
@@ -70,11 +94,13 @@ function WorkspaceSelect({
   grants,
   value,
   disabled,
+  triggerRef,
   onChange,
 }: {
   grants: Grants;
   value: string;
   disabled: boolean;
+  triggerRef: (node: HTMLElement | null) => void;
   onChange: (grantId: string) => void;
 }) {
   const id = useId();
@@ -88,7 +114,7 @@ function WorkspaceSelect({
           if (typeof grantId === "string") onChange(grantId);
         }}
       >
-        <SelectTrigger aria-labelledby={id}>
+        <SelectTrigger ref={triggerRef} aria-labelledby={id}>
           <SelectValue>
             {grants.find(({ grant }) => grant.grantId === value)?.source.workspaceName ??
               "Choose a workspace"}
@@ -109,13 +135,18 @@ function WorkspaceSelect({
 function TeamPickers({
   pickerProps,
   form,
+  names,
+  inProgressName,
+  fields,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
+  names: IntakeNames;
+  inProgressName: string | undefined;
+  fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
-  const labelNames = useLabelNames(pickerProps.scope, form);
   return (
     <>
       <MetadataPicker
@@ -124,6 +155,8 @@ function TeamPickers({
         kind="states"
         label="Intake status"
         value={form.stateId}
+        selectedName={names.state}
+        triggerRef={registerAs(fields, intakeField("stateId"))}
         onChoose={(stateId) =>
           edit(
             stateId === form.inProgressStateId ? { stateId, inProgressStateId: null } : { stateId },
@@ -133,7 +166,8 @@ function TeamPickers({
       <IntakeLabels
         form={form}
         disabled={pickerProps.disabled}
-        names={labelNames}
+        names={names.labels}
+        fields={fields}
         picker={
           <MetadataPicker
             {...pickerProps}
@@ -142,6 +176,7 @@ function TeamPickers({
             label="Add labels"
             value=""
             addedIds={form.labelIds}
+            triggerRef={registerAs(fields, intakeField("labelIds"))}
             onChoose={(labelId) => edit({ labelIds: [...form.labelIds, labelId] })}
           />
         }
@@ -149,34 +184,29 @@ function TeamPickers({
           edit({ labelIds: form.labelIds.filter((label) => label !== labelId) })
         }
       />
-      <InProgressStatus pickerProps={pickerProps} form={form} edit={edit} />
+      <InProgressStatus
+        pickerProps={pickerProps}
+        form={form}
+        name={inProgressName}
+        fields={fields}
+        edit={edit}
+      />
     </>
   );
-}
-
-function useLabelNames(scope: WorkflowScope, form: IntakeForm) {
-  const { grantId, teamId, labelIds } = form;
-  const read = useCallback(
-    (client: WorkflowSources.Client, token: string) =>
-      grantId && teamId && labelIds.length > 0
-        ? client.selection(token, scope.repositoryId, { grantId, teamId, labelIds })
-        : Effect.succeed<WorkflowSourceSelection | null>(null),
-    [scope.repositoryId, grantId, teamId, labelIds],
-  );
-  const { snapshot } = useWorkflowSources(scope.accountId, read);
-  return new Map(snapshot?.labels.map((label) => [label.id, label.name]) ?? []);
 }
 
 function IntakeLabels({
   form,
   disabled,
   names,
+  fields,
   picker,
   onRemove,
 }: {
   form: IntakeForm;
   disabled: boolean;
   names: ReadonlyMap<string, string>;
+  fields: FieldFocus;
   picker: ReactNode;
   onRemove: (labelId: string) => void;
 }) {
@@ -197,7 +227,12 @@ function IntakeLabels({
               aria-label={`Remove ${names.get(labelId) ?? "label"}`}
               className="cursor-pointer"
               disabled={disabled}
-              onClick={() => onRemove(labelId)}
+              ref={registerAs(fields, labelField(labelId))}
+              onClick={() => {
+                const next = form.labelIds[form.labelIds.indexOf(labelId) + 1];
+                onRemove(labelId);
+                fields.requestFocus(...(next ? [labelField(next)] : []), intakeField("labelIds"));
+              }}
             >
               <XIcon aria-hidden />
             </button>
@@ -212,10 +247,14 @@ function IntakeLabels({
 function InProgressStatus({
   pickerProps,
   form,
+  name,
+  fields,
   edit,
 }: {
   pickerProps: PickerAccess;
   form: IntakeForm;
+  name: string | undefined;
+  fields: FieldFocus;
   edit: (change: Partial<IntakeForm>) => void;
 }) {
   return (
@@ -227,6 +266,8 @@ function InProgressStatus({
         label="In Progress status (optional)"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
+        selectedName={name}
+        triggerRef={registerAs(fields, intakeField("inProgressStateId"))}
         excludedIds={[form.stateId]}
         onChoose={(inProgressStateId) => edit({ inProgressStateId })}
       />
@@ -240,7 +281,10 @@ function InProgressStatus({
           variant="ghost"
           className="self-start"
           disabled={pickerProps.disabled}
-          onClick={() => edit({ inProgressStateId: null })}
+          onClick={() => {
+            edit({ inProgressStateId: null });
+            fields.requestFocus(intakeField("inProgressStateId"));
+          }}
         >
           Don't change the issue's status
         </Button>

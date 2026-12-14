@@ -1,0 +1,291 @@
+.dotGrid {
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--muted-foreground) 26%, transparent) 0.8px,
+    transparent 0.8px
+  );
+  background-size: 18px 18px;
+}
+
+.map {
+  composes: dotGrid;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background-color: var(--background);
+}
+
+.canvas {
+  position: relative;
+}
+
+.canvas[data-dragging] .routes {
+  opacity: 0.3;
+}
+
+.routes {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.route {
+  fill: none;
+  stroke: var(--primary);
+  stroke-width: 1.5;
+}
+
+.route[data-kind="other"] {
+  stroke-dasharray: 5 4;
+}
+
+.route[data-kind="person"] {
+  stroke: var(--warning);
+  stroke-dasharray: 5 4;
+}
+
+.route[data-kind="intake-off"] {
+  stroke: var(--muted-foreground);
+  stroke-dasharray: 2 4;
+}
+
+.arrowhead {
+  fill: var(--primary);
+}
+
+.arrowhead[data-kind="person"] {
+  fill: var(--warning);
+}
+
+.arrowhead[data-kind="muted"] {
+  fill: var(--muted-foreground);
+}
+
+.nodes {
+  position: absolute;
+  display: flex;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stage {
+  position: relative;
+}
+
+.stage[data-dragging] {
+  z-index: 2;
+}
+
+.stage[data-dragging] .node {
+  box-shadow: 0 12px 28px -12px rgb(0 0 0 / 45%);
+}
+
+.stage[data-drop-target] .node {
+  outline: 2px dashed var(--primary);
+  outline-offset: 3px;
+}
+
+.menu {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+
+.add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 100%;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-lg);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.add:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  color: var(--foreground);
+}
+
+.add:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.add:disabled {
+  cursor: default;
+  opacity: 0.64;
+}
+
+.add svg {
+  width: 16px;
+  height: 16px;
+}
+
+.intakeHandle {
+  position: absolute;
+  z-index: 3;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 2px solid var(--primary);
+  border-radius: 50%;
+  background: var(--background);
+  cursor: grab;
+}
+
+.intakeHandle[data-off] {
+  border-color: var(--muted-foreground);
+}
+
+.intakeHandle[data-dragging] {
+  cursor: grabbing;
+}
+
+.node {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  color: var(--card-foreground);
+  text-align: left;
+  cursor: pointer;
+}
+
+.node:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
+.node:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.node[aria-pressed="true"] {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+.node[data-holding] {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--muted) 55%, var(--card));
+}
+
+.intake {
+  border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+  background: color-mix(in srgb, var(--primary) 6%, var(--card));
+}
+
+.intake[data-needs-access] {
+  border-color: var(--warning);
+  background: var(--warning-surface);
+}
+
+.title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-right: 22px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mark {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+
+.name,
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  flex: 1;
+}
+
+.summary {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.problem {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--warning-foreground);
+}
+
+.footer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.strip {
+  display: flex;
+  flex: 1;
+  gap: 3px;
+}
+
+.strip span {
+  flex: 1;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--muted-foreground);
+  opacity: 0.5;
+}
+
+.strip span[data-actor="agent"] {
+  background: var(--primary);
+  opacity: 0.75;
+}
+
+.strip span[data-actor="person"] {
+  background: var(--warning);
+  opacity: 1;
+}
+
+.strip span[data-actor="none"] {
+  opacity: 0.2;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  color: var(--muted-foreground);
+  font-size: var(--text-xs);
+}
+
+.swatch {
+  display: inline-block;
+  width: 18px;
+  margin-right: 6px;
+  border-top: 2px solid var(--primary);
+  vertical-align: middle;
+}
+
+.swatch[data-kind="other"] {
+  border-top-style: dashed;
+}
+
+.swatch[data-kind="person"] {
+  border-top: 2px dashed var(--warning);
+}

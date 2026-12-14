@@ -2,6 +2,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { renameStage, setStageSteps } from "./draft.ts";
 import {
   boardEditorDirty,
+  discardBoardDraft,
   hasUnsavedBoardWork,
   openBoardEditor,
   reloadBoardEditor,
@@ -93,5 +94,19 @@ describe("board editor state", () => {
       saving: false,
       draft: edited.draft,
     });
+  });
+
+  it("discards edits onto the newest board, dropping a stale save's conflict", () => {
+    const edited = {
+      ...openBoardEditor(undefined, board),
+      draft: renameStage(board, "todo", "Backlog"),
+    };
+    const stale = settleBoardSave(edited, { kind: "stale", latest: newer, error: "Changed" });
+    const discarded = discardBoardDraft(stale, board);
+    expect(discarded).toMatchObject({ baseline: newer, latest: null, error: null });
+    expect(boardEditorDirty(discarded)).toBe(false);
+    expect(discardBoardDraft(edited, board).draft.stages[0]?.name).toBe("Todo");
+    expect(discardBoardDraft({ ...edited, baseline: newer }, board).baseline).toBe(newer);
+    expect(discardBoardDraft(edited, newer).baseline).toBe(newer);
   });
 });

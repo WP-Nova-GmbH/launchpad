@@ -1,5 +1,5 @@
 import * as Effect from "effect/Effect";
-import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffectEvent, useLayoutEffect, useRef, useState, type Ref } from "react";
 import type {
   WorkflowSourceError,
   WorkflowSourceMetadataPage,
@@ -44,7 +44,14 @@ function useMetadataPage(
     kind,
     teamId,
     cursor,
-  }: { grantId: string; kind: MetadataKind; teamId: string | undefined; cursor: string | null },
+    open,
+  }: {
+    grantId: string;
+    kind: MetadataKind;
+    teamId: string | undefined;
+    cursor: string | null;
+    open: boolean;
+  },
 ) {
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) =>
@@ -61,6 +68,7 @@ function useMetadataPage(
   return useWorkflowSources(scope.accountId, read, {
     mergeSnapshot: mergeMetadataPage,
     discardSnapshotOnError: discardMetadataOnError,
+    enabled: open,
   });
 }
 
@@ -76,17 +84,20 @@ type MetadataSource = {
   onReconnectRequired: () => void;
 };
 
-function useMetadataOptions({
-  scope,
-  grantId,
-  teamId,
-  kind,
-  value,
-  selectedName,
-  excludedIds,
-  refreshSource,
-  onReconnectRequired,
-}: MetadataSource) {
+function useMetadataOptions(
+  {
+    scope,
+    grantId,
+    teamId,
+    kind,
+    value,
+    selectedName,
+    excludedIds,
+    refreshSource,
+    onReconnectRequired,
+  }: MetadataSource,
+  open: boolean,
+) {
   const [cursor, setCursor] = useState<string | null>(null);
   const searchInput = useRef<HTMLInputElement>(null);
   const {
@@ -95,7 +106,7 @@ function useMetadataOptions({
     errorCode,
     loading,
     refresh,
-  } = useMetadataPage(scope, { grantId, kind, teamId, cursor });
+  } = useMetadataPage(scope, { grantId, kind, teamId, cursor, open });
   const reconnectRequired = errorCode === "reconnect_required";
   const reportReconnectRequired = useEffectEvent(onReconnectRequired);
   useLayoutEffect(() => {
@@ -143,6 +154,7 @@ export function MetadataPicker({
   placeholder,
   addedIds,
   onChoose,
+  triggerRef,
   disabled = false,
   checkingAccess,
   ...source
@@ -151,11 +163,13 @@ export function MetadataPicker({
   placeholder?: string;
   addedIds?: ReadonlyArray<string>;
   onChoose: (id: string) => void;
+  triggerRef?: Ref<HTMLButtonElement>;
   disabled?: boolean;
   checkingAccess: boolean;
 }) {
   const [query, setQuery] = useState("");
-  const metadata = useMetadataOptions(source);
+  const [open, setOpen] = useState(false);
+  const metadata = useMetadataOptions(source, open);
   const { kind, value } = source;
   const { options, name, savedOption } = metadata;
   const addingLabels = kind === "labels";
@@ -170,11 +184,13 @@ export function MetadataPicker({
         itemToStringLabel={(item) => item.name}
         isItemEqualToValue={(a, b) => a.id === b.id}
         disabled={disabled}
+        onOpenChange={setOpen}
         onValueChange={(item) => {
           if (!checkingAccess && item) onChoose(item.id);
         }}
       >
         <MetadataPickerTrigger
+          triggerRef={triggerRef}
           label={label}
           addingLabels={addingLabels}
           text={name ?? (value ? savedOption : (placeholder ?? `Choose ${label.toLowerCase()}`))}
@@ -194,16 +210,19 @@ export function MetadataPicker({
 }
 
 function MetadataPickerTrigger({
+  triggerRef,
   label,
   addingLabels,
   text,
 }: {
+  triggerRef: Ref<HTMLButtonElement> | undefined;
   label: string;
   addingLabels: boolean;
   text: string;
 }) {
   return (
     <ComboboxTrigger
+      ref={triggerRef}
       render={
         addingLabels ? (
           <Button type="button" variant="ghost" size="compact" />

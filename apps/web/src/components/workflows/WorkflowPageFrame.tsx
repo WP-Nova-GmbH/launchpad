@@ -8,11 +8,23 @@ export function WorkflowPageFrame({
   children,
   contentClassName,
   width = "wide",
+  aside,
 }: {
   children: ReactNode;
   contentClassName?: string | undefined;
   width?: Extract<WorkspacePageWidth, "wide" | "full">;
+  aside?: ReactNode;
 }) {
+  const content = (
+    <div className="min-h-0 min-w-0 flex-1 overflow-y-auto scrollbar-gutter-stable">
+      <WorkspacePageContainer
+        width={width}
+        className={cn("md:ps-(--workflow-page-gutter)", contentClassName)}
+      >
+        {children}
+      </WorkspacePageContainer>
+    </div>
+  );
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col md:[--workflow-page-gutter:--spacing(12)] md:[[data-sidebar-state=collapsed]_&]:[--workflow-page-gutter:max(--spacing(12),var(--workspace-titlebar-content-left))]">
       <WorkspacePageHeader
@@ -29,14 +41,14 @@ export function WorkflowPageFrame({
           Workflows
         </h1>
       </WorkspacePageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-stable">
-        <WorkspacePageContainer
-          width={width}
-          className={cn("md:ps-(--workflow-page-gutter)", contentClassName)}
-        >
-          {children}
-        </WorkspacePageContainer>
-      </div>
+      {aside ? (
+        <div className="flex min-h-0 flex-1">
+          {content}
+          {aside}
+        </div>
+      ) : (
+        content
+      )}
     </div>
   );
 }

@@ -1,7 +1,7 @@
 import { intakeNotice, type PolledStore } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import { BOARD_SNAPSHOT_CARD_LIMIT, type BoardSnapshot } from "@t3tools/contracts/boards";
-import type { RelayOrganizationMember, RelayRepositorySummary } from "@t3tools/contracts/relay";
+import type { RelayRepositorySummary } from "@t3tools/contracts/relay";
 import {
   Link,
   useLocation,
@@ -11,7 +11,7 @@ import {
   type HistoryState,
 } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
@@ -21,21 +21,20 @@ import { WorkflowPageFrame } from "../workflows/WorkflowPageFrame";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
+import { INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./settingsSelection";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
-import { CardDrawer } from "./CardDrawer";
-import { CardWorkspace } from "./CardWorkspace";
+import { CardPanelSlot } from "./CardPanel";
 import {
   ClosedCards,
   reloadClosedCards,
   useClosedCards,
   type ClosedCardsPager,
 } from "./ClosedCards";
-import { cardOpenedOnBoard } from "./boardNavigation";
+import { openCardNavigation } from "./boardNavigation";
 import { NoBoard } from "./CreateBoard";
 import { EarlierRuns } from "./EarlierRuns";
 import {
-  useBoardCardStore,
   useBoardStore,
   useInFlight,
   useOrganizationMembers,
@@ -46,7 +45,12 @@ import { RetryButton } from "./RetryButton";
 import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
-type BoardSearch = { cardId?: string; view?: Exclude<BoardView, "board"> };
+type BoardSearch = {
+  cardId?: string;
+  view?: Exclude<BoardView, "board">;
+  node?: string;
+  step?: string;
+};
 type GoOptions = { replace?: boolean; hash?: string; resetScroll?: boolean; state?: HistoryState };
 
 function useBoardRoute(
@@ -66,7 +70,7 @@ function useBoardRoute(
     next: BoardSearch,
     { replace = false, hash, resetScroll = true, state }: GoOptions = {},
   ) =>
-    void navigate({
+    navigate({
       to: "/workflows/$repositoryId",
       params: { repositoryId },
       search: next,
@@ -76,12 +80,18 @@ function useBoardRoute(
       ...(hash ? { hash, hashScrollIntoView: false } : {}),
     });
   const openCard = (card: { readonly cardId: string }) =>
-    go({ cardId: card.cardId }, { state: cardOpenedOnBoard });
+    go({ cardId: card.cardId }, openCardNavigation(search.cardId, openedOnBoard));
   const closeCard = () =>
     openedOnBoard && router.history.canGoBack()
       ? router.history.back()
       : go(view === "board" ? {} : { view }, { replace: true });
-  return { cardId: search.cardId, view, go, openCard, closeCard };
+  const select: SelectSettings = ({ node, step }) =>
+    go(
+      { view: "settings", ...(node ? { node } : {}), ...(step ? { step } : {}) },
+      { replace: true, resetScroll: false },
+    );
+  const selection: SettingsSelection = { node: search.node, step: search.step };
+  return { cardId: search.cardId, view, selection, go, select, openCard, closeCard };
 }
 
 export function BoardPage({
@@ -106,8 +116,24 @@ export function BoardPage({
   const closed = useClosedCards(scope, call);
   const reload = useBoardReload(store, route.view === "board" ? closed : null, snapshot);
   const lanes = route.view === "board" && snapshot?.board !== null;
+  const full = lanes || (route.view === "settings" && !!snapshot?.board);
   return (
-    <WorkflowPageFrame width={lanes ? "full" : "wide"} contentClassName="gap-3 md:pt-3">
+    <WorkflowPageFrame
+      width={full ? "full" : "wide"}
+      contentClassName="gap-3 md:pt-3"
+      aside={
+        <CardPanelSlot
+          scope={scope}
+          call={call}
+          store={store}
+          cardId={route.cardId}
+          members={members}
+          organizationAdmin={organizationAdmin}
+          actions={actions}
+          onClose={route.closeCard}
+        />
+      }
+    >
       <BoardHeader
         entry={entry}
         repositories={repositories}
@@ -143,21 +169,6 @@ export function BoardPage({
       ) : state.error ? null : (
         <Spinner />
       )}
-      {route.cardId ? (
-        <CardDrawerContainer
-          key={route.cardId}
-          scope={scope}
-          call={call}
-          store={store}
-          cardId={route.cardId}
-          members={members}
-          pending={actions.pendingCardIds.has(route.cardId)}
-          organizationAdmin={organizationAdmin}
-          onClose={route.closeCard}
-          onMove={actions.requestMove}
-          onRunAgain={actions.runAgain}
-        />
-      ) : null}
       {actions.dialog}
       {canEdit ? <BoardEditorGuard scope={scope} /> : null}
     </WorkflowPageFrame>
@@ -242,9 +253,9 @@ function BoardContent({
         call={call}
         store={store}
         snapshot={snapshot}
-        onTargetHandled={() =>
-          route.go({ view: "settings" }, { replace: true, resetScroll: false })
-        }
+        selection={route.selection}
+        onSelect={route.select}
+        onTargetHandled={() => void route.select({ node: INTAKE_NODE })}
       />
     );
   return (
@@ -252,17 +263,25 @@ function BoardContent({
       <BoardNotices
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
-        onSettings={() => route.go({ view: "settings" }, { hash: BOARD_INTAKE_TARGET })}
+        onSettings={() =>
+          route.go({ view: "settings", node: INTAKE_NODE }, { hash: BOARD_INTAKE_TARGET })
+        }
       />
       <BoardLanes
         snapshot={snapshot}
         pendingCardIds={actions.pendingCardIds}
+        selectedCardId={route.cardId}
         onOpen={route.openCard}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
       />
       <div className="max-w-5xl">
-        <ClosedCards closed={closed} openCards={snapshot.cards} onOpen={route.openCard} />
+        <ClosedCards
+          closed={closed}
+          openCards={snapshot.cards}
+          selectedCardId={route.cardId}
+          onOpen={route.openCard}
+        />
       </div>
     </>
   );
@@ -339,16 +358,11 @@ function BoardViewSwitch({
   onView: (view: BoardView) => void;
   onRefresh: () => void;
 }) {
-  const views: ReadonlyArray<readonly [BoardView, string]> = hasBoard
-    ? [
-        ["board", "Cards"],
-        ["earlier", "Earlier runs"],
-        ...(canEdit ? ([["settings", "Settings"]] as const) : []),
-      ]
-    : [
-        ["board", "Board"],
-        ["earlier", "Earlier runs"],
-      ];
+  const views: ReadonlyArray<readonly [BoardView, string]> = [
+    ["board", "Board"],
+    ["earlier", "History"],
+    ...(hasBoard && canEdit ? ([["settings", "Configure"]] as const) : []),
+  ];
   return (
     <>
       <div className="flex flex-wrap items-center gap-1">
@@ -358,6 +372,7 @@ function BoardViewSwitch({
             size="sm"
             variant={value === view ? "secondary" : "ghost"}
             aria-pressed={value === view}
+            data-board-view={value}
             onClick={() => onView(value)}
           >
             {label}
@@ -388,8 +403,8 @@ function BoardViewSwitch({
 
 const lostAccessNotice = (organizationAdmin: boolean) =>
   organizationAdmin
-    ? "New Linear issues no longer become cards because this repository lost its Linear access. Allow a Linear connection for it again under Workflow sources, then choose that connection in Intake settings."
-    : "New Linear issues no longer become cards because this repository lost its Linear access. Ask an organization admin to allow a Linear connection for it again, then choose that connection in Intake settings.";
+    ? "New Linear issues no longer become cards because this repository lost its Linear access. Allow a Linear connection for it again under Workflow sources, then choose that connection in Linear intake settings."
+    : "New Linear issues no longer become cards because this repository lost its Linear access. Ask an organization admin to allow a Linear connection for it again, then choose that connection in Linear intake settings.";
 
 function BoardNotices({
   snapshot,
@@ -422,7 +437,7 @@ function BoardNotices({
           announce={false}
           actions={
             <Button variant="outline" size="sm" onClick={onSettings}>
-              Intake settings
+              Linear intake settings
             </Button>
           }
         >
@@ -432,67 +447,5 @@ function BoardNotices({
         </WorkflowAlert>
       ) : null}
     </>
-  );
-}
-
-function CardDrawerContainer({
-  scope,
-  call,
-  store,
-  cardId,
-  members,
-  pending,
-  organizationAdmin,
-  onClose,
-  onMove,
-  onRunAgain,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  cardId: string;
-  members: ReadonlyMap<string, RelayOrganizationMember>;
-  pending: boolean;
-  organizationAdmin: boolean;
-  onClose: () => void;
-  onMove: Parameters<typeof CardDrawer>[0]["onMove"];
-  onRunAgain: Parameters<typeof CardDrawer>[0]["onRunAgain"];
-}) {
-  const cardStore = useBoardCardStore(scope, call, cardId);
-  const detail = usePolled(cardStore);
-  const snapshot = usePolled(store).value;
-  const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
-  const closing = useRef(false);
-  const retrying = useInFlight();
-  useEffect(() => {
-    if (revision !== undefined) void cardStore.invalidate();
-  }, [cardStore, revision]);
-  return (
-    <CardDrawer
-      scope={scope}
-      open
-      detail={detail}
-      snapshot={snapshot}
-      members={members}
-      pending={pending}
-      workspace={
-        detail.value ? (
-          <CardWorkspace
-            scope={scope}
-            detail={detail.value}
-            organizationAdmin={organizationAdmin}
-          />
-        ) : null
-      }
-      onClose={() => {
-        if (closing.current) return;
-        closing.current = true;
-        onClose();
-      }}
-      onMove={onMove}
-      onRunAgain={onRunAgain}
-      retrying={retrying.busy}
-      onRetry={() => retrying.track(() => cardStore.refresh())}
-    />
   );
 }

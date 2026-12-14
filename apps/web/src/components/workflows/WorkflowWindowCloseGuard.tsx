@@ -140,7 +140,7 @@ function useBoardEdits() {
       .map(([key]) => ({ key: `board:${key}`, title: "Unsaved board edits" })),
     ...Object.entries(boards.intake)
       .filter(([, editor]) => intakeEditorDirty(editor))
-      .map(([key]) => ({ key: `intake:${key}`, title: "Unsaved intake settings" })),
+      .map(([key]) => ({ key: `intake:${key}`, title: "Unsaved Linear intake settings" })),
   ];
 }
 

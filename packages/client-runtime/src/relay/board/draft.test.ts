@@ -7,6 +7,7 @@ import {
   moveStage,
   nextStageName,
   normalizedBoardDraft,
+  placeStage,
   removeStage,
   renameStage,
   sameBoardDraft,
@@ -81,6 +82,38 @@ describe("board draft", () => {
     expect(moveStage(draft, "done", 1)).toBe(draft);
   });
 
+  it("places a stage at any position, ignoring places that do not exist", () => {
+    const first = placeStage(draft, "done", 0);
+    expect(first.stages.map(({ stageId }) => stageId)).toEqual([
+      "done",
+      "todo",
+      "implement",
+      "review",
+    ]);
+    expect(routesOf(first, "implement")?.routes).toEqual(["done", "review"]);
+    expect(placeStage(draft, "todo", 3).stages.map(({ stageId }) => stageId)).toEqual([
+      "implement",
+      "review",
+      "done",
+      "todo",
+    ]);
+    expect(placeStage(draft, "todo", 0)).toBe(draft);
+    expect(placeStage(draft, "todo", 4)).toBe(draft);
+    expect(placeStage(draft, "todo", -1)).toBe(draft);
+    expect(placeStage(draft, "missing", 1)).toBe(draft);
+  });
+
+  it("adds a stage after another one, or at the end when that stage is gone", () => {
+    expect(addStage(draft, "x", "implement").stages.map(({ stageId }) => stageId)).toEqual([
+      "todo",
+      "implement",
+      "x",
+      "review",
+      "done",
+    ]);
+    expect(addStage(draft, "x", "missing").stages.at(-1)?.stageId).toBe("x");
+  });
+
   it("routes a stage that gains its first step to its neighbour, and saves no routes for holding stages", () => {
     const working = setStageSteps(draft, "todo", [agentStep]);
     expect(routesOf(working, "todo")).toMatchObject({
@@ -146,6 +179,7 @@ describe("board draft", () => {
   it("sets the landing stage and base branch, and notices any change", () => {
     expect(setLandingStage(draft, "review").landingStageId).toBe("review");
     expect(setLandingStage(draft, "missing")).toBe(draft);
+    expect(setLandingStage(draft, draft.landingStageId)).toBe(draft);
     expect(normalizedBoardDraft(setBaseBranch(draft, "  main ")).baseBranch).toBe("main");
     expect(boardDraftError(setBaseBranch(draft, "  "))).toBe("Enter a base branch name.");
     expect(boardDraftProblem(setBaseBranch(draft, "  "))).toMatchObject({ field: "baseBranch" });
