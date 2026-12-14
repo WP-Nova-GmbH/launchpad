@@ -23,7 +23,13 @@ import { BoardSaveBar, useBoardSave } from "./BoardSaveBar";
 import { useBoardEditorEntry, type BoardEditorChange } from "./editorEntries";
 import { useBoardIntake, type BoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
-import { BASE_BRANCH_FIELDS, intakeField, stageField, stepField } from "./fieldKeys";
+import {
+  BASE_BRANCH_FIELDS,
+  INTAKE_NODE_FIELD,
+  intakeField,
+  stageField,
+  stepField,
+} from "./fieldKeys";
 import { openCardCounts } from "./BoardMapNodes";
 import { saveProblemOf, type SaveProblem } from "./saveProblem";
 import { StageFlow } from "./StageFlow";
@@ -68,14 +74,14 @@ function selectionActions(
   };
   const showIntake = (field: keyof IntakeForm) =>
     void onSelect({ node: INTAKE_NODE }).then(() =>
-      fields.requestFocus(intakeField(field), INTAKE_NODE),
+      fields.requestFocus(intakeField(field), INTAKE_NODE_FIELD),
     );
   const selected = resolvedSelection(draft, selection);
   const returnFocus = (...nodes: ReadonlyArray<HTMLElement>) =>
     fields.requestFocus(
       ...nodes,
       ...(selected.stageId ? [stageField(selected.stageId, "select")] : []),
-      INTAKE_NODE,
+      INTAKE_NODE_FIELD,
     );
   return { selected, select, showProblem, showIntake, returnFocus };
 }

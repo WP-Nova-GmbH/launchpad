@@ -35,6 +35,7 @@ import {
   StageNode,
   type DragKind,
 } from "./BoardMapNodes";
+import { INTAKE_NODE_FIELD } from "./fieldKeys";
 import { INTAKE_NODE } from "./settingsSelection";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
@@ -271,7 +272,7 @@ function MapNodes({
         match={intakeMatch}
         landingName={stageDisplayName(names.get(draft.landingStageId) ?? "")}
         selected={selectedNode === INTAKE_NODE}
-        register={(node) => fields.registerField(INTAKE_NODE, node)}
+        register={(node) => fields.registerField(INTAKE_NODE_FIELD, node)}
         onSelect={() => void onSelect(INTAKE_NODE)}
       />
       <SortableContext
