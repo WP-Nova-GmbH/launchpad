@@ -8,7 +8,11 @@ export class ThreadVmActivityConflict extends Schema.TaggedError<ThreadVmActivit
 ) {}
 
 import type { Fragment } from "effect/unstable/sql/Statement";
-import { lockThreadVmPolicy, writeThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
+import {
+  clearThreadVmIdleDeadline,
+  lockThreadVmPolicy,
+  writeThreadVmIdleDeadline,
+} from "./ThreadVmPolicy.ts";
 import { threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
 
 type Activity = "busy" | "idle" | "unknown";
@@ -47,7 +51,7 @@ export function makeThreadVmActivityStore(sql: PgClient) {
         yield* ensure(allocationId);
         yield* sql`UPDATE relay_thread_vm_activity SET revision = revision + 1,
           activity = 'unknown', observed_at = NULL, idle_since = NULL, inactive_work_ids='[]'::jsonb,
-          pause_due_at=NULL,delete_due_at=NULL,deadline_idle_since=NULL,deadline_policy_revision=NULL,deadline_time_zone=NULL,lifecycle_checked_at=NULL,
+          ${clearThreadVmIdleDeadline(sql)},
           last_work_at = clock_timestamp() WHERE allocation_id = ${allocationId}`;
       }),
     );

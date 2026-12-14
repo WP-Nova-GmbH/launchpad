@@ -147,6 +147,9 @@ export const lockThreadVmPolicy = Effect.fn("relay.thread_vm.policy_lock")(funct
   return yield* makeThreadVmPolicyStore(sql).get(organizationId);
 });
 
+export const clearThreadVmIdleDeadline = (sql: PgClient) =>
+  sql`pause_due_at=NULL,delete_due_at=NULL,deadline_idle_since=NULL,deadline_policy_revision=NULL,deadline_time_zone=NULL,lifecycle_checked_at=NULL`;
+
 /** The cache is for scheduling only. Actions revalidate ownership, activity and current policy. */
 export const writeThreadVmIdleDeadline = Effect.fn("relay.thread_vm.idle_deadline.write")(
   function* (sql: PgClient, allocationId: string, record: ThreadVmPolicyRecord) {

@@ -9,6 +9,7 @@ import {
 import { releaseThreadNativeCheckpointOperation } from "./ThreadNativeCheckpointStore.ts";
 import type { ThreadVmCaptureSourceReceipt } from "../machines/E2BNativeSnapshotReceipt.ts";
 import { acknowledgeThreadVmPauseBackup } from "./ThreadVmPauseStore.ts";
+import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
 import {
   authorizeWorkflowVmCheckpoint,
   lockWorkflowVmCheckpoint,
@@ -27,6 +28,7 @@ const conflict = (message: string) => new ThreadVmResumeConflict({ message });
 // Four catalog reads, native Connect, and authenticated guest reopening share one attempt.
 export const THREAD_VM_RESUME_ATTEMPT_TIMEOUT_MS = 7 * 60_000;
 const RESUME_CLAIM_DURATION_MS = THREAD_VM_RESUME_ATTEMPT_TIMEOUT_MS + 60_000;
+const UNKNOWN_CONNECT_SETTLE_AFTER_MS = 4 * 60_000;
 const operationId = () =>
   Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0"),
@@ -51,6 +53,7 @@ export interface ResumeClaim extends ResumeRecord {
   readonly finalSaveOperationId: string | null;
   readonly capacityState: "reserved" | "started";
   readonly hostId: string;
+  readonly unknownConnectClaimId: string | null;
 }
 
 /** Power may return under a cleaned-up final save's hold; execution still waits
@@ -307,7 +310,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
           yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
             WHERE operation_id=${input.capacityOperationId} AND allocation_id=${input.allocationId} AND compute_ref=${input.computeRef} AND state='started'`;
           yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,
-            idle_since=NULL,pause_due_at=NULL,delete_due_at=NULL WHERE allocation_id=${input.allocationId}`;
+            idle_since=NULL,${clearThreadVmIdleDeadline(sql)} WHERE allocation_id=${input.allocationId}`;
           return true;
         }),
       );
@@ -528,6 +531,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
         const [row] = yield* sql<Omit<ResumeClaim, "claimId">>`
         SELECT r.operation_id AS "operationId", r.allocation_id AS "allocationId",
           r.generation, r.phase, a.thread_id AS "threadId",t.workflow_job_id AS "workflowJobId",
+          r.connect_claim_id AS "unknownConnectClaimId",
           b.repository_id AS "repositoryId", a.compute_ref AS "computeRef", a.template_id AS "templateId",
           p.operation_id AS "provisionOperationId",final.operation_id AS "finalSaveOperationId",
           CASE WHEN x.phase IN ('cancelled','completed') AND x.source_reopened_at IS NULL THEN x.operation_id
@@ -580,7 +584,9 @@ export function makeThreadVmResumeStore(sql: PgClient) {
                 OR ${workflowVmHasResumableNativePause(sql)} OR ${workflowVmFollowUpCanResume(sql)})))
           AND r.retry_at <= clock_timestamp()
           AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_pauses x WHERE x.allocation_id=a.allocation_id AND x.pause_dispatch_claim_id IS NOT NULL)
-          AND r.connect_claim_id IS NULL AND p.ingress_recovery_claim_id IS NULL
+          AND (r.connect_claim_id IS NULL OR r.connect_dispatched_at IS NULL
+            OR r.connect_dispatched_at <= clock_timestamp() - ${UNKNOWN_CONNECT_SETTLE_AFTER_MS} * interval '1 millisecond')
+          AND p.ingress_recovery_claim_id IS NULL
           AND (r.claim_until IS NULL OR r.claim_until <= clock_timestamp())
         ORDER BY r.retry_at,c.position LIMIT 1 FOR UPDATE OF r SKIP LOCKED`;
         if (!row) return null;
@@ -701,7 +707,9 @@ export function makeThreadVmResumeStore(sql: PgClient) {
         if (startWorkflowExecution) yield* begin(claim);
         // A fresh Connect can wake the sandbox even if the previous attempt got power back.
         yield* requireActive(claim, true);
-        const rows = yield* sql`UPDATE relay_thread_vm_resumes SET connect_claim_id=${claim.claimId}
+        const rows =
+          yield* sql`UPDATE relay_thread_vm_resumes SET connect_claim_id=${claim.claimId},
+          connect_dispatched_at=clock_timestamp()
         WHERE allocation_id=${claim.allocationId} AND operation_id=${claim.operationId} AND phase='resuming'
         AND connect_claim_id IS NULL RETURNING allocation_id`;
         if (rows.length !== 1) return yield* conflict("Native resume was already dispatched.");
@@ -746,7 +754,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
           yield* sql`UPDATE relay_thread_vm_allocations SET state='paused',native_paused_generation=${claim.generation},
             sealed_traffic_access_token=NULL WHERE allocation_id=${claim.allocationId}`;
           yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,
-            idle_since=NULL,pause_due_at=NULL,delete_due_at=NULL WHERE allocation_id=${claim.allocationId}`;
+            idle_since=NULL,${clearThreadVmIdleDeadline(sql)} WHERE allocation_id=${claim.allocationId}`;
           if (park)
             yield* sql`UPDATE relay_thread_vm_resumes SET phase='waiting',claim_id=NULL,claim_until=NULL,retry_at=clock_timestamp()
               WHERE operation_id=${claim.operationId}`;
@@ -764,7 +772,8 @@ export function makeThreadVmResumeStore(sql: PgClient) {
   const settleConnect = Effect.fn("relay.thread_vm.resume.settle_connect")(function* (
     claim: ResumeClaim,
   ) {
-    const rows = yield* sql`UPDATE relay_thread_vm_resumes r SET connect_claim_id=NULL
+    const rows =
+      yield* sql`UPDATE relay_thread_vm_resumes r SET connect_claim_id=NULL,connect_dispatched_at=NULL
       WHERE r.allocation_id=${claim.allocationId} AND r.operation_id=${claim.operationId}
         AND r.generation=${claim.generation} AND r.connect_claim_id=${claim.claimId}
         AND EXISTS(SELECT 1 FROM relay_thread_vm_allocations a

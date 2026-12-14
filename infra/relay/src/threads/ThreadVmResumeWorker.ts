@@ -57,6 +57,16 @@ const CONNECT_TIMEOUT_MS = 90_000;
 const GUEST_REOPEN_TIMEOUT_MS = 60_000;
 const hasGuestLease = (info: SandboxInfo, now: number) =>
   info.endAt.getTime() - now >= GUEST_REOPEN_TIMEOUT_MS + 5_000;
+const settleUnknownConnect = Effect.fnUntraced(function* (
+  compute: ResumeCompute,
+  store: ReturnType<typeof makeThreadVmResumeStore>,
+  claim: ResumeClaim,
+) {
+  if (claim.unknownConnectClaimId === null) return true;
+  const info = yield* compute.inspect(claim.computeRef);
+  if (info && !matches(info, claim)) return false;
+  return yield* store.settleConnect({ ...claim, claimId: claim.unknownConnectClaimId });
+});
 
 /** Resume a paused VM only after FIFO physical capacity admission. */
 export function makeThreadVmResumeWorker(
@@ -91,6 +101,7 @@ export function makeThreadVmResumeWorker(
     const attempt = Effect.gen(function* () {
       const startWorkflowExecution = !!claim.workflowJobId && claim.capacityState === "reserved";
       if (startWorkflowExecution && workflowEnabled !== true) return;
+      if (!(yield* settleUnknownConnect(compute, store, claim))) return;
       if (!startWorkflowExecution) yield* store.begin(claim);
       let info = yield* compute.inspect(claim.computeRef);
       if (!info) {

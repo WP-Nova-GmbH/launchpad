@@ -1618,6 +1618,7 @@ export const relayThreadVmResumes = pgTable(
     generation: integer("generation").notNull(),
     phase: varchar("phase", { length: 16 }).notNull().$type<"waiting" | "resuming" | "completed">(),
     connectClaimId: varchar("connect_claim_id", { length: 64 }),
+    connectDispatchedAt: timestamp("connect_dispatched_at", { withTimezone: true }),
     claimId: varchar("claim_id", { length: 64 }),
     claimUntil: timestamp("claim_until", { withTimezone: true }),
     retryAt: timestamp("retry_at", { withTimezone: true }).notNull().defaultNow(),

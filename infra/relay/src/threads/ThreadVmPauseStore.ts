@@ -11,6 +11,7 @@ import type { LinearWorkflowConfiguration } from "../Config.ts";
 import { wakeWorkflows } from "../jobs/WorkflowWake.ts";
 import { workflowVmExecutionReleased } from "./WorkflowVmFollowUpState.ts";
 import { wakeQueuedThreadVm } from "./ThreadVmWakeAdmission.ts";
+import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
 
 export interface PauseClaim {
   readonly allocationId: string;
@@ -220,8 +221,7 @@ export function makeThreadVmPauseStore(sql: PgClient) {
         RETURNING allocation_id`;
           if (rows.length !== 1) return false;
           yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,idle_since=NULL,
-        pause_due_at=NULL,delete_due_at=NULL,deadline_idle_since=NULL,deadline_policy_revision=NULL,deadline_time_zone=NULL,lifecycle_checked_at=NULL
-        WHERE allocation_id=${allocation.allocationId}`;
+        ${clearThreadVmIdleDeadline(sql)} WHERE allocation_id=${allocation.allocationId}`;
           return true;
         }),
       );

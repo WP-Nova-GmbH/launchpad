@@ -23,6 +23,7 @@ import {
   type ThreadVmRestoreClaim,
 } from "./ThreadVmRestoreStore.ts";
 import { authorizeWorkflowVmFollowUpRequest } from "./WorkflowVmFollowUpState.ts";
+import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
 import { readCurrentWorkflowCheckpoint } from "./WorkflowVmWorkspace.ts";
 import { authorizeWorkflowPublishingRestore } from "./WorkflowVmPublishingRecovery.ts";
 
@@ -483,8 +484,7 @@ export function makeThreadVmRestoreServingStore(
         yield* sql`DELETE FROM relay_thread_vm_setups WHERE allocation_id=${row.allocationId}`;
         yield* sql`DELETE FROM relay_thread_vm_leases WHERE allocation_id=${row.allocationId}`;
         yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,idle_since=NULL,
-          inactive_work_ids='[]'::jsonb,pause_due_at=NULL,delete_due_at=NULL,deadline_idle_since=NULL,deadline_policy_revision=NULL,
-          deadline_time_zone=NULL,lifecycle_checked_at=NULL,last_work_at=clock_timestamp() WHERE allocation_id=${row.allocationId}`;
+          inactive_work_ids='[]'::jsonb,${clearThreadVmIdleDeadline(sql)},last_work_at=clock_timestamp() WHERE allocation_id=${row.allocationId}`;
         yield* sql`DELETE FROM relay_thread_vm_enrollments WHERE allocation_id=${row.allocationId}`;
         yield* sql`DELETE FROM relay_thread_vm_provisions WHERE allocation_id=${row.allocationId}`;
         const allocation =

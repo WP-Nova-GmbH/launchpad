@@ -122,6 +122,7 @@ import {
   getThreadVmPause,
 } from "../http/ThreadEnvironmentApi.ts";
 import * as OrganizationSkills from "../tenancy/OrganizationSkills.ts";
+import { readIdleDeadline, writeIdleDeadline } from "./testUtils/nativeVmCatalog.ts";
 
 const databaseUrl = process.env.LAUNCHPAD_VM_TEST_DATABASE_URL;
 const decodeJournalEvent = Schema.decodeUnknownSync(OrchestrationEvent);
@@ -1943,10 +1944,14 @@ describe.skipIf(!databaseUrl)("workflow VM ownership and capacity foundation (Po
                 "running",
               );
             }
+            yield* writeIdleDeadline(sql, allocationId);
             expect(yield* resume.releaseInactiveWorkflowWake(retry)).toBe(true);
             expect((yield* makeThreadVmAllocationStore(sql).getAny(allocationId))?.state).toBe(
               "paused",
             );
+            expect(yield* readIdleDeadline(sql, allocationId)).toEqual([
+              { pauseDueAt: null, deadlineIdleSince: null },
+            ]);
           } else {
             expect(yield* Effect.flip(resume.beginConnect(claim, true))).toMatchObject({
               _tag: "ThreadVmResumeConflict",

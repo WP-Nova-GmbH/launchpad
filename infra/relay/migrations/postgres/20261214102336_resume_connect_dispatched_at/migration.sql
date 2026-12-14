@@ -1,0 +1,1 @@
+ALTER TABLE "relay_thread_vm_resumes" ADD COLUMN "connect_dispatched_at" timestamp with time zone;

@@ -28,27 +28,15 @@ import { CommandId, ThreadId } from "@t3tools/contracts";
 import { RelayClientPrincipal } from "@t3tools/contracts/relay";
 import { RelayDb } from "../db.ts";
 import { listPortableThreads } from "../http/ThreadHistoryApi.ts";
-import { finalSaveCatalogFixture as baseFixture } from "./testUtils/finalSaveCatalog.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
 import { laterAttachmentCheckpoint } from "./testUtils/attachmentCheckpointCatalog.ts";
+import {
+  nativeVmFixture as fixture,
+  type NativeVmFixture as Fixture,
+} from "./testUtils/nativeVmCatalog.ts";
 
-const fixture = Effect.fnUntraced(function* (state: "running" | "paused" = "running") {
-  const f = yield* baseFixture(state);
-  yield* f.sql`INSERT INTO relay_organizations(organization_id,name,created_at,updated_at) VALUES('org','Tests','now','now') ON CONFLICT DO NOTHING`;
-  yield* f.sql`INSERT INTO relay_repositories(repository_id,organization_id,name,created_at,updated_at) VALUES('repo','org','Tests','now','now') ON CONFLICT DO NOTHING`;
-  yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at) VALUES('org',${f.input.actorUserId},'admin','now','now') ON CONFLICT DO NOTHING`;
-  return {
-    ...f,
-    info: {
-      ...f.info,
-      network: { allowPublicTraffic: false },
-      lifecycle: { onTimeout: "pause" as const, autoResume: false },
-    },
-  };
-});
 const unavailable = () =>
   new ThreadVmComputeError({ operation: "inspect", message: "Unconfirmed native state" });
-type Fixture = Effect.Success<ReturnType<typeof fixture>>;
 const portableVmState = Effect.fnUntraced(function* (f: Fixture) {
   const db = yield* PgDrizzle.makeWithDefaults();
   const page = yield* listPortableThreads({ limit: 100 }).pipe(
