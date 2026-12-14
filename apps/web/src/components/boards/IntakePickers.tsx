@@ -62,6 +62,7 @@ export function IntakePickers({
       {grantAvailable ? (
         <>
           <MetadataPicker
+            key={form.grantId}
             {...pickerProps}
             kind="teams"
             label="Team"
@@ -74,6 +75,7 @@ export function IntakePickers({
           />
           {form.teamId ? (
             <TeamPickers
+              key={`${form.grantId}:${form.teamId}`}
               pickerProps={pickerProps}
               form={form}
               names={names}
