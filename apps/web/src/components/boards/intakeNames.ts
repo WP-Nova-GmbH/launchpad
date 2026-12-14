@@ -16,13 +16,17 @@ export type IntakeNames = {
   readonly labels: ReadonlyMap<string, string>;
 };
 
-function useSelection(
+function useLinearNames(
   scope: WorkflowScope,
-  grantId: string,
-  teamId: string,
-  stateId: string,
-  labelKey: string,
+  {
+    grantId,
+    teamId,
+    stateId,
+    labelIds,
+  }: Pick<IntakeForm, "grantId" | "teamId" | "labelIds"> & { readonly stateId: string | null },
+  enabled = true,
 ) {
+  const labelKey = labelIds.join(",");
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) =>
       client.selection(token, scope.repositoryId, {
@@ -33,15 +37,16 @@ function useSelection(
       }),
     [scope.repositoryId, grantId, teamId, stateId, labelKey],
   );
-  return useWorkflowSources(scope.accountId, read, { enabled: !!(grantId && teamId) }).snapshot;
+  return useWorkflowSources(scope.accountId, read, { enabled: enabled && !!(grantId && teamId) })
+    .snapshot;
 }
 
 const nameOf = (item: { id: string; name: string } | null | undefined, id: string | null) =>
   item && item.id === id ? item.name : undefined;
 
 function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
-  const { grantId, teamId, stateId } = form;
-  const chosen = useSelection(scope, grantId, teamId, stateId, form.labelIds.join(","));
+  const { teamId, stateId } = form;
+  const chosen = useLinearNames(scope, form);
   return {
     team: nameOf(chosen?.team, teamId),
     state: nameOf(chosen?.state, stateId),
@@ -50,13 +55,11 @@ function useIntakeNames(scope: WorkflowScope, form: IntakeForm): IntakeNames {
 }
 
 export function useInProgressName(scope: WorkflowScope, form: IntakeForm) {
-  const { grantId, teamId, inProgressStateId } = form;
-  const selection = useSelection(
+  const { inProgressStateId } = form;
+  const selection = useLinearNames(
     scope,
-    inProgressStateId ? grantId : "",
-    teamId,
-    inProgressStateId ?? "",
-    "",
+    { ...form, stateId: inProgressStateId, labelIds: [] },
+    !!inProgressStateId,
   );
   return nameOf(selection?.state, inProgressStateId);
 }
