@@ -1,28 +1,21 @@
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import {
-  boardJobStateLabels,
-  boardStage,
-  canRunStageAgain,
-  cardAction,
-  cardJobState,
-  cardStopLabels,
-  moveTargets,
-} from "@t3tools/client-runtime/relay/board";
+import { boardStage, moveTargets } from "@t3tools/client-runtime/relay/board";
 import {
   BOARD_SNAPSHOT_CARD_LIMIT,
   type BoardCardDetail,
   type BoardCardSummary,
   type BoardSnapshot,
+  type BoardStage,
 } from "@t3tools/contracts/boards";
 import { RelayRepositoryId } from "@t3tools/contracts/relay";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Linking, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/AppText";
 import { ErrorBanner } from "../../components/ErrorBanner";
 import { MaterialButton } from "../../components/MaterialButton";
+import type { ScreenHeaderMenu } from "../../components/ScreenHeader.types";
 import { isPreviousRoute, workflowJobsDestination } from "../../lib/adaptive-navigation";
-import { SettingsActionRow } from "../settings/components/SettingsActionRow";
 import { SettingsRow } from "../settings/components/SettingsRow";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { SettingsSection } from "../settings/components/SettingsSection";
@@ -34,7 +27,7 @@ import {
 } from "./boardRelay";
 import { BoardSignIn } from "./BoardSignIn";
 import { CardHistory } from "./CardHistory";
-import { MoveCardMenu } from "./MoveCardMenu";
+import { CardNow } from "./CardNow";
 import { useCardActions, type CardNotice } from "./useCardActions";
 
 type Props = StaticScreenProps<{ repositoryId: string; cardId: string }>;
@@ -47,12 +40,51 @@ function CardHeader({ detail, stageName }: { detail: BoardCardDetail; stageName?
         {card.issue.title || card.issue.identifier}
       </Text>
       <Text className="text-sm text-foreground-muted">
-        {[card.issue.identifier, card.state === "closed" ? "Closed" : stageName]
+        {[card.issue.identifier, card.state === "open" ? stageName : undefined]
           .filter(Boolean)
           .join(" · ")}
       </Text>
     </View>
   );
+}
+
+function cardMenu(
+  card: BoardCardDetail["card"],
+  summary: BoardCardSummary | undefined,
+  snapshot: BoardSnapshot | null,
+  pending: boolean,
+  onMove: (summary: BoardCardSummary, stage: BoardStage) => void,
+): ScreenHeaderMenu {
+  const targets =
+    card.state === "open" && summary && snapshot ? moveTargets(snapshot, summary) : [];
+  const move =
+    summary && targets.length > 0
+      ? [
+          {
+            id: "move-to",
+            title: "Move to",
+            inline: true,
+            items: targets.map((stage) => ({
+              id: stage.stageId,
+              title: stage.name,
+              disabled: pending,
+              onPress: () => onMove(summary, stage),
+            })),
+          },
+        ]
+      : [];
+  return {
+    title: "Card actions",
+    icon: "ellipsis",
+    items: [
+      ...move,
+      {
+        id: "open-in-linear",
+        title: "Open in Linear",
+        onPress: () => void Linking.openURL(card.issue.url),
+      },
+    ],
+  };
 }
 
 function cardActionsProblem(
@@ -76,102 +108,49 @@ function cardActionsProblem(
     : null;
 }
 
-function CardActions({
-  card,
+function CardActionsProblem({
   summary,
   snapshot,
   boardError,
   refreshing,
-  actions,
   onRetry,
 }: {
-  card: BoardCardDetail["card"];
   summary: BoardCardSummary | undefined;
   snapshot: BoardSnapshot | null;
   boardError: string | null;
   refreshing: boolean;
-  actions: ReturnType<typeof useCardActions>;
   onRetry: () => void;
 }) {
-  if (card.state !== "open") return null;
-  const stage = snapshot ? boardStage(snapshot, card.stageId) : undefined;
-  const runAgain = summary ? canRunStageAgain(summary, stage) : card.stop !== null;
   const problem = cardActionsProblem(summary, snapshot, boardError);
+  if (!problem) return null;
   return (
-    <>
-      {runAgain ? (
-        <SettingsActionRow
-          icon="arrow.clockwise"
-          label="Run this stage again"
-          disabled={!summary || actions.pending}
-          loading={actions.pending}
-          onPress={() => {
-            if (summary) actions.runAgain(summary);
-          }}
-        />
-      ) : null}
-      <MoveCardMenu
-        targets={summary && snapshot ? moveTargets(snapshot, summary) : []}
-        disabled={!summary || actions.pending}
-        onMove={(target) => {
-          if (summary) actions.requestMove(summary, target);
-        }}
-      />
-      {problem ? (
-        <View className="gap-2 border-t border-border-subtle p-4">
-          <Text className="text-sm text-foreground-muted">{problem.message}</Text>
-          {problem.retry ? (
-            <MaterialButton label="Retry" loading={refreshing} onPress={onRetry} />
-          ) : null}
+    <View className="gap-2 px-1">
+      <Text className="text-sm text-foreground-muted">{problem.message}</Text>
+      {problem.retry ? (
+        <View className="flex-row">
+          <MaterialButton label="Retry" loading={refreshing} onPress={onRetry} />
         </View>
       ) : null}
-    </>
+    </View>
   );
 }
 
-function CurrentState({
-  detail,
-  summary,
-  children,
-  onOpenJob,
-}: {
-  detail: BoardCardDetail;
-  summary: BoardCardSummary | undefined;
-  children: ReactNode;
-  onOpenJob: (jobId: string) => void;
-}) {
-  const { card } = detail;
-  const current = summary ?? { ...card, job: null };
-  const { job, stop } = current;
-  const jobState = cardJobState(current);
-  const action = card.state === "open" ? cardAction(current) : null;
+function CardWork({ detail }: { detail: BoardCardDetail }) {
+  const workspace = detail.workspace;
+  if (!workspace) return null;
+  const pullRequest = workspace.pullRequest;
   return (
-    <>
-      {action ? (
-        <Text accessibilityRole="header" className="px-1 text-lg font-t3-bold text-foreground">
-          {action}
-        </Text>
-      ) : null}
-      {stop ? <ErrorBanner title={cardStopLabels[stop.reason]} message={stop.detail} /> : null}
-      <SettingsSection>
-        {job ? (
-          <SettingsRow
-            icon="arrow.triangle.branch"
-            label={stop ? "Last job" : "Current job"}
-            {...(jobState ? { value: boardJobStateLabels[jobState] } : {})}
-            valuePosition="trailing"
-            onPress={() => onOpenJob(job.jobId)}
-          />
-        ) : null}
-        {children}
+    <SettingsSection title="Work">
+      <SettingsRow icon="arrow.triangle.branch" label={workspace.branch} />
+      {pullRequest ? (
         <SettingsRow
-          icon="link"
-          label="Open in Linear"
+          icon="arrow.triangle.pull"
+          label={`Pull request #${pullRequest.number}`}
           external
-          onPress={() => void Linking.openURL(card.issue.url)}
+          onPress={() => void Linking.openURL(pullRequest.url)}
         />
-      </SettingsSection>
-    </>
+      ) : null}
+    </SettingsSection>
   );
 }
 
@@ -207,6 +186,7 @@ function useBoardCard(repositoryId: RelayRepositoryId, cardId: string) {
     snapshot,
     summary,
     value: detail?.value ?? null,
+    stage: snapshot && detail?.value ? boardStage(snapshot, detail.value.card.stageId) : undefined,
     error: detail?.error ?? null,
     boardError: board?.error ?? null,
     refreshing,
@@ -224,7 +204,7 @@ export function BoardCardScreen(props: Props) {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const card = useBoardCard(repositoryId, cardId);
-  const { call, snapshot, summary, value, error, refreshing, refresh } = card;
+  const { call, snapshot, summary, value, stage, error, refreshing, refresh } = card;
   const personName = useMemberNames(call);
   const actions = useCardActions(call, card.boardStore, repositoryId, card.reloadCard);
   const openJob = (jobId: string) => {
@@ -234,7 +214,14 @@ export function BoardCardScreen(props: Props) {
   };
 
   return (
-    <SettingsScreen title="Card">
+    <SettingsScreen
+      title="Card"
+      {...(value
+        ? {
+            menus: [cardMenu(value.card, summary, snapshot, actions.pending, actions.requestMove)],
+          }
+        : {})}
+    >
       <ScrollView
         alwaysBounceVertical
         contentInsetAdjustmentBehavior="automatic"
@@ -260,21 +247,25 @@ export function BoardCardScreen(props: Props) {
         {call && !value && !error ? <ActivityIndicator /> : null}
         {value ? (
           <>
-            <CardHeader
-              detail={value}
-              stageName={snapshot ? boardStage(snapshot, value.card.stageId)?.name : undefined}
+            <CardHeader detail={value} stageName={stage?.name} />
+            <CardNow
+              card={value.card}
+              summary={summary}
+              stage={stage}
+              pending={actions.pending}
+              onOpenJob={openJob}
+              onRunAgain={actions.runAgain}
             />
-            <CurrentState detail={value} summary={summary} onOpenJob={openJob}>
-              <CardActions
-                card={value.card}
+            {value.card.state === "open" ? (
+              <CardActionsProblem
                 summary={summary}
                 snapshot={snapshot}
                 boardError={card.boardError}
                 refreshing={refreshing}
-                actions={actions}
                 onRetry={() => void refresh()}
               />
-            </CurrentState>
+            ) : null}
+            <CardWork detail={value} />
             <CardHistory visits={value.visits} personName={personName} onOpenJob={openJob} />
           </>
         ) : null}
