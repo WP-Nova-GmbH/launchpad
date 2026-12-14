@@ -30,6 +30,7 @@ const fixture = vi.hoisted(() => ({
   preview: vi.fn(),
   openLink: vi.fn(),
   run: vi.fn(),
+  deleteThread: vi.fn(),
   enqueue: vi.fn(),
   listMoveEnvironmentFiles: vi.fn(),
   storage: new Map<string, string>(),
@@ -149,7 +150,9 @@ vi.mock("../../state/use-atom-command", () => ({
                 ? fixture.openThread
                 : command === "listMoveEnvironmentFiles"
                   ? fixture.listMoveEnvironmentFiles
-                  : vi.fn(),
+                  : command === "delete"
+                    ? fixture.deleteThread
+                    : vi.fn(),
 }));
 vi.mock("../../state/threads", async () => {
   const { deriveThreadVmProviderAuthDialog, threadVmPresentation } =
@@ -157,7 +160,7 @@ vi.mock("../../state/threads", async () => {
   return {
     openPortableThreadChat: "open",
     threadVmActionJournal: {},
-    threadEnvironment: { enqueueMove: "enqueue" },
+    threadEnvironment: { enqueueMove: "enqueue", delete: "delete" },
     environmentThreadDetails: {
       stateAtom: () => ({
         status: "live",
@@ -530,6 +533,7 @@ beforeEach(() => {
   fixture.openLink.mockReset();
   fixture.run.mockReset();
   fixture.run.mockResolvedValue(true);
+  fixture.deleteThread.mockReset().mockResolvedValue(AsyncResult.success({}));
   fixture.backup.mockResolvedValue(AsyncResult.success(backup));
   fixture.authAction.mockResolvedValue(AsyncResult.success({}));
   fixture.navigate.mockReset();
@@ -2615,7 +2619,25 @@ describe("VM focused dialog recovery", () => {
     await act(async () => check.resolve());
     expect(fixture.openLink).not.toHaveBeenCalled();
   });
-  it.each(["reset", "delete", "backup"] as const)(
+  it("shows why a delete failed and retries it from the same dialog", async () => {
+    await openConfirmation("delete", true);
+    fixture.deleteThread.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Relay did not confirm the request"))),
+    );
+    await act(async () => dialogButton("Permanently delete thread").props.onClick());
+    expect(dialogs()[0]!.findByProps({ role: "alert" }).children).toEqual([
+      "Relay did not confirm the request",
+    ]);
+    expect(fixture.run).not.toHaveBeenCalled();
+    await act(async () => dialogButton("Permanently delete thread").props.onClick());
+    expect(fixture.deleteThread).toHaveBeenCalledTimes(2);
+    expect(fixture.deleteThread).toHaveBeenLastCalledWith({
+      environmentId: env,
+      input: { threadId: thread },
+    });
+    expect(dialogs()).toHaveLength(0);
+  });
+  it.each(["reset", "backup"] as const)(
     "keeps failed %s requests retryable after the menu closes",
     async (kind) => {
       await openConfirmation(kind, true);
@@ -2626,13 +2648,7 @@ describe("VM focused dialog recovery", () => {
         return false;
       });
       await act(async () =>
-        dialogButton(
-          kind === "reset"
-            ? "Reset VM"
-            : kind === "delete"
-              ? "Permanently delete thread"
-              : "Restore this backup",
-        ).props.onClick(),
+        dialogButton(kind === "reset" ? "Reset VM" : "Restore this backup").props.onClick(),
       );
       await act(async () => renderer!.update(view(true)));
       expect(dialogs()[0]!.findByProps({ role: "alert" }).children).toEqual([

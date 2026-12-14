@@ -1,6 +1,7 @@
 import { act, useSyncExternalStore, type PropsWithChildren } from "react";
 import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Cause from "effect/Cause";
 import { Atom, AsyncResult, type AtomRegistry } from "effect/unstable/reactivity";
 import {
   CommandId,
@@ -59,6 +60,7 @@ const fixture = vi.hoisted(() => ({
   backup: vi.fn(),
   preview: vi.fn(),
   auth: vi.fn(),
+  deleteThread: vi.fn(),
   refreshVm: vi.fn(),
   removeFile: vi.fn(),
   removeCloud: vi.fn(async () => undefined),
@@ -168,7 +170,11 @@ vi.mock("../../mobile/src/state/threads", async () => {
   });
   return {
     environmentThreadShells: { threadShellsAtom: Atom.make([]).pipe(Atom.keepAlive) },
-    threadEnvironment: { enqueuePrompt: "enqueue", getCommandReceipt: "receipt" },
+    threadEnvironment: {
+      enqueuePrompt: "enqueue",
+      getCommandReceipt: "receipt",
+      delete: "delete",
+    },
     threadVmControls: {
       locationViewAtom: () => locationAtom,
       viewAtom: () => vmViewAtom,
@@ -212,7 +218,9 @@ vi.mock("../../mobile/src/state/use-atom-command", () => ({
             ? fixture.preview
             : command === "auth"
               ? fixture.auth
-              : vi.fn(),
+              : command === "delete"
+                ? fixture.deleteThread
+                : vi.fn(),
 }));
 vi.mock("../../mobile/src/state/use-thread-outbox", async () => {
   const { Atom } = await import("effect/unstable/reactivity");
@@ -451,6 +459,7 @@ beforeEach(() => {
   appAtomRegistry.set(dispatchingAtom, null);
   fixture.vmLifecycle.run.mockReset();
   fixture.vmLifecycle.run.mockResolvedValue(true);
+  fixture.deleteThread.mockReset().mockResolvedValue(AsyncResult.success({}));
   fixture.vmLifecycle.entries = [];
   fixture.vmLifecycle.ready = false;
   fixture.vmLifecycle.busy = false;
@@ -638,7 +647,27 @@ describe("mobile VM recovery", () => {
     },
   );
 
-  it.each(["reset", "delete", "backup"] as const)(
+  it("shows why a delete failed and retries it from the same sheet", async () => {
+    fixture.vmLifecycle.ready = true;
+    fixture.vmLifecycle.error = null;
+    await mountVm();
+    await press("Permanently delete thread");
+    fixture.deleteThread.mockResolvedValueOnce(
+      AsyncResult.failure(Cause.fail(new Error("Relay admission failed."))),
+    );
+    await press("Permanently delete thread", true);
+    expect(modalText()).toContain("Relay admission failed.");
+    expect(fixture.vmLifecycle.run).not.toHaveBeenCalled();
+    await press("Permanently delete thread", true);
+    expect(fixture.deleteThread).toHaveBeenCalledTimes(2);
+    expect(fixture.deleteThread).toHaveBeenLastCalledWith({
+      environmentId: "vm",
+      input: { threadId: "thread" },
+    });
+    expect(renderer!.root.findAllByType("dialog")).toHaveLength(0);
+  });
+
+  it.each(["reset", "backup"] as const)(
     "keeps failed %s requests visible and retries the same saved operation",
     async (kind) => {
       fixture.vmLifecycle.ready = true;
@@ -661,26 +690,13 @@ describe("mobile VM recovery", () => {
           },
         });
       await mountVm();
-      await press(
-        kind === "reset"
-          ? "Reset VM…"
-          : kind === "delete"
-            ? "Permanently delete thread"
-            : "Recover from backup…",
-      );
+      await press(kind === "reset" ? "Reset VM…" : "Recover from backup…");
       fixture.vmLifecycle.run.mockImplementationOnce(async (input: ThreadVmActionSubmission) => {
         fixture.vmLifecycle.entries = [input];
         fixture.vmLifecycle.error = "Relay admission failed. The request is saved.";
         return false;
       });
-      await press(
-        kind === "reset"
-          ? "Reset VM"
-          : kind === "delete"
-            ? "Permanently delete thread"
-            : "Restore this backup",
-        true,
-      );
+      await press(kind === "reset" ? "Reset VM" : "Restore this backup", true);
       await act(async () => renderer!.update(vmView()));
       const saved = fixture.vmLifecycle.entries[0]!;
       expect(modalText()).toContain("Relay admission failed. The request is saved.");
