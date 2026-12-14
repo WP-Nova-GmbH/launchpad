@@ -3611,6 +3611,7 @@ describe("workflow run outcomes", () => {
     expect(text(currentRunTask())).toContain("Couldn’t prepare the workspace");
     expect(text(currentRunTask())).toContain(preparationFailure.progress.detail);
     expect(findButton("Retry preparation")).toBeUndefined();
+    expect(text(currentRunTask())).toContain("Waiting for a repository maintainer to retry.");
 
     await act(() => renderer!.update(view()));
     fixture.call.mockResolvedValue({
@@ -3862,6 +3863,7 @@ describe("workflow run outcomes", () => {
     expect(text(currentRunTask())).toContain("Agent");
     expect(text(currentRunTask())).toContain("Review changes");
     expect(findButton("Retry saving")).toBeUndefined();
+    expect(text(currentRunTask())).toContain("Waiting for a repository maintainer to retry.");
     expect(findButton("Approve result")).toBeUndefined();
     expect(findButton("Request changes")).toBeUndefined();
     expect(renderer!.root.findByType(SavedWorkflowResults)).toBeDefined();
@@ -4294,7 +4296,11 @@ describe("workflow run outcomes", () => {
 
       expect(text(renderer!.toJSON())).toContain(title);
       expect(text(renderer!.toJSON())).not.toContain("Retry publishing action");
+      expect(text(renderer!.toJSON())).toContain("Waiting for a repository maintainer to retry.");
       await act(() => renderer!.update(view("job", true)));
+      expect(text(renderer!.toJSON())).not.toContain(
+        "Waiting for a repository maintainer to retry.",
+      );
       expect(text(renderer!.toJSON())).toContain("The remote is unavailable.");
       expect(text(renderer!.toJSON())).not.toContain("The remote stopped responding.");
 

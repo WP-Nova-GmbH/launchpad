@@ -164,6 +164,8 @@ const actionFailureTitles = new Map(
     retry_cancellation: "Couldn’t retry cancellation",
   } satisfies Record<Operation | "finish", string>),
 );
+const waitingForMaintainer = (action: string) =>
+  `Waiting for a repository maintainer to ${action}.`;
 const checkingCheckpointAccess = "Checking who can respond…";
 const resultOpeningLabel = "Opening conversation…";
 const unconfirmedCheckpointAccess =
@@ -1294,7 +1296,7 @@ export function WorkflowJob({
         : maintainerRequired
           ? manualHold
             ? `Only a repository maintainer can ${maintainerAction}.`
-            : `Waiting for a repository maintainer to ${maintainerAction}.`
+            : waitingForMaintainer(maintainerAction)
           : input
             ? "You don’t have access to answer this checkpoint."
             : "You don’t have access to respond to this review."
@@ -1325,11 +1327,19 @@ export function WorkflowJob({
   const canRetryRecovery = hasResultSave
     ? canConfigure && saving.state === "failed" && saving.retryable
     : approval && (selectedJob.runtime?.kind !== "vm" || reviewingCurrentResult);
+  const recoveryAwaitsMaintainer =
+    !canConfigure &&
+    !!recovery?.blocked &&
+    (hasResultSave
+      ? saving.state === "failed" && saving.retryable
+      : completionRetryable && !approval);
   const recoveryCard = recovery ? (
     <WorkflowCompletionRecovery
       recovery={recovery}
       action={
-        canRetryRecovery && (recovery.blocked || recovery.retrying) ? (
+        recoveryAwaitsMaintainer ? (
+          <p className="text-sm text-muted-foreground">{waitingForMaintainer("retry")}</p>
+        ) : canRetryRecovery && (recovery.blocked || recovery.retrying) ? (
           <Button
             ref={hasResultSave ? retrySavingButton : retryCompletionButton}
             aria-disabled={
@@ -1981,7 +1991,11 @@ export function WorkflowJob({
       }
     >
       {detail ? <p>{detail}</p> : null}
-      {canRetryPublishing ? <p>Retry starts at {publishingStep}.</p> : null}
+      {canRetryPublishing ? (
+        <p>Retry starts at {publishingStep}.</p>
+      ) : actionState.canRetry ? (
+        <p>{waitingForMaintainer("retry")}</p>
+      ) : null}
     </WorkflowOutcome>
   ) : recoveryInTask ? (
     recoveryCard
@@ -2022,6 +2036,9 @@ export function WorkflowJob({
       </p>
       {preparationFailed && preparationRelayDetail ? (
         <p className="wrap-anywhere">{preparationRelayDetail}</p>
+      ) : null}
+      {preparationFailed && !preparationRetrying && !canConfigure ? (
+        <p>{waitingForMaintainer("retry")}</p>
       ) : null}
     </WorkflowOutcome>
   ) : completed && vmReview ? (
