@@ -79,7 +79,7 @@ function CardPanelContainer({
   const close = () => {
     if (closing.current) return;
     closing.current = true;
-    if (docked) focusBoardCard(cardId);
+    if (docked) boardCardTarget(cardId)?.focus();
     onClose();
   };
   const content = (
@@ -107,7 +107,7 @@ function CardPanelContainer({
     />
   );
   return (
-    <CardPanelFrame docked={docked} headingId={headingId} onClose={close}>
+    <CardPanelFrame docked={docked} headingId={headingId} cardId={cardId} onClose={close}>
       {content}
     </CardPanelFrame>
   );
@@ -116,11 +116,13 @@ function CardPanelContainer({
 function CardPanelFrame({
   docked,
   headingId,
+  cardId,
   onClose,
   children,
 }: {
   docked: boolean;
   headingId: string;
+  cardId: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -139,16 +141,23 @@ function CardPanelFrame({
     );
   return (
     <Sheet open onOpenChange={(next) => (next ? undefined : onClose())}>
-      <SheetPopup size="wide" showCloseButton={false} aria-labelledby={headingId}>
+      <SheetPopup
+        size="wide"
+        showCloseButton={false}
+        aria-labelledby={headingId}
+        finalFocus={() => boardCardTarget(cardId)}
+      >
         {children}
       </SheetPopup>
     </Sheet>
   );
 }
 
-function focusBoardCard(cardId: string) {
-  const card = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(cardId)}"]`);
-  (card ?? document.querySelector<HTMLElement>('[data-board-view][aria-pressed="true"]'))?.focus();
+function boardCardTarget(cardId: string) {
+  return (
+    document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(cardId)}"]`) ??
+    document.querySelector<HTMLElement>('[data-board-view][aria-pressed="true"]')
+  );
 }
 
 function CardPanel({
@@ -244,7 +253,7 @@ function CardPanelHeader({
   onMove: MoveCard;
   onClose: () => void;
 }) {
-  const stageName = card?.state === "closed" ? "Closed" : (stage?.name ?? "");
+  const stageName = stage?.name ?? "";
   const trail = card ? cardRouteTrail(card, stageName, snapshot?.trails?.[card.cardId]) : null;
   return (
     <header className="flex items-start gap-1 px-5 pt-4 pb-3">
@@ -267,7 +276,7 @@ function CardPanelHeader({
         >
           {card ? card.issue.title : "Card"}
         </h2>
-        {card ? (
+        {card && card.state !== "closed" ? (
           <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
             <span>{stageName}</span>
             {trail && summary ? <RouteTrailView trail={trail} /> : null}
