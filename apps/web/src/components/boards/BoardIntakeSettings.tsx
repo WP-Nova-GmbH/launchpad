@@ -36,6 +36,10 @@ type IntakeFrame = {
 
 type PanelFrame = IntakeFrame & { readonly inProgressName: string | undefined };
 
+const workflowSourcesLink = (
+  <Link to="/settings/organization" hash={searchableSetting("workflow-sources").id} />
+);
+
 function IntakeLayout({ frame, children }: { frame: PanelFrame; children: ReactNode }) {
   const { form, names } = frame.intake;
   const landing = landingStage(frame.landing.draft);
@@ -160,13 +164,7 @@ function MissingGrant({ needsGrant, granted }: { needsGrant: boolean; granted: b
       }
       variant="warning"
       actions={
-        <Button
-          size="sm"
-          variant="outline"
-          render={
-            <Link to="/settings/organization" hash={searchableSetting("workflow-sources").id} />
-          }
-        >
+        <Button size="sm" variant="outline" render={workflowSourcesLink}>
           Open workflow sources
         </Button>
       }
@@ -266,13 +264,7 @@ function WorkspaceFooter({ name }: { name: string }) {
   return (
     <div className="flex items-center justify-between gap-3 border-t pt-3 text-xs">
       <span className="min-w-0 truncate text-muted-foreground">Linear workspace: {name}</span>
-      <Button
-        size="xs"
-        variant="ghost"
-        render={
-          <Link to="/settings/organization" hash={searchableSetting("workflow-sources").id} />
-        }
-      >
+      <Button size="xs" variant="ghost" render={workflowSourcesLink}>
         Change
       </Button>
     </div>
