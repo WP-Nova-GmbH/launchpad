@@ -31,35 +31,35 @@ describe("settings selection", () => {
   it("selects the stage and step the address names", () => {
     expect(resolvedSelection(draft, { node: "review", step: "work" })).toEqual({
       node: "review",
-      stageId: "review",
+      stage: draft.stages[1],
       stepId: "work",
     });
     expect(resolvedSelection(draft, { node: INTAKE_NODE, step: "work" })).toEqual({
       node: INTAKE_NODE,
-      stageId: null,
+      stage: null,
       stepId: null,
     });
   });
 
   it("falls back to the landing stage, then the first stage, then intake", () => {
     expect(resolvedSelection(draft, { node: "removed", step: "work" })).toMatchObject({
-      stageId: "review",
+      node: "review",
       stepId: "work",
     });
-    expect(resolvedSelection(draft, {})).toMatchObject({ stageId: "review" });
+    expect(resolvedSelection(draft, {})).toMatchObject({ node: "review" });
     expect(resolvedSelection({ ...draft, landingStageId: "removed" }, {})).toMatchObject({
-      stageId: "todo",
+      node: "todo",
     });
     expect(resolvedSelection({ ...draft, stages: [] }, { node: "todo" })).toEqual({
       node: INTAKE_NODE,
-      stageId: null,
+      stage: null,
       stepId: null,
     });
   });
 
   it("drops a step that belongs to another stage", () => {
     expect(resolvedSelection(draft, { node: "todo", step: "work" })).toMatchObject({
-      stageId: "todo",
+      node: "todo",
       stepId: null,
     });
   });

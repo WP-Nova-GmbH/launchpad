@@ -11,7 +11,7 @@ import {
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { Board, BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
 import type { ReactNode } from "react";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
@@ -80,7 +80,7 @@ function selectionActions(
   const returnFocus = (...nodes: ReadonlyArray<HTMLElement>) =>
     fields.requestFocus(
       ...nodes,
-      ...(selected.stageId ? [stageField(selected.stageId, "select")] : []),
+      ...(selected.stage ? [stageField(selected.stage.stageId, "select")] : []),
       INTAKE_NODE_FIELD,
     );
   return { selected, select, showProblem, showIntake, returnFocus };
@@ -157,21 +157,22 @@ export function BoardEditor(props: BoardEditorProps) {
         problem={saveProblem}
         returnFocus={actions.returnFocus}
       >
-        {actions.selected.node === INTAKE_NODE ? (
-          props.intake.render({
-            landing: { draft, disabled: saving, onChange: edit },
-            fields,
-            intake,
-          })
-        ) : (
+        {actions.selected.stage ? (
           <StagePanel
             {...shared}
             organizationId={scope.organizationId}
             problem={shownProblem}
             vmModels={vmModels}
-            selection={actions.selected}
+            stage={actions.selected.stage}
+            stepId={actions.selected.stepId}
             onSelect={actions.select}
           />
+        ) : (
+          props.intake.render({
+            landing: { draft, disabled: saving, onChange: edit },
+            fields,
+            intake,
+          })
         )}
       </BoardForm>
     </div>
@@ -241,7 +242,8 @@ function StagePanel({
   cards,
   problem,
   vmModels,
-  selection,
+  stage,
+  stepId,
   disabled,
   fields,
   onSelect,
@@ -252,33 +254,31 @@ function StagePanel({
   cards: ReadonlyArray<BoardCardSummary>;
   problem: BoardDraftProblem | null;
   vmModels: VmModels;
-  selection: Selection;
+  stage: BoardStage;
+  stepId: string | null;
   disabled: boolean;
   fields: FieldFocus;
   onSelect: (selection: Selection) => Promise<void>;
   onChange: (draft: BoardDraft) => void;
 }) {
-  const selected =
-    draft.stages.find((stage) => stage.stageId === selection.stageId) ?? draft.stages[0];
-  if (!selected) return null;
   return (
     <StageFlow
-      key={selected.stageId}
+      key={stage.stageId}
       organizationId={organizationId}
-      stage={selected}
-      selectedStepId={selection.stepId}
-      problem={problem?.stageId === selected.stageId ? problem : null}
+      stage={stage}
+      selectedStepId={stepId}
+      problem={problem?.stageId === stage.stageId ? problem : null}
       vmModels={vmModels}
       edit={{
         draft,
-        openCards: openCardCounts(cards).get(selected.stageId) ?? 0,
+        openCards: openCardCounts(cards).get(stage.stageId) ?? 0,
         disabled,
         selected: true,
         ...fields,
         onSelect: (stageId) => onSelect({ stageId, stepId: null }),
         onChange,
       }}
-      onSelectStep={(stepId) => onSelect({ stageId: selected.stageId, stepId })}
+      onSelectStep={(stepId) => onSelect({ stageId: stage.stageId, stepId })}
     />
   );
 }
