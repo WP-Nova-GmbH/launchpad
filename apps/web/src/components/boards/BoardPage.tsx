@@ -72,7 +72,7 @@ function useBoardRoute(
     next: BoardSearch,
     { replace = false, hash, resetScroll = true, state }: GoOptions = {},
   ) =>
-    void navigate({
+    navigate({
       to: "/workflows/$repositoryId",
       params: { repositoryId },
       search: next,
@@ -88,13 +88,10 @@ function useBoardRoute(
       ? router.history.back()
       : go(view === "board" ? {} : { view }, { replace: true });
   const select: SelectSettings = ({ node, step }) =>
-    navigate({
-      to: "/workflows/$repositoryId",
-      params: { repositoryId },
-      search: { view: "settings", ...(node ? { node } : {}), ...(step ? { step } : {}) },
-      replace: true,
-      resetScroll: false,
-    });
+    go(
+      { view: "settings", ...(node ? { node } : {}), ...(step ? { step } : {}) },
+      { replace: true, resetScroll: false },
+    );
   const selection: SettingsSelection = { node: search.node, step: search.step };
   return { cardId: search.cardId, view, selection, go, select, openCard, closeCard };
 }
