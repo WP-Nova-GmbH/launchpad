@@ -221,10 +221,9 @@ function CardPanel({
             <CardNow
               scope={scope}
               card={detail.value.card}
-              summary={summary}
+              job={summary?.job ?? null}
               stage={stage}
-              pending={pending}
-              onRunAgain={onRunAgain}
+              runAgain={summary ? { pending, run: () => onRunAgain(summary) } : null}
             />
             {workspace}
             <CardTimeline scope={scope} visits={detail.value.visits} members={members} />

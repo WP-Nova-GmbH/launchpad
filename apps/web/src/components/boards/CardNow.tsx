@@ -5,7 +5,7 @@ import {
   type CardNowTone,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { BoardCard, BoardCardSummary, BoardStage } from "@t3tools/contracts/boards";
+import type { BoardCard, BoardCardJob, BoardStage } from "@t3tools/contracts/boards";
 import { Link } from "@tanstack/react-router";
 import {
   ArchiveIcon,
@@ -38,23 +38,23 @@ const toneIcons = {
   closed: ArchiveIcon,
 } satisfies Record<CardNowTone, unknown>;
 
+type RunAgainControl = { readonly pending: boolean; readonly run: () => void };
+
 export function CardNow({
   scope,
   card,
-  summary,
+  job,
   stage,
-  pending,
-  onRunAgain,
+  runAgain,
 }: {
   scope: WorkflowScope;
   card: BoardCard;
-  summary: BoardCardSummary | undefined;
+  job: BoardCardJob | null;
   stage: BoardStage | undefined;
-  pending: boolean;
-  onRunAgain: (card: BoardCardSummary) => void;
+  runAgain: RunAgainControl | null;
 }) {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const now = cardNow(card, summary?.job ?? null, stage);
+  const now = cardNow(card, job, stage);
   const Icon = toneIcons[now.tone];
   return (
     <section aria-label="Now">
@@ -72,13 +72,7 @@ export function CardNow({
           ) : null}
           {now.action ? (
             <div className="pt-1">
-              <NowAction
-                scope={scope}
-                action={now.action}
-                summary={summary}
-                pending={pending}
-                onRunAgain={onRunAgain}
-              />
+              <NowAction scope={scope} action={now.action} runAgain={runAgain} />
             </div>
           ) : null}
         </AlertDescription>
@@ -90,15 +84,11 @@ export function CardNow({
 function NowAction({
   scope,
   action,
-  summary,
-  pending,
-  onRunAgain,
+  runAgain,
 }: {
   scope: WorkflowScope;
   action: CardNowAction;
-  summary: BoardCardSummary | undefined;
-  pending: boolean;
-  onRunAgain: (card: BoardCardSummary) => void;
+  runAgain: RunAgainControl | null;
 }) {
   const label = cardNowActionLabels[action.kind];
   if (action.kind !== "run_again")
@@ -115,13 +105,13 @@ function NowAction({
         {label}
       </Button>
     );
-  if (!summary) return null;
+  if (!runAgain) return null;
   return (
     <Button
       size="sm"
-      aria-disabled={pending || undefined}
+      aria-disabled={runAgain.pending || undefined}
       onClick={() => {
-        if (!pending) onRunAgain(summary);
+        if (!runAgain.pending) runAgain.run();
       }}
     >
       {label}
