@@ -435,8 +435,9 @@ function WorkflowJobsContent(props: Props) {
       requireFreshWorkflowReviewRead(appAtomRegistry, scope, selectedJobId);
     }
   }, [scope, selectedJobId, focused]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scope || !selectedJobId) return;
+    clearWorkflowActionError(appAtomRegistry, scope, selectedJobId);
     return () => clearWorkflowActionError(appAtomRegistry, scope, selectedJobId);
   }, [scope, selectedJobId]);
   useEffect(() => {

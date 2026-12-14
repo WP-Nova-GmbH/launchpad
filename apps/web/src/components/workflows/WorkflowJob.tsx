@@ -762,7 +762,10 @@ export function WorkflowJob({
     activateWorkflowJobView(appAtomRegistry, scope, jobId);
     requireFreshWorkflowReviewRead(appAtomRegistry, scope, jobId);
   }, [scope, jobId, isRunEntryCurrent]);
-  useEffect(() => () => clearWorkflowActionError(appAtomRegistry, scope, jobId), [scope, jobId]);
+  useLayoutEffect(() => {
+    clearWorkflowActionError(appAtomRegistry, scope, jobId);
+    return () => clearWorkflowActionError(appAtomRegistry, scope, jobId);
+  }, [scope, jobId]);
   useEffect(() => {
     if (read.mutation) return;
     void refresh();

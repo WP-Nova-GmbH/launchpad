@@ -4344,6 +4344,23 @@ describe("workflow run outcomes", () => {
     expect(content).not.toContain("Could not refresh this run");
   });
 
+  it("forgets a retry that failed after the person left the run", async () => {
+    fixture.call.mockResolvedValue(publishingFailure("failed"));
+    await mount();
+    let fail!: (cause: Error) => void;
+    fixture.call.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    await press("Retry publishing action");
+    await act(() => renderer!.unmount());
+    await act(async () => fail(new Error("Relay unavailable")));
+    await mount();
+
+    expect(text(renderer!.toJSON())).not.toContain("Couldn’t retry publishing");
+  });
+
   it("resumes a manual hold before retrying a failed publishing action", async () => {
     const failed = publishingFailure("failed");
     const paused: RepositoryWorkflowJob = {
