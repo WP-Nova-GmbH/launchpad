@@ -13,7 +13,6 @@ import { horizontalListSortingStrategy, SortableContext } from "@dnd-kit/sortabl
 import { CSS } from "@dnd-kit/utilities";
 import {
   boardRouteLayout,
-  intakeStatus,
   placeStage,
   setLandingStage,
   stageDisplayName,
@@ -21,7 +20,6 @@ import {
   type BoardMapRoute,
   type BoardRouteLayout,
 } from "@t3tools/client-runtime/relay/board";
-import type { Board } from "@t3tools/contracts/boards";
 import { useId, useState, type ComponentProps } from "react";
 import styles from "./boardMap.module.css";
 import {
@@ -33,6 +31,7 @@ import {
   stageDescription,
   StageNode,
   type DragKind,
+  type IntakeNodeStatus,
 } from "./BoardMapNodes";
 import { INTAKE_NODE_FIELD } from "./fieldKeys";
 import type { SelectSettings } from "./settingsSelection";
@@ -237,7 +236,7 @@ function useMapDrag(draft: BoardDraft, onChange: (draft: BoardDraft) => void) {
 
 type BoardMapProps = {
   draft: BoardDraft;
-  intake: Board["intake"];
+  intakeStatus: IntakeNodeStatus;
   intakeMatch: string;
   openCards: ReadonlyMap<string, number>;
   selectedStageId: string | null;
@@ -250,7 +249,7 @@ type BoardMapProps = {
 
 function MapNodes({
   draft,
-  intake,
+  intakeStatus,
   intakeMatch,
   openCards,
   selectedStageId,
@@ -267,7 +266,7 @@ function MapNodes({
   return (
     <ol aria-label="Board map" className={styles.nodes} style={{ top, left: EDGE, gap: NODE_GAP }}>
       <IntakeNode
-        intake={intake}
+        status={intakeStatus}
         match={intakeMatch}
         landingName={stageDisplayName(names.get(draft.landingStageId) ?? "")}
         selected={selectedStageId === null}
@@ -305,12 +304,12 @@ function MapNodes({
 }
 
 export function BoardMap(props: BoardMapProps) {
-  const { draft, intake, disabled, onChange } = props;
+  const { draft, intakeStatus, disabled, onChange } = props;
   const layout = boardRouteLayout(draft);
   const landingIndex = draft.stages.findIndex((stage) => stage.stageId === draft.landingStageId);
   const geometry = mapGeometry(layout, draft.stages.length, landingIndex > 0);
   const drag = useMapDrag(draft, onChange);
-  const intakeOn = intakeStatus(intake) === "on";
+  const intakeOn = intakeStatus === "on";
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className={styles.map}>

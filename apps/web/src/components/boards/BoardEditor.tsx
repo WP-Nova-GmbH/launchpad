@@ -137,13 +137,9 @@ export function BoardEditor(props: BoardEditorProps) {
   const vmModels = useVmModels(call, scope.repositoryId);
   const { entry, change } = useBoardEditorEntry(scope, board);
   const fields = useFieldFocus();
-  const intake = useBoardIntake(scope, board);
-  const saveState = useBoardSave({
-    ...props,
-    intakeGrantAvailable: grantAvailable(props.intake.sources),
-    entry,
-    change,
-  });
+  const intakeGrantAvailable = grantAvailable(props.intake.sources);
+  const intake = useBoardIntake(scope, board, intakeGrantAvailable);
+  const saveState = useBoardSave({ ...props, intakeGrantAvailable, entry, change });
   if (!entry) return <Spinner />;
   const { draft } = entry;
   const actions = selectionActions(draft, selection, onSelect, fields);
@@ -168,7 +164,7 @@ export function BoardEditor(props: BoardEditorProps) {
           {...editing}
           openCards={openCards}
           fields={fields}
-          intake={board.intake}
+          intakeStatus={intake.status}
           intakeMatch={intake.match}
           selectedStageId={stage?.stageId ?? null}
           problemStageId={problems.shown?.stageId ?? null}

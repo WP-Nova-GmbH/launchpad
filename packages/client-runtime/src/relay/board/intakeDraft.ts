@@ -1,4 +1,5 @@
 import type { Board, BoardIntakeSettings } from "@t3tools/contracts/boards";
+import { intakeStatus } from "./selectors.ts";
 
 export type IntakeForm = Omit<BoardIntakeSettings, "grantId" | "teamId" | "stateId"> & {
   readonly grantId: string;
@@ -60,6 +61,16 @@ export const changedIntake = (editor: BoardIntakeEditor | undefined): editor is 
 
 export const intakeEditorDirty = (editor: BoardIntakeEditor | undefined): boolean =>
   !!editor && (editor.saving || changedIntake(editor));
+
+export function intakeDraftStatus(
+  saved: Board["intake"],
+  editor: BoardIntakeEditor | undefined,
+  grantAvailable: (grantId: string) => boolean,
+) {
+  if (!editor || !intakeEditorDirty(editor)) return intakeStatus(saved);
+  const { enabled, grantId } = editor.draft;
+  return intakeStatus({ enabled, needsGrant: !grantAvailable(grantId) });
+}
 
 export function openIntakeEditor(
   editor: BoardIntakeEditor | undefined,

@@ -1,7 +1,7 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { intakeStatus, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
-import { BOARD_MAX_STAGES, type Board, type BoardStage } from "@t3tools/contracts/boards";
+import { stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
+import { BOARD_MAX_STAGES, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useId } from "react";
 import { LinearIcon } from "../Icons";
@@ -156,15 +156,17 @@ const INTAKE_STATUS = {
   on: { label: "On", variant: "success" },
 } as const;
 
+export type IntakeNodeStatus = keyof typeof INTAKE_STATUS;
+
 export function IntakeNode({
-  intake,
+  status: kind,
   match,
   landingName,
   selected,
   register,
   onSelect,
 }: {
-  intake: Board["intake"];
+  status: IntakeNodeStatus;
   match: string;
   landingName: string;
   selected: boolean;
@@ -172,7 +174,6 @@ export function IntakeNode({
   onSelect: () => void;
 }) {
   const id = useId();
-  const kind = intakeStatus(intake);
   const status = INTAKE_STATUS[kind];
   return (
     <li style={{ width: NODE_WIDTH, height: NODE_HEIGHT }}>

@@ -1,8 +1,8 @@
 import type {
-  Board,
   BoardCardJob,
   BoardCardSummary,
   BoardCardTrail,
+  BoardIntake,
   BoardSnapshot,
   BoardStage,
   CardStop,
@@ -183,7 +183,7 @@ export function boardStage(snapshot: BoardSnapshot, stageId: string) {
   return snapshot.board?.stages.find((stage) => stage.stageId === stageId);
 }
 
-export function intakeStatus(intake: Board["intake"]) {
+export function intakeStatus(intake: Pick<BoardIntake, "enabled" | "needsGrant"> | null) {
   if (!intake) return "missing";
   if (!intake.enabled) return "off";
   return intake.needsGrant ? "needs_grant" : "on";

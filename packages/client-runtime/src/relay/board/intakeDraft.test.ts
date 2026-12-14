@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { hasUnsavedBoardWork } from "./editorState.ts";
 import {
   discardIntakeDraft,
+  intakeDraftStatus,
   intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
@@ -66,6 +67,26 @@ describe("intake draft", () => {
     );
     expect(saved).toMatchObject({ error: null, draft: refreshed.draft });
     expect(intakeEditorDirty(saved)).toBe(false);
+  });
+
+  it("reports the draft's On or Off while it is edited, and the saved state otherwise", () => {
+    const granted = () => true;
+    const opened = openIntakeEditor(
+      undefined,
+      form({ ...board, intake: { ...intake, enabled: false } }),
+    );
+    expect(intakeDraftStatus({ ...intake, enabled: false }, opened, granted)).toBe("off");
+    const turnedOn = { ...opened, draft: { ...opened.draft, enabled: true } };
+    expect(intakeDraftStatus({ ...intake, enabled: false }, turnedOn, granted)).toBe("on");
+    expect(intakeDraftStatus({ ...intake, enabled: false }, turnedOn, () => false)).toBe(
+      "needs_grant",
+    );
+    expect(intakeDraftStatus({ ...intake, needsGrant: true }, undefined, granted)).toBe(
+      "needs_grant",
+    );
+    const turnedOff = { ...turnedOn, baseline: turnedOn.draft, draft: opened.draft };
+    expect(intakeDraftStatus(intake, turnedOff, granted)).toBe("off");
+    expect(intakeDraftStatus(null, undefined, granted)).toBe("missing");
   });
 
   it("names the first missing choice that keeps intake from saving", () => {
