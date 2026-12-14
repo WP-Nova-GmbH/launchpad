@@ -211,14 +211,14 @@ in Linear. Machine workflows were not carried over, and workflows that could not
 listed in the board's **Configure** tab with the reason. The board's **History** keeps the
 repository's runs from before boards readable, newest first, for everyone who can see the board.
 
-The board's **Configure** tab shows **Linear intake** and the stages as a map. Select a stage to rename
-it, edit its steps, and choose which stages its cards can move to and which of them is the default.
+In the board's **Configure** tab, select a stage to rename it, edit its steps, and choose which
+stages its cards can move to and which of them is the default.
 Reorder stages and steps by dragging them or from their menus.
 
 A stage without steps holds cards until someone moves them. A stage with steps runs them on a VM
 when a card arrives, then the agent sends the card to one of the stage's routes, or to its default
-route. New cards start in the landing stage: drag the intake arrow onto another stage, or select
-**Linear intake** and choose **Lands in**.
+route. New cards start in the landing stage. To change it, select **Linear intake** and choose
+**Lands in**.
 
 Changes to stages and intake are kept until you choose **Save** or **Discard**. Save stores them
 all, except intake settings that are still unfinished. If someone saves the board while you edit,
@@ -238,7 +238,7 @@ times. Move it or choose **Run this stage again**. Each card shows its recent mo
 agent or a person made them.
 
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
-to see its stage history, handoff notes, branch and pull request, and to continue its
+to see its timeline of stages, handoff notes, branch and pull request, and to continue its
 conversation in the VM until the card closes. When you approve a Review, choose where the card
 goes next. The default route is preselected and the agent's choice is labelled. Cards that need
 you or have stopped appear in the sidebar under **Workflow Runs**.

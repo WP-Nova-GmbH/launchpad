@@ -132,8 +132,8 @@ not change the copy.
 A single execution of a stage's steps for one card, under the definition used at its start.
 
 **Earlier run**:
-A job a repository workflow ran before boards replaced them. Earlier runs stay readable from the
-board.
+A job a repository workflow ran before boards replaced them. Earlier runs stay readable in the
+board's History tab.
 
 **Job handoff**:
 An offer of a job to the environment on its card VM, awaiting confirmation of acceptance.
