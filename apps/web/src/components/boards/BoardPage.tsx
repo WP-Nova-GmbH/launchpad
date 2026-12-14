@@ -24,7 +24,7 @@ import { BoardEditorGuard } from "./BoardEditorGuard";
 import { INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./settingsSelection";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
-import { CardPanelContainer } from "./CardPanel";
+import { CardPanelSlot } from "./CardPanel";
 import {
   ClosedCards,
   reloadClosedCards,
@@ -118,7 +118,22 @@ export function BoardPage({
   const lanes = route.view === "board" && snapshot?.board !== null;
   const full = lanes || (route.view === "settings" && !!snapshot?.board);
   return (
-    <WorkflowPageFrame width={full ? "full" : "wide"} contentClassName="gap-3 md:pt-3">
+    <WorkflowPageFrame
+      width={full ? "full" : "wide"}
+      contentClassName="gap-3 md:pt-3"
+      aside={
+        <CardPanelSlot
+          scope={scope}
+          call={call}
+          store={store}
+          cardId={route.cardId}
+          members={members}
+          organizationAdmin={organizationAdmin}
+          actions={actions}
+          onClose={route.closeCard}
+        />
+      }
+    >
       <BoardHeader
         entry={entry}
         repositories={repositories}
@@ -154,21 +169,6 @@ export function BoardPage({
       ) : state.error ? null : (
         <Spinner />
       )}
-      {route.cardId ? (
-        <CardPanelContainer
-          key={route.cardId}
-          scope={scope}
-          call={call}
-          store={store}
-          cardId={route.cardId}
-          members={members}
-          pending={actions.pendingCardIds.has(route.cardId)}
-          organizationAdmin={organizationAdmin}
-          onClose={route.closeCard}
-          onMove={actions.requestMove}
-          onRunAgain={actions.runAgain}
-        />
-      ) : null}
       {actions.dialog}
       {canEdit ? <BoardEditorGuard scope={scope} /> : null}
     </WorkflowPageFrame>
@@ -270,12 +270,18 @@ function BoardContent({
       <BoardLanes
         snapshot={snapshot}
         pendingCardIds={actions.pendingCardIds}
+        selectedCardId={route.cardId}
         onOpen={route.openCard}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
       />
       <div className="max-w-5xl">
-        <ClosedCards closed={closed} openCards={snapshot.cards} onOpen={route.openCard} />
+        <ClosedCards
+          closed={closed}
+          openCards={snapshot.cards}
+          selectedCardId={route.cardId}
+          onOpen={route.openCard}
+        />
       </div>
     </>
   );
@@ -366,6 +372,7 @@ function BoardViewSwitch({
             size="sm"
             variant={value === view ? "secondary" : "ghost"}
             aria-pressed={value === view}
+            data-board-view={value}
             onClick={() => onView(value)}
           >
             {label}

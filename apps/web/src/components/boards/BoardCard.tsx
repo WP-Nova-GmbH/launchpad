@@ -143,6 +143,7 @@ export function BoardCardTile({
   trail,
   pending,
   readOnly,
+  selected,
   registerOpen,
   onOpen,
   onMove,
@@ -154,6 +155,7 @@ export function BoardCardTile({
   trail: BoardCardTrail | undefined;
   pending: boolean;
   readOnly: boolean;
+  selected: boolean;
   registerOpen?: (node: HTMLButtonElement | null) => void;
   onOpen: () => void;
   onMove: (stage: BoardStage) => void;
@@ -173,6 +175,7 @@ export function BoardCardTile({
       aria-busy={pending}
       className={cn(
         "group relative flex flex-col gap-2 rounded-lg border bg-card p-2.5 text-card-foreground shadow-xs/5",
+        selected && "border-primary ring-2 ring-primary/16",
         (isDragging || pending) && "opacity-64",
       )}
       {...listeners}
@@ -181,6 +184,8 @@ export function BoardCardTile({
         <button
           ref={registerOpen}
           type="button"
+          data-card-id={card.cardId}
+          aria-current={selected || undefined}
           onClick={onOpen}
           aria-describedby={descriptionId}
           className="min-w-0 flex-1 cursor-pointer text-left outline-none after:absolute after:inset-0 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring"

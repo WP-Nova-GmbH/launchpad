@@ -16,6 +16,7 @@ import type {
 import type { RelayOrganizationMember } from "@t3tools/contracts/relay";
 import { EllipsisIcon, ExternalLinkIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Button } from "../ui/button";
 import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Sheet, SheetPopup } from "../ui/sheet";
@@ -27,82 +28,132 @@ import { CardNow } from "./CardNow";
 import { CardTimeline } from "./CardTimeline";
 import { CardWorkspace } from "./CardWorkspace";
 import { RetryButton } from "./RetryButton";
+import type { useCardActions } from "./useCardActions";
 
 type MoveCard = (card: BoardCardSummary, stage: BoardStage) => void;
 type RunAgain = (card: BoardCardSummary) => void;
+type CardActions = ReturnType<typeof useCardActions>;
 
-export function CardPanelContainer({
+type CardPanelProps = Parameters<typeof CardPanelContainer>[0];
+
+export function CardPanelSlot({
+  cardId,
+  ...props
+}: Omit<CardPanelProps, "cardId"> & { cardId: string | undefined }) {
+  return cardId ? <CardPanelContainer key={cardId} cardId={cardId} {...props} /> : null;
+}
+
+function CardPanelContainer({
   scope,
   call,
   store,
   cardId,
   members,
-  pending,
   organizationAdmin,
+  actions,
   onClose,
-  onMove,
-  onRunAgain,
 }: {
   scope: WorkflowScope;
   call: BoardCall;
   store: PolledStore<BoardSnapshot>;
   cardId: string;
   members: ReadonlyMap<string, RelayOrganizationMember>;
-  pending: boolean;
   organizationAdmin: boolean;
+  actions: Pick<CardActions, "pendingCardIds" | "requestMove" | "runAgain">;
   onClose: () => void;
-  onMove: MoveCard;
-  onRunAgain: RunAgain;
 }) {
+  const docked = useMediaQuery("lg");
   const cardStore = useBoardCardStore(scope, call, cardId);
   const detail = usePolled(cardStore);
   const snapshot = usePolled(store).value;
   const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
   const closing = useRef(false);
   const retrying = useInFlight();
+  const headingId = useId();
   useEffect(() => {
     if (revision !== undefined) void cardStore.invalidate();
   }, [cardStore, revision]);
+  useEffect(() => {
+    if (docked) document.getElementById(headingId)?.focus();
+  }, [docked, headingId]);
   const close = () => {
     if (closing.current) return;
     closing.current = true;
+    if (docked) focusBoardCard(cardId);
     onClose();
   };
+  const content = (
+    <CardPanel
+      scope={scope}
+      headingId={headingId}
+      detail={detail}
+      snapshot={snapshot}
+      members={members}
+      pending={actions.pendingCardIds.has(cardId)}
+      workspace={
+        detail.value ? (
+          <CardWorkspace
+            scope={scope}
+            detail={detail.value}
+            organizationAdmin={organizationAdmin}
+          />
+        ) : null
+      }
+      onClose={close}
+      onMove={actions.requestMove}
+      onRunAgain={actions.runAgain}
+      retrying={retrying.busy}
+      onRetry={() => retrying.track(() => cardStore.refresh())}
+    />
+  );
   return (
-    <Sheet open onOpenChange={(next) => (next ? undefined : close())}>
-      <SheetPopup
-        size="wide"
-        showCloseButton={false}
-        aria-label={detail.value?.card.issue.title ?? "Card"}
+    <CardPanelFrame docked={docked} headingId={headingId} onClose={close}>
+      {content}
+    </CardPanelFrame>
+  );
+}
+
+function CardPanelFrame({
+  docked,
+  headingId,
+  onClose,
+  children,
+}: {
+  docked: boolean;
+  headingId: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  if (docked)
+    return (
+      <aside
+        aria-labelledby={headingId}
+        className="flex w-88 shrink-0 flex-col border-s bg-popover"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && event.currentTarget.contains(event.target as Node))
+            onClose();
+        }}
       >
-        <CardPanel
-          scope={scope}
-          detail={detail}
-          snapshot={snapshot}
-          members={members}
-          pending={pending}
-          workspace={
-            detail.value ? (
-              <CardWorkspace
-                scope={scope}
-                detail={detail.value}
-                organizationAdmin={organizationAdmin}
-              />
-            ) : null
-          }
-          onClose={close}
-          onMove={onMove}
-          onRunAgain={onRunAgain}
-          retrying={retrying.busy}
-          onRetry={() => retrying.track(() => cardStore.refresh())}
-        />
+        {children}
+      </aside>
+    );
+  return (
+    <Sheet open onOpenChange={(next) => (next ? undefined : onClose())}>
+      <SheetPopup size="wide" showCloseButton={false} aria-labelledby={headingId}>
+        {children}
       </SheetPopup>
     </Sheet>
   );
 }
 
+function focusBoardCard(cardId: string) {
+  const card = document.querySelector<HTMLElement>(`[data-card-id="${CSS.escape(cardId)}"]`);
+  (card ?? document.querySelector<HTMLElement>('[data-board-view][aria-pressed="true"]'))?.focus();
+}
+
 function CardPanel({
   scope,
+  headingId,
   detail,
   snapshot,
   members,
@@ -115,6 +166,7 @@ function CardPanel({
   onRetry,
 }: {
   scope: WorkflowScope;
+  headingId: string;
   detail: PolledState<BoardCardDetail>;
   snapshot: BoardSnapshot | null;
   members: ReadonlyMap<string, RelayOrganizationMember>;
@@ -132,6 +184,7 @@ function CardPanel({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <CardPanelHeader
+        headingId={headingId}
         card={card}
         summary={card?.state === "open" ? summary : undefined}
         stage={stage}
@@ -173,6 +226,7 @@ function CardPanel({
 }
 
 function CardPanelHeader({
+  headingId,
   card,
   summary,
   stage,
@@ -181,6 +235,7 @@ function CardPanelHeader({
   onMove,
   onClose,
 }: {
+  headingId: string;
   card: BoardCard | undefined;
   summary: BoardCardSummary | undefined;
   stage: BoardStage | undefined;
@@ -189,7 +244,6 @@ function CardPanelHeader({
   onMove: MoveCard;
   onClose: () => void;
 }) {
-  const headingId = useId();
   const stageName = card?.state === "closed" ? "Closed" : (stage?.name ?? "");
   const trail = card ? cardRouteTrail(card, stageName, snapshot?.trails?.[card.cardId]) : null;
   return (
@@ -206,7 +260,11 @@ function CardPanelHeader({
             <ExternalLinkIcon aria-hidden className="size-3" />
           </a>
         ) : null}
-        <h2 id={headingId} className="text-lg leading-snug font-semibold wrap-anywhere">
+        <h2
+          id={headingId}
+          tabIndex={-1}
+          className="text-lg leading-snug font-semibold wrap-anywhere outline-none"
+        >
           {card ? card.issue.title : "Card"}
         </h2>
         {card ? (
