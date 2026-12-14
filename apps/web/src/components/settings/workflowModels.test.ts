@@ -14,6 +14,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import {
   workflowModelState,
+  workflowVmClaudeInstanceId,
   workflowVmCodexInstanceId,
   workflowVmModelState,
 } from "./workflowModels";
@@ -374,6 +375,55 @@ describe("Agent model picker presentation", () => {
     });
     expect(unverified.defaultDisabledReason(explicit)).toBeNull();
     expect(unverified.describeSelection(first).issue?.kind).toBe("unavailable");
+  });
+
+  it("offers the build's Claude models with one provider per stage", () => {
+    const model = (slug: string, name = slug) => ({
+      slug,
+      name,
+      isCustom: false,
+      capabilities: null,
+    });
+    const codex = {
+      defaultModel: WORKFLOW_VM_DEFAULT_CODEX_MODEL,
+      models: [model(WORKFLOW_VM_DEFAULT_CODEX_MODEL)],
+    };
+    const catalog = {
+      ...codex,
+      claude: { defaultModel: "claude-fable-5-1", models: [model("claude-fable-5-1", "Fable")] },
+    };
+    const claudeStep = {
+      ...first,
+      modelSelection: { instanceId: workflowVmClaudeInstanceId, model: "claude-fable-5-1" },
+    };
+    const defaultStep = { ...first, id: "next", title: "Next", modelSelection: null };
+    const stage: WorkflowDefinition = {
+      ...definition,
+      target: { kind: "vm", baseBranch: null },
+      steps: [claudeStep, defaultStep],
+    };
+    const state = workflowVmModelState(stage, catalog);
+    expect(state.describeSelection(claudeStep)).toEqual({
+      title: "Fable",
+      detail: "Managed Claude",
+      issue: null,
+    });
+    expect(state.issues).toEqual([
+      { stepId: "next", title: "Next", detail: "Steps in one stage use one provider." },
+    ]);
+    expect(state.defaultDisabledReason(defaultStep)).toBe("Steps in one stage use one provider.");
+    expect(
+      state.disabledReason(workflowVmCodexInstanceId, WORKFLOW_VM_DEFAULT_CODEX_MODEL, "next"),
+    ).toBe("Steps in one stage use one provider.");
+    expect(state.disabledReason(workflowVmClaudeInstanceId, "claude-fable-5-1", "next")).toBeNull();
+    expect(
+      state.disabledReason(workflowVmCodexInstanceId, WORKFLOW_VM_DEFAULT_CODEX_MODEL, first.id),
+    ).toBeNull();
+    const codexOnly = workflowVmModelState(stage, codex);
+    expect(codexOnly.describeSelection(claudeStep).issue).toEqual({
+      kind: "unavailable",
+      detail: "This runner build has no Claude models. Rebuild the runner template.",
+    });
   });
 
   it("holds VM catalog warnings until the catalog load settles", () => {

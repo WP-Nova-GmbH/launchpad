@@ -1,4 +1,4 @@
-"""Read the pinned Codex model list without a user config or credentials."""
+"""Read the pinned Codex and Claude model lists without a user config or credentials."""
 
 import json
 import os
@@ -17,10 +17,10 @@ def isolated_environment(home):
     return {"HOME": home, "CODEX_HOME": home, "PATH": "/usr/bin:/bin"}
 
 
-def read_policy(binary):
+def run_policy(command):
     with tempfile.TemporaryDirectory(prefix="launchpad-workflow-policy-") as home:
-        result = subprocess.run(
-            [binary, "__thread-vm-codex-model-policy"],
+        return subprocess.run(
+            command,
             cwd=home,
             env=isolated_environment(home),
             stdin=subprocess.DEVNULL,
@@ -28,6 +28,10 @@ def read_policy(binary):
             text=True,
             timeout=10,
         )
+
+
+def read_policy(binary):
+    result = run_policy([binary, "__thread-vm-codex-model-policy"])
     if result.returncode != 0:
         raise ModelPolicyUnavailable("Rebuild the selected VM runner to publish its Codex model catalog.")
     policy = json.loads(result.stdout)
@@ -134,12 +138,45 @@ def guest_catalog(server_binary, codex_binary):
     return {"defaultModel": policy["defaultModel"], "models": models}
 
 
+def claude_catalog(server_binary, native_manifest):
+    try:
+        with open(native_manifest) as manifest:
+            version = json.load(manifest)["version"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(version, str):
+        return None
+    result = run_policy([server_binary, "__thread-vm-claude-model-policy", "--claude-version", version])
+    if result.returncode != 0:
+        return None
+    policy = json.loads(result.stdout)
+    models = policy.get("models") if isinstance(policy, dict) else None
+    if (
+        not isinstance(models, list)
+        or policy.get("schemaVersion") != 1
+        or not all(
+            isinstance(model, dict)
+            and isinstance(model.get("slug"), str)
+            and isinstance(model.get("name"), str)
+            for model in models
+        )
+        or policy.get("defaultModel") not in [model["slug"] for model in models]
+    ):
+        raise RuntimeError("The packaged VM server returned an invalid Claude model policy")
+    return {
+        "defaultModel": policy["defaultModel"],
+        "models": [{"slug": model["slug"], "name": model["name"]} for model in models],
+    }
+
+
 if __name__ == "__main__":
     try:
-        print(json.dumps(guest_catalog(
+        catalog = guest_catalog("/opt/launchpad/server/t3", "/opt/launchpad/node/bin/codex")
+        catalog["claude"] = claude_catalog(
             "/opt/launchpad/server/t3",
-            "/opt/launchpad/node/bin/codex",
-        )))
+            "/opt/launchpad/claude-native.json",
+        )
+        print(json.dumps(catalog))
     except ModelPolicyUnavailable as error:
         print("launchpad-workflow-model-policy-unavailable", file=sys.stderr)
         print(str(error), file=sys.stderr)

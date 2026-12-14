@@ -59,6 +59,7 @@ import { makeThreadVmCancelledSetupCleanupWorker } from "./ThreadVmCancelledSetu
 import { ThreadArtifactObjectStorage } from "./ThreadArtifactObjects.ts";
 import { makeThreadArtifactTransfer } from "./ThreadArtifactTransfer.ts";
 import {
+  runnableWorkflowVmModelCatalog,
   verifiedWorkflowVmModelProof,
   WORKFLOW_VM_ISOLATION_VERSION,
 } from "./ThreadVmWorkflowModelProof.ts";
@@ -118,7 +119,7 @@ export const loadThreadVmRuntimeSettings = Effect.gen(function* () {
     templateId,
     templateBuildId,
   );
-  const workflowModelCatalog = workflowProof?.catalog;
+  const workflowModelCatalog = workflowProof && runnableWorkflowVmModelCatalog(workflowProof);
   const workflowExecutionRequested = yield* Config.Boolean(
     "RELAY_WORKFLOW_VM_EXECUTION_ENABLED",
   ).pipe(Config.withDefault(false));

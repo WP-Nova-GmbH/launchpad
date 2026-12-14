@@ -1202,8 +1202,14 @@ export function workflowZones(
 export const isAutomaticWorkflowStep = (step: WorkflowStep) =>
   (step.kind === "agent" && !step.conversation) || step.kind === "action";
 
-export const WorkflowVmModelCatalog = Schema.Struct({
+export const WorkflowVmProviderModelCatalog = Schema.Struct({
   defaultModel: TrimmedNonEmptyString,
   models: Schema.Array(ServerProviderModel),
+});
+export type WorkflowVmProviderModelCatalog = typeof WorkflowVmProviderModelCatalog.Type;
+
+export const WorkflowVmModelCatalog = Schema.Struct({
+  ...WorkflowVmProviderModelCatalog.fields,
+  claude: Schema.optional(WorkflowVmProviderModelCatalog),
 });
 export type WorkflowVmModelCatalog = typeof WorkflowVmModelCatalog.Type;

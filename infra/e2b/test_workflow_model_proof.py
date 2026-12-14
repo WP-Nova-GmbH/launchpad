@@ -2,6 +2,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -65,3 +66,54 @@ class GuestModelProofTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "did not report the packaged VM server's default"):
                 proof.guest_catalog("/guest/t3", "/guest/codex")
+
+
+class ClaudeModelProofTests(unittest.TestCase):
+    def manifest(self, content):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name, "claude-native.json")
+        path.write_text(content)
+        return str(path)
+
+    def test_asks_the_packaged_server_for_the_packaged_claude_version(self):
+        policy = {
+            "schemaVersion": 1,
+            "defaultModel": "claude-default",
+            "models": [
+                {"slug": "claude-default", "name": "Default", "extra": True},
+                {"slug": "claude-extra", "name": "Extra"},
+            ],
+        }
+        with mock.patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps(policy),
+        )) as command:
+            catalog = proof.claude_catalog("/guest/t3", self.manifest('{"version": "2.1.337"}'))
+        self.assertEqual(catalog, {
+            "defaultModel": "claude-default",
+            "models": [
+                {"slug": "claude-default", "name": "Default"},
+                {"slug": "claude-extra", "name": "Extra"},
+            ],
+        })
+        self.assertEqual(command.call_args.args[0], [
+            "/guest/t3", "__thread-vm-claude-model-policy", "--claude-version", "2.1.337",
+        ])
+
+    def test_a_build_without_the_policy_or_manifest_has_no_claude_models(self):
+        with mock.patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 1, stderr="unknown command",
+        )):
+            self.assertIsNone(proof.claude_catalog("/guest/t3", self.manifest('{"version": "2.1.337"}')))
+        with mock.patch.object(proof.subprocess, "run") as command:
+            self.assertIsNone(proof.claude_catalog("/guest/t3", "/missing/claude-native.json"))
+            self.assertIsNone(proof.claude_catalog("/guest/t3", self.manifest('{"version": 2}')))
+        command.assert_not_called()
+
+    def test_rejects_a_claude_policy_without_its_default(self):
+        policy = {"schemaVersion": 1, "defaultModel": "claude-gone", "models": [{"slug": "claude-extra", "name": "Extra"}]}
+        with mock.patch.object(proof.subprocess, "run", return_value=subprocess.CompletedProcess(
+            [], 0, stdout=json.dumps(policy),
+        )):
+            with self.assertRaisesRegex(RuntimeError, "invalid Claude model policy"):
+                proof.claude_catalog("/guest/t3", self.manifest('{"version": "2.1.337"}'))

@@ -6,6 +6,7 @@ import {
 } from "@t3tools/contracts/workflows";
 
 const codexInstanceId = defaultInstanceIdForDriver(ProviderDriverKind.make("codex"));
+const claudeInstanceId = defaultInstanceIdForDriver(ProviderDriverKind.make("claudeAgent"));
 
 /** Git short branch names without ref expressions or checkout history expansion. */
 function validBranchName(branch: string) {
@@ -28,18 +29,27 @@ export function vmWorkflowDefinitionIssue(
   catalog: WorkflowVmModelCatalog | null,
 ): string | null {
   if (baseBranch !== null && !validBranchName(baseBranch)) return "Enter a valid Git branch name.";
+  let stageInstanceId: string | null = null;
   for (const step of steps) {
     if (step.kind !== "agent") continue;
+    const stepInstanceId = step.modelSelection?.instanceId ?? codexInstanceId;
+    if (stageInstanceId !== null && stepInstanceId !== stageInstanceId)
+      return "Steps in one stage use one provider.";
+    stageInstanceId = stepInstanceId;
     if (!step.modelSelection) {
       if (catalog && !catalog.models.some(({ slug }) => slug === WORKFLOW_VM_DEFAULT_CODEX_MODEL))
         return "The workflow VM build does not support the managed default Codex model.";
       continue;
     }
     const { instanceId, model, options } = step.modelSelection;
-    if (instanceId !== codexInstanceId) return "Choose a managed Codex model for this VM workflow.";
+    if (instanceId !== codexInstanceId && instanceId !== claudeInstanceId)
+      return "Choose a managed Codex or Claude model for this VM workflow.";
     if (!catalog)
       return "This VM build has no verified model catalog. Verify its models or choose the managed default before saving.";
-    const selected = catalog.models.find((entry) => entry.slug === model);
+    const providerCatalog = instanceId === claudeInstanceId ? catalog.claude : catalog;
+    if (!providerCatalog)
+      return "This runner build has no Claude models. Rebuild the runner template.";
+    const selected = providerCatalog.models.find((entry) => entry.slug === model);
     if (!selected) return "Choose a model supported by this VM build.";
     const seen = new Set<string>();
     for (const option of options ?? []) {

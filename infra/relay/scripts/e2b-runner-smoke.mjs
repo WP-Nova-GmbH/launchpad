@@ -58,6 +58,16 @@ NodeAssert.ok(
 await requireBuildTag();
 await NodeFSP.mkdir(values.output, { mode: 0o700 });
 const proof = `launchpad-runner-${NodeCrypto.randomUUID()}`;
+const proofCatalog = ({ defaultModel, models }) => ({
+  defaultModel,
+  models: models.map(({ slug, name }) => ({
+    slug,
+    name,
+    isCustom: false,
+    ...(slug === defaultModel ? { isDefault: true } : {}),
+    capabilities: null,
+  })),
+});
 const save = (name, data) =>
   NodeFSP.writeFile(NodePath.join(values.output, name), JSON.stringify(data, null, 2) + "\n", {
     mode: 0o600,
@@ -108,19 +118,23 @@ try {
     `python3 - <<'WORKFLOW_MODEL_PROOF'\n${modelScript}\nWORKFLOW_MODEL_PROOF`,
     { user: "user", timeoutMs: 50_000 },
   );
+  const providerCatalog = Schema.Struct({
+    defaultModel: Schema.String,
+    models: Schema.Array(Schema.Struct({ slug: Schema.String, name: Schema.String })),
+  });
   const guestCatalog = Schema.decodeUnknownSync(
     Schema.fromJsonString(
       Schema.Struct({
-        defaultModel: Schema.String,
-        models: Schema.Array(
-          Schema.Struct({
-            slug: Schema.String,
-            name: Schema.String,
-          }),
-        ),
+        ...providerCatalog.fields,
+        claude: Schema.optional(Schema.NullOr(providerCatalog)),
       }),
     ),
   )(modelResult.stdout);
+  console.log(
+    guestCatalog.claude
+      ? `Claude model catalog: ${guestCatalog.claude.models.length} models.`
+      : "This runner build has no Claude model catalog.",
+  );
   if (values["workflow-isolation"]) {
     stage = "workflow-isolation";
     const isolationScript = await NodeFSP.readFile(
@@ -186,14 +200,8 @@ try {
     buildId: receipt.buildId,
     ...(values["workflow-isolation"] ? { isolationVersion: WORKFLOW_VM_ISOLATION_VERSION } : {}),
     catalog: {
-      defaultModel: guestCatalog.defaultModel,
-      models: guestCatalog.models.map(({ slug, name }) => ({
-        slug,
-        name,
-        isCustom: false,
-        ...(slug === guestCatalog.defaultModel ? { isDefault: true } : {}),
-        capabilities: null,
-      })),
+      ...proofCatalog(guestCatalog),
+      ...(guestCatalog.claude ? { claude: proofCatalog(guestCatalog.claude) } : {}),
     },
   });
   await save("result.json", {

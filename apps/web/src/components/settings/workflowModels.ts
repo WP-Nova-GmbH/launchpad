@@ -21,6 +21,10 @@ import { getCustomModelOptionsByInstance } from "../../modelSelection";
 export const workflowVmCodexInstanceId = defaultInstanceIdForDriver(
   ProviderDriverKind.make("codex"),
 );
+export const workflowVmClaudeInstanceId = defaultInstanceIdForDriver(
+  ProviderDriverKind.make("claudeAgent"),
+);
+const oneProvider = "Steps in one stage use one provider.";
 
 type AgentStep = Extract<WorkflowStep, { kind: "agent" }>;
 type ModelIssue = { kind: "unavailable" | "unverified"; detail: string };
@@ -34,26 +38,45 @@ export type WorkflowModelPresentation = {
 const unavailable = (detail: string): ModelIssue => ({ kind: "unavailable", detail });
 const unverified = (detail: string): ModelIssue => ({ kind: "unverified", detail });
 
+function vmProviderCatalog(catalog: WorkflowVmModelCatalog | null, instanceId: ProviderInstanceId) {
+  if (instanceId === workflowVmCodexInstanceId) return catalog;
+  return instanceId === workflowVmClaudeInstanceId ? catalog?.claude : undefined;
+}
+
 export function workflowVmModelState(
   definition: WorkflowDefinition,
   catalog: WorkflowVmModelCatalog | null,
   catalogLoading = false,
 ): ReturnType<typeof workflowModelState> {
   const catalogPending = !catalog && catalogLoading;
-  const disabledReason = (instanceId: ProviderInstanceId, model: string): string | null => {
+  const first = definition.steps.find((step) => step.kind === "agent");
+  const stageInstanceId = first?.modelSelection?.instanceId ?? workflowVmCodexInstanceId;
+  const disabledReason = (
+    instanceId: ProviderInstanceId,
+    model: string,
+    stepId?: string,
+  ): string | null => {
+    if (stepId !== undefined && stepId !== first?.id && instanceId !== stageInstanceId)
+      return oneProvider;
     if (!catalog)
       return "A verified VM model catalog is required to keep this model. Select the managed default before saving, or refresh once the catalog is available.";
-    if (instanceId !== workflowVmCodexInstanceId) return "Choose a managed Codex model.";
-    if (!catalog.models.some((entry) => entry.slug === model))
+    if (instanceId !== workflowVmCodexInstanceId && instanceId !== workflowVmClaudeInstanceId)
+      return "Choose a managed Codex or Claude model.";
+    const providerCatalog = vmProviderCatalog(catalog, instanceId);
+    if (!providerCatalog)
+      return "This runner build has no Claude models. Rebuild the runner template.";
+    if (!providerCatalog.models.some((entry) => entry.slug === model))
       return "Choose a model supported by this VM build.";
     return null;
   };
+  const defaultStepIssue = (step: AgentStep) =>
+    step.id !== first?.id && stageInstanceId !== workflowVmCodexInstanceId ? oneProvider : null;
   const issues = definition.steps.flatMap((step) => {
-    if (catalogPending || step.kind !== "agent" || !step.modelSelection) return [];
-    const { instanceId, model, options } = step.modelSelection;
-    const detail =
-      disabledReason(instanceId, model) ??
-      (options?.length ? "Choose a model without saved options." : null);
+    if (catalogPending || step.kind !== "agent") return [];
+    const detail = step.modelSelection
+      ? (disabledReason(step.modelSelection.instanceId, step.modelSelection.model, step.id) ??
+        (step.modelSelection.options?.length ? "Choose a model without saved options." : null))
+      : defaultStepIssue(step);
     return detail ? [{ stepId: step.id, title: step.title, detail }] : [];
   });
   // Start resolves the managed default from the runtime's model slug.
@@ -69,17 +92,23 @@ export function workflowVmModelState(
           ? unavailable("This VM build does not support the managed default Codex model.")
           : null,
   };
+  const describeDefault = (step: AgentStep): WorkflowModelPresentation => {
+    const issue = defaultStepIssue(step);
+    return issue ? { ...defaultPresentation, issue: unavailable(issue) } : defaultPresentation;
+  };
   const describeSelection = (step: AgentStep): WorkflowModelPresentation => {
-    if (!step.modelSelection) return defaultPresentation;
+    if (!step.modelSelection) return describeDefault(step);
     const { instanceId, model, options } = step.modelSelection;
-    const managedCodex = instanceId === workflowVmCodexInstanceId;
+    const managed =
+      instanceId === workflowVmCodexInstanceId || instanceId === workflowVmClaudeInstanceId;
     const title =
-      (managedCodex && catalog?.models.find(({ slug }) => slug === model)?.name) || model;
+      vmProviderCatalog(catalog, instanceId)?.models.find(({ slug }) => slug === model)?.name ??
+      model;
     const detail =
-      disabledReason(instanceId, model) ??
+      disabledReason(instanceId, model, step.id) ??
       (options?.length ? "Choose a model without saved options." : null);
-    const issue = !managedCodex
-      ? unavailable("Workflow VMs use managed Codex models.")
+    const issue = !managed
+      ? unavailable("Workflow VMs use managed Codex or Claude models.")
       : catalogPending
         ? null
         : !catalog
@@ -87,25 +116,31 @@ export function workflowVmModelState(
           : detail
             ? unavailable(detail)
             : null;
-    return { title, detail: managedCodex ? "Managed Codex" : null, issue };
+    const detailLabel =
+      instanceId === workflowVmClaudeInstanceId ? "Managed Claude" : "Managed Codex";
+    return { title, detail: managed ? detailLabel : null, issue };
   };
   return {
     entries: [],
     modelOptions: new Map(),
     anchor: undefined,
-    first: definition.steps.find((step) => step.kind === "agent"),
+    first,
     effectiveSelection: (step) => step.modelSelection,
     describeSelection,
-    describeDefault: () => defaultPresentation,
-    defaultDisabledReason: () =>
-      defaultPresentation.issue?.kind === "unavailable" ? defaultPresentation.issue.detail : null,
+    describeDefault,
+    defaultDisabledReason: (step) => {
+      const issue = describeDefault(step).issue;
+      return issue?.kind === "unavailable" ? issue.detail : null;
+    },
     disabledReason,
     triggerLabel: (step) => {
       const selection = step.modelSelection;
       if (!selection) return "Managed default";
       if (!catalog) return selection.model + " (Unverified)";
       const label =
-        catalog.models.find((entry) => entry.slug === selection.model)?.name ?? selection.model;
+        vmProviderCatalog(catalog, selection.instanceId)?.models.find(
+          (entry) => entry.slug === selection.model,
+        )?.name ?? selection.model;
       return issues.some((issue) => issue.stepId === step.id) ? label + " (Unavailable)" : label;
     },
     issues,

@@ -66,7 +66,7 @@ const definitionIssue = Effect.fnUntraced(function* (
   if (settings?.workflowExecutionEnabled !== true)
     return "Workflow VMs are not available on this relay yet.";
   if (!settings.workflowModelCatalog)
-    return "Verify the workflow VM build and its Codex models before stages can run.";
+    return "Verify the workflow VM build and its models before stages can run.";
   const { target, steps } = workflow.definition;
   if (target.kind !== "vm") return "This stage's workflow does not run on a VM.";
   return (

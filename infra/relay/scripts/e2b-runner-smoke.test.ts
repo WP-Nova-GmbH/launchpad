@@ -88,7 +88,9 @@ async function fixture(arch?: "arm64" | "amd64") {
            stdout: command.includes('runner-build-tag') ? input.receipt.buildTag + '\\n'
              : command.includes('WORKFLOW_ISOLATION_PROOF') ? JSON.stringify(input.checks)
              : command.includes('WORKFLOW_MODEL_PROOF') ? JSON.stringify({
-                 defaultModel: 'gpt-6-astra', models: [{ slug: 'gpt-6-astra', name: 'GPT-6 Astra' }] })
+                 defaultModel: 'gpt-6-astra', models: [{ slug: 'gpt-6-astra', name: 'GPT-6 Astra' }],
+                 claude: { defaultModel: 'claude-fable-5-1',
+                   models: [{ slug: 'claude-fable-5-1', name: 'Claude Fable 5.1' }] } })
              : JSON.stringify({ architecture: input.guestArchitecture ?? 'aarch64' }),
          }) }};
        }
@@ -226,7 +228,15 @@ describe("workflow isolation publication", () => {
       expect(result.status, result.stderr).toBe(0);
       expect(cleanup.publishedBeforeCleanup).toBe(false);
       expect(await test.readPublished()).toMatchObject({
+        schemaVersion: 3,
         isolationVersion: 5,
+        catalog: {
+          defaultModel: "gpt-6-astra",
+          claude: {
+            defaultModel: "claude-fable-5-1",
+            models: [{ slug: "claude-fable-5-1", isDefault: true, capabilities: null }],
+          },
+        },
         buildId: "fixture-build",
         templateRef: "fixture:build-00000000-0000-4000-8000-000000000001",
       });
