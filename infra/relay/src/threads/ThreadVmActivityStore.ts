@@ -11,6 +11,13 @@ import { lockThreadVmPolicy, writeThreadVmIdleDeadline } from "./ThreadVmPolicy.
 
 type Activity = "busy" | "idle" | "unknown";
 
+const backupHeldThreadRecently = (sql: PgClient, allocationId: string) => sql`EXISTS (
+  SELECT 1 FROM relay_thread_vm_backups x WHERE x.allocation_id = ${allocationId}
+    AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_pauses p WHERE p.backup_operation_id = x.operation_id)
+    AND (x.source_reopened_at >= clock_timestamp() - interval '2 minutes'
+      OR (x.source_reopened_at IS NULL AND (x.phase IN ('pending','creating') OR x.source_receipt IS NOT NULL
+        OR (x.phase = 'failed' AND x.capture_started_at IS NULL)))))`;
+
 /** Inspection revisions prevent a delayed idle reply from erasing newer work. */
 export function makeThreadVmActivityStore(sql: PgClient) {
   const requireRunning = Effect.fnUntraced(function* (allocationId: string, allowWorkflow = false) {
@@ -53,8 +60,8 @@ export function makeThreadVmActivityStore(sql: PgClient) {
         yield* ensure(allocationId);
         const [row] = yield* sql<{ revision: number }>`UPDATE relay_thread_vm_activity
           SET revision = revision + 1,
-          idle_since = CASE WHEN activity = 'idle' AND observed_at >= clock_timestamp() - interval '2 minutes'
-            THEN idle_since ELSE NULL END,
+          idle_since = CASE WHEN (activity = 'idle' AND observed_at >= clock_timestamp() - interval '2 minutes')
+            OR ${backupHeldThreadRecently(sql, allocationId)} THEN idle_since ELSE NULL END,
           activity = 'unknown', observed_at = clock_timestamp(), inactive_work_ids='[]'::jsonb
           WHERE allocation_id = ${allocationId}
             AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_pauses x
@@ -88,7 +95,9 @@ export function makeThreadVmActivityStore(sql: PgClient) {
           background_revision = ${backgroundRevision},
           idle_since = CASE WHEN ${input.activity} = 'idle' THEN
             CASE WHEN background_revision IS DISTINCT FROM ${backgroundRevision}::text
-              THEN clock_timestamp() ELSE COALESCE(idle_since, clock_timestamp()) END ELSE NULL END
+              THEN clock_timestamp() ELSE COALESCE(idle_since, clock_timestamp()) END
+            WHEN ${input.activity} = 'unknown' AND ${backupHeldThreadRecently(sql, input.allocationId)}
+              THEN idle_since ELSE NULL END
           WHERE allocation_id = ${input.allocationId} AND revision = ${input.revision}
             AND activity = 'unknown'
             AND observed_at >= clock_timestamp() - interval '2 minutes'
