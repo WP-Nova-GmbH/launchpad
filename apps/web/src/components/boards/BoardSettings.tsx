@@ -14,7 +14,7 @@ import { useLocation } from "@tanstack/react-router";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import { BoardEditor } from "./BoardEditor";
 import type { SelectSettings, SettingsSelection } from "./settingsSelection";
-import { BoardIntakeSettings, useIntakeSources } from "./BoardIntakeSettings";
+import { useIntakeSources } from "./BoardIntakeSettings";
 import type { BoardCall } from "./boardHooks";
 
 export const BOARD_INTAKE_TARGET = "board-intake-settings";
@@ -82,16 +82,8 @@ export function BoardSettings({
         selection={selection}
         onSelect={onSelect}
         intake={{
-          grantAvailable: (grantId) =>
-            !intakeSources.snapshot ||
-            intakeSources.grants.some(({ grant }) => grant.grantId === grantId),
-          render: (frame) => (
-            <BoardIntakeSettings
-              frame={{ ...frame, scope, heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading } }}
-              board={board}
-              sources={intakeSources}
-            />
-          ),
+          sources: intakeSources,
+          heading: { id: BOARD_INTAKE_TARGET, ref: intakeHeading },
         }}
       />
       {board.leftOutWorkflows?.length ? (

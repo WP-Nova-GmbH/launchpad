@@ -35,7 +35,7 @@ import {
   type DragKind,
 } from "./BoardMapNodes";
 import { INTAKE_NODE_FIELD } from "./fieldKeys";
-import { INTAKE_NODE } from "./settingsSelection";
+import type { SelectSettings } from "./settingsSelection";
 import type { RegisterField, RequestFocus } from "./useFieldFocus";
 
 const NODE_GAP = 44;
@@ -240,11 +240,11 @@ type BoardMapProps = {
   intake: Board["intake"];
   intakeMatch: string;
   openCards: ReadonlyMap<string, number>;
-  selectedNode: string;
+  selectedStageId: string | null;
   problemStageId: string | null;
   disabled: boolean;
   fields: { registerField: RegisterField; requestFocus: RequestFocus };
-  onSelect: (node: string) => Promise<void>;
+  onSelect: SelectSettings;
   onChange: (draft: BoardDraft) => void;
 };
 
@@ -253,7 +253,7 @@ function MapNodes({
   intake,
   intakeMatch,
   openCards,
-  selectedNode,
+  selectedStageId,
   problemStageId,
   disabled,
   fields,
@@ -262,16 +262,17 @@ function MapNodes({
   top,
 }: BoardMapProps & { top: number }) {
   const names = new Map(draft.stages.map((stage) => [stage.stageId, stage.name]));
-  const shared = { draft, disabled, ...fields, onSelect, onChange };
+  const selectStage = (stageId: string) => onSelect({ kind: "stage", stageId, stepId: null });
+  const shared = { draft, disabled, ...fields, onSelect: selectStage, onChange };
   return (
     <ol aria-label="Board map" className={styles.nodes} style={{ top, left: EDGE, gap: NODE_GAP }}>
       <IntakeNode
         intake={intake}
         match={intakeMatch}
         landingName={stageDisplayName(names.get(draft.landingStageId) ?? "")}
-        selected={selectedNode === INTAKE_NODE}
+        selected={selectedStageId === null}
         register={(node) => fields.registerField(INTAKE_NODE_FIELD, node)}
-        onSelect={() => void onSelect(INTAKE_NODE)}
+        onSelect={() => void onSelect({ kind: "intake" })}
       />
       <SortableContext
         items={draft.stages.map((stage) => stage.stageId)}
@@ -289,7 +290,11 @@ function MapNodes({
               stage={stage}
               description={stageDescription(stage, names, facts)}
               facts={facts}
-              menu={{ ...shared, openCards: facts.count, selected: selectedNode === stage.stageId }}
+              menu={{
+                ...shared,
+                openCards: facts.count,
+                selected: selectedStageId === stage.stageId,
+              }}
             />
           );
         })}

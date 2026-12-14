@@ -21,7 +21,7 @@ import { WorkflowPageFrame } from "../workflows/WorkflowPageFrame";
 import { WorkflowRepositorySwitcher } from "../workflows/WorkflowRepositoryPicker";
 import { useWorkflowClient } from "../workflows/workflowState";
 import { BoardEditorGuard } from "./BoardEditorGuard";
-import { INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./settingsSelection";
+import { settingsSearch, settingsSelectionOf, type SelectSettings } from "./settingsSelection";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
 import { CardPanelSlot } from "./CardPanel";
@@ -85,12 +85,9 @@ function useBoardRoute(
     openedOnBoard && router.history.canGoBack()
       ? router.history.back()
       : go(view === "board" ? {} : { view }, { replace: true });
-  const select: SelectSettings = ({ node, step }) =>
-    go(
-      { view: "settings", ...(node ? { node } : {}), ...(step ? { step } : {}) },
-      { replace: true, resetScroll: false },
-    );
-  const selection: SettingsSelection = { node: search.node, step: search.step };
+  const select: SelectSettings = (selection) =>
+    go({ view: "settings", ...settingsSearch(selection) }, { replace: true, resetScroll: false });
+  const selection = settingsSelectionOf(search);
   return { cardId: search.cardId, view, selection, go, select, openCard, closeCard };
 }
 
@@ -255,7 +252,7 @@ function BoardContent({
         snapshot={snapshot}
         selection={route.selection}
         onSelect={route.select}
-        onTargetHandled={() => void route.select({ node: INTAKE_NODE })}
+        onTargetHandled={() => void route.select({ kind: "intake" })}
       />
     );
   return (
@@ -264,7 +261,10 @@ function BoardContent({
         snapshot={snapshot}
         organizationAdmin={organizationAdmin}
         onSettings={() =>
-          route.go({ view: "settings", node: INTAKE_NODE }, { hash: BOARD_INTAKE_TARGET })
+          route.go(
+            { view: "settings", ...settingsSearch({ kind: "intake" }) },
+            { hash: BOARD_INTAKE_TARGET },
+          )
         }
       />
       <BoardLanes

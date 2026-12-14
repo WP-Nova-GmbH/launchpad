@@ -8,20 +8,22 @@ import {
   type BoardDraftProblem,
   type BoardEditor as BoardEditorEntry,
   type IntakeForm,
+  type IntakeFormProblem,
   type PolledStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
-import type { Board, BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
-import type { ReactNode } from "react";
+import type { Board, BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
+import type { ComponentProps, ReactNode } from "react";
 import { workflowVmModelState } from "../settings/workflowModels";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
 import { BoardBaseBranch } from "./BoardBaseBranch";
+import { BoardIntakeSettings } from "./BoardIntakeSettings";
 import type { BoardCall } from "./boardHooks";
 import { BoardSaveBar, useBoardSave } from "./BoardSaveBar";
 import { useBoardEditorEntry, type BoardEditorChange } from "./editorEntries";
-import { useBoardIntake, type BoardIntake } from "./intakeNames";
+import { useBoardIntake } from "./intakeNames";
 import { BoardMap } from "./BoardMap";
 import {
   BASE_BRANCH_FIELDS,
@@ -34,13 +36,14 @@ import { saveProblemOf, type SaveProblem } from "./saveProblem";
 import { StageFlow } from "./StageFlow";
 import { stageDefinition } from "./stageSteps";
 import {
-  INTAKE_NODE,
   resolvedSelection,
   type SelectSettings,
   type SettingsSelection,
 } from "./settingsSelection";
 import { useFieldFocus, type FieldFocus } from "./useFieldFocus";
 import { useVmModels, VmModelsError, type VmModels } from "./vmModels";
+
+type IntakeSettingsProps = ComponentProps<typeof BoardIntakeSettings>;
 
 const draftProblem = (draft: BoardDraft, models: VmModels) =>
   boardDraftProblem(
@@ -63,7 +66,10 @@ function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
   return counts;
 }
 
-type Selection = { readonly stageId: string | null; readonly stepId: string | null };
+const grantAvailable =
+  ({ snapshot, grants }: IntakeSettingsProps["sources"]) =>
+  (grantId: string) =>
+    !snapshot || grants.some(({ grant }) => grant.grantId === grantId);
 
 function selectionActions(
   draft: BoardDraft,
@@ -71,15 +77,15 @@ function selectionActions(
   onSelect: SelectSettings,
   fields: FieldFocus,
 ) {
-  const select = (next: Selection) =>
-    onSelect({ node: next.stageId ?? undefined, step: next.stepId ?? undefined });
+  const selectStage = (stageId: string, stepId: string | null = null) =>
+    onSelect({ kind: "stage", stageId, stepId });
   const showProblem = (shown: BoardDraftProblem) => {
     const focus = () => fields.requestFocus(...problemFields(shown));
     if (!shown.stageId) return focus();
-    void select({ stageId: shown.stageId, stepId: shown.stepId }).then(focus);
+    void selectStage(shown.stageId, shown.stepId).then(focus);
   };
   const showIntake = (field: keyof IntakeForm) =>
-    void onSelect({ node: INTAKE_NODE }).then(() =>
+    void onSelect({ kind: "intake" }).then(() =>
       fields.requestFocus(intakeField(field), INTAKE_NODE_FIELD),
     );
   const selected = resolvedSelection(draft, selection);
@@ -89,7 +95,25 @@ function selectionActions(
       ...(selected.stage ? [stageField(selected.stage.stageId, "select")] : []),
       INTAKE_NODE_FIELD,
     );
-  return { selected, select, showProblem, showIntake, returnFocus };
+  return { selected, selectStage, showProblem, showIntake, returnFocus };
+}
+
+function editorProblems(
+  entry: BoardEditorEntry,
+  models: VmModels,
+  intakeProblem: IntakeFormProblem | null,
+  actions: ReturnType<typeof selectionActions>,
+) {
+  const problem = draftProblem(entry.draft, models);
+  const changed = boardEditorDirty(entry);
+  return {
+    shown: changed && !entry.latest && !entry.error ? problem : null,
+    save: saveProblemOf(
+      { problem: !entry.saving && changedBoard(entry) ? problem : null, changed },
+      intakeProblem,
+      { problem: actions.showProblem, intake: actions.showIntake },
+    ),
+  };
 }
 
 type BoardEditorProps = {
@@ -101,12 +125,8 @@ type BoardEditorProps = {
   selection: SettingsSelection;
   onSelect: SelectSettings;
   intake: {
-    grantAvailable: (grantId: string) => boolean;
-    render: (frame: {
-      landing: { draft: BoardDraft; disabled: boolean; onChange: (draft: BoardDraft) => void };
-      fields: FieldFocus;
-      intake: BoardIntake;
-    }) => ReactNode;
+    sources: IntakeSettingsProps["sources"];
+    heading: IntakeSettingsProps["frame"]["heading"];
   };
 };
 
@@ -118,42 +138,39 @@ export function BoardEditor(props: BoardEditorProps) {
   const intake = useBoardIntake(scope, board);
   const saveState = useBoardSave({
     ...props,
-    intakeGrantAvailable: props.intake.grantAvailable,
+    intakeGrantAvailable: grantAvailable(props.intake.sources),
     entry,
     change,
   });
   if (!entry) return <Spinner />;
   const { draft } = entry;
-  const { saving } = saveState;
-  const problem = draftProblem(draft, vmModels);
-  const boardDirty = boardEditorDirty(entry);
-  const shownProblem = boardDirty && !entry.latest && !entry.error ? problem : null;
   const actions = selectionActions(draft, selection, onSelect, fields);
-  const edit = (next: BoardDraft) =>
-    change((current) => ({ ...current, draft: next, error: null }));
-  const saveProblem = saveProblemOf(
-    { problem: !entry.saving && changedBoard(entry) ? problem : null, changed: boardDirty },
-    saveState.intakeProblem,
-    { problem: actions.showProblem, intake: actions.showIntake },
-  );
+  const problems = editorProblems(entry, vmModels, saveState.intakeProblem, actions);
+  const { stage, stepId } = actions.selected;
   const openCards = openCardCounts(cards);
-  const shared = { draft, openCards, disabled: saving, fields, onChange: edit };
+  const editing = {
+    draft,
+    disabled: saveState.saving,
+    onChange: (next: BoardDraft) => change((current) => ({ ...current, draft: next, error: null })),
+  };
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
         <BoardBaseBranch
           baseBranch={draft.baseBranch}
-          disabled={saving}
+          disabled={editing.disabled}
           registerField={fields.registerField}
-          onChange={(branch) => edit(setBaseBranch(draft, branch))}
+          onChange={(branch) => editing.onChange(setBaseBranch(draft, branch))}
         />
         <BoardMap
-          {...shared}
+          {...editing}
+          openCards={openCards}
+          fields={fields}
           intake={board.intake}
           intakeMatch={intake.match}
-          selectedNode={actions.selected.node}
-          problemStageId={shownProblem?.stageId ?? null}
-          onSelect={(node) => onSelect({ node })}
+          selectedStageId={stage?.stageId ?? null}
+          problemStageId={problems.shown?.stageId ?? null}
+          onSelect={onSelect}
         />
       </div>
       <BoardForm
@@ -161,25 +178,32 @@ export function BoardEditor(props: BoardEditorProps) {
         change={change}
         vmModels={vmModels}
         saveState={saveState}
-        problem={saveProblem}
+        problem={problems.save}
         returnFocus={actions.returnFocus}
       >
-        {actions.selected.stage ? (
-          <StagePanel
-            {...shared}
+        {stage ? (
+          <StageFlow
+            key={stage.stageId}
             organizationId={scope.organizationId}
-            problem={shownProblem}
+            stage={stage}
+            selectedStepId={stepId}
+            problem={problems.shown?.stageId === stage.stageId ? problems.shown : null}
             vmModels={vmModels}
-            stage={actions.selected.stage}
-            stepId={actions.selected.stepId}
-            onSelect={actions.select}
+            edit={{
+              ...editing,
+              ...fields,
+              openCards: openCards.get(stage.stageId) ?? 0,
+              selected: true,
+              onSelect: actions.selectStage,
+            }}
+            onSelectStep={(next) => actions.selectStage(stage.stageId, next)}
           />
         ) : (
-          props.intake.render({
-            landing: { draft, disabled: saving, onChange: edit },
-            fields,
-            intake,
-          })
+          <BoardIntakeSettings
+            frame={{ scope, landing: editing, fields, intake, heading: props.intake.heading }}
+            board={board}
+            sources={props.intake.sources}
+          />
         )}
       </BoardForm>
     </div>
@@ -240,53 +264,6 @@ function BoardForm({
         }}
       />
     </form>
-  );
-}
-
-function StagePanel({
-  organizationId,
-  draft,
-  openCards,
-  problem,
-  vmModels,
-  stage,
-  stepId,
-  disabled,
-  fields,
-  onSelect,
-  onChange,
-}: {
-  organizationId: string;
-  draft: BoardDraft;
-  openCards: ReadonlyMap<string, number>;
-  problem: BoardDraftProblem | null;
-  vmModels: VmModels;
-  stage: BoardStage;
-  stepId: string | null;
-  disabled: boolean;
-  fields: FieldFocus;
-  onSelect: (selection: Selection) => Promise<void>;
-  onChange: (draft: BoardDraft) => void;
-}) {
-  return (
-    <StageFlow
-      key={stage.stageId}
-      organizationId={organizationId}
-      stage={stage}
-      selectedStepId={stepId}
-      problem={problem?.stageId === stage.stageId ? problem : null}
-      vmModels={vmModels}
-      edit={{
-        draft,
-        openCards: openCards.get(stage.stageId) ?? 0,
-        disabled,
-        selected: true,
-        ...fields,
-        onSelect: (stageId) => onSelect({ stageId, stepId: null }),
-        onChange,
-      }}
-      onSelectStep={(stepId) => onSelect({ stageId: stage.stageId, stepId })}
-    />
   );
 }
 
