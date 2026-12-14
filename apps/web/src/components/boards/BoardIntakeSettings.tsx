@@ -1,4 +1,5 @@
 import {
+  landingStage,
   setLandingStage,
   stageDisplayName,
   type BoardDraft,
@@ -37,8 +38,7 @@ type PanelFrame = IntakeFrame & { readonly inProgressName: string | undefined };
 
 function IntakeLayout({ frame, children }: { frame: PanelFrame; children: ReactNode }) {
   const { form, names } = frame.intake;
-  const { draft } = frame.landing;
-  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  const landing = landingStage(frame.landing.draft);
   return (
     <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
       <IntakeFlow
@@ -306,7 +306,7 @@ function LandsIn({
   onChange: (draft: BoardDraft) => void;
 }) {
   const id = useId();
-  const landing = draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+  const landing = landingStage(draft);
   return (
     <div className="grid gap-1.5">
       <Label id={id}>Lands in</Label>

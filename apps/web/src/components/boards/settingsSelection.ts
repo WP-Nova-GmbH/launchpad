@@ -1,4 +1,4 @@
-import type { BoardDraft } from "@t3tools/client-runtime/relay/board";
+import { landingStage, type BoardDraft } from "@t3tools/client-runtime/relay/board";
 
 const INTAKE_NODE = "intake";
 
@@ -29,7 +29,7 @@ export function resolvedSelection(draft: BoardDraft, selection: SettingsSelectio
   const { stageId, stepId: step } = selection;
   const stage =
     draft.stages.find((entry) => entry.stageId === stageId) ??
-    draft.stages.find((entry) => entry.stageId === draft.landingStageId) ??
+    landingStage(draft) ??
     draft.stages[0];
   const stepId = step && stage?.steps.some((entry) => entry.id === step) ? step : null;
   return { stage: stage ?? null, stepId };

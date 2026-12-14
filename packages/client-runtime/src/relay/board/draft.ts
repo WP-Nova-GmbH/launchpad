@@ -201,6 +201,9 @@ export const setDefaultRoute = (draft: BoardDraft, stageId: string, routeId: str
     stage.routes.includes(routeId) ? { ...stage, defaultRoute: routeId } : stage,
   );
 
+export const landingStage = (draft: BoardDraft) =>
+  draft.stages.find((stage) => stage.stageId === draft.landingStageId);
+
 export const setLandingStage = (draft: BoardDraft, stageId: string): BoardDraft =>
   draft.landingStageId !== stageId && draft.stages.some((stage) => stage.stageId === stageId)
     ? { ...draft, landingStageId: stageId }
