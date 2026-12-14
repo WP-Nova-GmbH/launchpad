@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
+import { claudeVmGatewayReady } from "../jobs/WorkflowVmClaude.ts";
 import {
   makeThreadVmCodexAuthStore,
   type ThreadVmCodexAuthIdentity,
@@ -41,9 +42,7 @@ export const requireVmProviderAdmission = Effect.fn("relay.thread_vm.provider_ad
     if (instance === "codex")
       return yield* makeThreadVmCodexAuthStore(sql).requireAcknowledged(identity);
     if (instance !== "claudeAgent") return yield* tenancyNotFound("thread_not_found");
-    const gateway =
-      yield* sql`SELECT 1 FROM relay_claude_vm_gateways WHERE organization_id=${identity.organizationId}
-        AND status<>'disconnected' FOR SHARE`;
-    if (!gateway.length) return yield* new ClaudeVmGatewayError({ reason: "not_connected" });
+    if (!(yield* claudeVmGatewayReady(sql, identity.organizationId, true)))
+      return yield* new ClaudeVmGatewayError({ reason: "not_connected" });
   },
 );

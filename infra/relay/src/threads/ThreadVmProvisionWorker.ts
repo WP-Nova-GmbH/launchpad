@@ -13,6 +13,7 @@ import type {
 import { sealThreadVmTrafficAccessToken } from "./ThreadVmIngressToken.ts";
 import { makeThreadVmProvisionStore } from "./ThreadVmProvisionStore.ts";
 import { withPreparingWorkflowVm } from "./ThreadVmWorkflowAccess.ts";
+import { claudeVmGatewayReady } from "../jobs/WorkflowVmClaude.ts";
 import type { RelayInternalError, RelayTenancyNotFoundError } from "@t3tools/contracts/relay";
 import type { RelayDb } from "../db.ts";
 import type { LinearWorkflowConfiguration } from "../Config.ts";
@@ -264,6 +265,16 @@ export function makeThreadVmProvisionWorker(
                       yield* store.returnWorkflowReservation({
                         ...claim,
                         errorCode: "workflow_codex_unavailable",
+                      });
+                      return false;
+                    }
+                    if (
+                      scope.claude &&
+                      !(yield* claudeVmGatewayReady(sql, scope.organizationId, true))
+                    ) {
+                      yield* store.returnWorkflowReservation({
+                        ...claim,
+                        errorCode: "workflow_claude_unavailable",
                       });
                       return false;
                     }

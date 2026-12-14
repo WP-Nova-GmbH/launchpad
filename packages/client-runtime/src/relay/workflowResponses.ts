@@ -72,6 +72,10 @@ const workflowVmRecoveryCopy = {
     title: "Waiting for a Codex connection",
     message: "Reconnect this run’s original Codex account to continue.",
   },
+  waiting_claude: {
+    title: "Waiting for Claude for VMs",
+    message: "Connect Claude for VMs for this organization to continue.",
+  },
   resuming: {
     title: "Resuming workflow VM",
     message: "The response will be applied when the VM is ready.",
@@ -102,6 +106,7 @@ export function workflowVmRecoveryDisplay(
     pending:
       recovery.state === "waiting_capacity" ||
       recovery.state === "waiting_codex" ||
+      recovery.state === "waiting_claude" ||
       recovery.state === "resuming" ||
       recovery.state === "restoring",
     warning: recovery.state === "recovery_error",

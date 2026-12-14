@@ -114,6 +114,7 @@ export const queueReasonText: Record<WorkflowQueueReason["code"], string> = {
   vm_limit_disabled: "Ask an organization admin to raise the Workflow VMs limit to start this run.",
   vm_execution_disabled: "Workflow VM execution is disabled on this relay. The run will wait.",
   vm_waiting_codex: "Reconnect the organization's Codex account to start this run.",
+  vm_waiting_claude: "Waiting for Claude for VMs. Ask an admin to connect it.",
   vm_codex_replaced:
     "The original Codex connection was replaced. Cancel this run and start a new one.",
   vm_target_changed:

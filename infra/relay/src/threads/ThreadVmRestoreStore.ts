@@ -18,7 +18,7 @@ import type { makeThreadArtifactObjects } from "./ThreadArtifactObjects.ts";
 import { makeThreadNativeCheckpointStore } from "./ThreadNativeCheckpointStore.ts";
 import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
 import {
-  lockReadyWorkflowVmCodexConnection,
+  lockReadyWorkflowVmProviders,
   makeThreadVmCapacityStore,
 } from "./ThreadVmCapacityStore.ts";
 import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
@@ -480,11 +480,7 @@ export function makeThreadVmRestoreStore(
     if (!row.workflowCheckpoint) return false;
     if (job?.jobId !== row.workflowCheckpoint.jobId)
       return yield* conflict("Workflow restore ownership changed.");
-    const ready = yield* lockReadyWorkflowVmCodexConnection(
-      sql,
-      job.organizationId,
-      job.record.vmAdmission?.codexConnectionId ?? null,
-    );
+    const ready = yield* lockReadyWorkflowVmProviders(sql, job);
     const [current] = yield* sql`SELECT 1 FROM relay_thread_vm_restores
       WHERE operation_id=${row.operationId} AND claim_id=${row.claimId} AND claim_until>clock_timestamp()`;
     if (!current) return yield* conflict("Restore worker claim expired or changed.");

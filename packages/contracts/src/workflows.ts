@@ -584,6 +584,7 @@ export const WorkflowQueueReason = Schema.Struct({
     "vm_limit_disabled",
     "vm_execution_disabled",
     "vm_waiting_codex",
+    "vm_waiting_claude",
     "vm_codex_replaced",
     "vm_target_changed",
   ]),
@@ -781,6 +782,7 @@ export const WorkflowVmRecovery = Schema.Struct({
     "saved",
     "waiting_capacity",
     "waiting_codex",
+    "waiting_claude",
     "resuming",
     "restoring",
     "recovery_error",
@@ -813,6 +815,7 @@ export const RepositoryWorkflowJob = Schema.Struct({
   vmAdmission: Schema.optional(
     Schema.Struct({
       codexConnectionId: TrimmedNonEmptyString,
+      claude: Schema.optionalKey(Schema.Boolean),
       /** Written by older relays only; access no longer depends on env secrets. */
       hasSecrets: Schema.optionalKey(Schema.Boolean),
     }),

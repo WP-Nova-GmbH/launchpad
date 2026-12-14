@@ -6,6 +6,7 @@ import { lockOpenCardConversation } from "../boards/CardVmSql.ts";
 import { RelayDb } from "../db.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import { readWorkflowVmBinding } from "../jobs/WorkflowVmBinding.ts";
+import { workflowVmClaudeGatewayReadySql } from "../jobs/WorkflowVmClaude.ts";
 import { lockWorkflowVmCheckpoint } from "../jobs/WorkflowVmCheckpoint.ts";
 import { requireWorkflowVmFollowUpActor } from "../jobs/WorkflowVmFollowUpAccess.ts";
 import { makeE2BThreadVmCompute } from "../machines/E2BThreadVmCompute.ts";
@@ -40,6 +41,7 @@ export type WorkflowVmFollowUpView =
       readonly state:
         | "waiting_capacity"
         | "waiting_codex"
+        | "waiting_claude"
         | "resuming"
         | "restoring"
         | "expired"
@@ -53,6 +55,16 @@ const waitingForCodex = {
   state: "waiting_codex",
   detail: "Reconnect the run’s original Codex account in Organization settings to continue.",
 } as const;
+const waitingForClaude = {
+  state: "waiting_claude",
+  detail: "Connect Claude for VMs in Organization settings to continue.",
+} as const;
+const waitingForProvider = (source: Pick<Source, "codexState">) =>
+  source.codexState === "reconnect"
+    ? waitingForCodex
+    : source.codexState === "claude"
+      ? waitingForClaude
+      : null;
 const codexReplaced = {
   state: "unavailable",
   canRetry: false,
@@ -131,7 +143,7 @@ interface Source {
   readonly pauseUnconfirmed: boolean;
   readonly awaitingReopen: boolean;
   readonly capacityState: string | null;
-  readonly codexState: "ready" | "reconnect" | "replaced";
+  readonly codexState: "ready" | "reconnect" | "claude" | "replaced";
   readonly restorePhase: string | null;
   readonly restoreIssue: "restore" | "deletion" | "catalog_retry" | RestoreFailure | null;
   readonly reclaimOperationId: string | null;
@@ -169,7 +181,8 @@ const lockSource = Effect.fnUntraced(function* (sql: PgClient, input: WorkflowVm
         AND pause.phase IN ('cancelled','completed') AND pause.source_reopened_at IS NULL
         AND a.state='running') AS "awaitingReopen",
       CASE WHEN x.connection_id IS NULL THEN 'replaced'
-        WHEN ${workflowVmCodexConnectionReady(sql)} THEN 'ready' ELSE 'reconnect' END AS "codexState",
+        WHEN NOT (${workflowVmCodexConnectionReady(sql)}) THEN 'reconnect'
+        WHEN NOT ${workflowVmClaudeGatewayReadySql(sql)} THEN 'claude' ELSE 'ready' END AS "codexState",
       restore.phase AS "restorePhase",f.reclaim_operation_id AS "reclaimOperationId",
       CASE WHEN restore.error_code='boot_deletion_unconfirmed' THEN 'deletion'
         WHEN restore.error_code='snapshot_unconfirmed' THEN 'catalog_retry'
@@ -254,7 +267,8 @@ const pendingState = (source: Source): Exclude<WorkflowVmFollowUpView, { state: 
     source.restorePhase
   ) {
     if (source.codexState === "replaced") return codexReplaced;
-    if (source.codexState === "reconnect") return waitingForCodex;
+    const providerWait = waitingForProvider(source);
+    if (providerWait) return providerWait;
   }
   if (source.restoreIssue === "catalog_retry") return retryingSnapshot;
   if (source.capacityState === "waiting") return waiting;
@@ -304,7 +318,8 @@ export const readWorkflowVmFollowUp = Effect.fn("relay.workflow_vm.follow_up.rea
         const live = yield* readRunning(sql, input, source.generation);
         if (live) {
           if (source.codexState === "replaced") return codexReplaced;
-          if (source.codexState === "reconnect") return waitingForCodex;
+          const providerWait = waitingForProvider(source);
+          if (providerWait) return providerWait;
           return (yield* hasReboundWorkflowCheckpoint(sql, live.binding))
             ? ({ state: "running", binding: live.binding } as const)
             : restoring;
@@ -348,7 +363,8 @@ export const openWorkflowVmFollowUp = Effect.fn("relay.workflow_vm.follow_up.ope
             ON CONFLICT(job_id) DO UPDATE SET allocation_id=excluded.allocation_id,generation=excluded.generation,
               open_until=excluded.open_until,operation_id=NULL,actor_user_id=excluded.actor_user_id,requested_at=NULL`;
           yield* makeThreadVmActivityStore(sql).recordWork(source.allocationId);
-          if (source.codexState === "reconnect") return waitingForCodex;
+          const providerWait = waitingForProvider(source);
+          if (providerWait) return providerWait;
           return { state: "running", live } as const;
         }
         if (source.allocationState === "paused" && source.allocationId) {
@@ -359,7 +375,7 @@ export const openWorkflowVmFollowUp = Effect.fn("relay.workflow_vm.follow_up.ope
             ON CONFLICT(job_id) DO UPDATE SET operation_id=excluded.operation_id,actor_user_id=excluded.actor_user_id,
               allocation_id=excluded.allocation_id,generation=excluded.generation,requested_at=excluded.requested_at,open_until=NULL`;
           yield* makeThreadVmResumeStore(sql).requestWorkflowFollowUp(source.threadId, input.jobId);
-          return source.codexState === "reconnect" ? waitingForCodex : waiting;
+          return waitingForProvider(source) ?? waiting;
         }
         if (
           !source.allocationId &&
@@ -385,7 +401,7 @@ export const openWorkflowVmFollowUp = Effect.fn("relay.workflow_vm.follow_up.ope
             VALUES (${input.jobId},${operationId},${input.userId},${allocationId},${source.generation},clock_timestamp())
             ON CONFLICT(job_id) DO UPDATE SET operation_id=excluded.operation_id,actor_user_id=excluded.actor_user_id,
               allocation_id=excluded.allocation_id,generation=excluded.generation,requested_at=excluded.requested_at,open_until=NULL`;
-          return source.codexState === "reconnect" ? waitingForCodex : waiting;
+          return waitingForProvider(source) ?? waiting;
         }
         return pendingState(source);
       }),

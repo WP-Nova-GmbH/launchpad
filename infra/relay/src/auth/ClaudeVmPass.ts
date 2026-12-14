@@ -17,6 +17,7 @@ export const ClaudeVmPassClaims = Schema.Struct({
   environmentId: TrimmedNonEmptyString,
   credentialId: TrimmedNonEmptyString,
   scope: RelayThreadVmCredentialScope,
+  jobId: Schema.optionalKey(TrimmedNonEmptyString),
 });
 export type ClaudeVmPassClaims = typeof ClaudeVmPassClaims.Type;
 
@@ -48,6 +49,7 @@ export const signClaudeVmPass = Effect.fn("relay.claude_vm_pass.sign")(function*
       environmentId: claims.environmentId,
       credentialId: claims.credentialId,
       scope: claims.scope,
+      ...(claims.jobId === undefined ? {} : { jobId: claims.jobId }),
     },
   });
   return { pass, expiresAt: DateTime.formatIso(DateTime.makeUnsafe(expiresAt * 1000)) };

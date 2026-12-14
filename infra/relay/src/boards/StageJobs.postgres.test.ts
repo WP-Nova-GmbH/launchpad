@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import type { WorkflowOrigin } from "@t3tools/contracts";
+import { ProviderInstanceId, type WorkflowOrigin } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import type { SqlError } from "effect/unstable/sql/SqlError";
 import { RelayDb } from "../db.ts";
@@ -96,6 +96,27 @@ const admit = Effect.fnUntraced(function* (request: StageJobRequest) {
   const sql = (yield* RelayDb).$client;
   return yield* sql.withTransaction(insertStageJob(sql, request, prepared));
 });
+
+const claudeModel = {
+  slug: "claude-fable-5-2",
+  name: "Fable",
+  isCustom: false,
+  capabilities: null,
+};
+const claudeSettings = {
+  ...vmSettings,
+  workflowModelCatalog: {
+    ...vmSettings.workflowModelCatalog!,
+    claude: { defaultModel: claudeModel.slug, models: [claudeModel] },
+  },
+};
+const claudeStep = {
+  id: "work",
+  kind: "agent",
+  title: "Work",
+  instruction: "Do the work",
+  modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: claudeModel.slug },
+} as const;
 
 const jobCount = Effect.gen(function* () {
   const sql = (yield* RelayDb).$client;
@@ -195,6 +216,43 @@ describe.skipIf(!databaseUrl)("stage jobs (PostgreSQL)", () => {
         }),
       ).toBe("The workflow VM build does not support the managed default Codex model.");
     }),
+  );
+
+  it.effect("a Claude stage waits for Claude for VMs and pins it on the job", () =>
+    withStages(
+      Effect.gen(function* () {
+        const { board, implement, done, request } = yield* stageRequest;
+        const [todo] = board.stages;
+        if (!todo) throw new Error("The board has a landing stage.");
+        yield* resave(board, [todo, { ...implement, steps: [claudeStep] }, done], todo.stageId);
+        const sql = (yield* RelayDb).$client;
+        const outcome = yield* admit(request);
+        expect(outcome.kind === "refused" && outcome.reason).toBe(
+          "Connect Claude for VMs for this organization before Claude stages can run.",
+        );
+        yield* sql`INSERT INTO relay_claude_vm_gateways
+            (organization_id,status,error_code,base_url,token_sealed,token_hint,updated_at)
+          VALUES ('org','failing','unreachable','https://gateway.test','sealed','hint','2026')`;
+        const prepared = yield* prepareStageJob(request);
+        if (prepared.kind !== "prepared") throw new Error("A failing gateway still admits.");
+        yield* sql`UPDATE relay_claude_vm_gateways SET status='disconnected',error_code=NULL,
+          base_url=NULL,token_sealed=NULL,token_hint=NULL`;
+        expect((yield* sql.withTransaction(insertStageJob(sql, request, prepared))).kind).toBe(
+          "retry",
+        );
+        expect(yield* jobCount).toBe(0);
+        yield* sql`UPDATE relay_claude_vm_gateways SET status='connected',
+          base_url='https://gateway.test',token_sealed='sealed',token_hint='hint'`;
+        const admitted = yield* admit(request);
+        if (admitted.kind !== "admitted")
+          throw new Error(`Expected admission, got ${admitted.kind}`);
+        expect(admitted.job.record.vmAdmission).toEqual({
+          codexConnectionId: "codex",
+          claude: true,
+        });
+      }),
+      claudeSettings,
+    ),
   );
 
   it.effect("retries later when the stage changed meanwhile", () =>

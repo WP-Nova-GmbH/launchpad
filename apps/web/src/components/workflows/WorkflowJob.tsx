@@ -2,6 +2,10 @@ import layout from "./workflowRunLayout.module.css";
 import { SavedWorkflowResults } from "./SavedWorkflowResults";
 import { WorkflowVmFollowUpButton } from "./WorkflowVmFollowUpButton";
 import {
+  isWorkflowVmProviderWait,
+  WorkflowVmProviderSettingsLink,
+} from "./WorkflowVmProviderSettingsLink";
+import {
   ActivityIcon,
   ArrowLeftIcon,
   ArrowUpRightIcon,
@@ -23,7 +27,6 @@ import {
   PlayIcon,
   RefreshCwIcon,
   RotateCwIcon,
-  Settings2Icon,
   TerminalIcon,
   SquareIcon,
 } from "lucide-react";
@@ -127,7 +130,6 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { OrganizationSkillTextarea } from "./OrganizationSkillTextarea";
 import { sameOrganizationSkills } from "@t3tools/client-runtime/organizationSkillMentions";
 import { Textarea } from "../ui/textarea";
-import { searchableSetting } from "../settings/settingsSearch";
 import { WorkflowProgress } from "./WorkflowProgress";
 import { WorkflowConversationQuestion } from "./WorkflowConversationQuestion";
 import {
@@ -1542,22 +1544,10 @@ export function WorkflowJob({
       savedResultsAction={savedResultsAction}
     />
   ) : null;
+  const vmRecoveryState = selectedJob.vmRecovery?.state;
   const vmRecoveryActions =
-    selectedJob.vmRecovery?.state === "waiting_codex" && organizationAdmin ? (
-      <Button
-        variant="outline"
-        size="sm"
-        render={
-          <Link
-            ref={recoverySettingsLink}
-            to="/settings/organization"
-            hash={searchableSetting("organization-codex-vms").id}
-          />
-        }
-      >
-        <Settings2Icon aria-hidden />
-        Open Codex for VMs
-      </Button>
+    isWorkflowVmProviderWait(vmRecoveryState) && organizationAdmin ? (
+      <WorkflowVmProviderSettingsLink waiting={vmRecoveryState} linkRef={recoverySettingsLink} />
     ) : selectedJob.vmRecovery?.state === "recovery_error" &&
       !composingFeedback &&
       savedWorkflowThreadState(selectedJob) === "available" ? (

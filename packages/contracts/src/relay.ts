@@ -4717,6 +4717,7 @@ export const RelayWorkflowVmFollowUp = Schema.Union([
     state: Schema.Literals([
       "waiting_capacity",
       "waiting_codex",
+      "waiting_claude",
       "resuming",
       "restoring",
       "expired",

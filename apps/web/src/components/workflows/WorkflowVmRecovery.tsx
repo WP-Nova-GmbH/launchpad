@@ -43,6 +43,13 @@ const recoveryTasks = {
     warning: true,
     icon: UnlinkIcon,
   },
+  waiting_claude: {
+    title: "Connect Claude to continue",
+    message:
+      "An organization admin needs to connect Claude for VMs. Recovery continues automatically.",
+    warning: true,
+    icon: UnlinkIcon,
+  },
   resuming: {
     title: "Resuming workflow VM",
     message: "The run continues when the VM is ready.",

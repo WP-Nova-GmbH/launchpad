@@ -2,11 +2,12 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import {
-  lockReadyWorkflowVmCodexConnection,
+  lockReadyWorkflowVmProviders,
   makeThreadVmCapacityStore,
   workflowVmCodexConnectionReady,
 } from "./ThreadVmCapacityStore.ts";
 import { releaseThreadNativeCheckpointOperation } from "./ThreadNativeCheckpointStore.ts";
+import { workflowVmClaudeGatewayReadySql } from "../jobs/WorkflowVmClaude.ts";
 import type { ThreadVmCaptureSourceReceipt } from "../machines/E2BNativeSnapshotReceipt.ts";
 import { acknowledgeThreadVmPauseBackup } from "./ThreadVmPauseStore.ts";
 import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
@@ -634,13 +635,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
           !followUp
         )
           return yield* conflict("The workflow checkpoint no longer permits this wake.");
-        if (
-          !(yield* lockReadyWorkflowVmCodexConnection(
-            sql,
-            job.organizationId,
-            job.record.vmAdmission?.codexConnectionId ?? null,
-          ))
-        )
+        if (!(yield* lockReadyWorkflowVmProviders(sql, job)))
           return yield* conflict("The original workflow Codex connection is unavailable.");
       }
       return;
@@ -733,15 +728,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
           const park = response?.responseId === claim.operationId || followUp !== null;
           if (park && response?.checkpointDispatch) return false;
           yield* requireActive(claim);
-          if (
-            park &&
-            (yield* lockReadyWorkflowVmCodexConnection(
-              sql,
-              job.organizationId,
-              job.record.vmAdmission?.codexConnectionId ?? null,
-            ))
-          )
-            return false;
+          if (park && (yield* lockReadyWorkflowVmProviders(sql, job))) return false;
           const [row] =
             yield* sql`UPDATE relay_thread_vm_capacity c SET state=${park ? "waiting" : "released"}
             FROM relay_thread_vm_allocations a,relay_thread_vm_resumes r
@@ -857,7 +844,8 @@ export function makeThreadVmResumeStore(sql: PgClient) {
           AND r.operation_id=c.operation_id AND r.phase='waiting' AND r.claim_id=${claim.claimId}
           AND j.job_id=${claim.workflowJobId} AND (${!workflowEnabled} OR NOT EXISTS (
             SELECT 1 FROM relay_codex_vm_connections x WHERE x.organization_id=j.organization_id
-              AND x.connection_id=j.record#>>'{vmAdmission,codexConnectionId}' AND ${workflowVmCodexConnectionReady(sql)}))`;
+              AND x.connection_id=j.record#>>'{vmAdmission,codexConnectionId}' AND ${workflowVmCodexConnectionReady(sql)})
+            OR NOT ${workflowVmClaudeGatewayReadySql(sql)})`;
     yield* sql`UPDATE relay_thread_vm_resumes SET claim_id = NULL, claim_until = NULL,
       retry_at = clock_timestamp() + ${awaitingGuest ? 5 : 60} * interval '1 second'
       WHERE allocation_id = ${claim.allocationId} AND operation_id = ${claim.operationId}

@@ -50,7 +50,11 @@ export const vmPrerequisites = Effect.gen(function* () {
 const vmTables = Effect.gen(function* () {
   const sql = (yield* RelayDb).$client;
   const fs = yield* FileSystem.FileSystem;
-  for (const name of ["20260819121924_amused_blue_blade", "20261028130056_codex_vm_connections"]) {
+  for (const name of [
+    "20260819121924_amused_blue_blade",
+    "20261028130056_codex_vm_connections",
+    "20261207144550_claude_vm_gateways",
+  ]) {
     const path = new URL(`../../migrations/postgres/${name}/migration.sql`, import.meta.url)
       .pathname;
     for (const statement of (yield* fs.readFileString(path)).split("--> statement-breakpoint"))

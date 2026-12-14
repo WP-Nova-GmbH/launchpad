@@ -200,6 +200,7 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
     errorCode:
       | "workflow_disabled"
       | "workflow_codex_unavailable"
+      | "workflow_claude_unavailable"
       | "workflow_template_unverified"
       | WorkflowSourceBlocker;
   }) {
