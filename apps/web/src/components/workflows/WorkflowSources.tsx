@@ -219,7 +219,7 @@ export function RepositorySources({
   );
 }
 
-export function RepositorySourcesPanel({
+function RepositorySourcesPanel({
   repositoryId,
   state,
   showRefresh = true,

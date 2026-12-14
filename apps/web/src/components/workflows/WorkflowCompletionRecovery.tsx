@@ -21,13 +21,13 @@ export interface WorkflowRecovery {
   stepId?: string;
 }
 
-export function workflowSaveFailureDetail(detail: string | null | undefined) {
+function workflowSaveFailureDetail(detail: string | null | undefined) {
   return detail
     ?.replace(/^(Could not save the result\. )?Retry saving( to continue)?\.$/, "")
     .replace(/ Retry saving( to continue)?\.$/, "");
 }
 
-export function workflowFinalCheckDetail(detail: string | null | undefined) {
+function workflowFinalCheckDetail(detail: string | null | undefined) {
   return detail
     ?.replace(
       /^Result verification could not finish\. Retry approval\.$/,

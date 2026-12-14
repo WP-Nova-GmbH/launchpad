@@ -37,8 +37,6 @@ import {
   type JobGateStep,
 } from "../workflow.ts";
 
-export { jobBranchName } from "@t3tools/shared/workflowStorage";
-
 function lastAssistantText(thread: OrchestrationThread): string | null {
   for (let index = thread.messages.length - 1; index >= 0; index -= 1) {
     const message = thread.messages[index];

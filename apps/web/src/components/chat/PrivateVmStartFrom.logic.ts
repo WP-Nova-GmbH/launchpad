@@ -77,11 +77,7 @@ export function remoteBranchExists(
   return remoteBranchNames(refs, remoteName).includes(branch);
 }
 
-export function newBranchProblem(
-  name: string,
-  remoteName: string,
-  taken: boolean | null,
-): string | null {
+function newBranchProblem(name: string, remoteName: string, taken: boolean | null): string | null {
   if (name.length === 0) return "Enter a name for the new branch.";
   if (!isBranchName(name)) return "Enter a valid Git branch name.";
   if (taken === null) return "Checking the branch name…";

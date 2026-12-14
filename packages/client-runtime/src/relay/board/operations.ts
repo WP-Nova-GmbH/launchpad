@@ -39,7 +39,7 @@ function appendTrailVisit(
   };
 }
 
-export function applyMovedCard(snapshot: BoardSnapshot, card: BoardCard): BoardSnapshot {
+function applyMovedCard(snapshot: BoardSnapshot, card: BoardCard): BoardSnapshot {
   const stage = snapshot.board?.stages.find(({ stageId }) => stageId === card.stageId);
   const cards = [
     ...snapshot.cards.filter(({ cardId }) => cardId !== card.cardId),
@@ -55,7 +55,7 @@ export function applyMovedCard(snapshot: BoardSnapshot, card: BoardCard): BoardS
   return { ...snapshot, cards, trails: { ...snapshot.trails, [card.cardId]: trail } };
 }
 
-export function applyRerunCard(snapshot: BoardSnapshot, card: BoardCard): BoardSnapshot {
+function applyRerunCard(snapshot: BoardSnapshot, card: BoardCard): BoardSnapshot {
   const cards = snapshot.cards.map((current) =>
     current.cardId === card.cardId ? { ...card, job: null } : current,
   );

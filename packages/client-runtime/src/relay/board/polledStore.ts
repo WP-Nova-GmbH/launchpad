@@ -17,7 +17,7 @@ export interface PolledStore<A> {
   readonly watch: () => () => void;
 }
 
-export const BOARD_POLL_INTERVAL = "5 seconds";
+const BOARD_POLL_INTERVAL = "5 seconds";
 
 export function createPolledStore<A>(
   read: (signal: AbortSignal) => Promise<A>,

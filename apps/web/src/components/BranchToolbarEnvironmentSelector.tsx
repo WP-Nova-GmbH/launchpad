@@ -18,7 +18,7 @@ import {
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
 export const PRIVATE_VM_DRAFT_TARGET = "new-private-vm";
-export const PRIVATE_VM_DRAFT_LABEL = "New private VM";
+const PRIVATE_VM_DRAFT_LABEL = "New private VM";
 
 export interface PrivateVmDraftOption {
   readonly selected: boolean;

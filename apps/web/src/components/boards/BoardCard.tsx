@@ -41,7 +41,7 @@ const jobBadgeVariants = {
   cancelled: "secondary",
 } as const satisfies Record<BoardJobState, string>;
 
-export function BoardJobBadge({ card }: { card: Pick<BoardCardSummary, "job" | "stop"> }) {
+function BoardJobBadge({ card }: { card: Pick<BoardCardSummary, "job" | "stop"> }) {
   const state = cardJobState(card);
   if (!state) return null;
   return (
@@ -116,7 +116,7 @@ export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen?: 
   );
 }
 
-export function CardStopLine({ stop, onOpen }: { stop: CardStop | null; onOpen: () => void }) {
+function CardStopLine({ stop, onOpen }: { stop: CardStop | null; onOpen: () => void }) {
   if (!stop) return null;
   return (
     <Tooltip>

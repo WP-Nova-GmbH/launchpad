@@ -147,12 +147,6 @@ export function EnvFilesImportButton(scope: Scope) {
   );
 }
 
-export function EnvFilesSheet({ scope, ...state }: { readonly scope: Scope } & SheetState) {
-  const { getToken, userId } = useAuth();
-  if (scope.accountId !== userId) return null;
-  return <ScopedEnvFilesSheet key={scopeKey(scope)} scope={scope} getToken={getToken} {...state} />;
-}
-
 function ScopedEnvFilesSheet({
   scope,
   getToken,

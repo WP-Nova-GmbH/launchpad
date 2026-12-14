@@ -1,7 +1,7 @@
 import type { BoardAttentionCard, BoardAttentionList, CardStop } from "@t3tools/contracts/boards";
 import { WAITING_FOR_YOU } from "./selectors.ts";
 
-export const attentionStopReasons: Record<CardStop["reason"], string> = {
+const attentionStopReasons: Record<CardStop["reason"], string> = {
   job_failed: "Failed",
   job_cancelled: "Cancelled",
   route_invalid: "Invalid route",

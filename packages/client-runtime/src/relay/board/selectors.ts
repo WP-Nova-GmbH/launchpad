@@ -61,7 +61,7 @@ const waitingStatuses = new Set<BoardCardJob["status"]>([
   "waiting_capacity",
 ]);
 
-export const boardJobEnded = (job: Pick<BoardCardJob, "status"> | null) =>
+const boardJobEnded = (job: Pick<BoardCardJob, "status"> | null) =>
   job === null || endedStatuses.has(job.status);
 
 export function boardJobState(job: BoardCardJob | null): BoardJobState | null {
@@ -112,7 +112,7 @@ export interface RouteTrail {
   readonly earlier: number;
 }
 
-export const trailTone = (by: VisitEntry["by"], stopped: boolean): TrailTone =>
+const trailTone = (by: VisitEntry["by"], stopped: boolean): TrailTone =>
   stopped ? "stop" : by === "linear" ? "neutral" : by;
 
 export function cardRouteTrail(
@@ -247,7 +247,7 @@ export function visitEntryLabel(entry: VisitEntry, personName: (userId: string) 
   return entry.reason ? `Moved by an agent: ${entry.reason}` : "Moved by an agent";
 }
 
-export const HANDOFF_NOTE_PREVIEW = 280;
+const HANDOFF_NOTE_PREVIEW = 280;
 
 export const handoffNotePreview = (note: string) =>
   note.length > HANDOFF_NOTE_PREVIEW ? `${note.slice(0, HANDOFF_NOTE_PREVIEW).trimEnd()}…` : null;
