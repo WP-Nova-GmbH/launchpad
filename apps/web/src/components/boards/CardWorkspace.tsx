@@ -16,9 +16,9 @@ export function CardWorkspace({
   if (!workspace) return null;
   const conversationJobId = detail.card.state === "open" ? workspace.conversationJobId : null;
   return (
-    <section aria-labelledby="card-workspace" className="flex flex-col gap-2">
-      <h3 id="card-workspace" className="text-sm font-medium">
-        Workspace
+    <section aria-labelledby="card-work" className="flex flex-col gap-2">
+      <h3 id="card-work" className="text-sm font-medium">
+        Work
       </h3>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground text-sm">
         <span className="inline-flex items-center gap-1.5">

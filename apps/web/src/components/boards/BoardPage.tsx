@@ -1,7 +1,7 @@
 import { intakeNotice, type PolledStore } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import { BOARD_SNAPSHOT_CARD_LIMIT, type BoardSnapshot } from "@t3tools/contracts/boards";
-import type { RelayOrganizationMember, RelayRepositorySummary } from "@t3tools/contracts/relay";
+import type { RelayRepositorySummary } from "@t3tools/contracts/relay";
 import {
   Link,
   useLocation,
@@ -11,7 +11,7 @@ import {
   type HistoryState,
 } from "@tanstack/react-router";
 import { ArrowLeftIcon } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { Button } from "../ui/button";
 import { RefreshIcon } from "../ui/refresh-icon";
 import { Spinner } from "../ui/spinner";
@@ -24,8 +24,7 @@ import { BoardEditorGuard } from "./BoardEditorGuard";
 import { INTAKE_NODE, type SelectSettings, type SettingsSelection } from "./settingsSelection";
 import { BOARD_INTAKE_TARGET, BoardSettings } from "./BoardSettings";
 import { BoardLanes } from "./BoardLanes";
-import { CardDrawer } from "./CardDrawer";
-import { CardWorkspace } from "./CardWorkspace";
+import { CardPanelContainer } from "./CardPanel";
 import {
   ClosedCards,
   reloadClosedCards,
@@ -36,7 +35,6 @@ import { cardOpenedOnBoard } from "./boardNavigation";
 import { NoBoard } from "./CreateBoard";
 import { EarlierRuns } from "./EarlierRuns";
 import {
-  useBoardCardStore,
   useBoardStore,
   useInFlight,
   useOrganizationMembers,
@@ -157,7 +155,7 @@ export function BoardPage({
         <Spinner />
       )}
       {route.cardId ? (
-        <CardDrawerContainer
+        <CardPanelContainer
           key={route.cardId}
           scope={scope}
           call={call}
@@ -442,67 +440,5 @@ function BoardNotices({
         </WorkflowAlert>
       ) : null}
     </>
-  );
-}
-
-function CardDrawerContainer({
-  scope,
-  call,
-  store,
-  cardId,
-  members,
-  pending,
-  organizationAdmin,
-  onClose,
-  onMove,
-  onRunAgain,
-}: {
-  scope: WorkflowScope;
-  call: BoardCall;
-  store: PolledStore<BoardSnapshot>;
-  cardId: string;
-  members: ReadonlyMap<string, RelayOrganizationMember>;
-  pending: boolean;
-  organizationAdmin: boolean;
-  onClose: () => void;
-  onMove: Parameters<typeof CardDrawer>[0]["onMove"];
-  onRunAgain: Parameters<typeof CardDrawer>[0]["onRunAgain"];
-}) {
-  const cardStore = useBoardCardStore(scope, call, cardId);
-  const detail = usePolled(cardStore);
-  const snapshot = usePolled(store).value;
-  const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
-  const closing = useRef(false);
-  const retrying = useInFlight();
-  useEffect(() => {
-    if (revision !== undefined) void cardStore.invalidate();
-  }, [cardStore, revision]);
-  return (
-    <CardDrawer
-      scope={scope}
-      open
-      detail={detail}
-      snapshot={snapshot}
-      members={members}
-      pending={pending}
-      workspace={
-        detail.value ? (
-          <CardWorkspace
-            scope={scope}
-            detail={detail.value}
-            organizationAdmin={organizationAdmin}
-          />
-        ) : null
-      }
-      onClose={() => {
-        if (closing.current) return;
-        closing.current = true;
-        onClose();
-      }}
-      onMove={onMove}
-      onRunAgain={onRunAgain}
-      retrying={retrying.busy}
-      onRetry={() => retrying.track(() => cardStore.refresh())}
-    />
   );
 }

@@ -1,0 +1,276 @@
+import {
+  boardStage,
+  cardRouteTrail,
+  moveTargets,
+  type PolledState,
+  type PolledStore,
+} from "@t3tools/client-runtime/relay/board";
+import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
+import type {
+  BoardCard,
+  BoardCardDetail,
+  BoardCardSummary,
+  BoardSnapshot,
+  BoardStage,
+} from "@t3tools/contracts/boards";
+import type { RelayOrganizationMember } from "@t3tools/contracts/relay";
+import { EllipsisIcon, ExternalLinkIcon, XIcon } from "lucide-react";
+import { useEffect, useId, useRef, type ReactNode } from "react";
+import { Button } from "../ui/button";
+import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import { Sheet, SheetPopup } from "../ui/sheet";
+import { Spinner } from "../ui/spinner";
+import { WorkflowAlert } from "../workflows/WorkflowAlert";
+import { RouteTrailView } from "./BoardCard";
+import { useBoardCardStore, useInFlight, usePolled, type BoardCall } from "./boardHooks";
+import { CardNow } from "./CardNow";
+import { CardTimeline } from "./CardTimeline";
+import { CardWorkspace } from "./CardWorkspace";
+import { RetryButton } from "./RetryButton";
+
+type MoveCard = (card: BoardCardSummary, stage: BoardStage) => void;
+type RunAgain = (card: BoardCardSummary) => void;
+
+export function CardPanelContainer({
+  scope,
+  call,
+  store,
+  cardId,
+  members,
+  pending,
+  organizationAdmin,
+  onClose,
+  onMove,
+  onRunAgain,
+}: {
+  scope: WorkflowScope;
+  call: BoardCall;
+  store: PolledStore<BoardSnapshot>;
+  cardId: string;
+  members: ReadonlyMap<string, RelayOrganizationMember>;
+  pending: boolean;
+  organizationAdmin: boolean;
+  onClose: () => void;
+  onMove: MoveCard;
+  onRunAgain: RunAgain;
+}) {
+  const cardStore = useBoardCardStore(scope, call, cardId);
+  const detail = usePolled(cardStore);
+  const snapshot = usePolled(store).value;
+  const revision = snapshot?.cards.find((card) => card.cardId === cardId)?.revision;
+  const closing = useRef(false);
+  const retrying = useInFlight();
+  useEffect(() => {
+    if (revision !== undefined) void cardStore.invalidate();
+  }, [cardStore, revision]);
+  const close = () => {
+    if (closing.current) return;
+    closing.current = true;
+    onClose();
+  };
+  return (
+    <Sheet open onOpenChange={(next) => (next ? undefined : close())}>
+      <SheetPopup
+        size="wide"
+        showCloseButton={false}
+        aria-label={detail.value?.card.issue.title ?? "Card"}
+      >
+        <CardPanel
+          scope={scope}
+          detail={detail}
+          snapshot={snapshot}
+          members={members}
+          pending={pending}
+          workspace={
+            detail.value ? (
+              <CardWorkspace
+                scope={scope}
+                detail={detail.value}
+                organizationAdmin={organizationAdmin}
+              />
+            ) : null
+          }
+          onClose={close}
+          onMove={onMove}
+          onRunAgain={onRunAgain}
+          retrying={retrying.busy}
+          onRetry={() => retrying.track(() => cardStore.refresh())}
+        />
+      </SheetPopup>
+    </Sheet>
+  );
+}
+
+function CardPanel({
+  scope,
+  detail,
+  snapshot,
+  members,
+  pending,
+  workspace,
+  onClose,
+  onMove,
+  onRunAgain,
+  retrying,
+  onRetry,
+}: {
+  scope: WorkflowScope;
+  detail: PolledState<BoardCardDetail>;
+  snapshot: BoardSnapshot | null;
+  members: ReadonlyMap<string, RelayOrganizationMember>;
+  pending: boolean;
+  workspace: ReactNode;
+  onClose: () => void;
+  onMove: MoveCard;
+  onRunAgain: RunAgain;
+  retrying: boolean;
+  onRetry: () => void;
+}) {
+  const card = detail.value?.card;
+  const summary = snapshot?.cards.find(({ cardId }) => cardId === card?.cardId);
+  const stage = snapshot && card ? boardStage(snapshot, card.stageId) : undefined;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <CardPanelHeader
+        card={card}
+        summary={card?.state === "open" ? summary : undefined}
+        stage={stage}
+        snapshot={snapshot}
+        pending={pending}
+        onMove={onMove}
+        onClose={onClose}
+      />
+      <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pb-6">
+        {detail.error ? (
+          <WorkflowAlert
+            title="Could not load this card"
+            actions={<RetryButton busy={retrying} onRetry={onRetry} />}
+          >
+            {detail.error}
+          </WorkflowAlert>
+        ) : null}
+        {!detail.value ? (
+          detail.error ? null : (
+            <Spinner />
+          )
+        ) : (
+          <>
+            <CardNow
+              scope={scope}
+              card={detail.value.card}
+              summary={summary}
+              stage={stage}
+              pending={pending}
+              onRunAgain={onRunAgain}
+            />
+            {workspace}
+            <CardTimeline scope={scope} visits={detail.value.visits} members={members} />
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CardPanelHeader({
+  card,
+  summary,
+  stage,
+  snapshot,
+  pending,
+  onMove,
+  onClose,
+}: {
+  card: BoardCard | undefined;
+  summary: BoardCardSummary | undefined;
+  stage: BoardStage | undefined;
+  snapshot: BoardSnapshot | null;
+  pending: boolean;
+  onMove: MoveCard;
+  onClose: () => void;
+}) {
+  const headingId = useId();
+  const stageName = card?.state === "closed" ? "Closed" : (stage?.name ?? "");
+  const trail = card ? cardRouteTrail(card, stageName, snapshot?.trails?.[card.cardId]) : null;
+  return (
+    <header className="flex items-start gap-1 px-5 pt-4 pb-3">
+      <div className="min-w-0 flex-1">
+        {card ? (
+          <a
+            href={card.issue.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 text-xs text-muted-foreground underline-offset-4 hover:underline"
+          >
+            {card.issue.identifier}
+            <ExternalLinkIcon aria-hidden className="size-3" />
+          </a>
+        ) : null}
+        <h2 id={headingId} className="text-lg leading-snug font-semibold wrap-anywhere">
+          {card ? card.issue.title : "Card"}
+        </h2>
+        {card ? (
+          <div className="mt-1 flex items-center gap-2 text-sm text-muted-foreground">
+            <span>{stageName}</span>
+            {trail && summary ? <RouteTrailView trail={trail} /> : null}
+          </div>
+        ) : null}
+      </div>
+      {summary && snapshot ? (
+        <CardMoveMenu
+          summary={summary}
+          targets={moveTargets(snapshot, summary)}
+          pending={pending}
+          onMove={onMove}
+        />
+      ) : null}
+      <Button size="icon" variant="ghost" aria-label="Close" onClick={onClose}>
+        <XIcon />
+      </Button>
+    </header>
+  );
+}
+
+function CardMoveMenu({
+  summary,
+  targets,
+  pending,
+  onMove,
+}: {
+  summary: BoardCardSummary;
+  targets: ReadonlyArray<BoardStage>;
+  pending: boolean;
+  onMove: MoveCard;
+}) {
+  if (targets.length === 0) return null;
+  return (
+    <Menu
+      onOpenChange={(open, details) => {
+        if (open && pending) details.cancel();
+      }}
+    >
+      <MenuTrigger
+        render={
+          <Button
+            size="icon"
+            variant="ghost"
+            aria-label="Card actions"
+            aria-disabled={pending || undefined}
+          />
+        }
+      >
+        <EllipsisIcon />
+      </MenuTrigger>
+      <MenuPopup align="end">
+        <MenuGroup>
+          <MenuGroupLabel>Move to</MenuGroupLabel>
+          {targets.map((target) => (
+            <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
+              {target.name}
+            </MenuItem>
+          ))}
+        </MenuGroup>
+      </MenuPopup>
+    </Menu>
+  );
+}

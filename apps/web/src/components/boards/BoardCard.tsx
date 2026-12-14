@@ -73,7 +73,7 @@ const cardDescription = (stop: CardStop | null, trail: RouteTrail) =>
     .filter(Boolean)
     .join(". ");
 
-export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen: () => void }) {
+export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen?: () => void }) {
   return (
     <Tooltip>
       <TooltipTrigger
@@ -81,7 +81,10 @@ export function RouteTrailView({ trail, onOpen }: { trail: RouteTrail; onOpen: (
           <span
             aria-hidden
             onClick={onOpen}
-            className="relative z-10 flex min-w-0 cursor-pointer items-center gap-1"
+            className={cn(
+              "relative z-10 flex min-w-0 items-center gap-1",
+              onOpen && "cursor-pointer",
+            )}
           />
         }
       >
