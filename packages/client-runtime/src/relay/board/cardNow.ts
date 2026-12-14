@@ -28,7 +28,7 @@ export const cardNowActionLabels: Record<CardNowAction["kind"], string> = {
   run_again: "Run this stage again",
 };
 
-const now = (
+const newCardNow = (
   tone: CardNowTone,
   title: string,
   rest: Partial<Pick<CardNow, "detail" | "since" | "action">> = {},
@@ -39,18 +39,18 @@ export function cardNow(
   job: BoardCardJob | null,
   stage: Pick<BoardStage, "name" | "steps"> | undefined,
 ): CardNow {
-  if (card.state === "closed") return now("closed", "Closed", { since: card.closedAt });
+  if (card.state === "closed") return newCardNow("closed", "Closed", { since: card.closedAt });
   if (card.stop)
-    return now("stopped", cardStopLabels[card.stop.reason], {
+    return newCardNow("stopped", cardStopLabels[card.stop.reason], {
       detail: card.stop.detail,
       since: card.stop.at,
       action: canRunStageAgain({ ...card, job }, stage) ? { kind: "run_again" } : null,
     });
   const state = boardJobState(job);
   if (!job || state === null || state === "done" || state === "failed" || state === "cancelled")
-    return now("idle", stage ? `Waiting in ${stage.name}` : "Waiting");
+    return newCardNow("idle", stage ? `Waiting in ${stage.name}` : "Waiting");
   if (state === "needs_you")
-    return now("attention", boardJobStateLabels.needs_you, {
+    return newCardNow("attention", boardJobStateLabels.needs_you, {
       detail: cardAction({ stop: null, job }),
       action: {
         kind: job.status === "awaiting_review" ? "open_review" : "open_job",
@@ -58,8 +58,8 @@ export function cardNow(
       },
     });
   if (state === "running")
-    return now("active", stage ? `Running in ${stage.name}` : boardJobStateLabels.running, {
+    return newCardNow("active", stage ? `Running in ${stage.name}` : boardJobStateLabels.running, {
       action: { kind: "watch_job", jobId: job.jobId },
     });
-  return now("waiting", boardJobStateLabels[state]);
+  return newCardNow("waiting", boardJobStateLabels[state]);
 }
