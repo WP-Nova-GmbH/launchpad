@@ -6,7 +6,7 @@ export const BASE_BRANCH_FIELD = "baseBranch";
 export const BASE_BRANCH_MODE_FIELD = "baseBranch:mode";
 export const BASE_BRANCH_FIELDS = [BASE_BRANCH_FIELD, BASE_BRANCH_MODE_FIELD];
 
-export const stageField = (stageId: string, name: "select" | "menu" | "add-step") =>
+export const stageField = (stageId: string, name: "select" | "menu" | "add-step" | "add-route") =>
   `stage:${stageId}:${name}`;
 
 export const stepField = (stepId: string, name: string) => `step:${stepId}:${name}`;

@@ -10,7 +10,7 @@ import { useMenuFocusHandoff } from "../../hooks/useMenuFocusHandoff";
 import { Badge } from "../ui/badge";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { StageEdit } from "./BoardMapStageMenu";
-import { routeField } from "./fieldKeys";
+import { routeField, stageField } from "./fieldKeys";
 import styles from "./stageFlow.module.css";
 
 function RouteChip({
@@ -73,7 +73,7 @@ export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit
   const { draft, disabled, registerField, requestFocus, onChange } = edit;
   const id = useId();
   const menuFocus = useMenuFocusHandoff();
-  const addRoute = routeField(stage.stageId, "add");
+  const addRoute = stageField(stage.stageId, "add-route");
   const position = draft.stages.findIndex((entry) => entry.stageId === stage.stageId);
   const routes = draft.stages.flatMap((entry, index) =>
     stage.routes.includes(entry.stageId) ? [{ ...entry, earlier: index < position }] : [],
