@@ -40,6 +40,20 @@ function changedFiles(base) {
   return paths;
 }
 
+function fetchBaselineContentsAtOnce(base) {
+  git(
+    "diff",
+    "--numstat",
+    "-z",
+    "--find-renames",
+    "--diff-filter=MR",
+    base,
+    "--",
+    ".",
+    ":(exclude).repos/**",
+  );
+}
+
 function lineMapping(oldBlob, path) {
   const diff = git(
     "--literal-pathspecs",
@@ -76,6 +90,7 @@ const base =
   process.argv[2] ??
   NodeFS.readFileSync(new URL("./code-length-baseline.txt", import.meta.url), "utf8").trim();
 const revision = git("rev-parse", "--verify", "--end-of-options", base + "^{commit}").trim();
+fetchBaselineContentsAtOnce(revision);
 for (const [path, old] of changedFiles(revision)) {
   if (!NodeFS.lstatSync(path, { throwIfNoEntry: false })?.isFile()) continue;
   const source = NodeFS.readFileSync(path, "utf8");
