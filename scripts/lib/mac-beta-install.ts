@@ -29,18 +29,15 @@ interface MacBetaInstall {
   stage: string;
 }
 
-/** Install the verified, staged bundle into the existing beta slot. */
-export async function installMacBeta(
-  input: MacBetaInstall,
-  run = (command: string, args: string[]) =>
-    NodeChildProcess.execFileSync(command, args, { encoding: "utf8", timeout: 15_000 }).trim(),
-  pause = () => NodeTimersPromises.setTimeout(500),
-): Promise<void> {
-  const parent = await NodeFSP.realpath(NodePath.dirname(input.appPath));
-  const app = NodePath.join(parent, NodePath.basename(input.appPath));
-  const recovery = NodePath.join(parent, `.${NodePath.basename(app)}.rollback`);
-  const backup = NodePath.join(recovery, NodePath.basename(app));
+type RunCommand = (command: string, args: string[]) => string;
 
+function betaAppControl(
+  app: string,
+  parent: string,
+  profile: string,
+  run: RunCommand,
+  pause: () => Promise<unknown>,
+) {
   const running = (action: "quit" | "status") => {
     const count = run("/usr/bin/osascript", ["-l", "JavaScript", "-e", exactBundle, app, action]);
     if (!/^\d+$/.test(count)) throw new Error(`Unexpected bundle status for ${app}.`);
@@ -66,7 +63,7 @@ export async function installMacBeta(
     run("/usr/bin/open", [
       "-n",
       "--env",
-      `T3CODE_HOME=${input.profile}`,
+      `T3CODE_HOME=${profile}`,
       "--stdout",
       stdout,
       "--stderr",
@@ -78,6 +75,21 @@ export async function installMacBeta(
       `The ${attempt} app failed to reach backend ready. Logs: ${logs}`,
     );
   };
+  return { quit, launch };
+}
+
+/** Install the verified, staged bundle into the existing beta slot. */
+export async function installMacBeta(
+  input: MacBetaInstall,
+  run: RunCommand = (command, args) =>
+    NodeChildProcess.execFileSync(command, args, { encoding: "utf8", timeout: 15_000 }).trim(),
+  pause: () => Promise<unknown> = () => NodeTimersPromises.setTimeout(500),
+): Promise<void> {
+  const parent = await NodeFSP.realpath(NodePath.dirname(input.appPath));
+  const app = NodePath.join(parent, NodePath.basename(input.appPath));
+  const recovery = NodePath.join(parent, `.${NodePath.basename(app)}.rollback`);
+  const backup = NodePath.join(recovery, NodePath.basename(app));
+  const { quit, launch } = betaAppControl(app, parent, input.profile, run, pause);
 
   // mkdir also excludes concurrent installers and preserves recovery after interruption.
   await NodeFSP.mkdir(recovery, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {

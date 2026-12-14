@@ -49,6 +49,52 @@ export function nextMacBetaVersion(installed: string, base: string) {
   return `${base}-beta.${base === match[1] ? Number(match[2]) + 1 : 1}`;
 }
 
+function readBetaClerkKey() {
+  const { CLERK_PUBLISHABLE_KEY: clerkKey, BETA_HOSTNAME: host } = NodeUtil.parseEnv(
+    NodeFS.readFileSync(NodePath.join(repo, ".t3/beta.env"), "utf8"),
+  );
+  if (host !== new URL(relayUrl).hostname || !clerkKey || !/^pk_(test|live)_/u.test(clerkKey)) {
+    throw new Error("Check BETA_HOSTNAME and CLERK_PUBLISHABLE_KEY in the existing .t3/beta.env.");
+  }
+  return clerkKey;
+}
+
+function buildMacBetaArchive(version: string, stage: string, clerkKey: string) {
+  const buildEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) =>
+      /^(HOME|USER|LOGNAME|PATH|TMPDIR|LANG|LC_ALL|RUSTUP_HOME|CARGO_HOME|DEVELOPER_DIR)$/u.test(
+        name,
+      ),
+    ),
+  );
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    [
+      "scripts/build-desktop-artifact.ts",
+      "--platform",
+      "mac",
+      "--arch",
+      "arm64",
+      "--target",
+      "zip",
+      "--build-version",
+      version,
+      "--output-dir",
+      stage,
+    ],
+    {
+      cwd: repo,
+      env: {
+        ...buildEnv,
+        T3CODE_RELAY_URL: relayUrl,
+        T3CODE_CLERK_PUBLISHABLE_KEY: clerkKey,
+        T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
+      },
+      stdio: "inherit",
+    },
+  );
+}
+
 async function rebuild() {
   if (
     HostProcessPlatform.defaultValue() !== "darwin" ||
@@ -68,51 +114,12 @@ async function rebuild() {
   const commit = git("rev-parse", "--short=12", "HEAD");
   const dirty = git("status", "--porcelain", "--untracked-files=normal") !== "";
   const source = `${commit}${dirty ? " + local changes" : ""}`;
-
-  const { CLERK_PUBLISHABLE_KEY: clerkKey, BETA_HOSTNAME: host } = NodeUtil.parseEnv(
-    NodeFS.readFileSync(NodePath.join(repo, ".t3/beta.env"), "utf8"),
-  );
-  if (host !== new URL(relayUrl).hostname || !clerkKey || !/^pk_(test|live)_/u.test(clerkKey)) {
-    throw new Error("Check BETA_HOSTNAME and CLERK_PUBLISHABLE_KEY in the existing .t3/beta.env.");
-  }
+  const clerkKey = readBetaClerkKey();
 
   const stage = NodeFS.mkdtempSync(NodePath.join(NodePath.dirname(appPath), ".mac-beta-build-"));
   try {
     process.stdout.write(`Building ${version} from ${source} for ${relayUrl}\n`);
-    const buildEnv = Object.fromEntries(
-      Object.entries(process.env).filter(([name]) =>
-        /^(HOME|USER|LOGNAME|PATH|TMPDIR|LANG|LC_ALL|RUSTUP_HOME|CARGO_HOME|DEVELOPER_DIR)$/u.test(
-          name,
-        ),
-      ),
-    );
-    NodeChildProcess.execFileSync(
-      process.execPath,
-      [
-        "scripts/build-desktop-artifact.ts",
-        "--platform",
-        "mac",
-        "--arch",
-        "arm64",
-        "--target",
-        "zip",
-        "--build-version",
-        version,
-        "--output-dir",
-        stage,
-      ],
-      {
-        cwd: repo,
-        env: {
-          ...buildEnv,
-          T3CODE_RELAY_URL: relayUrl,
-          T3CODE_CLERK_PUBLISHABLE_KEY: clerkKey,
-          T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
-        },
-        stdio: "inherit",
-      },
-    );
-
+    buildMacBetaArchive(version, stage, clerkKey);
     const archive = NodePath.join(stage, `Launchpad-${version}-arm64.zip`);
     NodeChildProcess.execFileSync("/usr/bin/ditto", ["-x", "-k", archive, stage]);
     const candidate = NodePath.join(stage, appName);

@@ -4,19 +4,24 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import { extractFile, listPackage, uncache } from "@electron/asar";
 
-export function verifyMacBetaBundle(
-  appPath: string,
-  options: {
-    version: string;
-    commit: string;
-    relayUrl: string;
-    clerkKey: string;
-    serverDist?: string;
-  },
-) {
+interface MacBetaBundleExpectation {
+  version: string;
+  commit: string;
+  relayUrl: string;
+  clerkKey: string;
+  serverDist?: string;
+}
+
+export function verifyMacBetaBundle(appPath: string, options: MacBetaBundleExpectation) {
   const contents = NodePath.join(appPath, "Contents");
   const archive = NodePath.join(contents, "Resources/app.asar");
   uncache(archive);
+  verifyArchiveMetadata(archive, options);
+  verifyBundledSettings(archive, options);
+  verifyAppBundle(appPath, options.version);
+}
+
+function verifyArchiveMetadata(archive: string, options: MacBetaBundleExpectation) {
   const metadata: unknown = JSON.parse(extractFile(archive, "package.json").toString("utf8"));
   if (
     !metadata ||
@@ -43,6 +48,9 @@ export function verifyMacBetaBundle(
   ) {
     throw new Error("Packaged server differs from the server built from the requested commit.");
   }
+}
+
+function verifyBundledSettings(archive: string, options: MacBetaBundleExpectation) {
   if (!options.relayUrl || !options.clerkKey) throw new Error("Missing beta connection settings.");
   const files = listPackage(archive, { isPack: false });
   const relay = ["relay URL", options.relayUrl] as const;
@@ -69,7 +77,10 @@ export function verifyMacBetaBundle(
         `Packaged ${component} is missing the beta ${[...missing.keys()].join(", ")}.`,
       );
   }
+}
 
+function verifyAppBundle(appPath: string, version: string) {
+  const contents = NodePath.join(appPath, "Contents");
   const plist = NodePath.join(contents, "Info.plist");
   const readPlist = (key: string) =>
     NodeChildProcess.execFileSync("/usr/bin/plutil", ["-extract", key, "raw", "-o", "-", plist], {
@@ -77,7 +88,7 @@ export function verifyMacBetaBundle(
     }).trim();
   if (readPlist("CFBundleIdentifier") !== "com.t3tools.t3code")
     throw new Error("Unexpected beta bundle identifier.");
-  if (readPlist("CFBundleShortVersionString") !== options.version)
+  if (readPlist("CFBundleShortVersionString") !== version)
     throw new Error("Beta Info.plist version differs.");
   const executable = readPlist("CFBundleExecutable");
   if (executable !== "Launchpad (Alpha)") throw new Error("Unexpected beta bundle executable.");
