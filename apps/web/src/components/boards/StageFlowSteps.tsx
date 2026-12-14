@@ -1,4 +1,12 @@
-import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  useSensor,
+  useSensors,
+  type Announcements,
+  type UniqueIdentifier,
+} from "@dnd-kit/core";
 import { restrictToVerticalAxis } from "@dnd-kit/modifiers";
 import {
   arrayMove,
@@ -120,6 +128,25 @@ function StepNode({
   );
 }
 
+function reorderAnnouncements(steps: ReadonlyArray<WorkflowStep>): Announcements {
+  const index = (id: UniqueIdentifier) => steps.findIndex((step) => step.id === id);
+  const title = (id: UniqueIdentifier) => stepDisplayName(steps[index(id)]?.title ?? "");
+  const place = (id: UniqueIdentifier) => `step ${index(id) + 1} of ${steps.length}`;
+  return {
+    onDragStart: ({ active }) => `Picked up ${title(active.id)}, ${place(active.id)}.`,
+    onDragOver: ({ active, over }) =>
+      over
+        ? `${title(active.id)} moves to ${place(over.id)}.`
+        : `${title(active.id)} is outside the steps.`,
+    onDragEnd: ({ active, over }) =>
+      over
+        ? `Dropped ${title(active.id)} at ${place(over.id)}.`
+        : `${title(active.id)} stays at ${place(active.id)}.`,
+    onDragCancel: ({ active }) =>
+      `Stopped moving ${title(active.id)}. It stays at ${place(active.id)}.`,
+  };
+}
+
 type FlowStepsProps = {
   steps: ReadonlyArray<WorkflowStep>;
   selectedStepId: string | null;
@@ -173,6 +200,7 @@ export function FlowSteps(props: FlowStepsProps) {
   return (
     <DndContext
       sensors={sensors}
+      accessibility={{ announcements: reorderAnnouncements(steps) }}
       modifiers={[restrictToVerticalAxis]}
       onDragEnd={({ active, over }) => {
         const from = steps.findIndex((step) => step.id === active.id);
