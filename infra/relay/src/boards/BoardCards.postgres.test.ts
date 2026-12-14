@@ -367,7 +367,7 @@ describe.skipIf(!databaseUrl)("board cards (PostgreSQL)", () => {
           Effect.flip(BoardCards.createCard(scope, { ...issue("2"), title: "t".repeat(4_097) })),
           Effect.flip(BoardCards.setStop(visitId, { ...lateStop, detail: "d".repeat(2_001) })),
           Effect.flip(
-            BoardCards.moveCard({
+            BoardCards.moveCard<never, never>({
               cardId: card.cardId,
               expectedRevision: card.revision,
               stageId: implement.stageId,

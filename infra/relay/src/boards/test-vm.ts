@@ -93,8 +93,11 @@ export const withVmChain = <A, E, R>(
       () =>
         migrate.pipe(
           Effect.andThen(program),
-          Effect.provide(RelayTransactions.layer),
-          Effect.provide(services(url.toString(), dispatchJob, settings)),
+          Effect.provide(
+            RelayTransactions.layer.pipe(
+              Layer.provideMerge(services(url.toString(), dispatchJob, settings)),
+            ),
+          ),
           Effect.scoped,
         ),
       () => admin.unsafe(`DROP DATABASE "${name}"`).pipe(Effect.orDie),
