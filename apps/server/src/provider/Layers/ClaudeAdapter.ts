@@ -13,7 +13,9 @@ import { validateTurnDelivery } from "../turnDelivery.ts";
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
 import { makeClaudeNativeProcess, type ClaudeNativeProcess } from "./ClaudeNativeProcess.ts";
-import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
+import { openClaudeWorkflowVmSession, type ClaudeWorkflowVmSession } from "./ClaudeWorkflowVm.ts";
+import { WorkflowClaudeGateway } from "../../relay/ThreadVmClaudePass.ts";
+import { VmWorkloadTracking, WorkflowVmGuest } from "../../vmWorkloadCommand.ts";
 import { stopIdleClaudeVmSession } from "./ClaudeVmIdle.ts";
 import {
   type CanUseTool,
@@ -473,6 +475,7 @@ interface ClaudeSessionContext {
   readonly stopLock: Semaphore.Semaphore;
   readonly runtimeEpisode: string;
   readonly nativeProcess: ClaudeNativeProcess;
+  readonly workflowVm: ClaudeWorkflowVmSession | undefined;
 }
 
 interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
@@ -1718,6 +1721,11 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
 
+function isCapacityResult(result: SDKResultMessage | undefined): boolean {
+  const status = result && "api_error_status" in result ? result.api_error_status : undefined;
+  return status === 529 || status === 429;
+}
+
 /** Derives turn status and its error from the same provider result. */
 function resultOutcome(
   result: SDKResultMessage,
@@ -2111,6 +2119,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const crypto = yield* Crypto.Crypto;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const vmWorkloads = yield* VmWorkloadTracking;
+  const workflowGateway = (yield* WorkflowVmGuest) ? yield* WorkflowClaudeGateway : undefined;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
   );
@@ -2927,6 +2936,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ? { totalCostUsd: result.total_cost_usd }
           : {}),
         ...(errorMessage ? { errorMessage } : {}),
+        ...(status === "failed" && isCapacityResult(result)
+          ? { failureReason: "model-capacity" as const }
+          : {}),
         tokenUsage: normalizeClaudeTurnTokenUsage(result, turnState.hasSubagents, status),
       },
       providerRefs: nativeProviderRefs(context),
@@ -5071,7 +5083,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
         extraArgs["thinking-display"] = "summarized";
       }
-      const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+      const workflowVm =
+        workflowGateway === undefined
+          ? undefined
+          : yield* openClaudeWorkflowVmSession(workflowGateway);
+      const mcpSession = workflowVm
+        ? undefined
+        : McpProviderSession.readMcpProviderSession(input.threadId);
       // The attachments dir grant lets the agent Read/copy pasted images at
       // the paths ProviderService injects into the turn text, without an
       // approval prompt. It is a leaf directory holding only attachment
@@ -5082,7 +5100,10 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ];
       const nativeProcess = yield* (
         options?.createNativeProcess?.(threadId) ??
-          makeClaudeNativeProcess(threadId, { vmWorkloads })
+          makeClaudeNativeProcess(threadId, {
+            vmWorkloads,
+            ...(workflowVm ? { workflow: workflowVm.process } : {}),
+          })
       );
       acquiredProcesses.set(runtimeEpisode, { threadId, process: nativeProcess, promptQueue });
       const queryOptions: ClaudeQueryOptions = {
@@ -5123,7 +5144,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         canUseTool,
         onUserDialog,
         supportedDialogKinds: ["resume_return"],
-        env: McpProviderSession.withAgentDeviceEnvironment(claudeEnvironment, mcpSession),
+        env:
+          workflowVm?.environment ??
+          McpProviderSession.withAgentDeviceEnvironment(claudeEnvironment, mcpSession),
         additionalDirectories,
         ...(Object.keys(extraArgs).length > 0 ? { extraArgs } : {}),
         ...(mcpSession
@@ -5240,6 +5263,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         stopLock: yield* Semaphore.make(1),
         runtimeEpisode,
         nativeProcess,
+        workflowVm,
       };
       yield* Ref.set(contextRef, context);
       sessions.set(threadId, context);
@@ -5514,6 +5538,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ? yield* Deferred.make<void, ProviderAdapterValidationError>()
       : undefined;
     const streamFiber = context.streamFiber;
+    context.workflowVm?.activate();
     yield* Queue.offer(context.promptQueue, {
       type: "message",
       ...(hooks && admission

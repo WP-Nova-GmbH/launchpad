@@ -29,6 +29,13 @@ WORKFLOW_NATIVE_MODE = 0o751
 CHECKPOINT_PYTHON = Path('/opt/launchpad/bin/launchpad-workflow-reader-python')
 CHECKPOINT_READER = Path('/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py')
 WORKFLOW_CODEX_HOME = '/home/launchpad-workflow/.codex'
+WORKFLOW_CLAUDE_HOME = '/home/launchpad-workflow/.claude'
+NATIVES = {
+    'codex': ('/opt/launchpad/codex-native.json', '0.159.3'),
+    'claude': ('/opt/launchpad/claude-native.json', '2.1.337'),
+}
+CODEX_COMMANDS = {'codex', '/usr/bin/codex', '/opt/launchpad/node/bin/codex'}
+CLAUDE_COMMANDS = {'claude', '/usr/bin/claude', '/opt/launchpad/node/bin/claude'}
 WORKFLOW_GIT = Path('/opt/launchpad/bin/launchpad-workflow-git')
 RESOURCE_MONITOR = Path('/opt/launchpad/server/resource-monitor/t3-resource-monitor')
 WORKFLOW_SETUP_OWNER = Path('/opt/launchpad/bin/launchpad-workflow-setup-owner')
@@ -139,21 +146,36 @@ def process_identity(pid):
     return {'startTicks': fields[19], 'processGroup': int(fields[2]), 'state': fields[0]}
 
 
-def pinned_native():
-    manifest = Path('/opt/launchpad/codex-native.json')
+def pinned_native(provider='codex'):
+    path, version = NATIVES[provider]
+    manifest = Path(path)
     immutable(manifest)
     native = read_json(manifest)
     executable = Path(native['executable'])
     info = immutable(executable)
-    if native['version'] != '0.159.3' or not info.st_mode & 0o111:
+    if native['version'] != version or not info.st_mode & 0o111:
         raise RuntimeError('Native executable identity changed')
     return native, executable, info
 
 
-def workflow_native():
-    native, executable, info = pinned_native()
+def workflow_native(provider='codex'):
+    native, executable, info = pinned_native(provider)
     require_workflow_executable(info)
     return native, executable, info
+
+
+def record_provider(record):
+    provider = record.get('provider', 'codex')
+    if provider not in NATIVES:
+        raise RuntimeError('Unknown workflow provider')
+    return provider
+
+
+def launch_provider(executable_name):
+    for provider, names in (('codex', CODEX_COMMANDS), ('claude', CLAUDE_COMMANDS)):
+        if executable_name in names or executable_name == str(workflow_native(provider)[1]):
+            return provider
+    raise RuntimeError('Workflow providers require a packaged native Codex or Claude')
 
 
 def require_workflow_executable(info):
@@ -166,9 +188,9 @@ def native_executable_fingerprint(info):
     return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
-def verify_native_executable():
+def verify_native_executable(provider='codex'):
     import hashlib
-    native, executable, info = pinned_native()
+    native, executable, info = pinned_native(provider)
     fingerprint = native_executable_fingerprint(info)
     digest = hashlib.sha256()
     with os.fdopen(os.open(executable, os.O_RDONLY | os.O_NOFOLLOW), 'rb') as source:
@@ -198,8 +220,8 @@ def native_process_identity(gate, work_id, pid, pinned):
             'startTicks': stat['startTicks'], 'executableSha256': native['sha256']}
 
 
-def native_identity(gate, work_id, pid, verified):
-    pinned = pinned_native()
+def native_identity(gate, work_id, pid, verified, provider='codex'):
+    pinned = pinned_native(provider)
     native, executable, info = pinned
     if (native['sha256'], executable, native_executable_fingerprint(info)) != verified:
         raise RuntimeError('Native executable identity changed')
@@ -394,9 +416,10 @@ def stop_idle_provider(gate, expected, operation, *, marker_nonce=None):
     if len(current['groups']) != 1 or current['groups'][0]['id'] != work_id:
         return {'admitted': False}
     # Reject a stale leader before reading the entire binary with admission locked.
-    if native_process_identity(gate, work_id, expected['pid'], pinned_native()) != expected:
+    provider = record_provider(read_json(STATE / (work_id + '.json')))
+    if native_process_identity(gate, work_id, expected['pid'], pinned_native(provider)) != expected:
         return {'admitted': False}
-    verified = verify_native_executable()
+    verified = verify_native_executable(provider)
     group = ROOT / work_id
     freezer = group / 'cgroup.freeze'
     if marker_nonce is not None and freezer.read_text().strip() != '0':
@@ -547,7 +570,7 @@ def verify_workflow_provider_peer(gate, work_id, pid, start_ticks, listener_port
                 or record['leaderPid'] != pid or record['startTicks'] != start_ticks
                 or record.get('workflow') is not True):
             return False
-        _, _, expected_executable = workflow_native()
+        _, _, expected_executable = workflow_native(record_provider(record))
         pidfd = os.pidfd_open(pid)
         try:
             def still_provider():
@@ -641,7 +664,7 @@ def workflow_recovery_state(gate, *, allow_codex=False):
     for record in current['groups']:
         work_id, pid, ticks = record['id'], record['leaderPid'], record['startTicks']
         if allow_codex and record.get('kind') == 'provider':
-            pinned = workflow_native()
+            pinned = workflow_native(record_provider(record))
             identity = native_process_identity(gate, work_id, pid, pinned)
             if (not exclusive_provider(ROOT / work_id, identity)
                     or native_process_identity(gate, work_id, pid, pinned) != identity):
@@ -727,6 +750,8 @@ COORDINATORS = ROOT.parent / 'launchpad-coordinators'
 COORDINATOR_STATE = Path('/run/launchpad-coordinators')
 SERVER = Path('/opt/launchpad/server/t3')
 CLAUDE_MANAGED_SETTINGS = Path('/etc/claude-code/managed-settings.json')
+WORKFLOW_CLAUDE_PROXY_ORIGIN = 'http://127.0.0.1:3775'
+WORKFLOW_CLAUDE_PERMIT_ENV = 'LAUNCHPAD_WORKFLOW_CLAUDE_PERMIT'
 RELAY_ORIGIN = re.compile(r'https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+(?::[0-9]{1,5})?\Z')
 
 
@@ -822,8 +847,20 @@ def claude_managed_settings(origin):
     }
 
 
-def write_claude_managed_settings(origin):
-    settings = claude_managed_settings(origin)
+def workflow_claude_managed_settings():
+    return {
+        'env': {
+            'ANTHROPIC_BASE_URL': WORKFLOW_CLAUDE_PROXY_ORIGIN,
+            'DISABLE_AUTOUPDATER': '1',
+            'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+        },
+        'apiKeyHelper': '/usr/bin/printenv ' + WORKFLOW_CLAUDE_PERMIT_ENV,
+        'allowedProviders': ['customEndpoint'],
+        'skipWebFetchPreflight': True,
+    }
+
+
+def write_claude_managed_settings(settings):
     CLAUDE_MANAGED_SETTINGS.parent.mkdir(mode=0o755, exist_ok=True)
     immutable(CLAUDE_MANAGED_SETTINGS.parent, True)
     sync_json(CLAUDE_MANAGED_SETTINGS, settings, 0o644)
@@ -863,10 +900,11 @@ def enroll_workflow():
         raise RuntimeError('Workflow enrollment requires root')
     with coordinator_locked():
         require_workflow_peer_support()
-        _, executable, _ = pinned_native()
-        os.chown(executable, 0, COORDINATOR_UID)
-        os.chmod(executable, WORKFLOW_NATIVE_MODE)
-        workflow_native()
+        for provider in NATIVES:
+            _, executable, _ = pinned_native(provider)
+            os.chown(executable, 0, COORDINATOR_UID)
+            os.chmod(executable, WORKFLOW_NATIVE_MODE)
+            workflow_native(provider)
         workspace = os.open('/workspace', os.O_RDONLY | os.O_NOFOLLOW | os.O_DIRECTORY)
         try:
             info = os.fstat(workspace)
@@ -903,8 +941,8 @@ def run_coordinator(receipt, mode):
     if workflow and mode == 'move':
         raise ValueError('Invalid workflow coordinator launch')
     scope = coordinator_scope(json.loads(os.environ['LAUNCHPAD_COORDINATOR_SCOPE']))
-    if not workflow:
-        write_claude_managed_settings(os.environ.get('LAUNCHPAD_RELAY_ORIGIN', ''))
+    write_claude_managed_settings(workflow_claude_managed_settings() if workflow
+                                  else claude_managed_settings(os.environ.get('LAUNCHPAD_RELAY_ORIGIN', '')))
     with coordinator_locked():
         coordinator_admission(scope, require_restore_binding=workflow and mode == 'restore')
         immutable(SERVER)
@@ -1078,6 +1116,7 @@ def main(args):
                        and command[:3] == [str(RESOURCE_MONITOR), '--setup-owner-v4', '--script-file-v1'])
         if setup_owner and len(command) != 4:
             raise ValueError('Invalid workflow setup owner launch')
+        provider = launch_provider(command[0]) if workflow and kind in {'provider', 'probe'} else None
         with locked() as gate:
             if (STATE / (work_id + '.publishing-closed')).exists():
                 raise RuntimeError('The workflow publishing workload was closed')
@@ -1099,6 +1138,7 @@ def main(args):
                 "startTicks": process_identity(os.getpid())["startTicks"],
                 **({"workflow": True} if workflow else {}),
                 **({"setupOwner": True} if setup_owner else {}),
+                **({"provider": provider} if provider else {}),
             })
             (group / "cgroup.procs").write_text(str(os.getpid()))
         # The native helper enters the requested workflow directory after dropping UID.
@@ -1124,12 +1164,11 @@ def main(args):
                 os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec-checkpoint-reader', cwd, command[3]])
             if kind in {'provider', 'probe'}:
                 require_workflow_dump_policy()
-                _, executable, _ = workflow_native()
-                if command[0] not in {'codex', '/usr/bin/codex', '/opt/launchpad/node/bin/codex', str(executable)}:
-                    raise RuntimeError('Workflow providers require the packaged native Codex')
+                _, executable, _ = workflow_native(provider)
                 # No readable shell shim may run as the workload UID before
                 # the execute-only native binary takes over the tracked PID.
-                os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec-provider', cwd, '--', str(executable), *command[1:]])
+                os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec-provider' if provider == 'codex' else 'exec-claude-provider',
+                                         cwd, '--', str(executable), *command[1:]])
             os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec', cwd, '--', *command])
         os.execvpe(command[0], command, os.environ)
     if action in {'provider-identity', 'stop-idle-provider', 'signal-workflow', 'stop-workflow-probe', 'verify-workflow-provider-peer', 'workflow-setup-control', 'stop-workflow-publishing'} and os.getuid() == COORDINATOR_UID and workflow_guest():
@@ -1186,9 +1225,10 @@ def main(args):
         previous = signal.signal(signal.SIGALRM, identity_timeout)
         try:
             signal.alarm(55)
-            verified = verify_native_executable()
+            provider = record_provider(read_json(STATE / (work_id + '.json')))
+            verified = verify_native_executable(provider)
             with locked() as gate:
-                print(json.dumps(native_identity(gate, work_id, pid, verified)))
+                print(json.dumps(native_identity(gate, work_id, pid, verified, provider)))
         finally:
             signal.alarm(0)
             signal.signal(signal.SIGALRM, previous)

@@ -111,8 +111,17 @@ describe("VM Claude gateway pass helper", () => {
     }),
   );
 
+  it.effect("mints a workflow guest's pass for the proxy that serves its workflow user", () =>
+    Effect.gen(function* () {
+      const f = fixture({ workflowGuest: true });
+      expect(Redacted.value(yield* mintThreadVmClaudePass().pipe(f.provide))).toBe(pass);
+      expect(f.requests.map(({ url }) => url)).toEqual([
+        "https://relay.test/v1/environments/vm-environment/threads/thread/credentials/claude",
+      ]);
+    }),
+  );
+
   for (const [name, options] of [
-    ["a workflow guest", { workflowGuest: true }],
     ["a non-Linux host", { platform: "darwin" }],
     ["an unenrolled machine", { enrolled: false }],
     ["a stale environment identity", { environmentId: "another-environment" }],

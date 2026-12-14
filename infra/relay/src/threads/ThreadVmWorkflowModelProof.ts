@@ -54,6 +54,11 @@ export function verifiedWorkflowVmModelProof(
   return proof?.templateRef === templateRef && proof.buildId === buildId ? proof : undefined;
 }
 
+export const runsWorkflowVmExecution = (proof: WorkflowVmModelProof | undefined) =>
+  proof?.isolationVersion === WORKFLOW_VM_ISOLATION_VERSION ||
+  (proof?.isolationVersion === WORKFLOW_VM_CLAUDE_ISOLATION_VERSION &&
+    proof.catalog.claude !== undefined);
+
 export function runnableWorkflowVmModelCatalog({
   catalog,
   isolationVersion = 0,

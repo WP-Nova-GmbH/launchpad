@@ -995,6 +995,7 @@ const make = Effect.gen(function* () {
     }
     if (
       thread.session !== null &&
+      options?.workflowContinuation?.firstSession !== true &&
       requestedModelSelection !== undefined &&
       requestedModelSelection.instanceId !== currentInstanceId
     ) {

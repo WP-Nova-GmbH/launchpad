@@ -341,5 +341,54 @@ print(json.dumps({'id': request['id'], 'result': {'turn': {'id': 'native-turn'}}
             self.assertEqual(process.wait(timeout=5), 0)
 
 
+class NativeClaudeProofTests(unittest.TestCase):
+    commands = {"approved": "approved-command", "denied": "denied-command", "resumed": "resumed-command"}
+
+    def reply(self, messages, scenarios=("approved", "denied"), outcomes=None):
+        request = {"tools": [{"name": "Bash"}], "messages": [{"role": "user", "content": "go"}, *messages]}
+        return proof.claude_reply(request, "n", scenarios, self.commands, {} if outcomes is None else outcomes)
+
+    @staticmethod
+    def result(name, text, is_error=False):
+        return {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_" + name + "n",
+                                             "is_error": is_error, "content": [{"type": "text", "text": text}]}]}
+
+    def test_drives_approved_then_denied_commands_before_finishing(self):
+        block, stop = self.reply([])
+        self.assertEqual((block["id"], block["input"]["command"], stop), ("toolu_approvedn", "approved-command", "tool_use"))
+        block, _ = self.reply([self.result("approved", "n-approved")])
+        self.assertEqual(block["input"]["command"], "denied-command")
+        outcomes = {}
+        block, stop = self.reply([self.result("approved", "n-approved"), self.result("denied", "no", True)],
+                                 outcomes=outcomes)
+        self.assertEqual((block, stop), ({"type": "text", "text": "n-done"}, "end_turn"))
+        self.assertEqual(outcomes, {"toolu_approvedn": (False, "n-approved"), "toolu_deniedn": (True, "no")})
+
+    def test_resume_sees_the_earlier_conversation(self):
+        outcomes = {}
+        block, _ = self.reply([self.result("approved", "n-approved")], ("resumed",), outcomes)
+        self.assertEqual(block["input"]["command"], "resumed-command")
+        self.assertIn("toolu_approvedn", outcomes)
+
+    def test_side_requests_without_tools_get_a_plain_answer(self):
+        request = {"messages": [{"role": "user", "content": "quota"}]}
+        self.assertEqual(proof.claude_reply(request, "n", ("approved",), self.commands, {}),
+                         ({"type": "text", "text": "ok"}, "end_turn"))
+
+    def test_streamed_tool_use_carries_its_input_as_json_delta(self):
+        block = {"type": "tool_use", "id": "toolu", "name": "Bash", "input": {"command": "x"}}
+        content_type, body = proof.claude_message("claude-opus-5-5", block, "tool_use", True)
+        events = [json.loads(line[6:]) for line in body.decode().splitlines() if line.startswith("data: ")]
+        self.assertEqual(content_type, "text/event-stream")
+        self.assertEqual([event["type"] for event in events], [
+            "message_start", "content_block_start", "content_block_delta", "content_block_stop",
+            "message_delta", "message_stop"])
+        self.assertEqual(events[1]["content_block"], {**block, "input": {}})
+        self.assertEqual(json.loads(events[2]["delta"]["partial_json"]), {"command": "x"})
+        self.assertEqual(events[4]["delta"]["stop_reason"], "tool_use")
+        content_type, body = proof.claude_message("claude-haiku-5-5", {"type": "text", "text": "ok"}, "end_turn", False)
+        self.assertEqual((content_type, json.loads(body)["content"]), ("application/json", [{"type": "text", "text": "ok"}]))
+
+
 if __name__ == "__main__":
     unittest.main()

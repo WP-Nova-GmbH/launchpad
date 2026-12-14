@@ -6859,16 +6859,11 @@ vmOnly.layer("ProviderService thread VM", (it) => {
 });
 const workflowVmOnly = makeProviderServiceLayer({ vmWorkloads: true, workflowGuest: true });
 workflowVmOnly.layer("ProviderService workflow VM", (it) => {
-  it.effect("refuses Claude before starting its untracked SDK", () =>
+  it.effect("starts Claude as a workflow VM provider", () =>
     Effect.gen(function* () {
       const result = yield* startClaudeInVm(asThreadId("workflow-vm-claude-provider"));
-      assert.isTrue(Exit.isFailure(result));
-      if (Exit.isFailure(result)) {
-        const error = Cause.squash(result.cause);
-        assert.instanceOf(error, ProviderValidationError);
-        assert.include(String(error), "Workflow VMs currently support only Codex.");
-      }
-      assert.equal(workflowVmOnly.claude.startSession.mock.calls.length, 0);
+      assert.isTrue(Exit.isSuccess(result));
+      assert.equal(workflowVmOnly.claude.startSession.mock.calls.length, 1);
       assert.equal(workflowVmOnly.codex.startSession.mock.calls.length, 0);
     }),
   );
@@ -7187,6 +7182,50 @@ policyRouting.layer("workflow provider lifetime", (it) => {
       assert.isTrue(
         yield* service.isWorkflowSessionStopConfirmed({ jobId: second.jobId, threadId }),
       );
+    }),
+  );
+  it.effect("hands a live Codex card stage over to a Claude stage", () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderService.ProviderService;
+      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("workflow:card-handover");
+      const cardJob = cardSessionJob(threadId, "card-handover");
+      const first = cardJob("card-handover-1", "gpt-plan");
+      policyRuns.set(first.jobId, first);
+      yield* service.startSession(threadId, {
+        threadId,
+        provider: CODEX_DRIVER,
+        providerInstanceId: codexInstanceId,
+        runtimeMode: "approval-required",
+        resumeCursor: { opaque: "codex-plan-history" },
+      });
+      policyRuns.set(first.jobId, releasedJob(first));
+      const second: WorkflowRun = {
+        ...cardJob("card-handover-2", "claude-opus-5-5", first.jobId),
+        modelSelection: { instanceId: claudeAgentInstanceId, model: "claude-opus-5-5" },
+        providerContinuation: {
+          driver: CLAUDE_AGENT_DRIVER,
+          continuationKey: "claudeAgent:instance:claudeAgent",
+        },
+      };
+      policyRuns.set(second.jobId, second);
+      const codexStops = policyRouting.codex.stopSession.mock.calls.length;
+      yield* service.startSession(threadId, {
+        threadId,
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        runtimeMode: "approval-required",
+        resumeCursor: { opaque: "codex-plan-history" },
+      });
+      const claudeStart = policyRouting.claude.startSession.mock.calls.at(-1)!;
+      assert.notProperty(claudeStart[0], "resumeCursor");
+      assert.equal(claudeStart[1]?.requireResume, false);
+      assert.isAbove(policyRouting.codex.stopSession.mock.calls.length, codexStops);
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(binding.provider, CLAUDE_AGENT_DRIVER);
+      const saved = yield* decodeRuntimeContinuation(binding.runtimePayload);
+      assert.propertyVal(saved.providerContinuation, "workflowJobId", second.jobId);
+      yield* service.stopSession({ threadId });
     }),
   );
   it.effect("starts the next card job fresh after a person continued the card between jobs", () =>

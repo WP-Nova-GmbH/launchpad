@@ -582,10 +582,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   const vmWorkloads = yield* VmWorkloadTracking;
   const workflowGuest = yield* WorkflowVmGuest;
   const vmProviderAllowed = (provider: string) =>
-    provider === "codex" || (provider === "claudeAgent" && !workflowGuest);
-  const vmProviderRefusal = workflowGuest
-    ? "Workflow VMs currently support only Codex."
-    : "Thread VMs currently support only Codex and Claude.";
+    provider === "codex" || provider === "claudeAgent";
+  const vmProviderRefusal = "Thread VMs currently support only Codex and Claude.";
   const processSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const controlSpawner = yield* VmControlSpawner;
   const cancellationSeals = new Map<string, { readonly bootId: string; readonly epoch: number }>();

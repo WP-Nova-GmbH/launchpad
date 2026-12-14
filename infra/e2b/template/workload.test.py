@@ -40,7 +40,7 @@ class ProviderIdentityTest(unittest.TestCase):
         stack.enter_context(mock.patch.object(workload, 'workflow_guest', return_value=True))
         stack.enter_context(mock.patch.object(os, 'getuid', return_value=0))
         stack.enter_context(mock.patch.object(signal, 'alarm'))
-        stack.enter_context(mock.patch.object(workload, 'pinned_native', side_effect=lambda: (
+        stack.enter_context(mock.patch.object(workload, 'pinned_native', side_effect=lambda provider='codex': (
             {'sha256': self.sha256}, self.executable, self.executable.lstat(),
         )))
         stack.enter_context(mock.patch.object(workload, 'process_identity', return_value={
@@ -91,13 +91,23 @@ class ProviderIdentityTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Native executable identity changed'):
             self.read_identity()
 
+    def test_verifies_the_native_its_launch_recorded(self):
+        record = self.state / (self.work_id + '.json')
+        record.write_text(json.dumps({**json.loads(record.read_text()), 'provider': 'claude'}))
+        with mock.patch.object(workload, 'pinned_native', wraps=workload.pinned_native) as pinned:
+            self.read_identity()
+        self.assertEqual({call.args for call in pinned.call_args_list}, {('claude',)})
+        record.write_text(json.dumps({**json.loads(record.read_text()), 'provider': 'other'}))
+        with self.assertRaisesRegex(RuntimeError, 'Unknown workflow provider'):
+            self.read_identity()
+
     def test_rejects_an_incorrect_digest(self):
         self.sha256 = '0' * 64
         with self.assertRaisesRegex(RuntimeError, 'Native executable identity changed'):
             self.read_identity()
 
     def test_native_deadline_exits_without_an_identity_receipt(self):
-        def deliver_alarm():
+        def deliver_alarm(_provider):
             signal.getsignal(signal.SIGALRM)(signal.SIGALRM, None)
 
         output = io.StringIO()
@@ -794,10 +804,19 @@ class CoordinatorLaunchTest(unittest.TestCase):
             self.assertNotIn('LAUNCHPAD_COORDINATOR_SCOPE',os.environ)
             self.assertNotIn('LAUNCHPAD_RELAY_ORIGIN',os.environ)
             self.assertEqual(os.environ.get('LAUNCHPAD_WORKFLOW_GUEST'), '1' if workflow else None)
+            self.assertEqual(claude_settings.stat().st_mode & 0o777, 0o644)
             if workflow:
-                self.assertFalse(claude_settings.parent.exists())
+                self.assertEqual(json.loads(claude_settings.read_text()), {
+                    'env': {
+                        'ANTHROPIC_BASE_URL': 'http://127.0.0.1:3775',
+                        'DISABLE_AUTOUPDATER': '1',
+                        'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+                    },
+                    'apiKeyHelper': '/usr/bin/printenv LAUNCHPAD_WORKFLOW_CLAUDE_PERMIT',
+                    'allowedProviders': ['customEndpoint'],
+                    'skipWebFetchPreflight': True,
+                })
             else:
-                self.assertEqual(claude_settings.stat().st_mode & 0o777, 0o644)
                 self.assertEqual(json.loads(claude_settings.read_text()), {
                     'env': {
                         'ANTHROPIC_BASE_URL': 'https://relay.example.com:8443/v1/vm-inference/claude',
@@ -1095,7 +1114,7 @@ int main(void) {
 #define WORKFLOW_CODEX_HOME "/home/launchpad-workflow/.codex"
 #define WORKFLOW_GIT "git"
 #define SETUP_OWNER "owner"
-enum workload_kind { ordinary, provider, checkpoint_reader, workflow_git, setup_owner };
+enum workload_kind { ordinary, provider, claude_provider, checkpoint_reader, workflow_git, setup_owner };
 static int uid=1000, euid=0, marked=1, calls=0;
 static int getuid(void){return uid;} static int geteuid(void){return euid;}
 static int workflow_enabled(void){return marked;}
@@ -1331,6 +1350,33 @@ class WorkflowWorkloadTest(unittest.TestCase):
             workload.WORKFLOW_EXEC,
             [workload.WORKFLOW_EXEC, 'exec-provider', self.cwd, '--', '/pinned/codex', 'app-server'],
         )
+
+    def test_workflow_claude_provider_runs_its_own_native_and_records_it(self):
+        natives = lambda provider: (None, Path(f'/pinned/{provider}'), None)
+        with (
+            mock.patch.object(workload, 'require_workflow_dump_policy'),
+            mock.patch.object(workload, 'workflow_native', side_effect=natives),
+            mock.patch.object(os, 'execv', side_effect=RuntimeError('exec captured')) as execute,
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'exec captured'):
+                workload.main(['run-workflow', self.work_id, 'provider', self.cwd, '--', 'claude', '-p'])
+        execute.assert_called_once_with(
+            workload.WORKFLOW_EXEC,
+            [workload.WORKFLOW_EXEC, 'exec-claude-provider', self.cwd, '--', '/pinned/claude', '-p'],
+        )
+        self.assertEqual(json.loads(self.record.read_text())['provider'], 'claude')
+
+    def test_workflow_provider_refuses_an_unpackaged_executable(self):
+        natives = lambda provider: (None, Path(f'/pinned/{provider}'), None)
+        with (
+            mock.patch.object(workload, 'require_workflow_dump_policy'),
+            mock.patch.object(workload, 'workflow_native', side_effect=natives),
+            mock.patch.object(os, 'execv') as execute,
+        ):
+            with self.assertRaisesRegex(RuntimeError, 'packaged native Codex or Claude'):
+                workload.main(['run-workflow', self.work_id, 'provider', self.cwd, '--', '/tmp/claude'])
+        execute.assert_not_called()
+        self.assertFalse(self.record.exists())
 
     def test_workflow_checkpoint_reader_uses_fixed_execute_only_python(self):
         with (

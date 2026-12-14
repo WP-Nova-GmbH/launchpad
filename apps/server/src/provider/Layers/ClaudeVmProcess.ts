@@ -1,12 +1,27 @@
 // @effect-diagnostics nodeBuiltinImport:off - The SDK requires a synchronous native spawn callback.
 import * as NodeChildProcess from "node:child_process";
 import type { SpawnOptions, SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
-import { vmWorkloadCommand } from "../../vmWorkloadCommand.ts";
+import { vmWorkloadCommand, workflowVmProcessEnvironment } from "../../vmWorkloadCommand.ts";
 
 export const claudeSpawnCommand = (input: SpawnOptions, vmWorkloads: boolean): SpawnOptions => {
   if (!vmWorkloads) return input;
   const launch = vmWorkloadCommand(input.command, input.args, "provider");
   return { ...input, command: launch.command, args: launch.args };
+};
+
+export const claudeWorkflowSpawnCommand = (input: SpawnOptions) => {
+  if (!input.cwd) throw new Error("Workflow Claude requires a working directory.");
+  const launch = vmWorkloadCommand(input.command, input.args, "provider", input.cwd);
+  return {
+    workloadId: launch.workloadId,
+    options: {
+      ...input,
+      command: launch.command,
+      args: launch.args,
+      cwd: "/",
+      env: workflowVmProcessEnvironment(input.env),
+    } satisfies SpawnOptions,
+  };
 };
 
 export const spawnTrackedClaudeProbe = (

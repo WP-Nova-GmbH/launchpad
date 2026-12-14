@@ -6,11 +6,14 @@ import {
 } from "@t3tools/contracts/relay";
 import { HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { FetchHttpClient, HttpClient } from "effect/unstable/http";
+import { ServerSecretStore } from "../auth/ServerSecretStore.ts";
 import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
-import { isWorkflowVmGuest } from "../vmWorkloadCommand.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
 import { makeExecutorRelayApiClient } from "./executorRelayClient.ts";
 
@@ -47,8 +50,7 @@ const jwtShape = /^[\w-]+\.[\w-]+\.[\w-]+$/u;
 
 export const mintThreadVmClaudePass = Effect.fnUntraced(
   function* () {
-    if ((yield* HostProcessPlatform) !== "linux" || (yield* isWorkflowVmGuest))
-      return yield* failed("not_managed");
+    if ((yield* HostProcessPlatform) !== "linux") return yield* failed("not_managed");
     const vm = yield* readInstalledThreadVm();
     if (!vm) return yield* failed("not_managed");
     const environmentId = yield* (yield* ServerEnvironmentIdentity).getEnvironmentId;
@@ -77,3 +79,31 @@ export const mintThreadVmClaudePass = Effect.fnUntraced(
       Effect.withTracerEnabled(false),
     ),
 );
+
+export interface WorkflowClaudeGatewayShape {
+  readonly relayOrigin: Effect.Effect<string | null>;
+  readonly mintPass: Effect.Effect<Redacted.Redacted<string>, ThreadVmClaudePassError>;
+}
+
+export const WorkflowClaudeGateway = Context.Reference<WorkflowClaudeGatewayShape | null>(
+  "t3/relay/WorkflowClaudeGateway",
+  { defaultValue: () => null },
+);
+
+export const workflowClaudeGatewayLayer = Layer.effect(
+  WorkflowClaudeGateway,
+  Effect.gen(function* () {
+    const dependencies = Context.make(ServerSecretStore, yield* ServerSecretStore).pipe(
+      Context.add(ServerEnvironmentIdentity, yield* ServerEnvironmentIdentity),
+      Context.add(HttpClient.HttpClient, yield* HttpClient.HttpClient),
+    );
+    return {
+      relayOrigin: readInstalledThreadVm().pipe(
+        Effect.map((vm) => (vm ? normalizeSecureRelayUrl(vm.relayUrl) : null)),
+        Effect.orElseSucceed(() => null),
+        Effect.provideContext(dependencies),
+      ),
+      mintPass: mintThreadVmClaudePass().pipe(Effect.provideContext(dependencies)),
+    };
+  }),
+).pipe(Layer.provide(FetchHttpClient.layer));

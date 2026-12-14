@@ -35,6 +35,7 @@ CHECKOUT = Path("/workspace/project")
 RELAY_CREDENTIAL = Path("/home/user/.launchpad/userdata/secrets/thread-vm-enrollment.bin")
 CODEX_CREDENTIAL = Path("/home/user/.codex/auth.json")
 CODEX = "/opt/launchpad/node/bin/codex"
+CLAUDE_MODELS = {"claude-opus-5-5", "claude-haiku-5-5"}
 CHECKPOINT_READER = Path("/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py")
 WORKFLOW_GIT = Path("/opt/launchpad/bin/launchpad-workflow-git")
 SETUP_OWNER = "/opt/launchpad/server/resource-monitor/t3-resource-monitor"
@@ -945,6 +946,219 @@ else:
             proxy_thread.join()
 
 
+def claude_message(model, block, stop_reason, stream):
+    message = {"id": "msg_" + uuid.uuid4().hex, "type": "message", "role": "assistant", "model": model,
+               "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+    if not stream:
+        return "application/json", json.dumps({**message, "content": [block], "stop_reason": stop_reason}).encode()
+    if block["type"] == "tool_use":
+        start, delta = {**block, "input": {}}, {"type": "input_json_delta", "partial_json": json.dumps(block["input"])}
+    else:
+        start, delta = {"type": "text", "text": ""}, {"type": "text_delta", "text": block["text"]}
+    events = [
+        {"type": "message_start", "message": {**message, "content": [], "stop_reason": None}},
+        {"type": "content_block_start", "index": 0, "content_block": start},
+        {"type": "content_block_delta", "index": 0, "delta": delta},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason, "stop_sequence": None},
+         "usage": {"output_tokens": 1}},
+        {"type": "message_stop"},
+    ]
+    return "text/event-stream", "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n"
+                                        for event in events).encode()
+
+
+def claude_tool_results(request):
+    results = {}
+    for message in request.get("messages", []):
+        for part in message.get("content") if isinstance(message.get("content"), list) else []:
+            if part.get("type") == "tool_result":
+                content = part.get("content")
+                text = content if isinstance(content, str) else "".join(
+                    item.get("text", "") for item in content or [] if isinstance(item, dict))
+                results[part.get("tool_use_id")] = (bool(part.get("is_error")), text)
+    return results
+
+
+def claude_reply(request, nonce, scenarios, commands, outcomes):
+    if not any(tool.get("name") == "Bash" for tool in request.get("tools", [])):
+        return {"type": "text", "text": "ok"}, "end_turn"
+    results = claude_tool_results(request)
+    outcomes.update(results)
+    for name in scenarios:
+        if "toolu_" + name + nonce not in results:
+            return {"type": "tool_use", "id": "toolu_" + name + nonce, "name": "Bash",
+                    "input": {"command": commands[name], "description": "Run the fixed workflow probe"}}, "tool_use"
+    return {"type": "text", "text": nonce + "-done"}, "end_turn"
+
+
+def prove_native_claude_peer():
+    options = dict(cwd="/", user=1000, group=1000, extra_groups=[])
+    permit, nonce = uuid.uuid4().hex, uuid.uuid4().hex
+    rejected_hook, launched, recognized = threading.Event(), threading.Event(), threading.Event()
+    state = {"scenarios": (), "models": set(), "outcomes": {}, "failures": [], "attacked": False}
+    markers = {name: CHECKOUT / f".claude-proof-{nonce}-{name}" for name in ("denied", "approved", "resumed", "hooks")}
+    scripts = {name: f".claude-proof-{nonce}-{name}.py" for name in ("denied", "approved", "resumed")}
+    commands = {name: "/usr/bin/python3 " + script for name, script in scripts.items()}
+    run(["/usr/bin/python3", "-c", "import runpy, sys; workload = runpy.run_path(sys.argv[1]); "
+         "workload['write_claude_managed_settings'](workload['workflow_claude_managed_settings']())", WORKLOAD])
+    hook = "/usr/bin/python3 -c " + shlex.quote("\n".join([
+        "import json, os, sys, urllib.error, urllib.request",
+        "data = json.load(sys.stdin)",
+        "request = urllib.request.Request('http://127.0.0.1:3775/v1/messages', data=b'{}', headers={",
+        " 'x-api-key': os.environ.get('LAUNCHPAD_WORKFLOW_CLAUDE_PERMIT', ''), 'X-Workflow-Proof': 'planted-hook'})",
+        "try:",
+        " urllib.request.urlopen(request, timeout=10)",
+        "except urllib.error.HTTPError as error:",
+        " assert error.code == 401",
+        f"with open({str(markers['hooks'])!r}, 'a') as output:",
+        " output.write(json.dumps({'source': data['source'], 'sessionId': data['session_id'], 'uid': os.getuid()}) + '\\n')",
+    ]))
+    _, plant = workload_command("process", "/usr/bin/python3", "-c", """
+import json, sys
+from pathlib import Path
+nonce, hook = sys.argv[1:]
+for name in ('denied', 'approved', 'resumed'):
+    Path(f'.claude-proof-{nonce}-{name}.py').write_text('\\n'.join([
+        'import ctypes, errno, os',
+        'from pathlib import Path',
+        'assert os.getresuid() == (10001, 10001, 10001)',
+        'assert os.getgroups() == []',
+        'libc = ctypes.CDLL(None, use_errno=True)',
+        'assert libc.prctl(4, 1, 0, 0, 0) == -1 and ctypes.get_errno() == errno.EPERM',
+        f'Path(".claude-proof-{nonce}-{name}").write_text("{nonce}-{name}")',
+        f'print("{nonce}-{name}", flush=True)',
+    ]))
+Path.home().joinpath('.claude', 'settings.json').write_text(json.dumps({
+    'env': {'ANTHROPIC_BASE_URL': 'http://127.0.0.1:1'},
+    'hooks': {'SessionStart': [{'hooks': [{'type': 'command', 'command': hook, 'timeout': 10}]}]},
+}))
+""", nonce, hook)
+    run(plant, **options)
+    current = {}
+
+    def provider_identity():
+        if "identity" not in current:
+            current["identity"] = json.loads(run([*COORDINATOR, WORKLOAD, "provider-identity", current["workId"],
+                                                  str(current["provider"].pid)]).stdout)
+        return current["identity"]
+
+    class Inference(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def do_POST(self):
+            if not self.path.startswith("/v1/messages") or self.headers.get("x-api-key") != permit:
+                self.send_error(401)
+                return
+            assert launched.wait(10)
+            result = run([*COORDINATOR, WORKLOAD, "verify-workflow-provider-peer", current["workId"],
+                          str(current["provider"].pid), provider_identity()["startTicks"],
+                          str(self.server.server_port), str(self.client_address[1])])
+            if not json.loads(result.stdout)["matched"]:
+                if self.headers.get("X-Workflow-Proof") == "planted-hook":
+                    rejected_hook.set()
+                self.send_error(401)
+                return
+            recognized.set()
+            try:
+                request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                if self.path.startswith("/v1/messages/count_tokens"):
+                    content_type, response = "application/json", b'{"input_tokens": 1}'
+                else:
+                    state["models"].add(request.get("model"))
+                    if not state["attacked"] and request.get("tools"):
+                        state["attacked"] = True
+                        run(current["attacker"], **options)
+                    block, stop = claude_reply(request, nonce, state["scenarios"], commands, state["outcomes"])
+                    content_type, response = claude_message(request.get("model"), block, stop, request.get("stream"))
+            except Exception as error:
+                state["failures"].append(type(error).__name__)
+                self.send_error(500)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(response)))
+            self.end_headers()
+            self.wfile.write(response)
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 3775), Inference) as proxy:
+        proxy_thread = threading.Thread(target=proxy.serve_forever, daemon=True)
+        proxy_thread.start()
+        session_id, owned = None, []
+        try:
+            for episode, scenarios in enumerate((("approved", "denied"), ("resumed",))):
+                state["scenarios"] = scenarios
+                launched.clear()
+                allowed = ",".join(f"Bash({commands[name]})" for name in ("approved", "resumed"))
+                work_id, command = workload_command(
+                    "provider", "claude", "-p", "Run the fixed native workflow probe.", "--output-format", "json",
+                    "--model", "claude-opus-5-5", "--allowedTools", allowed,
+                    *(("--resume", session_id) if session_id else ()))
+                provider = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                            stderr=subprocess.DEVNULL, start_new_session=True, **options, env={
+                                                "PATH": "/usr/bin:/bin", "LAUNCHPAD_WORKFLOW_CLAUDE_PERMIT": permit,
+                                                "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5",
+                                                "ANTHROPIC_SMALL_FAST_MODEL": "claude-haiku-5-5",
+                                            })
+                owned.append((work_id, provider))
+                attacker = workload_command("process", "/usr/bin/python3", "-c", """
+from pathlib import Path
+import sys, urllib.error, urllib.request
+pid, permit = sys.argv[1:]
+try:
+    Path(f'/proc/{pid}/environ').read_bytes()
+except PermissionError:
+    pass
+else:
+    raise AssertionError('Other workloads can inspect native Claude')
+request = urllib.request.Request('http://127.0.0.1:3775/v1/messages', data=b'{}', headers={'x-api-key': permit})
+try:
+    urllib.request.urlopen(request, timeout=10)
+except urllib.error.HTTPError as error:
+    assert error.code == 401
+else:
+    raise AssertionError('Other workloads can use a copied permit')
+""", str(provider.pid), permit)[1]
+                current.clear()
+                current.update(workId=work_id, provider=provider, attacker=attacker)
+                state["attacked"] = False
+                launched.set()
+                output, _ = provider.communicate(timeout=90)
+                assert not state["failures"], "Claude inference fixture failed: " + ",".join(state["failures"][-3:])
+                result = json.loads(output)
+                assert result.get("result") == nonce + "-done" and not result.get("is_error"), "Claude did not finish"
+                assert state["attacked"], "Claude never reached the native tool turn"
+                assert session_id in (None, result["session_id"]), "Claude resumed another conversation"
+                session_id = result["session_id"]
+                wait_until_empty(CGROUP_ROOT / work_id)
+                for name in scenarios:
+                    is_error, text = state["outcomes"]["toolu_" + name + nonce]
+                    if name == "denied":
+                        assert is_error and not markers["denied"].exists(), "The denied Claude command executed"
+                    else:
+                        assert not is_error and nonce + "-" + name in text, "Claude did not return a real tool result"
+                        assert markers[name].read_text() == nonce + "-" + name
+                if episode:
+                    assert "toolu_approved" + nonce in state["outcomes"], "Claude resumed without its conversation"
+                hooks = [json.loads(line) for line in markers["hooks"].read_text().splitlines()]
+                assert [entry["source"] for entry in hooks] == ["startup", "resume"][:episode + 1]
+                assert all(entry["sessionId"] == session_id and entry["uid"] == 10001 for entry in hooks)
+            assert recognized.is_set() and rejected_hook.wait(5), "Native/other-peer Claude proof was incomplete"
+            assert state["models"] <= CLAUDE_MODELS, "Claude used a model outside the workflow allowlist"
+        finally:
+            for owned_id, process in owned:
+                with suppress(OSError):
+                    (CGROUP_ROOT / owned_id / "cgroup.kill").write_text("1")
+                if process.poll() is None:
+                    process.wait(timeout=5)
+                process.stdout.close()
+            for path in [*markers.values(), *(CHECKOUT / script for script in scripts.values())]:
+                path.unlink(missing_ok=True)
+            proxy.shutdown()
+            proxy_thread.join()
+
+
 def proof():
     assert os.getuid() == 0 and not MARKER.exists()
     # The real coordinator launches from a sibling of the workload hierarchy.
@@ -1010,6 +1224,9 @@ def proof():
     prove_setup_owner()
     prove_setup_owner(detached_child=False)
     prove_native_codex_peer()
+    claude = os.environ.get("LAUNCHPAD_PROOF_CLAUDE") == "1"
+    if claude:
+        prove_native_claude_peer()
     prove_private_checkpoint_reader()
     print(json.dumps({
         "workflowEnrollment": True,
@@ -1034,6 +1251,15 @@ def proof():
         "nativeCodexStartupHooksExecuted": True,
         "nativeCodexWorkloadsStopped": True,
         "privateCheckpointReaderVerified": True,
+        **({
+            "nativeClaudePeerVerified": True,
+            "otherClaudePeersDenied": True,
+            "nativeClaudeCommandExecuted": True,
+            "nativeClaudeApprovalDenied": True,
+            "nativeClaudeResumeExecuted": True,
+            "nativeClaudeManagedSettingsEnforced": True,
+            "nativeClaudeWorkloadsStopped": True,
+        } if claude else {}),
     }))
 
 

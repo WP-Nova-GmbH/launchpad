@@ -31,7 +31,7 @@
 #define WORKFLOW_GIT "/opt/launchpad/bin/launchpad-workflow-git"
 #define SETUP_OWNER "/opt/launchpad/bin/launchpad-workflow-setup-owner"
 
-enum workload_kind { ordinary, provider, checkpoint_reader, workflow_git, setup_owner };
+enum workload_kind { ordinary, provider, claude_provider, checkpoint_reader, workflow_git, setup_owner };
 
 static int workflow_enabled(void) {
     struct stat info;
@@ -138,7 +138,7 @@ static int exec_workload(const char *cwd, char **command, enum workload_kind kin
     if (*cwd && (*cwd != '/' || chdir(cwd) != 0 || setenv("PWD", cwd, 1) != 0))
         return -1;
     if (setenv("HOME", WORKFLOW_HOME, 1) != 0 ||
-        setenv("CODEX_HOME", WORKFLOW_HOME "/.codex", 1) != 0 ||
+        (kind != claude_provider && setenv("CODEX_HOME", WORKFLOW_HOME "/.codex", 1) != 0) ||
         setenv("USER", "launchpad-workflow", 1) != 0 ||
         setenv("LOGNAME", "launchpad-workflow", 1) != 0 ||
         unsetenv("T3CODE_HOME") != 0 || unsetenv("LAUNCHPAD_WORKFLOW_GUEST") != 0 ||
@@ -153,6 +153,11 @@ static int exec_workload(const char *cwd, char **command, enum workload_kind kin
             unsetenv("CODEX_MANAGED_BY_VITE_PLUS") != 0)
             return -1;
     }
+    if (kind == claude_provider &&
+        (command[0][0] != '/' || unsetenv("CODEX_HOME") != 0 ||
+         setenv("CLAUDE_CONFIG_DIR", WORKFLOW_HOME "/.claude", 1) != 0 ||
+         setenv("DISABLE_AUTOUPDATER", "1", 1) != 0))
+        return -1;
     if (kind == workflow_git && setenv("GIT_EXEC_PATH", "/usr/lib/git-core", 1) != 0)
         return -1;
     if (protected) execv(command[0], command);
@@ -329,6 +334,8 @@ int main(int argc, char **argv) {
         if (argc >= 5 && strcmp(argv[3], "--") == 0) {
             if (strcmp(argv[1], "exec") == 0) exec_workload(argv[2], argv + 4, ordinary);
             if (strcmp(argv[1], "exec-provider") == 0) exec_workload(argv[2], argv + 4, provider);
+            if (strcmp(argv[1], "exec-claude-provider") == 0)
+                exec_workload(argv[2], argv + 4, claude_provider);
         }
         if (argc == 4 && strcmp(argv[1], "exec-checkpoint-reader") == 0 &&
             (strcmp(argv[3], "capture") == 0 || strcmp(argv[3], "exclude") == 0 || strcmp(argv[3], "paths") == 0 ||

@@ -3199,6 +3199,19 @@ describe("ClaudeAdapterLive", () => {
       expectedState: "failed",
     })),
     {
+      name: "gateway rate limit",
+      evidence: "recovered",
+      result: {
+        subtype: "error_during_execution",
+        is_error: true,
+        terminal_reason: "api_error",
+        api_error_status: 429,
+        errors: ["API Error: 429 rate limited"],
+      },
+      expected: /429/,
+      expectedState: "failed",
+    },
+    {
       name: "successful turn stays successful",
       evidence: "recovered",
       result: { subtype: "success", is_error: false, errors: [] },
@@ -3298,6 +3311,10 @@ describe("ClaudeAdapterLive", () => {
         assert.equal(complete.payload.state, expectedState);
         if (expected) assert.match(complete.payload.errorMessage ?? "", expected);
         else assert.equal(complete.payload.errorMessage, undefined);
+        assert.equal(
+          complete.payload.failureReason,
+          "api_error_status" in result ? "model-capacity" : undefined,
+        );
         if (evidence === "rejected-again")
           assert.equal(events.filter((event) => event.type === "runtime.warning").length, 1);
       }).pipe(

@@ -401,6 +401,42 @@ describe("initial VM thread state", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("starts a card VM on Claude but keeps private VM setup on Codex", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const claude = {
+        ...input,
+        modelSelection: {
+          ...input.modelSelection,
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-5",
+        },
+      };
+      assert.equal(
+        (yield* prepareThreadVmInitialState(claude, workspaceRoot).pipe(f.provide, Effect.flip))
+          .code,
+        "unsupported_provider",
+      );
+      const scope = { ...input.workspace.scope, threadId: ThreadId.make("workflow:card-1") };
+      f.values.set(THREAD_VM_IDENTITY_SECRET, bytes({ ...vm, scope }));
+      const failure = yield* prepareThreadVmInitialState(
+        {
+          ...claude,
+          workspace: { ...input.workspace, scope, branch: "launchpad/card-1" },
+          workflow: {
+            jobId: "job-1",
+            cardId: "card-1",
+            organizationId: RelayOrganizationId.make("org-1"),
+            installationId: "installation",
+            baseBranch: "main",
+          },
+        },
+        workspaceRoot,
+      ).pipe(f.provide, Effect.flip);
+      assert.equal(failure.code, "baseline_import_failed");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect.each([
     { threadId: "workflow:card-1", branch: "launchpad/card-1", cardId: "card-1", accepted: true },
     { threadId: "workflow:job-1", branch: "launchpad/card-1", cardId: "card-1", accepted: false },

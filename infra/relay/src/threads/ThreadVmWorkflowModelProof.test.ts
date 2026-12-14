@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   runnableWorkflowVmModelCatalog,
+  runsWorkflowVmExecution,
   verifiedWorkflowVmModelProof,
 } from "./ThreadVmWorkflowModelProof.ts";
 
@@ -50,5 +51,18 @@ describe("verifiedWorkflowVmModelProof", () => {
     expect(runnableWorkflowVmModelCatalog(proof(6)).claude).toEqual(claude);
     expect(runnableWorkflowVmModelCatalog(proof(5))).toEqual(codex);
     expect(runnableWorkflowVmModelCatalog(proof())).toEqual(codex);
+  });
+
+  it("runs workflows on a Codex proof or a Claude proof that carries Claude models", () => {
+    const proof = (isolationVersion: number | undefined, catalog: object) =>
+      read({ schemaVersion: 3, catalog, isolationVersion });
+    expect(runsWorkflowVmExecution(proof(5, codex))).toBe(true);
+    expect(runsWorkflowVmExecution(proof(5, { ...codex, claude }))).toBe(true);
+    expect(runsWorkflowVmExecution(proof(6, { ...codex, claude }))).toBe(true);
+    expect(runsWorkflowVmExecution(proof(6, codex))).toBe(false);
+    expect(runsWorkflowVmExecution(proof(4, codex))).toBe(false);
+    expect(runsWorkflowVmExecution(proof(7, { ...codex, claude }))).toBe(false);
+    expect(runsWorkflowVmExecution(proof(undefined, codex))).toBe(false);
+    expect(runsWorkflowVmExecution(undefined)).toBe(false);
   });
 });

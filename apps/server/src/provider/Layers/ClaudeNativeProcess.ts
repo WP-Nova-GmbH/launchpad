@@ -7,8 +7,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import { signalRunningWorkflowVmWorkload, VmControlSpawner } from "../../vmWorkloadCommand.ts";
 import { ProviderAdapterProcessError } from "../Errors.ts";
-import { claudeSpawnCommand } from "./ClaudeVmProcess.ts";
+import { claudeSpawnCommand, claudeWorkflowSpawnCommand } from "./ClaudeVmProcess.ts";
 
 export interface ClaudeNativeProcess {
   readonly spawn: (options: SpawnOptions) => SpawnedProcess;
@@ -25,9 +26,15 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
     readonly spawn?: (options: SpawnOptions) => NodeChildProcess.ChildProcessWithoutNullStreams;
     readonly stderr?: (text: string) => void;
     readonly vmWorkloads?: boolean;
+    readonly workflow?: {
+      readonly onLaunch: (launch: { readonly workloadId: string; readonly pid: number }) => void;
+      readonly close: () => void;
+    };
   },
 ) {
-  const processOnly = options?.vmWorkloads === true;
+  const processOnly = options?.vmWorkloads === true || options?.workflow !== undefined;
+  const control = options?.workflow ? yield* VmControlSpawner : undefined;
+  let workloadId: string | undefined;
   const platform = yield* HostProcessPlatform;
   const exited = yield* Deferred.make<void>();
   let child: NodeChildProcess.ChildProcessWithoutNullStreams | undefined;
@@ -45,6 +52,16 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
     });
   const running = () => child !== undefined && child.exitCode === null && child.signalCode === null;
   const signalGroup = (signal: NodeJS.Signals) =>
+    control && workloadId
+      ? signalRunningWorkflowVmWorkload(
+          control,
+          workloadId,
+          Number(child!.pid),
+          signal,
+          Effect.sync(running),
+        ).pipe(Effect.mapError(failure))
+      : signalProcess(signal);
+  const signalProcess = (signal: NodeJS.Signals) =>
     Effect.try({
       try: () => {
         process.kill(processOnly ? Number(child!.pid) : -Number(child!.pid), signal);
@@ -59,6 +76,7 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
   );
   const stop = Effect.fn("ClaudeNativeProcess.stop")(function* () {
     sealed = true;
+    options?.workflow?.close();
     if (nativeConfirmed) return;
     if (!attempted) {
       nativeConfirmed = true;
@@ -117,7 +135,11 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
     spawn: (input) => {
       if (sealed || attempted) throw new Error("Claude native acquisition is already closed.");
       attempted = true;
-      const launch = claudeSpawnCommand(input, processOnly);
+      if (options?.workflow && !control)
+        throw new Error("Workflow Claude cannot be stopped without the VM control helper.");
+      const workflowLaunch = options?.workflow ? claudeWorkflowSpawnCommand(input) : undefined;
+      workloadId = workflowLaunch?.workloadId;
+      const launch = workflowLaunch?.options ?? claudeSpawnCommand(input, processOnly);
       child = options?.spawn
         ? options.spawn(launch)
         : NodeChildProcess.spawn(launch.command, launch.args, {
@@ -129,6 +151,8 @@ export const makeClaudeNativeProcess = Effect.fn("makeClaudeNativeProcess")(func
             detached: platform !== "win32",
           });
       child.once("exit", () => Deferred.doneUnsafe(exited, Effect.void));
+      if (workflowLaunch && child.pid)
+        options?.workflow?.onLaunch({ workloadId: workflowLaunch.workloadId, pid: child.pid });
       child.once("error", () => {
         // A reported spawn error without a PID establishes that no native process was acquired.
         if (!child?.pid) acquisitionFailed = true;

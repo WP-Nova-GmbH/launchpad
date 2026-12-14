@@ -9,7 +9,7 @@ import * as Schema from "effect/Schema";
 import { TrimmedNonEmptyString } from "@t3tools/contracts";
 import { loadThreadVmRuntimeSettings } from "../src/threads/ThreadVmRuntime.ts";
 import {
-  WORKFLOW_VM_ISOLATION_VERSION,
+  runsWorkflowVmExecution,
   verifiedWorkflowVmModelProof,
   workflowVmModelProofPath,
 } from "../src/threads/ThreadVmWorkflowModelProof.ts";
@@ -95,8 +95,9 @@ export const loadDevThreadVmRuntimeSettings = Effect.gen(function* () {
     .readFileString(workflowVmModelProofPath(path, selected.buildId))
     .pipe(Effect.catch(() => Effect.void));
   const verifiesIsolation = (proof: string) =>
-    verifiedWorkflowVmModelProof(proof, selected.templateRef, selected.buildId)
-      ?.isolationVersion === WORKFLOW_VM_ISOLATION_VERSION;
+    runsWorkflowVmExecution(
+      verifiedWorkflowVmModelProof(proof, selected.templateRef, selected.buildId),
+    );
   if (modelProof !== undefined && !verifiesIsolation(modelProof)) {
     const configuredProof = yield* Config.String("E2B_WORKFLOW_MODEL_PROOF").pipe(
       Effect.orElseSucceed(() => ""),
