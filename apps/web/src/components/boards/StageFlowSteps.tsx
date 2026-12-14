@@ -139,7 +139,7 @@ export function FlowSteps(props: FlowStepsProps) {
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const full = disabled || steps.length >= WORKFLOW_MAX_STEPS;
+  const insertDisabled = disabled || steps.length >= WORKFLOW_MAX_STEPS;
   if (steps.length === 0)
     return (
       <>
@@ -163,7 +163,7 @@ export function FlowSteps(props: FlowStepsProps) {
       <StageInsertMenu
         steps={steps}
         afterId={step?.id ?? null}
-        disabled={full}
+        disabled={insertDisabled}
         label={step ? `Add a step after ${stepDisplayName(step.title)}` : "Add a first step"}
         triggerRef={step ? undefined : registerAddStep}
         onInsert={onInsert}

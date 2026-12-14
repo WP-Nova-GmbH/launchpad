@@ -16,7 +16,11 @@ import {
 import { useId } from "react";
 import { randomUUID } from "../../lib/utils";
 import { Badge } from "../ui/badge";
-import { WorkflowStepEditor, useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
+import {
+  WorkflowStepEditor,
+  useWorkflowEditorModels,
+  type StepMenuFocus,
+} from "../workflows/WorkflowStepEditor";
 import {
   BoardMapStageMenu,
   cardCount,
@@ -43,7 +47,7 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
     setSteps([...stage.steps.slice(0, index), step, ...stage.steps.slice(index)]);
     void onSelectStep(step.id).then(() => requestFocus(stepField(step.id, "title")));
   };
-  const remove = (step: WorkflowStep) => {
+  const remove = (step: WorkflowStep): StepMenuFocus => {
     const index = stage.steps.indexOf(step);
     const next = stage.steps[index + 1] ?? stage.steps[index - 1] ?? null;
     setSteps(stage.steps.filter((entry) => entry.id !== step.id));
@@ -53,16 +57,16 @@ function stageStepActions(stage: BoardStage, edit: StageEdit, onSelectStep: Sele
         stageField(stage.stageId, "add-step"),
       ),
     );
-    return true;
+    return "handed-off";
   };
-  const move = (step: WorkflowStep, offset: -1 | 1) => {
+  const move = (step: WorkflowStep, offset: -1 | 1): StepMenuFocus => {
     const index = stage.steps.indexOf(step);
     const target = index + offset;
-    if (index < 0 || target < 0 || target >= stage.steps.length) return false;
+    if (index < 0 || target < 0 || target >= stage.steps.length) return "back-to-trigger";
     const steps = stage.steps.filter((entry) => entry.id !== step.id);
     steps.splice(target, 0, step);
     setSteps(steps);
-    return false;
+    return "back-to-trigger";
   };
   const close = (step: WorkflowStep) =>
     void onSelectStep(null).then(() => requestFocus(stepField(step.id, "node")));

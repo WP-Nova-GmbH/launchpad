@@ -185,7 +185,11 @@ vi.mock("../chat/ProviderModelPicker", () => ({
     );
   },
 }));
-import { useWorkflowEditorModels, WorkflowStepEditor } from "./WorkflowStepEditor";
+import {
+  useWorkflowEditorModels,
+  WorkflowStepEditor,
+  type StepMenuFocus,
+} from "./WorkflowStepEditor";
 const original: WorkflowDefinition = {
   name: "Example",
   target: {
@@ -256,7 +260,7 @@ function connectMachine() {
 let renderer: ReactTestRenderer | undefined;
 let definition: WorkflowDefinition = original;
 let selectedId = "";
-const requestRemoval = vi.fn<(step: WorkflowStep) => boolean>();
+const requestRemoval = vi.fn<(step: WorkflowStep) => StepMenuFocus>();
 function Harness({
   initial = original,
   selection = "implement",
@@ -284,12 +288,12 @@ function Harness({
         const index = steps.indexOf(step);
         const destination = index + offset;
         const neighbor = steps[destination];
-        if (index === -1 || !neighbor) return false;
+        if (index === -1 || !neighbor) return "back-to-trigger";
         const next = steps.slice();
         next[index] = neighbor;
         next[destination] = step;
         change(next);
-        return false;
+        return "back-to-trigger";
       }}
       models={models}
       vmModels={vmModels}
@@ -340,7 +344,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   machine.environment.mockReset().mockReturnValue(null);
   machine.project.mockReset().mockReturnValue(null);
-  requestRemoval.mockReset().mockReturnValue(true);
+  requestRemoval.mockReset().mockReturnValue("handed-off");
 });
 afterEach(async () => {
   await act(() => renderer?.unmount());

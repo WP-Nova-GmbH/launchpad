@@ -193,6 +193,8 @@ function PublishingStepSettings({
   );
 }
 
+export type StepMenuFocus = "handed-off" | "back-to-trigger";
+
 export function WorkflowStepEditor({
   organizationId,
   definition,
@@ -210,8 +212,8 @@ export function WorkflowStepEditor({
   organizationId?: string;
   definition: WorkflowDefinition;
   selectedId: string | null;
-  onRequestRemove: (step: WorkflowStep) => boolean;
-  onRequestMove: (step: WorkflowStep, offset: -1 | 1) => boolean;
+  onRequestRemove: (step: WorkflowStep) => StepMenuFocus;
+  onRequestMove: (step: WorkflowStep, offset: -1 | 1) => StepMenuFocus;
   change: (steps: ReadonlyArray<WorkflowStep>) => void;
   models: ReturnType<typeof workflowModelState>;
   vmModels?: WorkflowVmModelCatalog | null | undefined;
@@ -368,7 +370,7 @@ export function WorkflowStepEditor({
                         aria-describedby={neighbor ? `${detailId} ${positionId}` : detailId}
                         disabled={disabled || !neighbor}
                         onClick={() => {
-                          if (!disabled && neighbor && onRequestMove(step, offset))
+                          if (!disabled && neighbor && onRequestMove(step, offset) === "handed-off")
                             menuFocus.handOff();
                         }}
                       >
@@ -399,7 +401,8 @@ export function WorkflowStepEditor({
                     disabled={disabled}
                     variant="destructive"
                     onClick={() => {
-                      if (!disabled && step && onRequestRemove(step)) menuFocus.handOff();
+                      if (!disabled && step && onRequestRemove(step) === "handed-off")
+                        menuFocus.handOff();
                     }}
                   >
                     Remove step
