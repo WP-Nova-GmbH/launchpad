@@ -41,6 +41,31 @@ const decodePullRequest = Schema.Struct({
   }),
 });
 export type WorkflowVmPullRequest = typeof decodePullRequest.Type;
+const MAX_REASON_LENGTH = 300;
+const basicCredential = (token: string) =>
+  Buffer.from(`x-access-token:${token}`).toString("base64");
+
+export function workflowGitFailureMessage(
+  output: { readonly stdout: string; readonly stderr: string },
+  token?: string,
+) {
+  const rejectedRefs = output.stdout
+    .split("\n")
+    .filter((line) => line.startsWith("!\t"))
+    .map((line) => line.split("\t").slice(2).join(" "));
+  const reason = [...rejectedRefs, ...output.stderr.split(/[\r\n]+/u)]
+    .map((line) => line.replace(/^remote:/u, "").trim())
+    .filter((line) => line && !line.startsWith("hint:"))
+    .join(" ");
+  const redacted = token
+    ? reason.replaceAll(token, "[redacted]").replaceAll(basicCredential(token), "[redacted]")
+    : reason;
+  const shown =
+    redacted.length > MAX_REASON_LENGTH ? `${redacted.slice(0, MAX_REASON_LENGTH)}…` : redacted;
+  return shown
+    ? `Git could not verify or publish the saved result. Git said: ${shown}`
+    : "Git could not verify or publish the saved result.";
+}
 
 export function workflowVmPublishingGit(
   runner: ProcessRunner["Service"],
@@ -96,7 +121,7 @@ export function workflowVmPublishingGit(
           GIT_ALLOW_PROTOCOL: "https",
           GIT_CONFIG_COUNT: "1",
           GIT_CONFIG_KEY_0: `http.${remote}.extraHeader`,
-          GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`x-access-token:${Redacted.value(options.token)}`).toString("base64")}`,
+          GIT_CONFIG_VALUE_0: `Authorization: Basic ${basicCredential(Redacted.value(options.token))}`,
           GIT_TRACE_CURL: "0",
           GIT_CURL_VERBOSE: "0",
         }
@@ -134,7 +159,12 @@ export function workflowVmPublishingGit(
       },
     );
     if (output.code !== 0 && !options.allowNonZero)
-      return yield* failure("Git could not verify or publish the saved result.");
+      return yield* failure(
+        workflowGitFailureMessage(
+          output,
+          options.token ? Redacted.value(options.token) : undefined,
+        ),
+      );
     return output;
   });
   const commitObject = Effect.fnUntraced(function* (sha: string) {
