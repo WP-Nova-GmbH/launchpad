@@ -1,4 +1,5 @@
 import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
+import type { WorkflowStep } from "@t3tools/contracts/workflows";
 import { describe, expect, it } from "vite-plus/test";
 import {
   addStage,
@@ -177,6 +178,56 @@ describe("board draft", () => {
     expect(boardDraftProblem(draft, () => ({ ...workIssue, title: " " }))?.message).toBe(
       '"Implement", step "Untitled step": No VM model.',
     );
+  });
+
+  it("points at the step field the relay would refuse", () => {
+    const withSteps = (steps: ReadonlyArray<WorkflowStep>) =>
+      setStageSteps(draft, "implement", steps);
+    const agent = {
+      id: "work",
+      kind: "agent",
+      title: "Work",
+      instruction: "Do the work",
+      modelSelection: null,
+    } satisfies WorkflowStep;
+    const ask = (question: string): WorkflowStep => ({
+      id: "ask",
+      kind: "input",
+      title: "Ask",
+      question,
+      role: "member",
+    });
+    const push = (commitSubject?: string): WorkflowStep => ({
+      id: "push",
+      kind: "action",
+      title: "Push branch",
+      action: "push",
+      ...(commitSubject ? { commitSubject } : {}),
+    });
+    expect(boardDraftProblem(withSteps([{ ...agent, title: "  " }]))).toEqual({
+      message: '"Implement", step "Untitled step": Enter a name for this step.',
+      stageId: "implement",
+      stepId: "work",
+      field: "title",
+    });
+    expect(boardDraftProblem(withSteps([{ ...agent, instruction: " " }]))).toMatchObject({
+      message: '"Implement", step "Work": Enter instructions for this Agent step.',
+      stepId: "work",
+      field: "instruction",
+    });
+    expect(boardDraftProblem(withSteps([agentStep, ask("")]))).toMatchObject({
+      stepId: "ask",
+      field: "question",
+    });
+    expect(boardDraftProblem(withSteps([agentStep, push("fix: {{nope}}")]))).toMatchObject({
+      message:
+        '"Implement", step "Push branch": Use {{workflowName}} or {{issueKey}} for placeholders.',
+      stepId: "push",
+      field: "commitSubject",
+    });
+    expect(
+      boardDraftError(withSteps([agentStep, ask("Why?"), push("fix: {{issueKey}}")])),
+    ).toBeNull();
   });
 
   it("sets the landing stage and base branch, and notices any change", () => {

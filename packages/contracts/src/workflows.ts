@@ -187,6 +187,32 @@ export const WorkflowStep = Schema.Union([
 ]);
 export type WorkflowStep = typeof WorkflowStep.Type;
 
+const WORKFLOW_STEP_FIELDS = ["title", "instruction", "question", "commitSubject"] as const;
+export type WorkflowStepField = (typeof WORKFLOW_STEP_FIELDS)[number];
+
+export function workflowStepFieldError(step: WorkflowStep, field: WorkflowStepField) {
+  if (field === "title") return step.title.trim() ? null : "Enter a name for this step.";
+  if (field === "instruction")
+    return step.kind === "agent" && !step.instruction.trim()
+      ? "Enter instructions for this Agent step."
+      : null;
+  if (field === "question")
+    return step.kind === "input" && !step.question.trim()
+      ? "Enter a question for this Input step."
+      : null;
+  return step.kind === "action" && step.commitSubject
+    ? workflowCommitSubjectError(step.commitSubject)
+    : null;
+}
+
+export function workflowStepFieldProblem(step: WorkflowStep) {
+  for (const field of WORKFLOW_STEP_FIELDS) {
+    const message = workflowStepFieldError(step, field);
+    if (message) return { field, message };
+  }
+  return null;
+}
+
 export function workflowPublishingPrerequisites(steps: ReadonlyArray<WorkflowStep>, index: number) {
   const preceding = steps.slice(0, index);
   const agentIndex = preceding.findLastIndex((step) => step.kind === "agent");

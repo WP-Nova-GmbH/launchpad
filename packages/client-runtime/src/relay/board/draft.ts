@@ -5,7 +5,11 @@ import {
   type Board,
   type BoardStage,
 } from "@t3tools/contracts/boards";
-import type { WorkflowStep } from "@t3tools/contracts/workflows";
+import {
+  workflowStepFieldProblem,
+  type WorkflowStep,
+  type WorkflowStepField,
+} from "@t3tools/contracts/workflows";
 import * as Equal from "effect/Equal";
 
 export interface BoardDraft {
@@ -218,7 +222,7 @@ export interface BoardDraftProblem {
   readonly message: string;
   readonly stageId: string | null;
   readonly stepId: string | null;
-  readonly field?: "baseBranch";
+  readonly field?: "baseBranch" | WorkflowStepField;
 }
 
 export interface BoardStepIssue {
@@ -232,6 +236,22 @@ const atStage = (stage: BoardStage, message: string, stepId: string | null = nul
   stageId: stage.stageId,
   stepId,
 });
+
+const stepMessage = (stage: BoardStage, title: string, detail: string) =>
+  `"${stageDisplayName(stage.name)}", step "${stepDisplayName(title)}": ${detail}`;
+
+function stepFieldProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem | null {
+  for (const stage of stages)
+    for (const step of stage.steps) {
+      const problem = workflowStepFieldProblem(step);
+      if (problem)
+        return {
+          ...atStage(stage, stepMessage(stage, step.title, problem.message), step.id),
+          field: problem.field,
+        };
+    }
+  return null;
+}
 
 function stageNameProblem(stages: ReadonlyArray<BoardStage>): BoardDraftProblem | null {
   const names = new Set<string>();
@@ -260,6 +280,8 @@ export function boardDraftProblem(
       stepId: null,
       field: "baseBranch",
     };
+  const fieldProblem = stepFieldProblem(stages);
+  if (fieldProblem) return fieldProblem;
   const ids = new Set(stages.map((stage) => stage.stageId));
   for (const stage of stages) {
     const error = boardStageError(stage, ids);
@@ -269,12 +291,7 @@ export function boardDraftProblem(
   if (definitionError) return { message: definitionError, stageId: null, stepId: null };
   for (const stage of stages) {
     const issue = stage.steps.length > 0 ? stepIssue(stage) : null;
-    if (issue)
-      return atStage(
-        stage,
-        `"${stageDisplayName(stage.name)}", step "${stepDisplayName(issue.title)}": ${issue.detail}`,
-        issue.stepId,
-      );
+    if (issue) return atStage(stage, stepMessage(stage, issue.title, issue.detail), issue.stepId);
   }
   return null;
 }
