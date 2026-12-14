@@ -6,7 +6,7 @@ import {
 import { portableThreadPlacementsAtom } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import { threadMoveQueueOwnership } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
 import { useThreadVmActionJournal } from "../../state/use-thread-vm-actions";
-import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
+import { claudeVmGatewayBlock, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { threadMoveRelayUrl } from "../../state/thread-move-submissions";
 import { useOpenLink } from "../../browser/useOpenLink";
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
@@ -48,6 +48,9 @@ import {
   type RefObject,
 } from "react";
 import { threadEnvironment, threadVmControls, threadVmActionJournal } from "../../state/threads";
+import { useThreadShell } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
+import { useClaudeVmGatewayStatus } from "../../cloud/managedRelayState";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
@@ -722,6 +725,21 @@ function VmCodexSignIn({
   );
 }
 
+function useVmClaudeGateway(environmentId: EnvironmentId, threadId: ThreadId, inVm: boolean) {
+  const thread = useThreadShell({ environmentId, threadId });
+  const config = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const driver = config?.providers.find(
+    (item) => item.instanceId === thread?.modelSelection.instanceId,
+  )?.driver;
+  const gateway = useClaudeVmGatewayStatus(inVm && driver === "claudeAgent");
+  return {
+    claude: driver === "claudeAgent",
+    block: inVm
+      ? claudeVmGatewayBlock(gateway.data, { driver, inVm, canOpenSettings: true })
+      : null,
+  };
+}
+
 function VmCodexAccountSummary({
   environmentId,
   threadId,
@@ -805,6 +823,7 @@ function ThreadVmControlPanel({
 }) {
   const registry = useContext(RegistryContext);
   const navigate = useNavigate();
+  const claudeGateway = useVmClaudeGateway(environmentId, threadId, !!status?.allocation);
   const dispatch = useAtomCommand(threadVmControls.action, { reportFailure: false });
   const removeThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const preview = useAtomCommand(threadVmControls.openPreview, { reportFailure: false });
@@ -958,7 +977,7 @@ function ThreadVmControlPanel({
   );
   const actions = (close: () => void, standalone = false) => (
     <div className="grid gap-0.5 border-t border-border pt-2 empty:hidden" aria-label="VM actions">
-      {status?.allocation && !status.pendingProviderAuth ? (
+      {status?.allocation && !status.pendingProviderAuth && !claudeGateway.claude ? (
         <VmCodexAccountSummary environmentId={environmentId} threadId={threadId} />
       ) : null}
       {presentation.canManageProviderAuth && presentation.primary?.type !== "sign_in" ? (
@@ -1063,7 +1082,24 @@ function ThreadVmControlPanel({
       ) : null}
     </div>
   );
-  const notice =
+  const gatewayNotice = claudeGateway.block ? (
+    <div
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-xs"
+      aria-label="Claude for VMs needs attention"
+    >
+      <p className="min-w-0 flex-1" role="status">
+        {claudeGateway.block.message}
+      </p>
+      {claudeGateway.block.openSettings ? (
+        <ActionButton
+          label="Organization settings"
+          disabled={false}
+          onPress={() => void navigate({ to: "/settings/organization" })}
+        />
+      ) : null}
+    </div>
+  ) : null;
+  const vmNotice =
     (status || readError || pending || deletionNote) &&
     (!presentation.ready || error || lifecycle.error || pending) ? (
       <div
@@ -1091,6 +1127,15 @@ function ThreadVmControlPanel({
         {!dialogOpen ? requestFeedback : null}
       </div>
     ) : null;
+  const notice =
+    vmNotice && gatewayNotice ? (
+      <>
+        {vmNotice}
+        {gatewayNotice}
+      </>
+    ) : (
+      (vmNotice ?? gatewayNotice)
+    );
   const ui = useMemo(
     () =>
       status || readError || pending || deletionNote

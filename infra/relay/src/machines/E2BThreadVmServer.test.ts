@@ -48,8 +48,14 @@ const info = {
 };
 const fixture = () => {
   const transport = vi.fn<typeof fetch>(async () => Response.json(info));
-  const guest = vi.fn(async (_connection: unknown, _command: string, _identity: unknown) => {});
-  return { transport, guest, start: makeE2BThreadVmServer(settings, transport, guest) };
+  const guest = vi.fn(
+    async (_connection: unknown, _command: string, _identity: unknown, _relayOrigin: string) => {},
+  );
+  return {
+    transport,
+    guest,
+    start: makeE2BThreadVmServer(settings, "https://relay.example.com", transport, guest),
+  };
 };
 describe("private VM server launch", () => {
   it.effect(
@@ -58,7 +64,11 @@ describe("private VM server launch", () => {
       Effect.gen(function* () {
         sdk.run.mockResolvedValueOnce({});
         const transport = vi.fn<typeof fetch>(async () => Response.json(info));
-        yield* makeE2BThreadVmServer(settings, transport)("sandbox", identity, "a".repeat(64));
+        yield* makeE2BThreadVmServer(settings, "https://relay.example.com", transport)(
+          "sandbox",
+          identity,
+          "a".repeat(64),
+        );
         expect(sdk.run.mock.lastCall?.[1]).toMatchObject({ user: "root", background: true });
         expect(decodeJson(sdk.run.mock.lastCall?.[1].envs.LAUNCHPAD_COORDINATOR_SCOPE)).toEqual({
           allocationId: identity.scope.allocationId,
@@ -66,6 +76,9 @@ describe("private VM server launch", () => {
           threadId: identity.scope.threadId,
           generation: identity.scope.generation,
         });
+        expect(sdk.run.mock.lastCall?.[1].envs.LAUNCHPAD_RELAY_ORIGIN).toBe(
+          "https://relay.example.com",
+        );
         expect(encodeUnknown(sdk.run.mock.lastCall?.[1])).not.toContain("secret");
       }),
   );
@@ -80,6 +93,7 @@ describe("private VM server launch", () => {
           "/opt/launchpad/bin/launchpad-workload coordinator-run " + "a".repeat(64) + " initial",
         );
         expect(f.guest.mock.calls[0]![2]).toEqual(identity);
+        expect(f.guest.mock.calls[0]![3]).toBe("https://relay.example.com");
         expect(command).not.toContain("secret");
         expect(f.transport.mock.calls[0]?.[1]?.method).toBeUndefined();
       }),

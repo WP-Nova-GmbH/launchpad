@@ -1188,3 +1188,79 @@ it.effect("saves env files and keeps a rejected secret out of the failure", () =
     expect(error.message).not.toContain(secret);
   }).pipe(Effect.provide(testLayer(fetchFn)));
 });
+
+describe("Claude VM gateway client", () => {
+  const gateway = {
+    status: "connected",
+    errorCode: null,
+    baseUrl: "https://gateway.example.com",
+    tokenHint: "1234",
+    checkedAt: "2026-12-07T10:00:00.000Z",
+    epoch: 3,
+  };
+
+  it.effect("calls each gateway endpoint with the account token", () => {
+    const calls: unknown[] = [];
+    const fetchFn: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      calls.push([
+        request.method,
+        new URL(request.url).pathname,
+        request.headers.get("authorization"),
+        request.method === "POST" ? await request.json() : null,
+      ]);
+      return Response.json(gateway);
+    };
+    return Effect.gen(function* () {
+      const client = yield* ManagedRelayTenancyClient;
+      const clerkToken = "admin-token";
+      expect(yield* client.getClaudeVmGateway({ clerkToken })).toEqual(gateway);
+      yield* client.connectClaudeVmGateway({
+        clerkToken,
+        payload: { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
+      });
+      yield* client.updateClaudeVmGateway({
+        clerkToken,
+        payload: { expectedEpoch: 3, token: "sk-gateway-token-5678" },
+      });
+      yield* client.testClaudeVmGateway({ clerkToken, expectedEpoch: 3 });
+      yield* client.disconnectClaudeVmGateway({ clerkToken, expectedEpoch: 3 });
+      const path = "/v1/organization/claude-vm-gateway";
+      const bearer = "Bearer admin-token";
+      expect(calls).toEqual([
+        ["GET", path, bearer, null],
+        [
+          "POST",
+          `${path}/connect`,
+          bearer,
+          { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
+        ],
+        ["POST", `${path}/update`, bearer, { expectedEpoch: 3, token: "sk-gateway-token-5678" }],
+        ["POST", `${path}/test`, bearer, { expectedEpoch: 3 }],
+        ["POST", `${path}/disconnect`, bearer, { expectedEpoch: 3 }],
+      ]);
+    }).pipe(Effect.provide(testLayer(fetchFn)));
+  });
+
+  it.effect("shows the gateway's own reason when a test fails", () =>
+    Effect.gen(function* () {
+      const client = yield* ManagedRelayTenancyClient;
+      const error = yield* Effect.flip(
+        client.connectClaudeVmGateway({
+          clerkToken: "admin-token",
+          payload: { baseUrl: gateway.baseUrl, token: "sk-gateway-token-1234" },
+        }),
+      );
+      expect(error.message).toBe("The gateway rejected this token.");
+    }).pipe(
+      Effect.provide(
+        testLayer(async () =>
+          Response.json(
+            { _tag: "ClaudeVmGatewayError", reason: "token_rejected" },
+            { status: 409 },
+          ),
+        ),
+      ),
+    ),
+  );
+});

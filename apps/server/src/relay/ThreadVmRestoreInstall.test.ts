@@ -56,6 +56,8 @@ import type { ProviderInstance } from "../provider/ProviderDriver.ts";
 import { ProviderAdapterProbeError } from "../provider/Errors.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { exportCodexConversation } from "../provider/Drivers/CodexConversationTransfer.ts";
+import { exportClaudeConversation } from "../provider/Drivers/ClaudeConversationTransfer.ts";
+import { canonicalClaudeCwd, claudeProjectDirName } from "../provider/Drivers/ClaudeProjectDir.ts";
 import { resolvePortableCodexHome } from "../provider/Drivers/PortableCodexHome.ts";
 import { makeThreadNativeCheckpoint } from "./ThreadNativeCheckpoint.ts";
 import { makeThreadAttachmentCheckpoint } from "./ThreadAttachmentCheckpoint.ts";
@@ -88,6 +90,21 @@ const decodeNativeCursor = Schema.decodeEffect(
   ),
 );
 const decodeEvent = Schema.decodeUnknownSync(OrchestrationEvent);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Unknown));
+const readRestoredRuntime = Effect.fnUntraced(function* (threadId: string) {
+  const [runtime] = yield* (yield* SqlClient.SqlClient)<{
+    provider: string;
+    cursor: string;
+    payload: string | null;
+  }>`SELECT provider_name AS provider,resume_cursor_json AS cursor,runtime_payload_json AS payload FROM provider_session_runtime WHERE thread_id=${threadId}`;
+  return (
+    runtime && {
+      ...runtime,
+      cursor: decodeJson(runtime.cursor),
+      payload: runtime.payload === null ? null : decodeJson(runtime.payload),
+    }
+  );
+});
 const decodeAnyRecovery = Schema.decodeUnknownSync(RelayThreadVmRestoreRecovery);
 const decodeRecovery = (input: unknown) => {
   const recovery = decodeAnyRecovery(input);
@@ -96,11 +113,41 @@ const decodeRecovery = (input: unknown) => {
 };
 const isRecovery = Schema.is(RelayThreadVmRestoreRecovery);
 const at = "2026-10-07T00:00:00.000Z",
-  nativeId = "01900000-0000-7000-8000-000000000001";
+  nativeId = "01900000-0000-7000-8000-000000000001",
+  claudeSessionId = "2222aaaa-3333-4444-8555-666677778888";
+const writeClaudeSession = Effect.fnUntraced(function* (configDir: string, cwd: string) {
+  const fs = yield* FileSystem.FileSystem,
+    path = yield* Path.Path;
+  const project = path.join(
+    configDir,
+    "projects",
+    claudeProjectDirName(yield* canonicalClaudeCwd(cwd), {}),
+  );
+  yield* fs.makeDirectory(project, { recursive: true });
+  const record = (uuid: string, parentUuid: string | null, message: object) =>
+    encode({
+      parentUuid,
+      isSidechain: false,
+      userType: "external",
+      cwd,
+      sessionId: claudeSessionId,
+      version: "2.1.337",
+      type: parentUuid ? "assistant" : "user",
+      message,
+      uuid,
+      timestamp: at,
+    }) + "\n";
+  yield* fs.writeFileString(
+    path.join(project, `${claudeSessionId}.jsonl`),
+    record("u1", null, { role: "user", content: "remember the old conversation" }) +
+      record("a1", "u1", { role: "assistant", content: [{ type: "text", text: "kiwi" }] }),
+  );
+});
 const fixture = Effect.fnUntraced(function* (
   worktree = false,
   ordinary = false,
   legacyBranch = false,
+  claude = false,
 ) {
   const fs = yield* FileSystem.FileSystem,
     path = yield* Path.Path,
@@ -198,7 +245,9 @@ const fixture = Effect.fnUntraced(function* (
         threadId,
         projectId,
         title: "Saved",
-        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
+        modelSelection: claude
+          ? { instanceId: ProviderInstanceId.make("claudeAgent"), model: "claude-sonnet-4-5" }
+          : { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5" },
         runtimeMode: "full-access",
         interactionMode: "default",
         branch: legacyBranch ? `t3-job/${threadId}` : worktree ? "work" : "main",
@@ -306,17 +355,28 @@ const fixture = Effect.fnUntraced(function* (
           artifactRoot: path.join(root, "native-outbox"),
         },
         (artifactRoot) =>
-          exportCodexConversation({
-            codexHome: oldHome,
-            rolloutPath: rollout,
-            threadId: nativeId,
-            artifactRoot,
-          }).pipe(
-            Effect.map((archive) => ({
-              directory: archive.directory,
-              nativeThreadId: archive.manifest.threadId,
-            })),
-          ),
+          Effect.gen(function* () {
+            if (claude) {
+              const environment = { CLAUDE_CONFIG_DIR: path.join(oldBase, "claude") };
+              yield* writeClaudeSession(environment.CLAUDE_CONFIG_DIR, workspaceRoot);
+              const archive = yield* exportClaudeConversation({
+                environment,
+                sessionId: claudeSessionId,
+                sourceCwd: workspaceRoot,
+                resumeCursor: { threadId, resume: claudeSessionId, turnCount: 1 },
+                artifactRoot,
+                readHistory: () => Effect.succeed([{ uuid: "u1" }, { uuid: "a1" }]),
+              });
+              return { directory: archive.directory, nativeThreadId: claudeSessionId };
+            }
+            const archive = yield* exportCodexConversation({
+              codexHome: oldHome,
+              rolloutPath: rollout,
+              threadId: nativeId,
+              artifactRoot,
+            });
+            return { directory: archive.directory, nativeThreadId: archive.manifest.threadId };
+          }),
       );
       if (!native) throw new Error("missing native fixture");
       yield* makeThreadAttachmentCheckpoint(sql, events).capture({
@@ -1138,6 +1198,38 @@ it.layer(
           }),
         ),
     );
+  it.effect("restores a Claude conversation into the VM's Claude home with its resume cursor", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* fixture(false, false, false, true);
+        const claudeHome = f.path.join(f.root, "vm-claude");
+        yield* Effect.gen(function* () {
+          yield* f.seed;
+          const input = {
+            recovery: f.recovery,
+            readArtifact: f.readArtifact,
+            workspaceRoot: f.workspaceRoot,
+            claudeHome,
+          };
+          const receipt = yield* installThreadVmRestoreRecovery(input);
+          expect(yield* readRestoredRuntime(f.threadId)).toEqual({
+            provider: "claudeAgent",
+            cursor: { threadId: f.threadId, resume: claudeSessionId, turnCount: 1 },
+            payload: { cwd: receipt.checkoutPath },
+          });
+          const installed = f.path.join(
+            claudeHome,
+            "projects",
+            claudeProjectDirName(yield* canonicalClaudeCwd(receipt.checkoutPath), {}),
+            `${claudeSessionId}.jsonl`,
+          );
+          expect(yield* f.fs.readFileString(installed)).toContain("remember the old conversation");
+          expect(yield* installThreadVmRestoreRecovery(input)).toEqual(receipt);
+        }).pipe(Effect.provide(f.destinationLayer));
+      }),
+    ),
+  );
+
   it.effect("blocks a changed recovery scope before downloads or project creation", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -1182,135 +1274,148 @@ it.layer(
   );
 });
 
-it.effect(
-  "Reset VM imports the retained conversation into a fresh checkout without its expired disk",
-  () =>
-    Effect.scoped(
+const resetRecovery = Effect.fnUntraced(function* (f: Effect.Success<ReturnType<typeof fixture>>) {
+  const runner = yield* ProcessRunner;
+  const revision = yield* f.git(f.workspaceRoot, ["rev-parse", "HEAD"]);
+  const source = f.path.join(f.root, "reset-source");
+  yield* f.fs.rename(f.workspaceRoot, source);
+  yield* f.fs.remove(`${f.baseDir}-restores`, { recursive: true });
+  const bundlePath = f.path.join(f.root, "uploaded-repository.bundle");
+  yield* f.git(source, ["update-ref", "refs/t3/transfer/head", revision]);
+  yield* f.git(source, ["bundle", "create", bundlePath, "refs/t3/transfer/head"]);
+  const bundle = yield* f.fs.readFile(bundlePath);
+  const artifactId = NodeCrypto.randomUUID();
+  const sha256 = NodeCrypto.createHash("sha256").update(bundle).digest("hex");
+  const recovery = decodeRecovery({
+    ...f.recovery,
+    reset: {
+      canonicalKey: "github.com/test/reset",
+      branch: "main",
+      revision,
+      repositoryUpload: {
+        operationId: NodeCrypto.randomUUID(),
+        threadId: f.threadId,
+        sourceEnvironmentId: f.recovery.native.sourceEnvironmentId,
+        generation: f.recovery.native.generation,
+        branch: "main",
+        revision,
+        objectFormat: "sha1",
+        bundle: {
+          sha256,
+          sizeBytes: bundle.length,
+          chunks: [{ artifactId, sha256, sizeBytes: bundle.length }],
+        },
+      },
+    },
+  });
+  const readArtifact = (id: string) =>
+    id === artifactId ? Effect.succeed(Stream.fromIterable([bundle])) : f.readArtifact(id);
+  const calls: string[] = [];
+  const uploadRunner: typeof ProcessRunner.Service = {
+    run: (request) =>
       Effect.gen(function* () {
-        const f = yield* fixture(),
-          runner = yield* ProcessRunner;
-        const revision = yield* f.git(f.workspaceRoot, ["rev-parse", "HEAD"]);
-        const source = f.path.join(f.root, "reset-source");
-        yield* f.fs.rename(f.workspaceRoot, source);
-        yield* f.fs.remove(`${f.baseDir}-restores`, { recursive: true });
-        const bundlePath = f.path.join(f.root, "uploaded-repository.bundle");
-        yield* f.git(source, ["update-ref", "refs/t3/transfer/head", revision]);
-        yield* f.git(source, ["bundle", "create", bundlePath, "refs/t3/transfer/head"]);
-        const bundle = yield* f.fs.readFile(bundlePath);
-        const artifactId = NodeCrypto.randomUUID();
-        const sha256 = NodeCrypto.createHash("sha256").update(bundle).digest("hex");
-        const recovery = decodeRecovery({
-          ...f.recovery,
-          reset: {
-            canonicalKey: "github.com/test/reset",
-            branch: "main",
-            revision,
-            repositoryUpload: {
-              operationId: NodeCrypto.randomUUID(),
-              threadId: f.threadId,
-              sourceEnvironmentId: f.recovery.native.sourceEnvironmentId,
-              generation: f.recovery.native.generation,
-              branch: "main",
-              revision,
-              objectFormat: "sha1",
-              bundle: {
-                sha256,
-                sizeBytes: bundle.length,
-                chunks: [{ artifactId, sha256, sizeBytes: bundle.length }],
-              },
-            },
-          },
-        });
-        const calls: string[] = [];
-        const uploadRunner: typeof ProcessRunner.Service = {
-          run: (request) =>
-            Effect.gen(function* () {
-              calls.push(request.command);
-              if (request.command === "codex")
-                return {
-                  code: ChildProcessSpawner.ExitCode(request.args[0] === "login" ? 1 : 0),
-                  stdout: request.args[0] === "--version" ? "codex-cli 0.159.3" : "",
-                  stderr: "",
-                  timedOut: false,
-                  stdoutTruncated: false,
-                  stderrTruncated: false,
-                  stdoutInvalidUtf8: false,
-                  stderrInvalidUtf8: false,
-                };
-              expect(request.args.some((arg) => arg.startsWith("https://"))).toBe(false);
-              return yield* runner.run(request);
-            }),
-        };
-        const readArtifact = (id: string) =>
-          id === artifactId ? Effect.succeed(Stream.fromIterable([bundle])) : f.readArtifact(id);
-        yield* Effect.gen(function* () {
-          yield* f.seed;
-          const input = { recovery, readArtifact, workspaceRoot: f.workspaceRoot };
-          const receipt = yield* installThreadVmRestoreRecovery(input);
-          expect(receipt.revision).toBe(revision);
-          expect(receipt.repositoryBundleSha256).toBe(sha256);
-          expect(receipt.branch).toBe("main");
-          expect(yield* f.fs.readFileString(f.path.join(f.workspaceRoot, "README"))).toBe(
-            "committed\n",
-          );
-          expect(calls.includes("bash")).toBe(false);
-          const snapshot = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
-          const thread = snapshot.threads[0]!;
-          expect(thread.messages[0]?.author?.displayName).toBe("Saved Author");
-          expect(thread.promptQueue?.entries).toHaveLength(1);
-          expect(thread.promptQueue?.enabled).toBe(false);
-          expect(thread.activities.filter((activity) => activity.kind === "vm.reset")).toHaveLength(
-            1,
-          );
-          expect(
-            (yield* makeThreadExecutionFence(yield* SqlClient.SqlClient).get(f.threadId))?.phase,
-          ).toBe("frozen");
-          expect(yield* installThreadVmRestoreRecovery(input)).toEqual(receipt);
-          const retry = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
-          expect(
-            retry.threads[0]?.activities.filter((activity) => activity.kind === "vm.reset"),
-          ).toHaveLength(1);
-          expect((yield* readThreadVmRestoreState())?.phase).toBe("installed");
-          const mirrored: OrchestrationEvent[] = [];
-          const sync = makeThreadHistorySync(
-            yield* SqlClient.SqlClient,
-            yield* OrchestrationEngineService,
-            {
-              append: (_owner, event) =>
-                Effect.sync(() => {
-                  mirrored.push(event);
-                }),
-              confirmThrough: () => Effect.void,
-            },
-          );
-          yield* sync.synchronize(f.threadId);
-          expect(mirrored.map((event) => event.type)).toEqual([
-            "thread.prompt-queue-changed",
-            "thread.activity-appended",
-            "thread.placement-imported",
-          ]);
-          expect(
-            mirrored.filter(
-              (event) => event.eventId === `thread-vm-reset:${recovery.operationId}:notice`,
-            ),
-          ).toHaveLength(1);
-          yield* sync.synchronize(f.threadId);
-          expect(mirrored).toHaveLength(3);
-        }).pipe(
-          Effect.provideService(ProcessRunner, uploadRunner),
-          Effect.provide(f.destinationLayer),
-        );
+        calls.push(request.command);
+        if (request.command === "codex")
+          return {
+            code: ChildProcessSpawner.ExitCode(request.args[0] === "login" ? 1 : 0),
+            stdout: request.args[0] === "--version" ? "codex-cli 0.159.3" : "",
+            stderr: "",
+            timedOut: false,
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            stdoutInvalidUtf8: false,
+            stderrInvalidUtf8: false,
+          };
+        expect(request.args.some((arg) => arg.startsWith("https://"))).toBe(false);
+        return yield* runner.run(request);
       }),
-    ).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          NodeServices.layer,
-          RunnerLayer.pipe(Layer.provide(NodeServices.layer)),
-          Layer.succeed(
-            HttpClient.HttpClient,
-            HttpClient.make(() => Effect.die("A complete reset bundle needs no repository access")),
-          ),
-        ),
-      ),
-    ),
+  };
+  return { revision, sha256, recovery, readArtifact, calls, uploadRunner };
+});
+
+const resetTestLayer = Layer.mergeAll(
+  NodeServices.layer,
+  RunnerLayer.pipe(Layer.provide(NodeServices.layer)),
+  Layer.succeed(
+    HttpClient.HttpClient,
+    HttpClient.make(() => Effect.die("A complete reset bundle needs no repository access")),
+  ),
 );
+
+for (const claude of [false, true])
+  it.effect(
+    `Reset VM imports the retained ${claude ? "Claude" : "Codex"} conversation into a fresh checkout without its expired disk`,
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const f = yield* fixture(false, false, false, claude);
+          const { revision, sha256, recovery, readArtifact, calls, uploadRunner } =
+            yield* resetRecovery(f);
+          yield* Effect.gen(function* () {
+            yield* f.seed;
+            const input = {
+              recovery,
+              readArtifact,
+              workspaceRoot: f.workspaceRoot,
+              claudeHome: f.path.join(f.root, "vm-claude"),
+            };
+            const receipt = yield* installThreadVmRestoreRecovery(input);
+            expect(receipt.revision).toBe(revision);
+            expect((yield* readRestoredRuntime(f.threadId))?.provider).toBe(
+              claude ? "claudeAgent" : "codex",
+            );
+            expect(receipt.repositoryBundleSha256).toBe(sha256);
+            expect(receipt.branch).toBe("main");
+            expect(yield* f.fs.readFileString(f.path.join(f.workspaceRoot, "README"))).toBe(
+              "committed\n",
+            );
+            expect(calls.includes("bash")).toBe(false);
+            const snapshot = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
+            const thread = snapshot.threads[0]!;
+            expect(thread.messages[0]?.author?.displayName).toBe("Saved Author");
+            expect(thread.promptQueue?.entries).toHaveLength(1);
+            expect(thread.promptQueue?.enabled).toBe(false);
+            expect(
+              thread.activities.filter((activity) => activity.kind === "vm.reset"),
+            ).toHaveLength(1);
+            expect(
+              (yield* makeThreadExecutionFence(yield* SqlClient.SqlClient).get(f.threadId))?.phase,
+            ).toBe("frozen");
+            expect(yield* installThreadVmRestoreRecovery(input)).toEqual(receipt);
+            const retry = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
+            expect(
+              retry.threads[0]?.activities.filter((activity) => activity.kind === "vm.reset"),
+            ).toHaveLength(1);
+            expect((yield* readThreadVmRestoreState())?.phase).toBe("installed");
+            const mirrored: OrchestrationEvent[] = [];
+            const sync = makeThreadHistorySync(
+              yield* SqlClient.SqlClient,
+              yield* OrchestrationEngineService,
+              {
+                append: (_owner, event) =>
+                  Effect.sync(() => {
+                    mirrored.push(event);
+                  }),
+                confirmThrough: () => Effect.void,
+              },
+            );
+            yield* sync.synchronize(f.threadId);
+            expect(mirrored.map((event) => event.type)).toEqual([
+              "thread.prompt-queue-changed",
+              "thread.activity-appended",
+              "thread.placement-imported",
+            ]);
+            expect(
+              mirrored.filter(
+                (event) => event.eventId === `thread-vm-reset:${recovery.operationId}:notice`,
+              ),
+            ).toHaveLength(1);
+            yield* sync.synchronize(f.threadId);
+            expect(mirrored).toHaveLength(3);
+          }).pipe(
+            Effect.provideService(ProcessRunner, uploadRunner),
+            Effect.provide(f.destinationLayer),
+          );
+        }),
+      ).pipe(Effect.provide(resetTestLayer)),
+  );

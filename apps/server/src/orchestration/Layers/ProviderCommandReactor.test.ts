@@ -8646,6 +8646,90 @@ describe("ProviderCommandReactor", () => {
     }),
   );
 
+  effectIt.effect(
+    "a later board card job may start on another provider than the live session",
+    () =>
+      Effect.gen(function* () {
+        const threadId = ThreadId.make("thread-1");
+        const harness = yield* Effect.promise(() =>
+          createHarness({
+            deferReactorStart: true,
+            captureCheckpoint: (input) =>
+              Effect.succeed({
+                checkpointRef: input.checkpointRef,
+                commitId: "card-job-2-baseline",
+                treeId: "card-job-2-tree",
+                workflowIgnoreRules: new Uint8Array(),
+              }),
+            resolvePinnedTree: () => Effect.succeed("card-job-2-tree"),
+          }),
+        );
+        const earlier = vmCardJob(harness.stateDir, threadId, "card-job-1");
+        const claude = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-5",
+        };
+        const run: WorkflowRun = {
+          ...vmCardJob(harness.stateDir, threadId, "card-job-2"),
+          previousCardJobId: earlier.jobId,
+          modelSelection: claude,
+          providerContinuation: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            continuationKey: "claudeAgent:instance:claudeAgent",
+          },
+        };
+        yield* harness.sql`INSERT INTO thread_execution_fences
+          (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
+          VALUES (${threadId}, 'https://relay.example', ${run.runtime.environmentId},
+            ${run.runtime.projectId}, 1, 'operation', 'active')`;
+        const store = yield* Effect.promise(() => harness.runEffect(WorkflowRunStore));
+        yield* store.save({
+          ...earlier,
+          executionReserved: false,
+          progress: { ...earlier.progress, status: "done" },
+        });
+        yield* store.save(run);
+        yield* retireEarlierCardPrompt(harness, threadId, earlier.jobId, earlier);
+        const codexInstanceId = ProviderInstanceId.make("codex");
+        harness.runtimeSessions.push({
+          provider: ProviderDriverKind.make("codex"),
+          providerInstanceId: codexInstanceId,
+          threadId,
+          status: "ready",
+          runtimeMode: "approval-required",
+          createdAt: run.createdAt,
+          updatedAt: run.createdAt,
+        });
+        yield* harness.engine.dispatch({
+          type: "thread.session.set",
+          commandId: CommandId.make("card-job-1-session"),
+          threadId,
+          session: {
+            threadId,
+            providerName: "codex",
+            providerInstanceId: codexInstanceId,
+            status: "ready",
+            runtimeMode: "approval-required",
+            activeTurnId: null,
+            lastError: null,
+            updatedAt: run.createdAt,
+          },
+          createdAt: run.createdAt,
+        });
+        const prompt = `workflow:${run.jobId}:prompt`;
+        yield* enqueueContinuity(harness, prompt, claude);
+        const milestone = yield* queueMilestone(harness, prompt, "admitted");
+        yield* Effect.promise(harness.startReactor);
+        yield* Fiber.join(milestone);
+        yield* Effect.promise(harness.drain);
+        expect(harness.startSession.mock.calls.at(-1)?.slice(1)).toMatchObject([
+          { modelSelection: claude },
+          { workflowContinuation: { jobId: run.jobId, driver: "claudeAgent", firstSession: true } },
+        ]);
+        expect(harness.sendTurn).toHaveBeenCalledTimes(1);
+      }),
+  );
+
   effectIt.effect.each(["automatic", "manual hold"] as const)(
     "a late workflow result recovers uncertainty and reaches Done after %s continuation",
     (continuation) =>

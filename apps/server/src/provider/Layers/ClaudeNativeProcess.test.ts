@@ -82,6 +82,39 @@ for (const mode of ["present", "denied"] as const)
     }).pipe(Effect.provideService(HostProcessPlatform, "linux")),
   );
 
+it.effect("runs a VM session as a tracked provider workload and stops only its process", () =>
+  Effect.gen(function* () {
+    const child = new FakeClaudeChild();
+    const targets: Array<[number, string | number | undefined]> = [];
+    const kill = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
+      targets.push([pid, signal]);
+      child.exit(null, "SIGTERM");
+      return true;
+    });
+    try {
+      const launches: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> =
+        [];
+      const native = yield* makeClaudeNativeProcess(threadId, {
+        vmWorkloads: true,
+        spawn: (input) => {
+          launches.push(input);
+          return child.asNativeChild();
+        },
+      });
+      native.spawn({ ...spawnOptions, command: "/opt/launchpad/node/bin/claude", args: ["-p"] });
+      const [action, workloadId, ...rest] = launches[0]!.args;
+      assert.equal(launches[0]!.command, "/opt/launchpad/bin/launchpad-workload");
+      assert.equal(action, "run");
+      assert.match(workloadId!, /^[a-f0-9]{32}$/);
+      assert.deepEqual(rest, ["provider", "--", "/opt/launchpad/node/bin/claude", "-p"]);
+      yield* native.stop;
+      assert.deepEqual(targets, [[child.pid, "SIGTERM"]]);
+    } finally {
+      kill.mockRestore();
+    }
+  }).pipe(Effect.provideService(HostProcessPlatform, "linux")),
+);
+
 it.effect("seals a positively never-acquired runtime against delayed spawn", () =>
   Effect.gen(function* () {
     const native = yield* makeClaudeNativeProcess(threadId);

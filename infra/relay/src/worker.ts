@@ -32,6 +32,7 @@ import { deliverCardStatusWrites } from "./boards/CardStatusWrites.ts";
 import { generateBoards } from "./boards/GenerateBoards.ts";
 import { workflowVmPreparationLayer } from "./jobs/WorkflowVmPreparation.ts";
 import { workflowEventsRoute } from "./http/WorkflowEventsRoute.ts";
+import { claudeVmGatewayProxyRoute } from "./http/ClaudeVmGatewayProxy.ts";
 import { repositoryAccessServerApi } from "./http/RepositoryAccessApi.ts";
 import * as RepositoryPolicies from "./tenancy/RepositoryPolicies.ts";
 import * as Alchemy from "alchemy";
@@ -79,8 +80,11 @@ import { organizationProjectsApi, projectCatalogServerApi } from "./http/Project
 import { executorReleaseServerApi } from "./http/ExecutorReleaseApi.ts";
 import { organizationSkillsServerApi } from "./http/OrganizationSkillsApi.ts";
 import { providerAccountsServerApi } from "./http/ProviderAccountsApi.ts";
+import { claudeVmGatewayApi } from "./http/ClaudeVmGatewayApi.ts";
 import { codexVmConnectionsApi } from "./http/CodexVmConnectionsApi.ts";
 import { threadVmCodexAuthApi } from "./http/ThreadVmCodexAuthApi.ts";
+import { threadVmClaudeGatewayApi } from "./http/ThreadVmClaudePassApi.ts";
+import * as ClaudeGatewayHttp from "./tenancy/ClaudeGatewayHttp.ts";
 import * as CodexVmOAuth from "./tenancy/CodexVmOAuth.ts";
 import { issueTrackersApi, issueTrackersServerApi } from "./http/IssueTrackersApi.ts";
 import { turnAuthLayer } from "./issueTrackers/TurnAuthorization.ts";
@@ -203,7 +207,9 @@ const relayApiLayer = Layer.mergeAll(
   repositoryAccessServerApi,
   providerAccountsServerApi,
   codexVmConnectionsApi,
+  claudeVmGatewayApi,
   threadVmCodexAuthApi,
+  threadVmClaudeGatewayApi,
   issueTrackersApi,
   workflowSourcesApi,
   issueTrackersServerApi,
@@ -446,6 +452,7 @@ export const ApiLive = Api.make(
             GithubInstallations.layer,
             ProviderAccounts.layer,
             CodexVmOAuth.layer,
+            ClaudeGatewayHttp.layerFetch,
             IssueTrackerConnectionStore.layer,
             IssueTrackerWriteOperationStore.layer,
             OrganizationSkills.layer,
@@ -686,6 +693,7 @@ export const ApiLive = Api.make(
         issueTrackerCallbackRoute.pipe(Layer.provide(runtimeLayer)),
         workflowSourceCallbackRoute.pipe(Layer.provide(runtimeLayer)),
         workflowEventsRoute.pipe(Layer.provide(runtimeLayer)),
+        claudeVmGatewayProxyRoute.pipe(Layer.provide(runtimeLayer)),
       ).pipe(
         Layer.provide([
           Etag.layerWeak,

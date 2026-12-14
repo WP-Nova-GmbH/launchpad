@@ -153,7 +153,7 @@ const canDeliverControl = Effect.fnUntraced(function* (
 
 const queuedWorkflowVmReason = Effect.fnUntraced(function* (
   row: WorkflowJobRecord,
-  codexConnectionId: string,
+  admission: NonNullable<WorkflowJobRecord["record"]["vmAdmission"]>,
 ) {
   const store = yield* Workflows;
   const workflow = yield* store.get(row.record.workflowId);
@@ -168,9 +168,11 @@ const queuedWorkflowVmReason = Effect.fnUntraced(function* (
   if (repository?.organizationId !== row.organizationId) return "workflow_unavailable" as const;
   if (workflow.definition.target.kind !== "vm") return "vm_target_changed" as const;
   const connection = yield* store.getWorkflowVmCodexConnection(row.organizationId);
-  if (connection && connection.connectionId !== codexConnectionId)
+  if (connection && connection.connectionId !== admission.codexConnectionId)
     return "vm_codex_replaced" as const;
   if (connection?.status !== "connected") return "vm_waiting_codex" as const;
+  if (admission.claude && !(yield* store.getClaudeVmGatewayReady(row.organizationId)))
+    return "vm_waiting_claude" as const;
   if ((yield* store.getWorkflowVmLimit(row.organizationId)) === 0)
     return "vm_limit_disabled" as const;
   return "vm_waiting_capacity" as const;
@@ -243,7 +245,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           originalAuthority(row!).pipe(Effect.provideService(RelayDb, db.value)),
         );
       }
-      const code = yield* queuedWorkflowVmReason(row!, job.vmAdmission.codexConnectionId);
+      const code = yield* queuedWorkflowVmReason(row!, job.vmAdmission);
       if (
         code === "vm_waiting_capacity" &&
         job.queueReason?.code === "target_invalid" &&

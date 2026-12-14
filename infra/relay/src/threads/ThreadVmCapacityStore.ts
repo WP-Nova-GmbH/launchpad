@@ -6,6 +6,8 @@ import type { LinearWorkflowConfiguration } from "../Config.ts";
 import { lockWorkflowVmOrganization } from "./WorkflowVmPolicyLock.ts";
 import { cardVmKeepsRunning } from "../boards/CardVmSql.ts";
 import { hasWorkflowVmFollowUpRequest } from "./WorkflowVmFollowUpState.ts";
+import { claudeVmGatewayReady, workflowVmClaudeGatewayReadySql } from "../jobs/WorkflowVmClaude.ts";
+import type { WorkflowJobRecord } from "../jobs/Workflows.ts";
 
 export class ThreadVmCapacityConflict extends Schema.TaggedError<ThreadVmCapacityConflict>()(
   "ThreadVmCapacityConflict",
@@ -41,7 +43,8 @@ const eligibleWorkflowWaiter = (
   JOIN relay_codex_vm_connections x ON x.organization_id=j.organization_id
     AND x.connection_id=j.record#>>'{vmAdmission,codexConnectionId}' AND ${workflowVmCodexConnectionReady(sql)}
   LEFT JOIN relay_thread_vm_provisions p ON p.allocation_id=a.allocation_id
-  WHERE t.thread_id=a.thread_id AND t.organization_id=a.organization_id AND (
+  WHERE t.thread_id=a.thread_id AND t.organization_id=a.organization_id
+    AND ${workflowVmClaudeGatewayReadySql(sql)} AND (
   ${hasWorkflowVmFollowUpRequest(sql)}
   OR
   (t.operation_id=c.operation_id AND
@@ -112,6 +115,21 @@ export const lockReadyWorkflowVmCodexConnection = Effect.fnUntraced(function* (
     WHERE x.organization_id=${organizationId} AND x.connection_id=${connectionId}
       AND ${workflowVmCodexConnectionReady(sql)} FOR SHARE`;
   return connection !== undefined;
+});
+
+export const lockReadyWorkflowVmProviders = Effect.fnUntraced(function* (
+  sql: PgClient,
+  job: Pick<WorkflowJobRecord, "organizationId" | "record">,
+) {
+  const admission = job.record.vmAdmission;
+  return (
+    (yield* lockReadyWorkflowVmCodexConnection(
+      sql,
+      job.organizationId,
+      admission?.codexConnectionId ?? null,
+    )) &&
+    (admission?.claude !== true || (yield* claudeVmGatewayReady(sql, job.organizationId, true)))
+  );
 });
 
 /** Internal operator/worker API. A lost create or expired claim keeps its physical capacity. */

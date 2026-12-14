@@ -1,8 +1,8 @@
 import { Template, TemplateError } from "e2b";
 import * as NodeFSP from "node:fs/promises";
 import {
+  runsWorkflowVmExecution,
   verifiedWorkflowVmModelProof,
-  WORKFLOW_VM_ISOLATION_VERSION,
 } from "../src/threads/ThreadVmWorkflowModelProof.ts";
 
 // Exit 2 only for a verified absence. A failed request must leave deployment state intact.
@@ -48,7 +48,7 @@ if (
     } else if (proofPath !== undefined) {
       const content = await NodeFSP.readFile(proofPath, "utf8").catch(() => "");
       const proof = verifiedWorkflowVmModelProof(content, templateRef, buildId);
-      if (proof?.isolationVersion !== WORKFLOW_VM_ISOLATION_VERSION) {
+      if (!runsWorkflowVmExecution(proof)) {
         process.exitCode = 3;
       } else {
         process.stdout.write(JSON.stringify(proof) + "\n");

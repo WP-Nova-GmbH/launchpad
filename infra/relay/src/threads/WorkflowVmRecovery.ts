@@ -19,6 +19,7 @@ import {
   readWorkflowVmPublishing,
   type WorkflowVmPublication,
 } from "../jobs/WorkflowVmPublishing.ts";
+import { workflowVmClaudeGatewayReadySql } from "../jobs/WorkflowVmClaude.ts";
 import { WorkflowPersistenceError, Workflows, type WorkflowJobRecord } from "../jobs/Workflows.ts";
 import type { makeThreadArtifactObjects } from "./ThreadArtifactObjects.ts";
 import { makeThreadVmFinalSaveStore } from "./ThreadVmFinalSaveStore.ts";
@@ -115,6 +116,8 @@ export const readWorkflowVmRecoveries = Effect.fnUntraced(function* (
       WHEN c.state='waiting' AND (r.phase IN ('pending','preparing','prepared','committed') OR resume.phase='waiting')
         AND (x.connection_id IS NULL OR NOT (${workflowVmCodexConnectionReady(sql)}))
         THEN CASE WHEN x.connection_id IS NULL THEN 'codex_connection_replaced' ELSE 'waiting_codex' END
+      WHEN c.state='waiting' AND (r.phase IN ('pending','preparing','prepared','committed') OR resume.phase='waiting')
+        AND NOT ${workflowVmClaudeGatewayReadySql(sql)} THEN 'waiting_claude'
       WHEN r.phase IN ('pending','preparing','prepared','committed') AND c.state IN ('waiting','reserved')
         THEN 'waiting_capacity'
       WHEN r.phase IS NOT NULL OR (ready.phase='completed'

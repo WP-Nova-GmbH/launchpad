@@ -9,6 +9,7 @@ import {
   nativeCheckpointCatalogTestLayer as migrated,
   nativeCheckpointCatalogFixture as fixture,
   nativeId,
+  claudeSessionId,
   decodeChunkManifest,
 } from "./testUtils/nativeCheckpointCatalog.ts";
 const databaseUrl = process.env.LAUNCHPAD_VM_TEST_DATABASE_URL;
@@ -40,6 +41,21 @@ describe.skipIf(!databaseUrl)("independently retained native checkpoints (Postgr
             expect(yield* f.transfer.collectOne()).toBe(false);
           }),
         ),
+    );
+    it.effect("publishes and reads back a Claude conversation under its session id", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const f = yield* fixture,
+            packed = yield* f.packClaude("turn-1", 31);
+          expect(packed.header.native.format).toBe("claude-session-v1");
+          yield* f.upload(packed);
+          yield* f.mirror(31);
+          const receipt = yield* f.publish(packed);
+          expect(receipt.nativeThreadId).toBe(claudeSessionId);
+          expect(receipt.manifestSha256).toBe(packed.sha256);
+          expect(yield* f.store.latest(f.threadId)).toEqual(receipt);
+        }),
+      ),
     );
     it.effect("an upload without every native chunk cannot publish or leave permanent pins", () =>
       Effect.scoped(

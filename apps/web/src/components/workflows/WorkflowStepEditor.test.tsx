@@ -738,19 +738,17 @@ describe("Workflow step editing", () => {
       },
     });
 
-    expect(visibleText(button("Managed Codex model, Managed default"))).toContain(
-      "Managed default",
-    );
+    expect(visibleText(button("Managed model, Managed default"))).toContain("Managed default");
     expect(visibleText(renderer!.root)).toContain("Currently Managed Codex Stable");
     expect(definition.steps[1]).toMatchObject({ modelSelection: null });
 
-    await click("Managed Codex model, Managed default");
-    await act(() => selectOption("model:verified-model").props.onClick());
+    await click("Managed model, Managed default");
+    await act(() => selectOption("model:codex:verified-model").props.onClick());
 
     expect(definition.steps[1]).toMatchObject({
       modelSelection: { instanceId: workflowVmCodexInstanceId, model: "verified-model" },
     });
-    expect(visibleText(button("Managed Codex model, Verified model"))).toBe("Verified model");
+    expect(visibleText(button("Managed model, Verified model"))).toBe("Verified model");
   });
 
   it("shows the checkout default and explains a model blocked by conversation continuation", async () => {

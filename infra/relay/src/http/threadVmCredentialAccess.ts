@@ -94,6 +94,7 @@ export function threadVmCredentialAllows(
     (parts[6] === "access" && parts[7] === "check") ||
     (parts[6] === "credentials" && parts[7] === "github") ||
     (parts[6] === "credentials" && parts[7] === "codex") ||
+    (parts[6] === "credentials" && parts[7] === "claude") ||
     (parts[6] === "provider-auth" && parts[7] === "source") ||
     (parts[6] === "repository" && parts[7] === "binding") ||
     (parts[6] === "workflow" &&

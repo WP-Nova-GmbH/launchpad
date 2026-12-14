@@ -75,6 +75,7 @@ import {
   WorkflowVmAttempts,
 } from "../../relay/WorkflowVmAttempts.ts";
 import { VmWorkloadTracking, WorkflowVmGuest } from "../../vmWorkloadCommand.ts";
+import { vmTextGenerationSettings } from "../../textGeneration/vmTextGenerationSelection.ts";
 import {
   activeWorkflowStep,
   canRecoverPausedWorkflowTurn,
@@ -342,12 +343,16 @@ const make = Effect.gen(function* () {
   /** Environment settings with the thread's project overrides applied. */
   const projectSettingsForThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     const settings = yield* serverSettingsService.getSettings;
-    if (Object.keys(settings.projectSettingsOverrides).length === 0) return settings;
-    const thread = yield* projectionSnapshotQuery
-      .getThreadShellById(threadId)
-      .pipe(Effect.orElseSucceed(() => Option.none()));
-    return resolveProjectSettings(settings, Option.isSome(thread) ? thread.value.projectId : null)
-      .settings;
+    if (Object.keys(settings.projectSettingsOverrides).length === 0 && !vmMode) return settings;
+    const thread = yield* projectionSnapshotQuery.getThreadShellById(threadId).pipe(
+      Effect.map(Option.getOrUndefined),
+      Effect.orElseSucceed(() => undefined),
+    );
+    return vmTextGenerationSettings(
+      resolveProjectSettings(settings, thread?.projectId ?? null).settings,
+      thread?.modelSelection,
+      vmMode,
+    );
   });
   const serverCommandId = (tag: string) =>
     crypto.randomUUIDv4.pipe(Effect.map((uuid) => CommandId.make(`server:${tag}:${uuid}`)));
@@ -990,6 +995,7 @@ const make = Effect.gen(function* () {
     }
     if (
       thread.session !== null &&
+      options?.workflowContinuation?.firstSession !== true &&
       requestedModelSelection !== undefined &&
       requestedModelSelection.instanceId !== currentInstanceId
     ) {
@@ -1449,10 +1455,11 @@ const make = Effect.gen(function* () {
         thread,
         projects: project ? [project] : [],
       }) ?? process.cwd();
-    const { textGenerationModelSelection: modelSelection } = resolveProjectSettings(
-      yield* serverSettingsService.getSettings,
-      thread.projectId,
-    ).settings;
+    const { textGenerationModelSelection: modelSelection } = vmTextGenerationSettings(
+      resolveProjectSettings(yield* serverSettingsService.getSettings, thread.projectId).settings,
+      thread.modelSelection,
+      vmMode,
+    );
     const generated = yield* textGeneration.generateThreadTitle({
       cwd,
       message,

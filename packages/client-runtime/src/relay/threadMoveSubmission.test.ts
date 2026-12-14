@@ -1139,10 +1139,21 @@ describe("move provider eligibility", () => {
     // Leaving a VM for an ordinary environment remains available.
     expect(threadMoveProviderSupported(standard, "environment")).toBe(true);
   });
-  it("requires a real Codex driver even if another provider uses the default name", () => {
+  it("moves default Claude into a VM and any Claude instance between machines", () => {
+    const standard = { instanceId: "claudeAgent", driver: "claudeAgent" };
+    const named = { instanceId: "claude-work", driver: "claudeAgent" };
+    expect(threadMoveProviderSupported(standard, "vm")).toBe(true);
+    expect(threadMoveProviderSupported(standard, "environment")).toBe(true);
+    expect(threadMoveProviderSupported(named, "vm")).toBe(false);
+    expect(threadMoveProviderSupported(named, "environment")).toBe(true);
+    expect(threadMoveProviderSupported({ instanceId: "codex", driver: "claudeAgent" }, "vm")).toBe(
+      false,
+    );
+  });
+  it("requires a Codex or Claude driver even if another provider uses a default name", () => {
     for (const provider of [
       undefined,
-      ...["claudeAgent", "cursor", "grok", "opencode", "antigravity"].map((driver) => ({
+      ...["cursor", "grok", "opencode", "antigravity"].map((driver) => ({
         instanceId: "codex",
         driver,
       })),

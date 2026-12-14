@@ -19,3 +19,5 @@ export type {
   ManagedRelayTokenProofCreationError,
   ManagedRelayUrlInvalidError,
 } from "./managedRelay.ts";
+export * from "./claudeVmGateway.ts";
+export * from "./threadMoveNotice.ts";

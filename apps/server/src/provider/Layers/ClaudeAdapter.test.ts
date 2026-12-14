@@ -60,7 +60,10 @@ import { ProviderAdapterProcessError, ProviderAdapterValidationError } from "../
 import type { ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
 import type { ProviderSessionStartOptions } from "../Services/ProviderAdapter.ts";
 import type { ClaudeScopedLimitNames } from "./claudeUsageLimits.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import { makeClaudeAdapter, type ClaudeAdapterLiveOptions } from "./ClaudeAdapter.ts";
+import { claudeProjectDirName } from "../Drivers/ClaudeProjectDir.ts";
+import { ClaudeSessionManifest } from "@t3tools/contracts/relay";
 vi.mock("node:child_process", { spy: true });
 
 const fakeNativeProcess = () =>
@@ -91,6 +94,7 @@ function makeHarness(config?: {
   readonly environment?: ClaudeAdapterLiveOptions["environment"];
   readonly getSessionMessages?: ClaudeAdapterLiveOptions["getSessionMessages"];
   readonly forkSession?: ClaudeAdapterLiveOptions["forkSession"];
+  readonly vmWorkloads?: boolean;
 }) {
   const query = new FakeClaudeQuery();
   const queries = [query];
@@ -131,7 +135,9 @@ function makeHarness(config?: {
       ClaudeAdapter,
       Effect.gen(function* () {
         const claudeConfig = decodeClaudeSettings(config?.claudeConfig ?? {});
-        return yield* makeClaudeAdapter(claudeConfig, adapterOptions);
+        return yield* makeClaudeAdapter(claudeConfig, adapterOptions).pipe(
+          Effect.provideService(VmWorkloadTracking, config?.vmWorkloads === true),
+        );
       }),
     ).pipe(
       Layer.provideMerge(
@@ -257,6 +263,30 @@ function claudeHistoryMessage(input: {
     message: input.type === "system" ? content : { content },
   };
 }
+
+const decodeClaudeManifest = Schema.decodeEffect(Schema.fromJsonString(ClaudeSessionManifest));
+const claudeSessionTranscript = (cwd: string) =>
+  [
+    { parentUuid: null, type: "user", uuid: "u1", message: { role: "user", content: "first" } },
+    {
+      parentUuid: "u1",
+      type: "assistant",
+      uuid: "a1",
+      message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+    },
+  ]
+    .map((record) =>
+      JSON.stringify({
+        ...record,
+        isSidechain: false,
+        userType: "external",
+        cwd,
+        sessionId: CLAUDE_ORIGINAL_SESSION_ID,
+        version: "2.1.337",
+        timestamp: "2026-12-07T10:00:00.000Z",
+      }),
+    )
+    .join("\n") + "\n";
 
 const sendCompletedClaudeTurn = (
   adapter: ClaudeAdapterShape,
@@ -550,6 +580,110 @@ describe("ClaudeAdapterLive", () => {
         NodePath.join(NodeOS.homedir(), ".claude-work"),
       );
     }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("saves a settled Claude turn's conversation and refuses one still running", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-checkpoint-")),
+    );
+    const cwd = NodePath.join(root, "workspace");
+    const configDir = NodePath.join(root, "config");
+    const project = NodePath.join(configDir, "projects", claudeProjectDirName(cwd, {}));
+    NodeFS.mkdirSync(cwd);
+    NodeFS.mkdirSync(project, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(project, `${CLAUDE_ORIGINAL_SESSION_ID}.jsonl`),
+      claudeSessionTranscript(cwd),
+    );
+    const harness = makeHarness({ claudeConfig: { homePath: configDir } });
+    const input = {
+      threadId: THREAD_ID,
+      artifactRoot: NodePath.join(root, "out"),
+      referencedFiles: [],
+    };
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access", cwd });
+      yield* sendCompletedClaudeTurn(adapter, harness, THREAD_ID, "first");
+      const second = yield* adapter.sendTurn({
+        threadId: THREAD_ID,
+        input: "second",
+        attachments: [],
+      });
+      const refused = yield* Effect.flip(adapter.checkpointConversation!(input));
+      assert.equal(refused._tag, "ProviderAdapterValidationError");
+      const completed = yield* Stream.filter(
+        adapter.streamEvents,
+        (event) => event.type === "turn.completed",
+      ).pipe(Stream.runHead, Effect.forkChild);
+      harness.query.emit({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        errors: [],
+        session_id: CLAUDE_ORIGINAL_SESSION_ID,
+        uuid: `result-${second.turnId}`,
+      } as unknown as SDKMessage);
+      yield* Fiber.join(completed);
+      const saved = yield* adapter.checkpointConversation!(input);
+      assert.equal(saved.nativeThreadId, CLAUDE_ORIGINAL_SESSION_ID);
+      const manifest = yield* decodeClaudeManifest(
+        NodeFS.readFileSync(NodePath.join(saved.directory, "manifest.json"), "utf8"),
+      );
+      assert.equal(manifest.sourceCwd, cwd);
+      assert.equal(manifest.resume.turnCount, 2);
+      assert.deepEqual(manifest.history, { messageCount: 2, lastMessageUuid: "a1" });
+      assert.equal(yield* adapter.hasSession(THREAD_ID), true);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("saves a stopped Claude conversation without starting it", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-stopped-checkpoint-")),
+    );
+    const cwd = NodePath.join(root, "workspace");
+    const configDir = NodePath.join(root, "config");
+    const project = NodePath.join(configDir, "projects", claudeProjectDirName(cwd, {}));
+    NodeFS.mkdirSync(cwd);
+    NodeFS.mkdirSync(project, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(project, `${CLAUDE_ORIGINAL_SESSION_ID}.jsonl`),
+      claudeSessionTranscript(cwd),
+    );
+    const harness = makeHarness({ claudeConfig: { homePath: configDir } });
+    const input = {
+      threadId: THREAD_ID,
+      artifactRoot: NodePath.join(root, "out"),
+      referencedFiles: [],
+      stoppedSource: {
+        nativeThreadId: CLAUDE_ORIGINAL_SESSION_ID,
+        cwd,
+        resumeCursor: { threadId: THREAD_ID, resume: CLAUDE_ORIGINAL_SESSION_ID, turnCount: 1 },
+      },
+    };
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const saved = yield* adapter.checkpointConversation!(input);
+      assert.equal(saved.nativeThreadId, CLAUDE_ORIGINAL_SESSION_ID);
+      assert.equal(harness.getLastCreateQueryInput(), undefined);
+      const manifest = yield* decodeClaudeManifest(
+        NodeFS.readFileSync(NodePath.join(saved.directory, "manifest.json"), "utf8"),
+      );
+      assert.equal(manifest.sourceCwd, cwd);
+      assert.equal(manifest.resume.turnCount, 1);
+
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access", cwd });
+      const refused = yield* Effect.flip(adapter.checkpointConversation!(input));
+      assert.equal(refused._tag, "ProviderAdapterValidationError");
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),
     );
@@ -3065,6 +3199,19 @@ describe("ClaudeAdapterLive", () => {
       expectedState: "failed",
     })),
     {
+      name: "gateway rate limit",
+      evidence: "recovered",
+      result: {
+        subtype: "error_during_execution",
+        is_error: true,
+        terminal_reason: "api_error",
+        api_error_status: 429,
+        errors: ["API Error: 429 rate limited"],
+      },
+      expected: /429/,
+      expectedState: "failed",
+    },
+    {
       name: "successful turn stays successful",
       evidence: "recovered",
       result: { subtype: "success", is_error: false, errors: [] },
@@ -3164,6 +3311,10 @@ describe("ClaudeAdapterLive", () => {
         assert.equal(complete.payload.state, expectedState);
         if (expected) assert.match(complete.payload.errorMessage ?? "", expected);
         else assert.equal(complete.payload.errorMessage, undefined);
+        assert.equal(
+          complete.payload.failureReason,
+          "api_error_status" in result ? "model-capacity" : undefined,
+        );
         if (evidence === "rejected-again")
           assert.equal(events.filter((event) => event.type === "runtime.warning").length, 1);
       }).pipe(
@@ -4685,6 +4836,23 @@ describe("ClaudeAdapterLive", () => {
         session_id: "session",
         uuid: "mrnf",
       } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "ENOSPC",
+        lost: ["transcript", "global_config"],
+        transcript_session_ids: ["session"],
+        session_id: "session",
+        uuid: "swl-transcript",
+      } as unknown as SDKMessage);
+      harness.query.emit({
+        type: "system",
+        subtype: "session_writes_lost",
+        error_code: "EDQUOT",
+        lost: ["global_config"],
+        session_id: "session",
+        uuid: "swl-config",
+      } as unknown as SDKMessage);
       // session_state_changed maps to the matching session states.
       for (const [state, uuid] of [
         ["running", "ssc-run"],
@@ -4714,8 +4882,6 @@ describe("ClaudeAdapterLive", () => {
       const runtimeEvents = Array.from(yield* Fiber.join(runtimeEventsFiber));
 
       const warnings = runtimeEvents.filter((event) => event.type === "runtime.warning");
-      // Exactly four warnings: the fallback notice, high-priority notification,
-      // warning-level informational note, and the refusal. Nothing else.
       assert.deepEqual(
         warnings.map((event) => event.payload.message),
         [
@@ -4723,6 +4889,8 @@ describe("ClaudeAdapterLive", () => {
           "context window nearly full",
           "Stop hook prevented continuation",
           "The request was declined by the API.",
+          "Claude could not save part of this conversation because the disk is full. Resuming it may miss messages.",
+          "Claude could not save its settings because the disk is full.",
         ],
       );
       const sessionStates = runtimeEvents
@@ -6533,6 +6701,35 @@ describe("ClaudeAdapterLive", () => {
       );
       yield* Stream.runHead(adapter.streamEvents);
       yield* Effect.promise(() => grepPermissionPromise);
+    }).pipe(
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
+  it.effect("resumes the same Claude session after an idle VM stop", () => {
+    const harness = makeHarness({ vmWorkloads: true });
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const first = yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        runtimeMode: "full-access",
+      });
+      const sessionId = harness.getLastCreateQueryInput()?.options.sessionId;
+      assert.ok(sessionId);
+      assert.equal(
+        yield* adapter.stopIdleVmSession!(RESUME_THREAD_ID, "pause-idle", (signal) => signal),
+        true,
+      );
+      assert.equal(yield* adapter.hasSession(RESUME_THREAD_ID), false);
+      yield* adapter.startSession({
+        threadId: RESUME_THREAD_ID,
+        provider: ProviderDriverKind.make("claudeAgent"),
+        resumeCursor: first.resumeCursor,
+        runtimeMode: "full-access",
+      });
+      assert.equal(harness.getLastCreateQueryInput()?.options.resume, sessionId);
     }).pipe(
       Effect.provideService(Random.Random, makeDeterministicRandomService()),
       Effect.provide(harness.layer),

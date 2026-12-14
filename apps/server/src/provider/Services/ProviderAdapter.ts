@@ -95,7 +95,11 @@ export interface ProviderConversationCheckpointInput {
   readonly referencedFiles: ReadonlyArray<string>;
   /** First enrollment may retain a stopped local conversation with no earlier native checkpoint.
    * The coordinator has already frozen ownership; this source is read without resuming a writer. */
-  readonly stoppedSource?: { readonly nativeThreadId: string; readonly cwd: string };
+  readonly stoppedSource?: {
+    readonly nativeThreadId: string;
+    readonly cwd: string;
+    readonly resumeCursor?: unknown;
+  };
 }
 
 export interface ProviderAdapterShape<TError> {

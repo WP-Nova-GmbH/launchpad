@@ -23,6 +23,9 @@ import {
   type RelayCodexVmStartSignInResponse,
   type RelayCodexVmCompleteSignIn,
   type RelayCodexVmSignInAttempt,
+  type RelayClaudeVmGateway,
+  type RelayClaudeVmGatewayConnect,
+  type RelayClaudeVmGatewayUpdate,
   type RelayHealthResponse,
   type ThreadVmPolicyRecord,
   type WorkflowVmPolicyRecord,
@@ -661,6 +664,25 @@ export class ManagedRelayTenancyClient extends Context.Service<
     readonly disconnectCodexVmConnection: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<RelayCodexVmConnection, ManagedRelayClientError>;
+    readonly getClaudeVmGateway: (input: {
+      readonly clerkToken: string;
+    }) => Effect.Effect<RelayClaudeVmGateway, ManagedRelayClientError>;
+    readonly connectClaudeVmGateway: (input: {
+      readonly clerkToken: string;
+      readonly payload: RelayClaudeVmGatewayConnect;
+    }) => Effect.Effect<RelayClaudeVmGateway, ManagedRelayClientError>;
+    readonly updateClaudeVmGateway: (input: {
+      readonly clerkToken: string;
+      readonly payload: RelayClaudeVmGatewayUpdate;
+    }) => Effect.Effect<RelayClaudeVmGateway, ManagedRelayClientError>;
+    readonly testClaudeVmGateway: (input: {
+      readonly clerkToken: string;
+      readonly expectedEpoch: number;
+    }) => Effect.Effect<RelayClaudeVmGateway, ManagedRelayClientError>;
+    readonly disconnectClaudeVmGateway: (input: {
+      readonly clerkToken: string;
+      readonly expectedEpoch: number;
+    }) => Effect.Effect<RelayClaudeVmGateway, ManagedRelayClientError>;
     readonly saveProviderAccount: (input: {
       readonly clerkToken: string;
       readonly provider: RelayProviderAccountProvider;
@@ -890,6 +912,13 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     disconnectCodexVmConnection: unavailable(
       "clientRuntime.managedRelayTenancy.disconnectCodexVmConnection",
     ),
+    getClaudeVmGateway: unavailable("clientRuntime.managedRelayTenancy.getClaudeVmGateway"),
+    connectClaudeVmGateway: unavailable("clientRuntime.managedRelayTenancy.connectClaudeVmGateway"),
+    updateClaudeVmGateway: unavailable("clientRuntime.managedRelayTenancy.updateClaudeVmGateway"),
+    testClaudeVmGateway: unavailable("clientRuntime.managedRelayTenancy.testClaudeVmGateway"),
+    disconnectClaudeVmGateway: unavailable(
+      "clientRuntime.managedRelayTenancy.disconnectClaudeVmGateway",
+    ),
     saveProviderAccount: unavailable("clientRuntime.managedRelayTenancy.saveProviderAccount"),
     deleteProviderAccount: unavailable("clientRuntime.managedRelayTenancy.deleteProviderAccount"),
     listIssueTrackerConnections: unavailable(
@@ -913,6 +942,56 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     deleteSkill: unavailable("clientRuntime.managedRelayTenancy.deleteSkill"),
   });
 }
+
+const CLAUDE_VM_GATEWAY_TEST_TIMEOUT_MS = 20_000;
+
+const claudeVmGatewayMethods = (
+  client: HttpApiClient.ForApi<typeof RelayApi>,
+): Pick<
+  ManagedRelayTenancyClient["Service"],
+  | "getClaudeVmGateway"
+  | "connectClaudeVmGateway"
+  | "updateClaudeVmGateway"
+  | "testClaudeVmGateway"
+  | "disconnectClaudeVmGateway"
+> => {
+  const gateway = client.claudeVmGateway;
+  const testing = timeoutRelayRequest("Claude VM gateway", CLAUDE_VM_GATEWAY_TEST_TIMEOUT_MS);
+  return {
+    getClaudeVmGateway: (input) =>
+      gateway
+        .status({ headers: bearerHeaders(input.clerkToken) })
+        .pipe(
+          Effect.mapError(relayRequestError("read Claude VM gateway")),
+          timeoutRelayRequest("Claude VM gateway"),
+        ),
+    connectClaudeVmGateway: (input) =>
+      gateway
+        .connect({ headers: bearerHeaders(input.clerkToken), payload: input.payload })
+        .pipe(Effect.mapError(relayRequestError("connect Claude VM gateway")), testing),
+    updateClaudeVmGateway: (input) =>
+      gateway
+        .update({ headers: bearerHeaders(input.clerkToken), payload: input.payload })
+        .pipe(Effect.mapError(relayRequestError("update Claude VM gateway")), testing),
+    testClaudeVmGateway: (input) =>
+      gateway
+        .test({
+          headers: bearerHeaders(input.clerkToken),
+          payload: { expectedEpoch: input.expectedEpoch },
+        })
+        .pipe(Effect.mapError(relayRequestError("test Claude VM gateway")), testing),
+    disconnectClaudeVmGateway: (input) =>
+      gateway
+        .disconnect({
+          headers: bearerHeaders(input.clerkToken),
+          payload: { expectedEpoch: input.expectedEpoch },
+        })
+        .pipe(
+          Effect.mapError(relayRequestError("disconnect Claude VM gateway")),
+          timeoutRelayRequest("Claude VM gateway"),
+        ),
+  };
+};
 
 const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
   options: ManagedRelayTenancyClientOptions,
@@ -2525,6 +2604,7 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           timeoutRelayRequest("Codex VM disconnection"),
         );
     }),
+    ...claudeVmGatewayMethods(client),
     listProviderAccounts: Effect.fnUntraced(
       function* (input) {
         return yield* client.organization

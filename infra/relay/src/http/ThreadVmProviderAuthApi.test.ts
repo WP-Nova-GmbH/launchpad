@@ -170,6 +170,24 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             expect(placement).toEqual({ environment_id: "local", generation: 1 });
           }),
       );
+      it.effect("asks a Claude thread for no Codex sign-in but keeps its guest binding", () =>
+        Effect.gen(function* () {
+          const f = yield* fixture();
+          yield* f.sql`INSERT INTO relay_thread_history(thread_id,cursor,environment_id,source_sequence,event_json)
+            VALUES(${f.threadId},1,'local',1,${f.sql.json({
+              type: "thread.created",
+              payload: { modelSelection: { instanceId: "claudeAgent", model: "claude-opus-5-5" } },
+            })})`;
+          const status = yield* f.provide(getThreadVmStatus(f.threadId));
+          expect(status.pendingProviderAuth).toBeNull();
+          expect((yield* readPendingThreadVmProviderAuth(f.sql, f.threadId))?.binding).toEqual({
+            ...f.request,
+            environmentId: f.environmentId,
+            instanceId: "codex",
+          });
+          expect(guest.calls).toBe(0);
+        }),
+      );
       it.effect("holds guest controls through preparation and the frozen boot gap", () =>
         Effect.gen(function* () {
           const f = yield* fixture();

@@ -3577,13 +3577,15 @@ for (const kind of ["terminal", "setup"] as const)
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
-for (const reportFault of ["none", "lookup", "journal", "controller"] as const)
+for (const reportFault of ["none", "lookup", "journal", "controller", "claude"] as const)
   it.effect(
-    reportFault === "controller"
-      ? "resumes VM download through the real guest auth controller without a client request"
-      : reportFault === "none"
-        ? "waits for the exact VM account without transfer work, resumes across worker restarts and cancels first"
-        : `ends an auth-wait attempt before a lost failure report ${reportFault}`,
+    reportFault === "claude"
+      ? "downloads a Claude VM move without reading the Codex account"
+      : reportFault === "controller"
+        ? "resumes VM download through the real guest auth controller without a client request"
+        : reportFault === "none"
+          ? "waits for the exact VM account without transfer work, resumes across worker restarts and cancels first"
+          : `ends an auth-wait attempt before a lost failure report ${reportFault}`,
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -3615,6 +3617,7 @@ for (const reportFault of ["none", "lookup", "journal", "controller"] as const)
               manifestSha256: "a".repeat(64),
               manifestArtifactId: "00000000-0000-4000-8000-000000000001",
               recoveryVerified: true,
+              ...(reportFault === "claude" ? { providerInstanceId: "claudeAgent" as const } : {}),
             };
             const reports: ThreadMoveProgressReport[] = [];
             const failures: { detail: string; attempt: number | undefined }[] = [];
@@ -3771,6 +3774,12 @@ for (const reportFault of ["none", "lookup", "journal", "controller"] as const)
               synchronize: () => Effect.void,
             }).pipe(Effect.provide(vmLayer));
             let worker = yield* make;
+            if (reportFault === "claude") {
+              yield* Effect.flip(worker.destination(owner));
+              expect(authReads).toBe(0);
+              expect(downloads).toBe(1);
+              return;
+            }
             yield* worker.destination(owner);
             expect(reports).toMatchObject([
               {

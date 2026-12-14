@@ -16,6 +16,7 @@ import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts
 import { inspectThreadHistoryArchive } from "./ThreadHistoryArchive.ts";
 import { exportThreadVmRestoreHistory } from "./ThreadVmRestoreHistory.ts";
 
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decode = Schema.decodeUnknownSync(OrchestrationEvent),
   at = "2026-10-07T00:00:00.000Z";
 const fixture = Effect.fnUntraced(function* () {
@@ -177,6 +178,32 @@ it.layer(NodeServices.layer)("saved VM read-only history", (it) => {
       ])
         yield* Effect.flip(exportThreadVmRestoreHistory({ ...f.input, native }));
       expect(yield* f.fs.exists(f.input.artifactRoot)).toBe(false);
+    }),
+  );
+  it.effect("finds a stopped Claude workflow writer by its session, not its thread", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture();
+      const sessionId = f.input.native.nativeThreadId;
+      const continuationKey = "claudeAgent:instance:claudeAgent";
+      const writer = {
+        providerContinuation: { continuationKey, workflowJobId: "job-1", runtimeEpisode: "one" },
+        stoppedRuntimeEventsDrained: true,
+      };
+      const saveCursor = (cursor: object) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO provider_session_runtime(thread_id,provider_name,provider_instance_id,
+            adapter_key,runtime_mode,status,last_seen_at,resume_cursor_json,runtime_payload_json)
+            VALUES(${f.input.boot.threadId},'claudeAgent','claudeAgent','claudeAgent','full-access',
+              'stopped',${at},${encodeJson(cursor)},${encodeJson(writer)})
+            ON CONFLICT(thread_id) DO UPDATE SET resume_cursor_json=excluded.resume_cursor_json`;
+        }).pipe(Effect.provide(makeSqlitePersistenceLive(f.database)), Effect.scoped);
+      const workflow = { jobId: "job-1", nativeThreadId: sessionId, continuationKey };
+      yield* saveCursor({ threadId: sessionId, resume: NodeCrypto.randomUUID() });
+      yield* Effect.flip(exportThreadVmRestoreHistory({ ...f.input, workflow }));
+      yield* saveCursor({ threadId: f.input.boot.threadId, resume: sessionId });
+      const saved = yield* exportThreadVmRestoreHistory({ ...f.input, workflow });
+      expect(saved.workflowWriter).toEqual(writer);
     }),
   );
   it.effect("refuses redirected source files and scratch storage inside the source", () =>

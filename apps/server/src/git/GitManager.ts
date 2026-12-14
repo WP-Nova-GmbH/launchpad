@@ -40,6 +40,8 @@ import {
   hasProjectSettingsOverrides,
   resolveProjectSettings,
 } from "@t3tools/shared/projectSettings";
+import { VmWorkloadTracking } from "../vmWorkloadCommand.ts";
+import { vmTextGenerationSettings } from "../textGeneration/vmTextGenerationSelection.ts";
 import {
   isGitHubCliMissing,
   isGitHubCliMissingCause,
@@ -723,6 +725,7 @@ export const make = Effect.gen(function* () {
 
   const sourceControlProvider = (cwd: string) => sourceControlProviders.resolve({ cwd });
   const serverSettingsService = yield* ServerSettings.ServerSettingsService;
+  const vmMode = yield* VmWorkloadTracking;
   // Optional: git actions also run from the CLI and tests without orchestration.
   const projectionQuery = yield* Effect.serviceOption(
     ProjectionSnapshotQuery.ProjectionSnapshotQuery,
@@ -733,17 +736,29 @@ export const make = Effect.gen(function* () {
     readonly threadId?: ThreadId | undefined;
   }) {
     const settings = yield* serverSettingsService.getSettings;
-    if (!hasProjectSettingsOverrides(settings) || Option.isNone(projectionQuery)) return settings;
-    const projectId = yield* (
+    if ((!hasProjectSettingsOverrides(settings) && !vmMode) || Option.isNone(projectionQuery))
+      return settings;
+    const thread =
+      input.threadId === undefined
+        ? undefined
+        : yield* projectionQuery.value.getThreadShellById(input.threadId).pipe(
+            Effect.map(Option.getOrUndefined),
+            Effect.orElseSucceed(() => undefined),
+          );
+    const projectId =
       input.threadId !== undefined
-        ? projectionQuery.value
-            .getThreadShellById(input.threadId)
-            .pipe(Effect.map(Option.map((thread) => thread.projectId)))
-        : projectionQuery.value
-            .getActiveProjectByWorkspaceRoot(input.cwd)
-            .pipe(Effect.map(Option.map((project) => project.id)))
-    ).pipe(Effect.orElseSucceed(() => Option.none<ProjectId>()));
-    return resolveProjectSettings(settings, Option.getOrNull(projectId)).settings;
+        ? (thread?.projectId ?? null)
+        : Option.getOrNull(
+            yield* projectionQuery.value.getActiveProjectByWorkspaceRoot(input.cwd).pipe(
+              Effect.map(Option.map((project) => project.id)),
+              Effect.orElseSucceed(() => Option.none<ProjectId>()),
+            ),
+          );
+    return vmTextGenerationSettings(
+      resolveProjectSettings(settings, projectId).settings,
+      thread?.modelSelection,
+      vmMode,
+    );
   });
   const readRepositoryInstructions = (cwd: string, fileName: string) =>
     Effect.gen(function* () {

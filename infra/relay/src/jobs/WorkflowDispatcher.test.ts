@@ -103,6 +103,7 @@ const harness = Effect.gen(function* () {
     status: "connected" | "disconnected" | "reconnect_required";
   } | null>(null);
   const workflowVmLimit = yield* Ref.make<number>(DEFAULT_WORKFLOW_VM_LIMIT);
+  const claudeReady = yield* Ref.make(false);
   const repositoryAvailable = yield* Ref.make(true);
   const permissionOutage = yield* Ref.make(false);
   const controls = yield* Ref.make<ReadonlyArray<WorkflowControl>>([]);
@@ -140,6 +141,7 @@ const harness = Effect.gen(function* () {
       getJob: () => Ref.get(row),
       getWorkflowVmCodexConnection: () => Ref.get(codex),
       getWorkflowVmLimit: () => Ref.get(workflowVmLimit),
+      getClaudeVmGatewayReady: () => Ref.get(claudeReady),
       claim: () =>
         Ref.modify(row, (value) =>
           value.leaseUntil
@@ -197,6 +199,7 @@ const harness = Effect.gen(function* () {
     row,
     definition,
     codex,
+    claudeReady,
     workflowVmLimit,
     repositoryAvailable,
     controls,
@@ -429,6 +432,31 @@ it.effect("keeps a queued VM admission bound to its original target kind and Cod
     yield* Ref.set(h.repositoryAvailable, false);
     assert.equal((yield* h.refresh)?.queueReason?.code, "workflow_unavailable");
     assert.lengthOf(yield* Ref.get(h.controls), 0);
+  }),
+);
+
+it.effect("keeps a queued Claude VM job waiting until Claude for VMs is connected", () =>
+  Effect.gen(function* () {
+    const h = yield* harness;
+    yield* Ref.set(h.definition, vmWorkflow);
+    yield* Ref.update(h.row, (row) => ({
+      ...row,
+      record: { ...row.record, vmAdmission: { ...vmAdmission, claude: true } },
+    }));
+    yield* Ref.set(h.codex, {
+      connectionId: vmAdmission.codexConnectionId,
+      status: "connected" as const,
+    });
+    const waiting = yield* h.refresh;
+    assert.equal(waiting?.queueReason?.code, "vm_waiting_claude");
+    assert.equal(waiting?.detail, "Waiting for Claude for VMs. Ask an admin to connect it.");
+
+    yield* Ref.set(h.claudeReady, true);
+    assert.equal((yield* h.refresh)?.queueReason?.code, "vm_waiting_capacity");
+
+    yield* Ref.set(h.claudeReady, false);
+    yield* Ref.update(h.row, (row) => ({ ...row, record: { ...row.record, vmAdmission } }));
+    assert.equal((yield* h.refresh)?.queueReason?.code, "vm_waiting_capacity");
   }),
 );
 

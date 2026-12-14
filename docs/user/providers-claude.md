@@ -41,6 +41,11 @@ Claude Code's verbose mode can stay enabled when you use Claude for text generat
 thread titles, branch names, commit messages, and pull request descriptions. On a remote connection,
 Launchpad uses the Claude configuration on the connected server.
 
+## Private VMs
+
+Claude threads can move into private VMs, where they run through your organization's Claude gateway
+instead of your own login. See [Claude for VMs](./organizations.md#claude-for-vms).
+
 ## Compact long conversations
 
 Set **Auto-compact after** in the Claude provider settings to an integer between

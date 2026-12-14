@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
 import { savedDiskHasCancelledRestorePlacement } from "./ThreadVmSavedDiskPlacement.ts";
 import { readPendingThreadVmProviderAuth } from "./ThreadVmPendingProviderAuth.ts";
+import { threadVmProviderInstance } from "./ThreadVmProviderAdmission.ts";
 import { threadVmSourceActivationPending } from "./ThreadVmSourceActivation.ts";
 import { threadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
 
@@ -22,6 +23,12 @@ export const isDetachedThreadVmMoveDestination = (sql: PgClient) => sql`(
 
 /** Database-only observation. The caller holds current thread read access;
  * querying this store never creates, inspects, resumes or renews compute. */
+const readCodexSignIn = Effect.fnUntraced(function* (sql: PgClient, threadId: string) {
+  const pending = yield* readPendingThreadVmProviderAuth(sql, threadId);
+  if (!pending || (yield* threadVmProviderInstance(sql, threadId)) === "claudeAgent") return null;
+  return pending.binding;
+});
+
 export function makeThreadVmStatusStore(sql: PgClient) {
   const read = Effect.fn("relay.thread_vm.status.read")(function* (
     threadId: string,
@@ -142,7 +149,7 @@ export function makeThreadVmStatusStore(sql: PgClient) {
     return {
       threadId: ThreadId.make(threadId),
       generation: generation,
-      pendingProviderAuth: (yield* readPendingThreadVmProviderAuth(sql, threadId))?.binding ?? null,
+      pendingProviderAuth: yield* readCodexSignIn(sql, threadId),
       allocation:
         row?.allocationId && row.ownerUserId && row.allocationState
           ? {

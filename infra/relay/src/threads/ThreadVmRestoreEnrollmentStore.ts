@@ -129,6 +129,7 @@ export function makeThreadVmRestoreEnrollmentStore(sql: PgClient) {
           organizationId: job.organizationId,
           repositoryId: job.repositoryId,
           codexConnectionId,
+          claude: job.record.vmAdmission?.claude === true,
           restore: true,
           runnerTemplateRef: scope.runnerTemplateRef,
         });

@@ -19,7 +19,12 @@ const decodeBoot = Schema.decodeUnknownEffect(ThreadVmRestoreBoot);
 const decodePoint = Schema.decodeUnknownEffect(ThreadNativeCheckpointPublicationReceipt);
 const encodeManifest = Schema.encodeEffect(Schema.fromJsonString(ThreadHistoryArchiveManifest));
 const decodeWorkflowCursor = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ threadId: Schema.NonEmptyString })),
+  Schema.fromJsonString(
+    Schema.Struct({
+      threadId: Schema.optionalKey(Schema.NonEmptyString),
+      resume: Schema.optionalKey(Schema.NonEmptyString),
+    }),
+  ),
 );
 const decodeWorkflowWriter = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -199,14 +204,17 @@ export const exportThreadVmRestoreHistory = Effect.fn("ThreadVmRestoreHistory.ex
         | { readonly stoppedRuntimeEventsDrained: true }
         | undefined;
       if (input.workflow) {
-        const [runtime] = yield* sql<{ cursor: string; payload: string }>`SELECT
-          resume_cursor_json AS cursor,runtime_payload_json AS payload
+        const [runtime] = yield* sql<{ provider: string; cursor: string; payload: string }>`SELECT
+          provider_name AS provider,resume_cursor_json AS cursor,runtime_payload_json AS payload
           FROM provider_session_runtime WHERE thread_id=${point.threadId}
-            AND provider_name='codex' AND provider_instance_id='codex'
-            AND adapter_key='codex' AND status='stopped'`;
+            AND provider_name IN ('codex','claudeAgent') AND provider_instance_id=provider_name
+            AND adapter_key=provider_name AND status='stopped'`;
         if (!runtime?.cursor) return yield* fail("workflow-runtime");
         const cursor = yield* decodeWorkflowCursor(runtime.cursor);
-        if (cursor.threadId !== input.workflow.nativeThreadId)
+        if (
+          (runtime.provider === "claudeAgent" ? cursor.resume : cursor.threadId) !==
+          input.workflow.nativeThreadId
+        )
           return yield* fail("workflow-runtime");
         if (input.workflow.continuationKey === null) {
           // Released workflows can have ordinary follow-up turns. The frozen

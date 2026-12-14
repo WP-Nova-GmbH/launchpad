@@ -60,6 +60,7 @@ import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { WORKFLOW_CHECKPOINT_READ_TIMEOUT_MS } from "../vcs/WorkflowCheckpointReader.ts";
 import { SetupProcessJournal } from "../terminal/SetupProcessJournal.ts";
 import { capacityRetryTurnId } from "../orchestration/promptQueueDecider.ts";
+import { isWorkflowVmProvider, workflowVmProviderName } from "./workflowVmProviders.ts";
 import { OrchestrationEngineService } from "../orchestration/Services/OrchestrationEngine.ts";
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { ProviderRegistry } from "../provider/Services/ProviderRegistry.ts";
@@ -528,10 +529,11 @@ export const make = Effect.gen(function* () {
     thread: OrchestrationThread | null,
   ) {
     const queue = thread?.promptQueue;
+    const providerName = workflowVmProviderName(run.providerContinuation?.driver);
     if (
       !queue ||
       run.runtime.kind !== "vm" ||
-      run.providerContinuation?.driver !== "codex" ||
+      !providerName ||
       !run.sequence ||
       activeWorkflowStep(run)?.kind !== "agent" ||
       !run.executionReserved
@@ -551,7 +553,7 @@ export const make = Effect.gen(function* () {
           };
     if (delay === undefined)
       return pauseWithDetail(
-        `The Codex model is still at capacity after ${previousRetries} retries. Cancel this run and try again later.`,
+        `The ${providerName} model is still at capacity after ${previousRetries} retries. Cancel this run and try again later.`,
       );
     const pin = yield* store.getCapturedWorkflowTurn(run.runtime, failedTurnId);
     if (!pin?.baselineCommitId) return pauseWithDetail(missingCheckpoint);
@@ -571,7 +573,7 @@ export const make = Effect.gen(function* () {
         ...paused.progress,
         status: "preparing" as const,
         revision: run.progress.revision + 1,
-        detail: `Codex is at capacity. Retry ${attempt} of ${modelCapacityDelays.length} is scheduled in ${delay} seconds.`,
+        detail: `${providerName} is at capacity. Retry ${attempt} of ${modelCapacityDelays.length} is scheduled in ${delay} seconds.`,
       },
     };
   });
@@ -2578,8 +2580,7 @@ export const make = Effect.gen(function* () {
             !selected?.enabled ||
             !selected.installed ||
             selected.availability === "unavailable" ||
-            selected.driver !== "codex" ||
-            selection.instanceId !== "codex"
+            !isWorkflowVmProvider(selected.driver, selection.instanceId)
           )
             return result(
               null,

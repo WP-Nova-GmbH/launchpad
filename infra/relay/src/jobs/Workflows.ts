@@ -30,6 +30,7 @@ import {
   workflowRunCompletionState,
 } from "./WorkflowRunStatus.ts";
 import { clearCardAttach } from "../boards/CardVmSql.ts";
+import { claudeVmGatewayReady } from "./WorkflowVmClaude.ts";
 import { RelayDb } from "../db.ts";
 import { relayRepositoryWorkflows, relayWorkflowJobs } from "../persistence/schema.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
@@ -302,6 +303,8 @@ export const make = Effect.gen(function* () {
     getJob,
     createJob,
     getWorkflowVmCodexConnection,
+    getClaudeVmGatewayReady: (organizationId: string, lock = false) =>
+      persist(claudeVmGatewayReady(db.$client, organizationId, lock)),
     getWorkflowVmLimit,
     requireWorkflowVmLimit,
     listJobs: (repositoryId: string) =>

@@ -120,6 +120,7 @@ import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import * as OrganizationProjectCatalogRelay from "./relay/OrganizationProjectCatalogRelay.ts";
 import * as OrganizationProviderAccounts from "./relay/OrganizationProviderAccounts.ts";
 import { threadVmCodexAuthContextLayer } from "./relay/ThreadVmCodexAuthSource.ts";
+import { workflowClaudeGatewayLayer } from "./relay/ThreadVmClaudePass.ts";
 import * as OrganizationSkills from "./relay/OrganizationSkills.ts";
 import * as OrganizationSkillDelivery from "./relay/OrganizationSkillDelivery.ts";
 import * as OrganizationSourceControlCredentials from "./relay/OrganizationSourceControlCredentials.ts";
@@ -690,7 +691,7 @@ const RuntimeCoreDependenciesLive = Layer.mergeAll(
 
 const RuntimeDependenciesLive = RuntimeCoreDependenciesLive.pipe(
   Layer.provideMerge(
-    threadVmCodexAuthContextLayer.pipe(
+    Layer.mergeAll(threadVmCodexAuthContextLayer, workflowClaudeGatewayLayer).pipe(
       Layer.provide(ServerEnvironmentLayerLive),
       Layer.provide(ServerSecretStore.layer),
     ),

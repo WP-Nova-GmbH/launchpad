@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import {
+  ClaudeVmGatewayError,
   RelayTenancyConflictError,
   RelayTenancyNotFoundError,
   type RelayThreadArtifactReceipt,
@@ -174,6 +175,44 @@ it.effect("reports pending cleanup of a previous VM when a new move is blocked",
     expect(result.detail).toBe(
       "Launchpad is still cleaning up the previous VM attempt. Cancel this move to keep using this thread here.",
     );
+  }),
+);
+
+it.effect("explains a Claude gateway refusal when the destination reports ready", () =>
+  Effect.gen(function* () {
+    const transport = makeThreadMoveTransport(
+      () =>
+        makeExecutorRelayApiClient({
+          url: owner.relayUrl,
+          issuer: owner.relayUrl,
+          environmentCredential: "current-token",
+        }),
+      () => Effect.die("No artifact upload"),
+    );
+    const respond = (body: unknown) =>
+      transport.ready(owner, { sourceCursor: 1, manifestSha256: "a".repeat(64) }).pipe(
+        Effect.flip,
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(request, Response.json(body, { status: 409 })),
+            ),
+          ),
+        ),
+      );
+    expect((yield* respond(new ClaudeVmGatewayError({ reason: "not_connected" }))).detail).toBe(
+      "Claude for VMs is not connected. Ask an admin to connect it.",
+    );
+    expect(
+      (yield* respond(
+        new RelayTenancyConflictError({
+          code: "tenancy_conflict",
+          reason: "thread_placement_changed",
+          traceId: "move-test",
+        }),
+      )).detail,
+    ).toBe("The move is waiting for confirmation. The source is kept.");
   }),
 );
 

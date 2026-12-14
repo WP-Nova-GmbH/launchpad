@@ -13,6 +13,14 @@ import { validateTurnDelivery } from "../turnDelivery.ts";
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
 import { makeClaudeNativeProcess, type ClaudeNativeProcess } from "./ClaudeNativeProcess.ts";
+import { openClaudeWorkflowVmSession, type ClaudeWorkflowVmSession } from "./ClaudeWorkflowVm.ts";
+import { WorkflowClaudeGateway } from "../../relay/ThreadVmClaudePass.ts";
+import {
+  VmWorkloadTracking,
+  WORKFLOW_VM_CLAUDE_HOME,
+  WorkflowVmGuest,
+} from "../../vmWorkloadCommand.ts";
+import { stopIdleClaudeVmSession } from "./ClaudeVmIdle.ts";
 import {
   type CanUseTool,
   query,
@@ -95,6 +103,8 @@ import { resolveAttachmentPath } from "../../attachmentStore.ts";
 import { ServerConfig } from "../../config.ts";
 import * as McpProviderSession from "../../mcp/McpProviderSession.ts";
 import { resolveClaudeSdkExecutablePath } from "../Drivers/ClaudeExecutable.ts";
+import { exportClaudeConversation } from "../Drivers/ClaudeConversationTransfer.ts";
+import { exportWorkflowClaudeConversation } from "../Drivers/WorkflowClaudeConversation.ts";
 import { claudeSignedOutMessage, makeClaudeEnvironment } from "../Drivers/ClaudeHome.ts";
 import { planClaudeSkillDispatch } from "../Drivers/ClaudeSkillDispatch.ts";
 import {
@@ -124,6 +134,7 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 import { type ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
+import type { ProviderConversationCheckpointInput } from "../Services/ProviderAdapter.ts";
 import { spawnAndCollect } from "../providerSnapshot.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
@@ -469,11 +480,12 @@ interface ClaudeSessionContext {
   readonly stopLock: Semaphore.Semaphore;
   readonly runtimeEpisode: string;
   readonly nativeProcess: ClaudeNativeProcess;
+  readonly workflowVm: ClaudeWorkflowVmSession | undefined;
 }
 
 interface ClaudeQueryRuntime extends AsyncIterable<SDKMessage> {
   readonly setModel: (model?: string) => Promise<void>;
-  readonly setPermissionMode: (mode: PermissionMode) => Promise<void>;
+  readonly setPermissionMode: (mode: PermissionMode) => Promise<unknown>;
   readonly setMaxThinkingTokens: (maxThinkingTokens: number | null) => Promise<void>;
   readonly close: () => void;
   readonly return?: () => Promise<IteratorResult<SDKMessage, void>>;
@@ -1714,6 +1726,11 @@ function isOverloadedResult(result: SDKResultMessage): boolean {
   return result.subtype === "success" && result.api_error_status === 529;
 }
 
+function isCapacityResult(result: SDKResultMessage | undefined): boolean {
+  const status = result && "api_error_status" in result ? result.api_error_status : undefined;
+  return status === 529 || status === 429;
+}
+
 /** Derives turn status and its error from the same provider result. */
 function resultOutcome(
   result: SDKResultMessage,
@@ -2106,6 +2123,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
   const serverConfig = yield* ServerConfig;
   const crypto = yield* Crypto.Crypto;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const vmWorkloads = yield* VmWorkloadTracking;
+  const workflowGuest = yield* WorkflowVmGuest;
+  const workflowGateway = workflowGuest ? yield* WorkflowClaudeGateway : undefined;
   const claudeEnvironment = yield* makeClaudeEnvironment(claudeSettings, options?.environment).pipe(
     Effect.provideService(Path.Path, path),
   );
@@ -2922,6 +2942,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           ? { totalCostUsd: result.total_cost_usd }
           : {}),
         ...(errorMessage ? { errorMessage } : {}),
+        ...(status === "failed" && isCapacityResult(result)
+          ? { failureReason: "model-capacity" as const }
+          : {}),
         tokenUsage: normalizeClaudeTurnTokenUsage(result, turnState.hasSubagents, status),
       },
       providerRefs: nativeProviderRefs(context),
@@ -4081,6 +4104,15 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
           message,
         );
         return;
+      case "session_writes_lost":
+        yield* emitRuntimeWarning(
+          context,
+          message.lost.includes("transcript")
+            ? "Claude could not save part of this conversation because the disk is full. Resuming it may miss messages."
+            : "Claude could not save its settings because the disk is full.",
+          message,
+        );
+        return;
       default: {
         // Exhaustiveness guard: every subtype in the SDK's typed union is
         // handled above, so `message` narrows to never here — a new SDK
@@ -5057,7 +5089,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       if (requestThinkingSummaries && extraArgs["thinking-display"] === undefined) {
         extraArgs["thinking-display"] = "summarized";
       }
-      const mcpSession = McpProviderSession.readMcpProviderSession(input.threadId);
+      const workflowVm =
+        workflowGateway === undefined
+          ? undefined
+          : yield* openClaudeWorkflowVmSession(workflowGateway);
+      const mcpSession = workflowVm
+        ? undefined
+        : McpProviderSession.readMcpProviderSession(input.threadId);
       // The attachments dir grant lets the agent Read/copy pasted images at
       // the paths ProviderService injects into the turn text, without an
       // approval prompt. It is a leaf directory holding only attachment
@@ -5067,7 +5105,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         serverConfig.attachmentsDir,
       ];
       const nativeProcess = yield* (
-        options?.createNativeProcess?.(threadId) ?? makeClaudeNativeProcess(threadId)
+        options?.createNativeProcess?.(threadId) ??
+          makeClaudeNativeProcess(threadId, {
+            vmWorkloads,
+            ...(workflowVm ? { workflow: workflowVm.process } : {}),
+          })
       );
       acquiredProcesses.set(runtimeEpisode, { threadId, process: nativeProcess, promptQueue });
       const queryOptions: ClaudeQueryOptions = {
@@ -5108,7 +5150,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         canUseTool,
         onUserDialog,
         supportedDialogKinds: ["resume_return"],
-        env: McpProviderSession.withAgentDeviceEnvironment(claudeEnvironment, mcpSession),
+        env:
+          workflowVm?.environment ??
+          McpProviderSession.withAgentDeviceEnvironment(claudeEnvironment, mcpSession),
         additionalDirectories,
         ...(Object.keys(extraArgs).length > 0 ? { extraArgs } : {}),
         ...(mcpSession
@@ -5225,6 +5269,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
         stopLock: yield* Semaphore.make(1),
         runtimeEpisode,
         nativeProcess,
+        workflowVm,
       };
       yield* Ref.set(contextRef, context);
       sessions.set(threadId, context);
@@ -5499,6 +5544,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
       ? yield* Deferred.make<void, ProviderAdapterValidationError>()
       : undefined;
     const streamFiber = context.streamFiber;
+    context.workflowVm?.activate();
     yield* Queue.offer(context.promptQueue, {
       type: "message",
       ...(hooks && admission
@@ -5815,6 +5861,71 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     yield* Deferred.succeed(pending.answers, answers);
   });
 
+  const refuseCheckpoint = (issue: string) =>
+    new ProviderAdapterValidationError({
+      provider: PROVIDER,
+      operation: "checkpointConversation",
+      issue,
+    });
+
+  const settledCheckpointSource = Effect.fnUntraced(function* (
+    input: ProviderConversationCheckpointInput,
+  ) {
+    const stopped = input.stoppedSource;
+    if (stopped) {
+      const live = sessions.get(input.threadId);
+      if (live && !live.stopped && live.session.status !== "closed")
+        return yield* refuseCheckpoint("Stop the Claude session before saving its conversation.");
+      return {
+        sessionId: stopped.nativeThreadId,
+        sourceCwd: stopped.cwd,
+        resumeCursor: stopped.resumeCursor,
+      };
+    }
+    const context = yield* requireSession(input.threadId);
+    const sessionId = context.resumeSessionId;
+    if (context.turnState || !sessionId || !context.session.cwd)
+      return yield* refuseCheckpoint("Only a settled Claude turn can save its conversation.");
+    yield* updateResumeCursor(context);
+    return {
+      sessionId,
+      sourceCwd: context.session.cwd,
+      resumeCursor: context.session.resumeCursor,
+    };
+  });
+
+  const checkpointConversation: NonNullable<ClaudeAdapterShape["checkpointConversation"]> =
+    Effect.fn("ClaudeAdapter.checkpointConversation")(function* (input) {
+      const source = yield* settledCheckpointSource(input);
+      const archive = yield* (
+        workflowGuest
+          ? exportWorkflowClaudeConversation(spawner, {
+              claudeHome: WORKFLOW_VM_CLAUDE_HOME,
+              ...source,
+              artifactRoot: input.artifactRoot,
+            })
+          : exportClaudeConversation({
+              environment: claudeEnvironment,
+              ...source,
+              artifactRoot: input.artifactRoot,
+            })
+      ).pipe(
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapterProcessError({
+              provider: PROVIDER,
+              threadId: input.threadId,
+              detail: cause.message,
+              cause,
+            }),
+        ),
+      );
+      return { directory: archive.directory, nativeThreadId: archive.manifest.sessionId };
+    });
+
   const stopSession: ClaudeAdapterShape["stopSession"] = (threadId, runtimeEpisode) =>
     Effect.gen(function* () {
       const context = runtimeEpisode
@@ -5907,9 +6018,30 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     interruptTurn,
     readThread,
     rollbackThread,
+    checkpointConversation,
     respondToRequest,
     respondToUserInput,
     stopSession,
+    stopIdleVmSession: (threadId, _operationId, admit, _backgroundRevision, recoverOnly) => {
+      const context = sessions.get(threadId);
+      return stopIdleClaudeVmSession({
+        session: context,
+        vmWorkloads,
+        admit,
+        recoverOnly,
+        stop: context ? stopSessionInternal(context) : Effect.void,
+      }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProviderAdapterProcessError({
+              provider: PROVIDER,
+              threadId,
+              detail: "The idle Claude VM session could not be confirmed stopped.",
+              cause,
+            }),
+        ),
+      );
+    },
     listSessions,
     hasSession,
     stopAll,

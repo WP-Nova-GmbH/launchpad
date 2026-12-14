@@ -6835,25 +6835,36 @@ portableProviders.layer("Portable provider execution", (it) => {
   );
 });
 
+const startClaudeInVm = (threadId: ThreadId) =>
+  Effect.flatMap(ProviderService.ProviderService, (provider) =>
+    provider
+      .startSession(threadId, {
+        provider: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: claudeAgentInstanceId,
+        threadId,
+        runtimeMode: "full-access",
+      })
+      .pipe(Effect.exit),
+  );
 const vmOnly = makeProviderServiceLayer({ vmWorkloads: true });
 vmOnly.layer("ProviderService thread VM", (it) => {
-  it.effect("blocks an unsupported provider before starting its untracked SDK", () =>
+  it.effect("starts Claude in a thread VM", () =>
     Effect.gen(function* () {
-      const provider = yield* ProviderService.ProviderService;
-      const threadId = asThreadId("vm-unsupported-provider");
-      const result = yield* provider
-        .startSession(threadId, {
-          provider: ProviderDriverKind.make("claudeAgent"),
-          providerInstanceId: claudeAgentInstanceId,
-          threadId,
-          runtimeMode: "full-access",
-        })
-        .pipe(Effect.exit);
-      assert.isTrue(Exit.isFailure(result));
-      if (Exit.isFailure(result))
-        assert.instanceOf(Cause.squash(result.cause), ProviderValidationError);
-      assert.equal(vmOnly.claude.startSession.mock.calls.length, 0);
+      const result = yield* startClaudeInVm(asThreadId("vm-claude-provider"));
+      assert.isTrue(Exit.isSuccess(result));
+      assert.equal(vmOnly.claude.startSession.mock.calls.length, 1);
       assert.equal(vmOnly.codex.startSession.mock.calls.length, 0);
+    }),
+  );
+});
+const workflowVmOnly = makeProviderServiceLayer({ vmWorkloads: true, workflowGuest: true });
+workflowVmOnly.layer("ProviderService workflow VM", (it) => {
+  it.effect("starts Claude as a workflow VM provider", () =>
+    Effect.gen(function* () {
+      const result = yield* startClaudeInVm(asThreadId("workflow-vm-claude-provider"));
+      assert.isTrue(Exit.isSuccess(result));
+      assert.equal(workflowVmOnly.claude.startSession.mock.calls.length, 1);
+      assert.equal(workflowVmOnly.codex.startSession.mock.calls.length, 0);
     }),
   );
 });
@@ -7173,6 +7184,50 @@ policyRouting.layer("workflow provider lifetime", (it) => {
       );
     }),
   );
+  it.effect("hands a live Codex card stage over to a Claude stage", () =>
+    Effect.gen(function* () {
+      const service = yield* ProviderService.ProviderService;
+      const directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("workflow:card-handover");
+      const cardJob = cardSessionJob(threadId, "card-handover");
+      const first = cardJob("card-handover-1", "gpt-plan");
+      policyRuns.set(first.jobId, first);
+      yield* service.startSession(threadId, {
+        threadId,
+        provider: CODEX_DRIVER,
+        providerInstanceId: codexInstanceId,
+        runtimeMode: "approval-required",
+        resumeCursor: { opaque: "codex-plan-history" },
+      });
+      policyRuns.set(first.jobId, releasedJob(first));
+      const second: WorkflowRun = {
+        ...cardJob("card-handover-2", "claude-opus-5-5", first.jobId),
+        modelSelection: { instanceId: claudeAgentInstanceId, model: "claude-opus-5-5" },
+        providerContinuation: {
+          driver: CLAUDE_AGENT_DRIVER,
+          continuationKey: "claudeAgent:instance:claudeAgent",
+        },
+      };
+      policyRuns.set(second.jobId, second);
+      const codexStops = policyRouting.codex.stopSession.mock.calls.length;
+      yield* service.startSession(threadId, {
+        threadId,
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        runtimeMode: "approval-required",
+        resumeCursor: { opaque: "codex-plan-history" },
+      });
+      const claudeStart = policyRouting.claude.startSession.mock.calls.at(-1)!;
+      assert.notProperty(claudeStart[0], "resumeCursor");
+      assert.equal(claudeStart[1]?.requireResume, false);
+      assert.isAbove(policyRouting.codex.stopSession.mock.calls.length, codexStops);
+      const binding = Option.getOrThrow(yield* directory.getBinding(threadId));
+      assert.equal(binding.provider, CLAUDE_AGENT_DRIVER);
+      const saved = yield* decodeRuntimeContinuation(binding.runtimePayload);
+      assert.propertyVal(saved.providerContinuation, "workflowJobId", second.jobId);
+      yield* service.stopSession({ threadId });
+    }),
+  );
   it.effect("starts the next card job fresh after a person continued the card between jobs", () =>
     Effect.gen(function* () {
       const service = yield* ProviderService.ProviderService;
@@ -7358,6 +7413,10 @@ retirementRouting.layer("workflow original runtime cancellation", (it) => {
 const nativeCheckpointAdapter = makeFakeCodexAdapter();
 let nativeCheckpointExports = 0;
 const nativeIdForCheckpoint = "01900000-0000-7000-8000-000000000001";
+const claudeCheckpointAdapter = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
+const claudeCheckpointExports: Array<string> = [];
+const claudeStoppedSources: Array<unknown> = [];
+const claudeSessionForCheckpoint = "2222aaaa-3333-4444-8555-666677778888";
 
 const nativeCheckpointFacade = makeProviderServiceLayer({
   nativeHistory: true,
@@ -7381,6 +7440,25 @@ const nativeCheckpointFacade = makeProviderServiceLayer({
             NodeFS.writeFileSync(NodePath.join(directory, "rollout.jsonl"), "retained native turn");
             return { directory, nativeThreadId: nativeIdForCheckpoint };
           }).pipe(Effect.tap(() => nativeCheckpointAdapter.adapter.stopSession(input.threadId))),
+      },
+    ],
+    [
+      claudeAgentInstanceId,
+      {
+        ...claudeCheckpointAdapter.adapter,
+        checkpointConversation: (input) =>
+          Effect.sync(() => {
+            if (input.stoppedSource) claudeStoppedSources.push(input.stoppedSource);
+            else claudeCheckpointExports.push(input.threadId);
+            const directory = NodePath.join(input.artifactRoot, "claude");
+            NodeFS.mkdirSync(directory, { recursive: true });
+            NodeFS.writeFileSync(
+              NodePath.join(directory, "manifest.json"),
+              `{"sessionId":"${claudeSessionForCheckpoint}"}`,
+            );
+            NodeFS.writeFileSync(NodePath.join(directory, "session.jsonl"), "settled turn\n");
+            return { directory, nativeThreadId: claudeSessionForCheckpoint };
+          }),
       },
     ],
   ]),
@@ -8172,6 +8250,118 @@ nativeCheckpointFacade.layer("ProviderService native checkpoint", (it) => {
     );
   }
 
+  it.effect(
+    "first local frozen capture saves a stopped Claude conversation without resuming it",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService,
+          sql = yield* SqlClient.SqlClient,
+          directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+        const threadId = asThreadId("first-local-frozen-claude");
+        yield* checkpointHistoryFixture(threadId);
+        const turnId = TurnId.make("first-local-settled-turn"),
+          operationId = NodeCrypto.randomUUID(),
+          cwd = fixtureCwd("first-local-frozen-claude"),
+          resumeCursor = { threadId, resume: claudeSessionForCheckpoint, turnCount: 1 };
+        yield* directory.upsert({
+          threadId,
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          runtimeMode: "full-access",
+          status: "stopped",
+          resumeCursor,
+          runtimePayload: { cwd },
+        });
+        yield* sql`INSERT INTO projection_turns (thread_id,turn_id,state,requested_at,completed_at,checkpoint_status,checkpoint_files_json)
+        VALUES (${threadId},${turnId},'completed','2026-10-05T10:00:00.000Z','2026-10-05T10:01:00.000Z','ready','[]')`;
+        const [head] = yield* sql<{
+          sequence: number;
+        }>`SELECT MAX(sequence) AS sequence FROM orchestration_events WHERE stream_id=${threadId}`;
+        yield* sql`INSERT INTO thread_execution_fences(thread_id,relay_url,environment_id,project_id,generation,operation_id,phase,frozen_sequence)
+        VALUES (${threadId},'https://relay.invalid','environment','project',1,${operationId},'frozen',${head!.sequence})`;
+        yield* sql`INSERT INTO thread_local_enrollments(thread_id,operation_id,project_id,relay_url,environment_id,canonical_key,actor_user_id,phase)
+        VALUES (${threadId},${NodeCrypto.randomUUID()},'project','https://relay.invalid','environment','github:test/repo','owner','active')`;
+        const starts = claudeCheckpointAdapter.startSession.mock.calls.length;
+        yield* provider.checkpointConversation!({
+          threadId,
+          turnId,
+          captureOperationId: operationId,
+        });
+        assert.equal(claudeCheckpointAdapter.startSession.mock.calls.length, starts);
+        assert.deepEqual(claudeStoppedSources.at(-1), {
+          nativeThreadId: claudeSessionForCheckpoint,
+          cwd,
+          resumeCursor,
+        });
+        assert.deepEqual(
+          Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor,
+          resumeCursor,
+        );
+        const [point] = yield* sql<{
+          id: string;
+        }>`SELECT native_thread_id AS id FROM thread_native_checkpoints WHERE thread_id=${threadId}`;
+        assert.equal(point?.id, claudeSessionForCheckpoint);
+      }),
+  );
+
+  it.effect("an imported Claude thread freezes before its first destination turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService,
+        sql = yield* SqlClient.SqlClient,
+        directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("imported-unstarted-claude");
+      yield* checkpointHistoryFixture(threadId);
+      const turnId = TurnId.make("imported-claude-source-turn"),
+        importOperationId = NodeCrypto.randomUUID(),
+        operationId = NodeCrypto.randomUUID(),
+        cwd = fixtureCwd("imported-unstarted-claude"),
+        resumeCursor = { threadId, resume: claudeSessionForCheckpoint, turnCount: 1 },
+        at = "2026-10-07T10:00:00.000Z";
+      yield* directory.upsert({
+        threadId,
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        adapterKey: "claudeAgent",
+        runtimeMode: "full-access",
+        status: "stopped",
+        resumeCursor,
+        runtimePayload: { cwd },
+      });
+      yield* sql`INSERT OR IGNORE INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES ('project','Project',${cwd},'[]',${at},${at})`;
+      yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model_selection_json,runtime_mode,interaction_mode,created_at,updated_at) VALUES (${threadId},'project','Imported Claude thread','{"provider":"claudeAgent","model":"claude-sonnet-4-5","instanceId":"claudeAgent"}','full-access','default',${at},${at})`;
+      yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,completed_at,checkpoint_files_json) VALUES (${threadId},${turnId},'completed',${at},${at},'[]')`;
+      const [head] = yield* sql<{
+        sequence: number;
+      }>`SELECT MAX(sequence) AS sequence FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=${threadId}`;
+      const nativeJson = yield* encodeImportedRuntime({
+        driver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        resume: claudeSessionForCheckpoint,
+        cwd,
+        turnCount: 1,
+      });
+      yield* sql`INSERT INTO thread_execution_fences(thread_id,relay_url,environment_id,project_id,generation,operation_id,phase,frozen_sequence) VALUES (${threadId},'https://relay.invalid','destination','project',2,${operationId},'frozen',${head!.sequence})`;
+      yield* sql`INSERT INTO thread_transfer_baselines(operation_id,thread_id,generation,manifest_sha256,history_sha256,receipts_sha256,source_environment_id,source_sequence,destination_sequence,native_runtime_json) VALUES (${importOperationId},${threadId},2,${"a".repeat(64)},${"b".repeat(64)},${"c".repeat(64)},'source',2,${head!.sequence},${nativeJson})`;
+      const starts = claudeCheckpointAdapter.startSession.mock.calls.length;
+      yield* provider.checkpointConversation!({
+        threadId,
+        turnId,
+        captureOperationId: operationId,
+      });
+      assert.equal(claudeCheckpointAdapter.startSession.mock.calls.length, starts);
+      assert.deepEqual(claudeStoppedSources.at(-1), {
+        nativeThreadId: claudeSessionForCheckpoint,
+        cwd,
+        resumeCursor,
+      });
+      const [point] = yield* sql<{
+        id: string;
+        generation: number;
+      }>`SELECT native_thread_id AS id,generation FROM thread_native_checkpoints WHERE thread_id=${threadId}`;
+      assert.deepEqual(point, { id: claudeSessionForCheckpoint, generation: 2 });
+    }),
+  );
+
   for (const scenario of [
     "unchanged",
     "probe-history",
@@ -8390,6 +8580,46 @@ nativeCheckpointFacade.layer("ProviderService native checkpoint", (it) => {
       yield* provider.checkpointConversation!({ threadId, turnId: TurnId.make("ordinary-turn") });
       assert.equal(nativeCheckpointExports, exportsBefore);
       assert.equal(yield* nativeCheckpointAdapter.adapter.hasSession(threadId), true);
+    }),
+  );
+  it.effect("a settled Claude turn saves its native checkpoint and keeps the session", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService,
+        sql = yield* SqlClient.SqlClient,
+        directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("claude-native-checkpoint");
+      yield* checkpointHistoryFixture(threadId);
+      const resumeCursor = {
+        threadId,
+        resume: claudeSessionForCheckpoint,
+        turnCount: 1,
+        turnStartMessageIds: ["u1"],
+      };
+      yield* provider.startSession(threadId, {
+        threadId,
+        providerInstanceId: claudeAgentInstanceId,
+        runtimeMode: "full-access",
+        cwd: fixtureCwd("claude-native"),
+        resumeCursor,
+      });
+      yield* sql`INSERT INTO thread_execution_fences (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
+        VALUES (${threadId}, 'https://relay.invalid', 'environment', 'project', 1, 'enroll', 'active')`;
+      yield* provider.checkpointConversation!({ threadId, turnId: TurnId.make("claude-turn-1") });
+      assert.deepEqual(claudeCheckpointExports, [threadId]);
+      assert.equal(yield* claudeCheckpointAdapter.adapter.hasSession(threadId), true);
+      assert.deepEqual(
+        Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor,
+        resumeCursor,
+      );
+      const points = yield* sql<{
+        nativeThreadId: string;
+      }>`SELECT native_thread_id AS "nativeThreadId" FROM thread_native_checkpoints WHERE thread_id = ${threadId}`;
+      assert.deepEqual(points, [{ nativeThreadId: claudeSessionForCheckpoint }]);
+      yield* provider.stopSession({ threadId });
+      yield* Effect.flip(
+        provider.checkpointConversation!({ threadId, turnId: TurnId.make("claude-turn-2") }),
+      );
+      assert.deepEqual(claudeCheckpointExports, [threadId]);
     }),
   );
   it.effect("an attachment failure retains native state and retries without reopening Codex", () =>
@@ -11003,119 +11233,150 @@ const makeWorkflowCaptureFixture = Effect.fnUntraced(function* (
 });
 const workflowCaptureFixture = makeWorkflowCaptureFixture();
 
-it.effect("only copies a stopped workflow's native checkpoint for its exact frozen Review", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const f = yield* workflowCaptureFixture;
-      const path = yield* Path.Path;
-      const turnId = asTurnId("turn-1");
-      yield* makeThreadNativeCheckpoint(f.sql).capture(
-        { threadId: f.binding.threadId, turnId, artifactRoot: path.join(f.root, "checkpoints") },
-        Effect.fnUntraced(function* (stage) {
-          const directory = path.join(stage, "conversation");
-          yield* f.fs.makeDirectory(directory);
-          yield* f.fs.writeFileString(path.join(directory, "manifest.json"), "{}");
-          yield* f.fs.copyFile(f.rollout, path.join(directory, "rollout.jsonl"));
-          return { directory, nativeThreadId: nativeIdForCheckpoint };
-        }),
-      );
-      yield* f.sql`INSERT INTO provider_session_runtime (
-        thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at,
-        resume_cursor_json, runtime_payload_json
-      ) VALUES (${f.binding.threadId},'codex','codex','codex','full-access','stopped',
-        ${f.run.createdAt},${encodeJson({ threadId: nativeIdForCheckpoint, resumePolicy: "require-existing" })},
-        ${encodeJson({
-          stoppedRuntimeEventsDrained: true,
-          providerContinuation: {
-            ...f.run.providerContinuation,
-            workflowJobId: f.binding.jobId,
-            runtimeEpisode: "previous-episode",
-          },
-        })}
-      )`;
-      const checkpoint = {
-        checkpointId: "review-checkpoint",
-        kind: "review" as const,
-        stepId: "review",
-        generation: 0,
-        role: "maintainer" as const,
-        turnId,
-        checkpointRef: "refs/t3/review",
-        checkpointTurnCount: 1,
+const stoppedWorkflowCursor = (provider: "codex" | "claudeAgent", threadId: string) =>
+  provider === "codex"
+    ? { threadId: nativeIdForCheckpoint, resumePolicy: "require-existing" }
+    : { threadId, resume: nativeIdForCheckpoint };
+const workflowRunFor = (run: WorkflowRun, provider: "codex" | "claudeAgent"): WorkflowRun =>
+  provider === "codex"
+    ? run
+    : {
+        ...run,
+        modelSelection: { instanceId: ProviderInstanceId.make(provider), model: "claude-opus-5-5" },
+        providerContinuation: {
+          driver: ProviderDriverKind.make(provider),
+          continuationKey: `${provider}:instance:${provider}`,
+        },
       };
-      yield* f.store.save({
-        ...f.run,
-        workflow: {
-          ...f.run.workflow,
-          definition: {
-            ...f.run.workflow.definition,
-            steps: [
-              f.run.workflow.definition.steps[0]!,
-              { kind: "review", id: "review", title: "Review", role: "maintainer" },
-            ],
-          },
-        },
-        sequence: {
-          cursor: 1,
-          generation: 0,
-          started: true,
-          stepStartedAt: f.run.createdAt,
-          completed: [
-            {
-              stepId: f.run.workflow.definition.steps[0]!.id,
-              generation: 0,
-              checkpoint,
-              head: null,
-            },
-          ],
-          responses: [],
-          feedback: null,
-        },
-        executionReserved: false,
-        progress: {
-          ...f.run.progress,
-          revision: f.run.progress.revision + 1,
-          status: "awaiting_review",
-          checkpoint,
-        },
-      });
-      yield* f.sql`UPDATE workflow_result_outbox SET status='acknowledged' WHERE job_id=${f.binding.jobId}`;
-      const [publication] = yield* f.sql<{ id: string; revision: number; sourceSequence: number }>`
+
+type WorkflowCaptureFixture = Effect.Success<typeof workflowCaptureFixture>;
+const recordStoppedWorkflowWriter = (
+  f: WorkflowCaptureFixture,
+  provider: "codex" | "claudeAgent",
+) => f.sql`INSERT INTO provider_session_runtime (
+    thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at,
+    resume_cursor_json, runtime_payload_json
+  ) VALUES (${f.binding.threadId},${provider},${provider},${provider},'full-access','stopped',
+    ${f.run.createdAt},${encodeJson(stoppedWorkflowCursor(provider, f.binding.threadId))},
+    ${encodeJson({
+      stoppedRuntimeEventsDrained: true,
+      providerContinuation: {
+        ...workflowRunFor(f.run, provider).providerContinuation,
+        workflowJobId: f.binding.jobId,
+        runtimeEpisode: "previous-episode",
+      },
+    })}
+  )`;
+const saveFrozenReview = Effect.fnUntraced(function* (
+  f: WorkflowCaptureFixture,
+  provider: "codex" | "claudeAgent",
+  turnId: TurnId,
+) {
+  const checkpoint = {
+    checkpointId: "review-checkpoint",
+    kind: "review" as const,
+    stepId: "review",
+    generation: 0,
+    role: "maintainer" as const,
+    turnId,
+    checkpointRef: "refs/t3/review",
+    checkpointTurnCount: 1,
+  };
+  yield* f.store.save({
+    ...workflowRunFor(f.run, provider),
+    workflow: {
+      ...f.run.workflow,
+      definition: {
+        ...f.run.workflow.definition,
+        steps: [
+          f.run.workflow.definition.steps[0]!,
+          { kind: "review", id: "review", title: "Review", role: "maintainer" },
+        ],
+      },
+    },
+    sequence: {
+      cursor: 1,
+      generation: 0,
+      started: true,
+      stepStartedAt: f.run.createdAt,
+      completed: [
+        { stepId: f.run.workflow.definition.steps[0]!.id, generation: 0, checkpoint, head: null },
+      ],
+      responses: [],
+      feedback: null,
+    },
+    executionReserved: false,
+    progress: {
+      ...f.run.progress,
+      revision: f.run.progress.revision + 1,
+      status: "awaiting_review",
+      checkpoint,
+    },
+  });
+  return checkpoint;
+});
+
+it.effect.each(["codex", "claudeAgent"] as const)(
+  "only copies a stopped %s workflow's native checkpoint for its exact frozen Review",
+  (provider) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* workflowCaptureFixture;
+        const path = yield* Path.Path;
+        const turnId = asTurnId("turn-1");
+        yield* makeThreadNativeCheckpoint(f.sql).capture(
+          { threadId: f.binding.threadId, turnId, artifactRoot: path.join(f.root, "checkpoints") },
+          Effect.fnUntraced(function* (stage) {
+            const directory = path.join(stage, "conversation");
+            yield* f.fs.makeDirectory(directory);
+            yield* f.fs.writeFileString(path.join(directory, "manifest.json"), "{}");
+            yield* f.fs.copyFile(f.rollout, path.join(directory, "rollout.jsonl"));
+            return { directory, nativeThreadId: nativeIdForCheckpoint };
+          }),
+        );
+        yield* recordStoppedWorkflowWriter(f, provider);
+        const checkpoint = yield* saveFrozenReview(f, provider, turnId);
+        yield* f.sql`UPDATE workflow_result_outbox SET status='acknowledged' WHERE job_id=${f.binding.jobId}`;
+        const [publication] = yield* f.sql<{
+          id: string;
+          revision: number;
+          sourceSequence: number;
+        }>`
         SELECT publication_id AS id,revision,source_sequence AS "sourceSequence"
         FROM workflow_result_outbox WHERE job_id=${f.binding.jobId} ORDER BY revision DESC LIMIT 1`;
-      assert.isDefined(publication);
-      const operationId = NodeCrypto.randomUUID();
-      yield* f.sql`UPDATE thread_execution_fences SET operation_id=${operationId},phase='frozen',
+        assert.isDefined(publication);
+        const operationId = NodeCrypto.randomUUID();
+        yield* f.sql`UPDATE thread_execution_fences SET operation_id=${operationId},phase='frozen',
         frozen_sequence=${publication!.sourceSequence} WHERE thread_id=${f.binding.threadId}`;
-      const input = { threadId: f.binding.threadId, turnId, captureOperationId: operationId };
-      const descriptor = {
-        jobId: f.binding.jobId,
-        checkpointId: checkpoint.checkpointId,
-        checkpointGeneration: 0,
-        publicationId: publication!.id,
-        publicationRevision: publication!.revision,
-      };
-      yield* Effect.flip(f.provider.checkpointConversation!(input));
-      yield* Effect.flip(
-        f.provider.checkpointConversation!({
-          ...input,
-          workflowCheckpoint: { ...descriptor, checkpointId: "stale" },
-        }),
-      );
-      yield* f.provider.checkpointConversation!({ ...input, workflowCheckpoint: descriptor });
-      assert.lengthOf(
-        yield* f.sql`SELECT 1 FROM thread_native_checkpoints WHERE thread_id=${input.threadId}
+        const input = { threadId: f.binding.threadId, turnId, captureOperationId: operationId };
+        const descriptor = {
+          jobId: f.binding.jobId,
+          checkpointId: checkpoint.checkpointId,
+          checkpointGeneration: 0,
+          publicationId: publication!.id,
+          publicationRevision: publication!.revision,
+        };
+        yield* Effect.flip(f.provider.checkpointConversation!(input));
+        yield* Effect.flip(
+          f.provider.checkpointConversation!({
+            ...input,
+            workflowCheckpoint: { ...descriptor, checkpointId: "stale" },
+          }),
+        );
+        yield* f.provider.checkpointConversation!({ ...input, workflowCheckpoint: descriptor });
+        assert.lengthOf(
+          yield* f.sql`SELECT 1 FROM thread_native_checkpoints WHERE thread_id=${input.threadId}
         AND capture_operation_id=${operationId}`,
-        1,
-      );
-      assert.lengthOf(
-        yield* f.sql`SELECT 1 FROM thread_attachment_checkpoints WHERE thread_id=${input.threadId}
+          1,
+        );
+        assert.lengthOf(
+          yield* f.sql`SELECT 1 FROM thread_attachment_checkpoints WHERE thread_id=${input.threadId}
         AND checkpoint_id=${`frozen:${operationId}`}`,
-        1,
-      );
-      assert.deepEqual(f.counts(), { opens: 0, sends: 0, closes: 0 });
-    }),
-  ).pipe(Effect.provide(NodeServices.layer)),
+          1,
+        );
+        assert.deepEqual(f.counts(), { opens: 0, sends: 0, closes: 0 });
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect.each(["turn-1", "turn-2"] as const)(

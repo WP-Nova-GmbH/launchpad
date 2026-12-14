@@ -4,9 +4,21 @@ import { CloudIcon, MonitorIcon } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
-import { workflowVmCodexInstanceId, type workflowModelState } from "../settings/workflowModels";
+import {
+  workflowVmClaudeInstanceId,
+  workflowVmCodexInstanceId,
+  type workflowModelState,
+} from "../settings/workflowModels";
 import { Button } from "../ui/button";
-import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import {
+  Select,
+  SelectGroup,
+  SelectGroupLabel,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "../ui/select";
 import { WorkflowAlert } from "./WorkflowAlert";
 
 export function WorkflowAgentModelPicker({
@@ -56,7 +68,15 @@ export function WorkflowAgentModelPicker({
   );
   const machineEntry =
     machineOptions.find((entry) => entry.instanceId === effective?.instanceId) ?? machineOptions[0];
-  const hasPicker = vm ? !!vmModels?.models.length : !!machineEntry;
+  const vmGroups = [
+    { label: "Codex", instanceId: workflowVmCodexInstanceId, models: vmModels?.models ?? [] },
+    {
+      label: "Claude",
+      instanceId: workflowVmClaudeInstanceId,
+      models: vmModels?.claude?.models ?? [],
+    },
+  ].filter((group) => group.models.length);
+  const hasPicker = vm ? vmGroups.length > 0 : !!machineEntry;
   if (machineOpen && (vm || !machineEntry || disabled)) setMachineOpen(false);
   const invalid = selection.issue?.kind === "unavailable" || (!!savedIssue && vm);
   const issueTitle = savedIssue
@@ -65,9 +85,7 @@ export function WorkflowAgentModelPicker({
       : "Saved model unverified"
     : `${selection.title} ${invalid ? "unavailable" : "unverified"}`;
   const label = savedIssue ? "Choose another model" : selection.title;
-  const pickerLabel = savedIssue
-    ? label
-    : `${vm ? "Managed Codex model" : "Machine model"}, ${label}`;
+  const pickerLabel = savedIssue ? label : `${vm ? "Managed model" : "Machine model"}, ${label}`;
   const describedBy = [
     selection.issue && `${id}-issue`,
     !selection.issue && selection.detail && `${id}-detail`,
@@ -88,7 +106,11 @@ export function WorkflowAgentModelPicker({
       <Select
         disabled={disabled}
         value={
-          savedIssue ? null : step.modelSelection ? `model:${step.modelSelection.model}` : "default"
+          savedIssue
+            ? null
+            : step.modelSelection
+              ? `model:${step.modelSelection.instanceId}:${step.modelSelection.model}`
+              : "default"
         }
         onValueChange={(value) => {
           if (disabled) return;
@@ -96,9 +118,11 @@ export function WorkflowAgentModelPicker({
             useDefault();
             return;
           }
-          const model = vmModels?.models.find(({ slug }) => value === `model:${slug}`);
-          if (model && !models.disabledReason(workflowVmCodexInstanceId, model.slug, step.id))
-            onChange({ instanceId: workflowVmCodexInstanceId, model: model.slug });
+          for (const { instanceId, models: groupModels } of vmGroups) {
+            const model = groupModels.find(({ slug }) => value === `model:${instanceId}:${slug}`);
+            if (model && !models.disabledReason(instanceId, model.slug, step.id))
+              onChange({ instanceId, model: model.slug });
+          }
         }}
       >
         <SelectTrigger
@@ -118,10 +142,19 @@ export function WorkflowAgentModelPicker({
               </span>
             ) : null}
           </SelectItem>
-          {vmModels?.models.map((model) => (
-            <SelectItem key={model.slug} value={`model:${model.slug}`}>
-              {model.name}
-            </SelectItem>
+          {vmGroups.map((group) => (
+            <SelectGroup key={group.instanceId}>
+              {vmGroups.length > 1 ? <SelectGroupLabel>{group.label}</SelectGroupLabel> : null}
+              {group.models.map((model) => (
+                <SelectItem
+                  key={model.slug}
+                  value={`model:${group.instanceId}:${model.slug}`}
+                  disabled={!!models.disabledReason(group.instanceId, model.slug, step.id)}
+                >
+                  {model.name}
+                </SelectItem>
+              ))}
+            </SelectGroup>
           ))}
         </SelectPopup>
       </Select>

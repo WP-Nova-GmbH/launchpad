@@ -7,6 +7,7 @@ import * as NodeUtil from "node:util";
 import * as NodeAssert from "node:assert/strict";
 import * as Schema from "effect/Schema";
 import {
+  WORKFLOW_VM_CLAUDE_ISOLATION_VERSION,
   WORKFLOW_VM_ISOLATION_VERSION,
   WORKFLOW_VM_MODEL_PROOF_VERSION,
   WorkflowVmModelProof,
@@ -58,6 +59,16 @@ NodeAssert.ok(
 await requireBuildTag();
 await NodeFSP.mkdir(values.output, { mode: 0o700 });
 const proof = `launchpad-runner-${NodeCrypto.randomUUID()}`;
+const proofCatalog = ({ defaultModel, models }) => ({
+  defaultModel,
+  models: models.map(({ slug, name }) => ({
+    slug,
+    name,
+    isCustom: false,
+    ...(slug === defaultModel ? { isDefault: true } : {}),
+    capabilities: null,
+  })),
+});
 const save = (name, data) =>
   NodeFSP.writeFile(NodePath.join(values.output, name), JSON.stringify(data, null, 2) + "\n", {
     mode: 0o600,
@@ -108,19 +119,23 @@ try {
     `python3 - <<'WORKFLOW_MODEL_PROOF'\n${modelScript}\nWORKFLOW_MODEL_PROOF`,
     { user: "user", timeoutMs: 50_000 },
   );
+  const providerCatalog = Schema.Struct({
+    defaultModel: Schema.String,
+    models: Schema.Array(Schema.Struct({ slug: Schema.String, name: Schema.String })),
+  });
   const guestCatalog = Schema.decodeUnknownSync(
     Schema.fromJsonString(
       Schema.Struct({
-        defaultModel: Schema.String,
-        models: Schema.Array(
-          Schema.Struct({
-            slug: Schema.String,
-            name: Schema.String,
-          }),
-        ),
+        ...providerCatalog.fields,
+        claude: Schema.optional(Schema.NullOr(providerCatalog)),
       }),
     ),
   )(modelResult.stdout);
+  console.log(
+    guestCatalog.claude
+      ? `Claude model catalog: ${guestCatalog.claude.models.length} models.`
+      : "This runner build has no Claude model catalog.",
+  );
   if (values["workflow-isolation"]) {
     stage = "workflow-isolation";
     const isolationScript = await NodeFSP.readFile(
@@ -139,8 +154,11 @@ try {
       ].join("\n"),
       {
         user: "root",
-        timeoutMs: 180_000,
-        envs: { LAUNCHPAD_CHECKPOINT_READER_SHA256: receipt.workflowCheckpointReaderSha256 },
+        timeoutMs: guestCatalog.claude ? 300_000 : 180_000,
+        envs: {
+          LAUNCHPAD_CHECKPOINT_READER_SHA256: receipt.workflowCheckpointReaderSha256,
+          ...(guestCatalog.claude ? { LAUNCHPAD_PROOF_CLAUDE: "1" } : {}),
+        },
       },
     );
     const checks = {
@@ -166,6 +184,17 @@ try {
       nativeCodexDumpabilityProtected: true,
       nativeCodexStartupHooksExecuted: true,
       nativeCodexWorkloadsStopped: true,
+      ...(guestCatalog.claude
+        ? {
+            nativeClaudePeerVerified: true,
+            otherClaudePeersDenied: true,
+            nativeClaudeCommandExecuted: true,
+            nativeClaudeApprovalDenied: true,
+            nativeClaudeResumeExecuted: true,
+            nativeClaudeManagedSettingsEnforced: true,
+            nativeClaudeWorkloadsStopped: true,
+          }
+        : {}),
     };
     NodeAssert.deepEqual(JSON.parse(isolation.stdout), checks);
     await requireBuildTag();
@@ -184,16 +213,16 @@ try {
     schemaVersion: WORKFLOW_VM_MODEL_PROOF_VERSION,
     templateRef: receipt.templateRef,
     buildId: receipt.buildId,
-    ...(values["workflow-isolation"] ? { isolationVersion: WORKFLOW_VM_ISOLATION_VERSION } : {}),
+    ...(values["workflow-isolation"]
+      ? {
+          isolationVersion: guestCatalog.claude
+            ? WORKFLOW_VM_CLAUDE_ISOLATION_VERSION
+            : WORKFLOW_VM_ISOLATION_VERSION,
+        }
+      : {}),
     catalog: {
-      defaultModel: guestCatalog.defaultModel,
-      models: guestCatalog.models.map(({ slug, name }) => ({
-        slug,
-        name,
-        isCustom: false,
-        ...(slug === guestCatalog.defaultModel ? { isDefault: true } : {}),
-        capabilities: null,
-      })),
+      ...proofCatalog(guestCatalog),
+      ...(guestCatalog.claude ? { claude: proofCatalog(guestCatalog.claude) } : {}),
     },
   });
   await save("result.json", {
@@ -242,7 +271,7 @@ if (modelProof && !process.exitCode) {
   await writeJsonAtomically(NodePath.join(values.output, "workflow-models.json"), modelProof);
   const installedPath = workflowVmModelProofPath(selection, modelProof.buildId);
   const published = await writeJsonAtomically(installedPath, modelProof, {
-    ifAbsent: modelProof.isolationVersion !== WORKFLOW_VM_ISOLATION_VERSION,
+    ifAbsent: modelProof.isolationVersion === undefined,
   });
   if (!published) {
     const retained = await NodeFSP.readFile(installedPath, "utf8").catch(() => "");

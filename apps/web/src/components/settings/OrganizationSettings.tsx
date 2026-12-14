@@ -101,6 +101,7 @@ import {
 } from "./settingsLayout";
 import { searchableSetting } from "./settingsSearch";
 import { ThreadVmPolicySettings } from "./ThreadVmPolicySettings";
+import { ClaudeVmGatewaySettings } from "./ClaudeVmGatewaySettings";
 import { CodexVmConnectionSettings } from "./CodexVmConnectionSettings";
 import { EnvFilesButton, EnvFilesImportButton } from "./EnvFilesSettings";
 import { ManageWorkflowsLink } from "../boards/RepositoryLanding";
@@ -848,9 +849,9 @@ function ProviderAccountsSection({ state }: { state: OrganizationAdminState }) {
       icon={<KeyRoundIcon className="size-4 text-muted-foreground" />}
     >
       <SectionNote>
-        These sign-ins are copied to organization machines. VMs use the separate Codex for VMs
-        connection above. A provider session is shared from this device; API keys are available for
-        providers billed through an API.
+        These sign-ins are copied to organization machines. VMs use the separate Codex for VMs and
+        Claude for VMs connections above. A provider session is shared from this device; API keys
+        are available for providers billed through an API.
       </SectionNote>
       {isAdmin ? null : (
         <SectionNote>Only admins can see and change what the organization shares.</SectionNote>
@@ -2035,6 +2036,13 @@ function OrganizationSettingsSession() {
           ) : null}
           {state.snapshot && state.snapshot.membership.userId === userId ? (
             <CodexVmConnectionSettings
+              key={state.snapshot.membership.organization.organizationId}
+              organizationId={state.snapshot.membership.organization.organizationId}
+              isAdmin={state.snapshot.membership.role === "admin"}
+            />
+          ) : null}
+          {state.snapshot && state.snapshot.membership.userId === userId ? (
+            <ClaudeVmGatewaySettings
               key={state.snapshot.membership.organization.organizationId}
               organizationId={state.snapshot.membership.organization.organizationId}
               isAdmin={state.snapshot.membership.role === "admin"}

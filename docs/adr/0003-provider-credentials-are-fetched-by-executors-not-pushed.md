@@ -58,3 +58,26 @@ The sign-in callback is supported only when the browser and Launchpad server sha
 The relay owns the exchange and renewable session; a temporary local bridge forwards the callback.
 Remote authorization handoff is a separate capability, not a reason to open a callback on a VM or
 copy a local Codex login into the relay.
+
+## Claude gateway for VMs
+
+An organization can run Claude Code in VMs through its own Anthropic-compatible gateway. An
+administrator stores one gateway URL and a shared token. Unlike a Codex access token, that token
+does not expire, and VMs run arbitrary agent code, including VMs acting on issue text. A token
+copied out of a VM would keep working until an administrator replaced it.
+
+The token therefore stays in the relay. Claude Code's `apiKeyHelper` runs a `t3` helper that asks
+the relay for a gateway pass: a signed credential that lives ten minutes and names the VM binding
+it was issued to. Claude sends the pass to a relay route, which checks the pass and the current
+binding, swaps the pass for the organization token, and streams the request to the gateway. See
+[the pass](../../infra/relay/src/auth/ClaudeVmPass.ts) and
+[the proxy](../../infra/relay/src/http/ClaudeVmGatewayProxy.ts).
+
+The relay reads the gateway on every request, so Disconnect and a replaced URL or token take
+effect on the next request without touching any VM. A pass stops working when its binding does,
+for example after a move. Live traffic also tells the relay when the gateway rejects the token or
+cannot be reached, which administrators see in Claude for VMs.
+
+The cost is that Claude inference runs through the relay: a relay outage stops Claude turns, and
+the relay carries every streamed response. The route forwards only the Messages API, caps request
+bodies at 32 MiB, and is exempt from the relay's request deadline so long turns are not cut off.

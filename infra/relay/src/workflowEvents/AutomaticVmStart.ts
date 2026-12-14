@@ -33,6 +33,8 @@ const beginVmStart = Effect.fn("workflowEvents.beginVmStart")(function* (
     if (codex && codex.connectionId !== vmAdmission.codexConnectionId)
       return yield* blocked("vm_codex_replaced");
     if (codex?.status !== "connected") return yield* blocked("vm_waiting_codex");
+    if (vmAdmission.claude && !(yield* store.getClaudeVmGatewayReady(row.organizationId, lock)))
+      return yield* blocked("vm_waiting_claude");
   });
   yield* checkCodex(false);
   const bound = yield* sql.withTransaction(originalAuthority(row));

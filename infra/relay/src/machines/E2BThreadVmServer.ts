@@ -8,8 +8,9 @@ type GuestStart = (
   connection: ConstructorParameters<typeof Sandbox>[0],
   command: string,
   identity: Pick<RelayThreadVmBootstrap, "scope" | "operationId">,
+  relayOrigin: string,
 ) => Promise<void>;
-const startGuest: GuestStart = async (connection, command, identity) => {
+const startGuest: GuestStart = async (connection, command, identity, relayOrigin) => {
   const vm = new Sandbox(connection);
   await vm.commands.run(command, {
     user: "root",
@@ -24,6 +25,7 @@ const startGuest: GuestStart = async (connection, command, identity) => {
         threadId: identity.scope.threadId,
         generation: identity.scope.generation,
       }),
+      LAUNCHPAD_RELAY_ORIGIN: relayOrigin,
     },
   });
 };
@@ -31,6 +33,7 @@ const startGuest: GuestStart = async (connection, command, identity) => {
 /** Reconciliation never wakes a paused VM. flock owns the singleton across transport retries. */
 export function makeE2BThreadVmServer(
   settings: E2BThreadVmSettings,
+  relayOrigin: string,
   transport: typeof fetch = fetch,
   start: GuestStart = startGuest,
 ) {
@@ -55,6 +58,7 @@ export function makeE2BThreadVmServer(
           connection,
           "/opt/launchpad/bin/launchpad-workload coordinator-run " + receiptSha256 + " " + mode,
           identity,
+          relayOrigin,
         );
         // This acknowledges a launch request only. Execution readiness comes from the guest's relay handshake.
       },

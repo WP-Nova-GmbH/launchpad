@@ -17,8 +17,8 @@ import { ProviderSessionRuntimeRepository } from "../persistence/ProviderSession
 import type { OrchestrationEventStoreShape } from "../persistence/Services/OrchestrationEventStore.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { makeCheckoutCapture } from "../persistence/CheckoutCapture.ts";
+import type { NativeConversationManifest } from "@t3tools/contracts/relay";
 import {
-  CodexConversationManifest,
   exportCodexConversation,
   importCodexConversation,
 } from "../provider/Drivers/CodexConversationTransfer.ts";
@@ -43,6 +43,9 @@ import { exportRefWorkspace } from "./ThreadRefWorkspaceExport.ts";
 import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import { attachmentRelativePath } from "../attachmentStore.ts";
+import { readNativeConversationCursor } from "../provider/NativeConversationCursor.ts";
+import { threadTransferDriver } from "../provider/ThreadTransferDrivers.ts";
+import { verifyClaudeArchive } from "../provider/Drivers/ClaudeConversationTransfer.ts";
 
 import { ThreadTransferArchiveManifest } from "@t3tools/contracts/threadTransfer";
 export { ThreadTransferArchiveManifest } from "@t3tools/contracts/threadTransfer";
@@ -51,12 +54,15 @@ const decodeManifest = Schema.decodeUnknownEffect(
 );
 const encodeAttachment = Schema.encodeSync(Schema.fromJsonString(ChatAttachment));
 const encodeManifest = Schema.encodeEffect(Schema.fromJsonString(ThreadTransferArchiveManifest));
-const decodeCursor = Schema.decodeUnknownEffect(Schema.Struct({ threadId: Schema.NonEmptyString }));
 export class ThreadTransferArchiveError extends Schema.TaggedError<ThreadTransferArchiveError>()(
   "ThreadTransferArchiveError",
   { message: Schema.String },
 ) {}
 const fail = (message: string) => new ThreadTransferArchiveError({ message });
+const nativeIdOf = (runtime: { readonly adapterKey: string; readonly resumeCursor: unknown }) =>
+  readNativeConversationCursor(runtime.adapterKey, runtime.resumeCursor).pipe(
+    Effect.map((cursor) => cursor.nativeThreadId),
+  );
 const contains = (root: string, file: string, separator: string) =>
   file === root || file.startsWith(`${root}${separator}`);
 
@@ -132,15 +138,17 @@ export function makeThreadTransferArchive(
     const runtime = yield* sessions.getByThreadId({ threadId: ThreadId.make(input.threadId) });
     let nativeThreadId: string | null = null;
     if (Option.isSome(runtime)) {
+      const driver = threadTransferDriver(runtime.value.adapterKey);
       if (
-        runtime.value.adapterKey !== "codex" ||
+        !driver ||
         runtime.value.status !== "stopped" ||
+        (driver === "claudeAgent" && input.native) ||
         (!input.native && input.nativeCheckpointTurnId === undefined)
       )
         return yield* fail(
-          "Stop the verified Codex session before exporting its native conversation.",
+          "Stop the verified source session before exporting its native conversation.",
         );
-      nativeThreadId = (yield* decodeCursor(runtime.value.resumeCursor)).threadId;
+      nativeThreadId = yield* nativeIdOf(runtime.value);
     } else if (input.native)
       return yield* fail("Native conversation has no matching thread runtime record.");
     for (const configuredRoot of [
@@ -249,7 +257,7 @@ export function makeThreadTransferArchive(
           attachmentFiles.set(path.join(attachmentRoot, name), file.sha256);
         }
       }
-      let native: CodexConversationManifest | null = null;
+      let native: NativeConversationManifest | null = null;
       let nativeSources: ReadonlyArray<{ readonly rolloutPath: string; readonly sha256: string }> =
         [];
       let verifyFrozenNative:
@@ -300,9 +308,11 @@ export function makeThreadTransferArchive(
                   ? { environmentFileCheckoutKey: input.environmentFileCheckoutKey }
                   : {}),
                 requiredFiles:
-                  native?.files
-                    ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
-                    .map((file) => file.sourcePath) ?? [],
+                  native?.format === "claude-session-v1"
+                    ? []
+                    : (native?.files
+                        ?.filter((file) => attachmentFiles.get(file.sourcePath) !== file.sha256)
+                        .map((file) => file.sourcePath) ?? []),
               }
             : {}),
         });
@@ -361,7 +371,9 @@ export function makeThreadTransferArchive(
       for (const source of nativeSources)
         if ((yield* workspaceFileHash(source.rolloutPath)).sha256 !== source.sha256)
           return yield* fail("A native history dependency changed during the thread export.");
-      for (const file of verifyFrozenNative ? [] : (native?.files ?? [])) {
+      for (const file of verifyFrozenNative || native?.format === "claude-session-v1"
+        ? []
+        : (native?.files ?? [])) {
         if (
           (yield* fs.realPath(file.sourcePath)) !== file.sourcePath ||
           (yield* workspaceFileHash(file.sourcePath)).sha256 !== file.sha256
@@ -392,9 +404,9 @@ export function makeThreadTransferArchive(
         return yield* fail("Source ownership or runtime changed during export.");
       if (
         Option.isSome(currentRuntime) &&
-        (currentRuntime.value.adapterKey !== "codex" ||
+        (currentRuntime.value.adapterKey !== Option.getOrUndefined(runtime)?.adapterKey ||
           currentRuntime.value.status !== "stopped" ||
-          (yield* decodeCursor(currentRuntime.value.resumeCursor)).threadId !== nativeThreadId)
+          (yield* nativeIdOf(currentRuntime.value)) !== nativeThreadId)
       )
         return yield* fail("Source native conversation changed during export.");
       yield* history.verifyFrozen(savedHistory.manifest);
@@ -497,14 +509,19 @@ export const stageThreadTransferArchive = Effect.fn("stageThreadTransferArchive"
         destinationRoot: directory,
         ...(input.fetchBase ? { fetchBase: input.fetchBase } : {}),
       });
-      const native = manifest.native
-        ? yield* importCodexConversation({
-            manifest: manifest.native,
-            rolloutPath: path.join(root, "native", "rollout.jsonl"),
-            destinationRoot: directory,
-            codexVersion: input.codexVersion,
-          })
-        : null;
+      if (manifest.native?.format === "claude-session-v1")
+        yield* verifyClaudeArchive(manifest.native, path.join(root, "native")).pipe(
+          Effect.mapError((error) => fail(error.message)),
+        );
+      const native =
+        manifest.native && manifest.native.format !== "claude-session-v1"
+          ? yield* importCodexConversation({
+              manifest: manifest.native,
+              rolloutPath: path.join(root, "native", "rollout.jsonl"),
+              destinationRoot: directory,
+              codexVersion: input.codexVersion,
+            })
+          : null;
       return { directory, history, workspace, attachments, native, manifest };
     }).pipe(Effect.onError(() => fs.remove(directory, { recursive: true }).pipe(Effect.ignore)));
   },

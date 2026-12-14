@@ -69,8 +69,9 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
     workspaceRoot = "/workspace/project",
     gitToken?: Redacted.Redacted<string>,
   ) {
-    // The first template has one known Codex instance. Other providers need their own portability proof.
-    if (input.modelSelection.instanceId !== "codex") return yield* fail("unsupported_provider");
+    const instanceId = input.modelSelection.instanceId;
+    if (instanceId !== "codex" && (instanceId !== "claudeAgent" || !input.workflow))
+      return yield* fail("unsupported_provider");
     const vm = yield* readInstalledThreadVm();
     if (
       !vm ||

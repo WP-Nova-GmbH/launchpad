@@ -1,6 +1,8 @@
 import * as NodeCrypto from "node:crypto";
 import type {
+  ClaudeSessionManifest,
   CodexConversationManifest,
+  NativeConversationManifest,
   RelayThreadVmRestoreRecovery,
 } from "@t3tools/contracts/relay";
 import {
@@ -22,8 +24,15 @@ import {
 } from "../persistence/WorkflowThreadOwnership.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
-import { VmCoordinatorProcess, workflowVmBaseEnvironment } from "../vmWorkloadCommand.ts";
-import { stageWorkflowCheckpoint } from "../vcs/WorkflowCheckpointReader.ts";
+import {
+  VmCoordinatorProcess,
+  WORKFLOW_VM_CLAUDE_HOME,
+  workflowVmBaseEnvironment,
+} from "../vmWorkloadCommand.ts";
+import {
+  listWorkflowConversationFiles,
+  stageWorkflowCheckpoint,
+} from "../vcs/WorkflowCheckpointReader.ts";
 import { syncThreadArtifactPath } from "./ThreadArtifactDurability.ts";
 
 const decodeCapsule = Schema.decodeUnknownEffect(Schema.fromJsonString(WorkflowRunRecovery));
@@ -201,14 +210,14 @@ export function restoreWorkflowPublishingAction(
   };
 }
 
-/** Check the workload-owned home the next Agent actually uses. Archived roots
- * and immutable history prefixes are read through the fixed guest reader. */
-export const verifyRestoredWorkflowNativeHome = Effect.fn(
-  "ThreadVmWorkflowRestore.verifyNativeHome",
-)(function* (manifest: CodexConversationManifest, scratch: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+interface WorkflowHomeProof {
+  readonly candidates: ReadonlyArray<string>;
+  readonly sha256: string;
+  readonly sizeBytes: number | null;
+  readonly exactSize: boolean;
+}
+
+const codexHomeProofs = (manifest: CodexConversationManifest, path: Path.Path) => {
   const home = workflowVmBaseEnvironment.CODEX_HOME;
   const heads = new Set([manifest.rolloutName, ...Object.values(manifest.heads ?? {})]);
   const rollouts = (
@@ -236,7 +245,43 @@ export const verifyRestoredWorkflowNativeHome = Effect.fn(
       sizeBytes,
       exactSize: true,
     }));
-  const files = [...rollouts, ...references];
+  return [...rollouts, ...references];
+};
+
+const claudeHomeProofs = Effect.fnUntraced(function* (manifest: ClaudeSessionManifest) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const listed = yield* listWorkflowConversationFiles(
+    spawner,
+    WORKFLOW_VM_CLAUDE_HOME,
+    manifest.sessionId,
+  );
+  const main = listed.find((file) => file.endsWith(`/${manifest.sessionId}.jsonl`));
+  if (!main || listed.length !== manifest.files.length + 1) return yield* fail();
+  const sidecarRoot = main.slice(0, -".jsonl".length);
+  return [
+    { candidates: [main], sha256: manifest.sha256, sizeBytes: manifest.sizeBytes, exactSize: true },
+    ...manifest.files.map((file) => ({
+      candidates: [`${sidecarRoot}/${file.name}`],
+      sha256: file.sha256,
+      sizeBytes: file.sizeBytes,
+      exactSize: true,
+    })),
+  ];
+});
+
+/** Check the workload-owned home the next Agent actually uses. Archived roots
+ * and immutable history prefixes are read through the fixed guest reader. */
+export const verifyRestoredWorkflowNativeHome = Effect.fn(
+  "ThreadVmWorkflowRestore.verifyNativeHome",
+)(function* (manifest: NativeConversationManifest, scratch: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const claude = manifest.format === "claude-session-v1";
+  const home = claude ? WORKFLOW_VM_CLAUDE_HOME : workflowVmBaseEnvironment.CODEX_HOME;
+  const files: ReadonlyArray<WorkflowHomeProof> = claude
+    ? yield* claudeHomeProofs(manifest)
+    : codexHomeProofs(manifest, path);
   const snapshot = yield* fs.realPath(
     yield* fs.makeTempDirectoryScoped({
       directory: scratch,
@@ -418,10 +463,13 @@ export const assertWorkflowVmRestoreReady = Effect.fn("ThreadVmWorkflowRestore.a
     const [runtime] = yield* sql<{ cursor: string | null }>`SELECT resume_cursor_json AS cursor
       FROM provider_session_runtime WHERE thread_id=${workflow.binding.threadId}`;
     const [verified] = yield* sql`SELECT 1 FROM provider_session_runtime
-      WHERE thread_id=${workflow.binding.threadId} AND provider_name='codex' AND adapter_key='codex'
-        AND provider_instance_id='codex' AND status='stopped'
-        AND json_extract(resume_cursor_json,'$.threadId')=${recovery.native?.nativeThreadId ?? null}
-        AND json_extract(resume_cursor_json,'$.resumePolicy')='require-existing'
+      WHERE thread_id=${workflow.binding.threadId} AND provider_name IN ('codex','claudeAgent')
+        AND adapter_key=provider_name AND provider_instance_id=provider_name AND status='stopped'
+        AND ((provider_name='codex'
+            AND json_extract(resume_cursor_json,'$.threadId')=${recovery.native?.nativeThreadId ?? null}
+            AND json_extract(resume_cursor_json,'$.resumePolicy')='require-existing')
+          OR (provider_name='claudeAgent'
+            AND json_extract(resume_cursor_json,'$.resume')=${recovery.native?.nativeThreadId ?? null}))
         AND (${workflow.checkpoint.finishedWorkspaceRevision !== undefined}
           OR json_extract(runtime_payload_json,'$.providerContinuation.workflowJobId')=${workflow.binding.jobId})
         AND json_extract(runtime_payload_json,'$.stoppedRuntimeEventsDrained')=1`;

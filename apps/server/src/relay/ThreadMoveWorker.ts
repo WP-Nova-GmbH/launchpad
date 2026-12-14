@@ -62,6 +62,11 @@ import {
   packThreadTransferArchiveV2,
 } from "./ThreadTransferChunks.ts";
 import { installThreadTransferArchive } from "./ThreadTransferInstall.ts";
+import {
+  canTransferInstance,
+  threadTransferDriver,
+  type ThreadTransferDriver,
+} from "../provider/ThreadTransferDrivers.ts";
 import { fetchThreadVmRepositoryCommit, threadGithubRepository } from "./ThreadVmGithubFetch.ts";
 import {
   assertThreadTransferProbeCheckpoint,
@@ -196,6 +201,13 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           archivedAt: row.archivedAt,
         }
       : null;
+  });
+  const installedDriver = Effect.fnUntraced(function* (threadId: string) {
+    const [row] = yield* sql<{ model: string }>`SELECT model_selection_json AS model
+      FROM projection_threads WHERE thread_id=${threadId} AND deleted_at IS NULL`;
+    if (!row) return undefined;
+    const instance = yield* registry.getInstance((yield* decodeModel(row.model)).instanceId);
+    return instance && threadTransferDriver(instance.driverKind);
   });
   const operationPath = (owner: ThreadMoveOwner, side: "source" | "destination") => {
     if (!/^[0-9a-f-]{36}$/u.test(owner.operationId)) throw new Error("Invalid move operation ID");
@@ -845,8 +857,13 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           });
         return;
       }
-      if ((yield* registry.getInstance(state.model.instanceId))?.driverKind !== "codex")
-        return yield* fail(threadId, "VM moves currently require Codex.");
+      if (
+        !canTransferInstance(
+          yield* registry.getInstance(state.model.instanceId),
+          head.destination.kind === "vm" ? "vm" : "machine",
+        )
+      )
+        return yield* fail(threadId, "VM moves currently require Codex or Claude.");
       yield* engine.dispatch({
         type: "thread.move.claim",
         threadId: ThreadId.make(threadId),
@@ -1627,8 +1644,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         (report) => transport.progress(owner, report),
         attempt,
       );
-      const checkAuth = Effect.gen(function* () {
-        if (!tracked) return true;
+      const checkAuth = Effect.fnUntraced(function* (driver?: ThreadTransferDriver) {
+        if (!tracked || driver === "claudeAgent") return true;
         const vm = yield* readInstalledThreadVm().pipe(Effect.provideContext(context));
         if (
           !vm ||
@@ -1667,7 +1684,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         }
         return true;
       });
-      if (!(yield* checkAuth)) return;
+      if (!(yield* checkAuth(move.providerInstanceId))) return;
       if (attempt.report?.waitingForAuth != null) {
         attempt = yield* attempts.begin(owner, move);
         progress = makeThreadMoveProgress(
@@ -1757,10 +1774,12 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           ),
         );
         const githubRepository = threadGithubRepository(move.repositoryCanonicalKeys);
-        if (!model || (yield* registry.getInstance(model.instanceId))?.driverKind !== "codex")
+        const instance = model && (yield* registry.getInstance(model.instanceId));
+        const driver = instance && threadTransferDriver(instance.driverKind);
+        if (!model || !instance || !driver)
           return yield* fail(
             owner.threadId,
-            "The moved thread does not have a supported Codex instance.",
+            "The moved thread does not have a supported Codex or Claude instance.",
           );
         const freshCheckoutRoot = tracked
           ? yield* prepareThreadVmMoveWorkspace(owner, move.destinationProjectId).pipe(
@@ -1793,7 +1812,10 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           codexVersion: CODEX_CONVERSATION_TRANSFER_VERSION,
           importedAt: yield* now,
           ...(freshCheckoutRoot ? { freshCheckoutRoot } : {}),
-          ...(tracked ? {} : { useLocalCodexAccount: true }),
+          ...(tracked || driver !== "codex" ? {} : { useLocalCodexAccount: true }),
+          ...(instance.conversationEnvironment
+            ? { conversationEnvironment: instance.conversationEnvironment }
+            : {}),
           ...(tracked && githubRepository
             ? {
                 fetchBase: (checkout: string, commit: string) =>
@@ -1808,7 +1830,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             Effect.provideContext(context),
           );
       }
-      if (!(yield* checkAuth)) return;
+      if (!(yield* checkAuth(yield* installedDriver(owner.threadId)))) return;
       yield* progress.stage("setup");
       yield* prepareThreadTransfer(identity).pipe(Effect.provideContext(context));
       yield* progress.stage("activating");

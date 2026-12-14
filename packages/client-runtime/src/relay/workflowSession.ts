@@ -530,7 +530,11 @@ export function workflowRunStatus(
   >,
 ) {
   const recovery = job.vmRecovery?.state;
-  if (recovery === "recovery_error" || recovery === "waiting_codex") {
+  if (
+    recovery === "recovery_error" ||
+    recovery === "waiting_codex" ||
+    recovery === "waiting_claude"
+  ) {
     return { label: "Blocked", kind: "blocked" } as const;
   }
   if (job.completionState) {

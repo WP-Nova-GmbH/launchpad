@@ -66,15 +66,22 @@ vi.mock("@effect/atom-react", () => ({
   useAtomValue: (value: unknown, select?: (value: unknown) => unknown) =>
     select ? select(value) : value,
 }));
-vi.mock("@t3tools/client-runtime/relay", async (original) => ({
-  threadVmRepositoryBlocker: (await original<typeof import("@t3tools/client-runtime/relay")>())
-    .threadVmRepositoryBlocker,
-  managedRelaySessionAtom: fixtures.account,
-}));
+vi.mock("@t3tools/client-runtime/relay", async (original) => {
+  const { claudeVmGatewayBlock, threadVmRepositoryBlocker } =
+    await original<typeof import("@t3tools/client-runtime/relay")>();
+  return {
+    claudeVmGatewayBlock,
+    threadVmRepositoryBlocker,
+    managedRelaySessionAtom: fixtures.account,
+  };
+});
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => fixtures.navigate }));
 vi.mock("../../cloud/managedRelayState", () => {
   const eligible = AsyncResult.success(true);
-  return { threadVmRepositoryEligibilityAtom: () => eligible };
+  return {
+    threadVmRepositoryEligibilityAtom: () => eligible,
+    useClaudeVmGatewayStatus: () => ({ data: null, error: null, isPending: false }),
+  };
 });
 vi.mock("../../connection/catalog", () => ({ environmentCatalog: { retryNow: "retryNow" } }));
 vi.mock("../../lib/attachmentUploadQueue", () => ({

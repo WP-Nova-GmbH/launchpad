@@ -33,6 +33,16 @@ const executionChecks = {
   nativeCodexStartupHooksExecuted: true,
   nativeCodexWorkloadsStopped: true,
 };
+const claudeChecks = {
+  nativeClaudePeerVerified: true,
+  otherClaudePeersDenied: true,
+  nativeClaudeCommandExecuted: true,
+  nativeClaudeApprovalDenied: true,
+  nativeClaudeResumeExecuted: true,
+  nativeClaudeManagedSettingsEnforced: true,
+  nativeClaudeWorkloadsStopped: true,
+};
+const completeChecks = { ...legacyChecks, ...executionChecks, ...claudeChecks };
 
 async function fixture(arch?: "arm64" | "amd64") {
   const directory = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "runner-smoke-"));
@@ -88,7 +98,9 @@ async function fixture(arch?: "arm64" | "amd64") {
            stdout: command.includes('runner-build-tag') ? input.receipt.buildTag + '\\n'
              : command.includes('WORKFLOW_ISOLATION_PROOF') ? JSON.stringify(input.checks)
              : command.includes('WORKFLOW_MODEL_PROOF') ? JSON.stringify({
-                 defaultModel: 'gpt-6-astra', models: [{ slug: 'gpt-6-astra', name: 'GPT-6 Astra' }] })
+                 defaultModel: 'gpt-6-astra', models: [{ slug: 'gpt-6-astra', name: 'GPT-6 Astra' }],
+                 ...(input.withoutClaude ? {} : { claude: { defaultModel: 'claude-fable-5-1',
+                   models: [{ slug: 'claude-fable-5-1', name: 'Claude Fable 5.1' }] } }) })
              : JSON.stringify({ architecture: input.guestArchitecture ?? 'aarch64' }),
          }) }};
        }
@@ -111,6 +123,7 @@ async function fixture(arch?: "arm64" | "amd64") {
         cleanupFails?: boolean;
         tagChanged?: boolean;
         guestArchitecture?: "aarch64" | "x86_64";
+        withoutClaude?: boolean;
       } = {},
     ) {
       const input = NodePath.join(directory, `input-${attempt}.json`);
@@ -164,7 +177,7 @@ describe("workflow isolation publication", () => {
     async (arch, machine, wrongMachine) => {
       const test = await fixture(arch);
       try {
-        const checks = { ...legacyChecks, ...executionChecks };
+        const checks = completeChecks;
         const mismatch = await test.run(checks, { guestArchitecture: wrongMachine });
         expect(mismatch.result.status, mismatch.result.stderr).toBe(1);
         expect(mismatch.cleanup.publishedBeforeCleanup).toBe(false);
@@ -179,7 +192,7 @@ describe("workflow isolation publication", () => {
           await NodeFSP.readFile(NodePath.join(matching.output, "result.json"), "utf8"),
         );
         expect(result.architecture).toBe(machine);
-        expect(await test.readPublished()).toMatchObject({ isolationVersion: 5 });
+        expect(await test.readPublished()).toMatchObject({ isolationVersion: 6 });
       } finally {
         await test.close();
       }
@@ -189,9 +202,12 @@ describe("workflow isolation publication", () => {
   it("rejects the old model-only evidence and every missing or failed command check", async () => {
     const test = await fixture();
     try {
-      const complete = { ...legacyChecks, ...executionChecks };
-      const incomplete: Record<string, boolean>[] = [legacyChecks];
-      for (const key of Object.keys(executionChecks)) {
+      const complete = completeChecks;
+      const incomplete: Record<string, boolean>[] = [
+        legacyChecks,
+        { ...legacyChecks, ...executionChecks },
+      ];
+      for (const key of Object.keys({ ...executionChecks, ...claudeChecks })) {
         const missing: Record<string, boolean> = { ...complete };
         delete missing[key];
         incomplete.push(missing, { ...complete, [key]: false });
@@ -210,23 +226,28 @@ describe("workflow isolation publication", () => {
     }
   });
 
-  it("publishes version 5 only after all execution checks and native deletion succeed", async () => {
+  it("publishes version 6 only after all execution checks and native deletion succeed", async () => {
     const test = await fixture();
     try {
       for (const options of [{ cleanupFails: true }, { tagChanged: true }]) {
-        const { result, cleanup } = await test.run(
-          { ...legacyChecks, ...executionChecks },
-          options,
-        );
+        const { result, cleanup } = await test.run(completeChecks, options);
         expect(result.status, result.stderr).toBe(1);
         expect(cleanup.publishedBeforeCleanup).toBe(false);
         await expect(NodeFSP.readFile(test.published)).rejects.toMatchObject({ code: "ENOENT" });
       }
-      const { result, cleanup } = await test.run({ ...legacyChecks, ...executionChecks });
+      const { result, cleanup } = await test.run(completeChecks);
       expect(result.status, result.stderr).toBe(0);
       expect(cleanup.publishedBeforeCleanup).toBe(false);
       expect(await test.readPublished()).toMatchObject({
-        isolationVersion: 5,
+        schemaVersion: 3,
+        isolationVersion: 6,
+        catalog: {
+          defaultModel: "gpt-6-astra",
+          claude: {
+            defaultModel: "claude-fable-5-1",
+            models: [{ slug: "claude-fable-5-1", isDefault: true, capabilities: null }],
+          },
+        },
         buildId: "fixture-build",
         templateRef: "fixture:build-00000000-0000-4000-8000-000000000001",
       });
@@ -234,6 +255,22 @@ describe("workflow isolation publication", () => {
       const modelOnly = await test.run({}, { isolation: false });
       expect(modelOnly.result.status, modelOnly.result.stderr).toBe(0);
       expect(await NodeFSP.readFile(test.published, "utf8")).toBe(published);
+    } finally {
+      await test.close();
+    }
+  });
+
+  it("keeps an image without Claude on version 5", async () => {
+    const test = await fixture();
+    try {
+      const { result } = await test.run(
+        { ...legacyChecks, ...executionChecks },
+        { withoutClaude: true },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const published = await test.readPublished();
+      expect(published).toMatchObject({ isolationVersion: 5 });
+      expect(published.catalog.claude).toBeUndefined();
     } finally {
       await test.close();
     }

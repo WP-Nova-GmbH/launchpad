@@ -24,6 +24,7 @@ export interface PrivateVmDraftOption {
   readonly selected: boolean;
   readonly sourceLabel: string;
   readonly disabledReason: string | null;
+  readonly driver?: string | undefined;
   readonly startBranch?: string | undefined;
   readonly onSelect: () => void;
   readonly onOpenChange?: ((open: boolean) => void) | undefined;
@@ -35,14 +36,15 @@ export const privateVmDraftLabel = (option: PrivateVmDraftOption) =>
 export function PrivateVmDraftOptionContent({
   sourceLabel,
   disabledReason,
-}: Pick<PrivateVmDraftOption, "sourceLabel" | "disabledReason">) {
+  driver,
+}: Pick<PrivateVmDraftOption, "sourceLabel" | "disabledReason" | "driver">) {
   return (
     <span className="flex min-w-0 items-start gap-1.5">
       <EnvironmentMachineIcon kind="cloud" className="mt-0.5 size-3" aria-hidden="true" />
       <span className="min-w-0">
         <span className="block">{PRIVATE_VM_DRAFT_LABEL}</span>
         <span className="block max-w-56 whitespace-normal text-xs text-muted-foreground">
-          {disabledReason ?? privateVmOptionDetail(sourceLabel)}
+          {disabledReason ?? privateVmOptionDetail(sourceLabel, driver)}
         </span>
       </span>
     </span>

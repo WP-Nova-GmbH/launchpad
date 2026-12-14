@@ -13,6 +13,11 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { SqlitePersistenceMemory } from "../../../../../apps/server/src/persistence/Layers/Sqlite.ts";
 import { exportCodexConversation } from "../../../../../apps/server/src/provider/Drivers/CodexConversationTransfer.ts";
+import { exportClaudeConversation } from "../../../../../apps/server/src/provider/Drivers/ClaudeConversationTransfer.ts";
+import {
+  canonicalClaudeCwd,
+  claudeProjectDirName,
+} from "../../../../../apps/server/src/provider/Drivers/ClaudeProjectDir.ts";
 import { makeThreadNativeCheckpoint } from "../../../../../apps/server/src/relay/ThreadNativeCheckpoint.ts";
 import { makeThreadNativeCheckpointTransfer } from "../../../../../apps/server/src/relay/ThreadNativeCheckpointTransfer.ts";
 import { makeThreadPlacementStore } from "../ThreadPlacementStore.ts";
@@ -29,6 +34,37 @@ export const decodeChunkManifest = Schema.decodeEffect(
   Schema.fromJsonString(ThreadTransferChunkManifest),
 );
 export const nativeId = "01900000-0000-7000-8000-000000000001";
+export const claudeSessionId = "2222aaaa-3333-4444-8555-666677778888";
+const exportClaudeSession = Effect.fnUntraced(function* (
+  root: string,
+  turnId: string,
+  artifactRoot: string,
+) {
+  const fs = yield* FileSystem.FileSystem,
+    path = yield* Path.Path;
+  const cwd = path.join(root, `claude-workspace-${turnId}`);
+  yield* fs.makeDirectory(cwd, { recursive: true });
+  const environment = { CLAUDE_CONFIG_DIR: path.join(root, `claude-${turnId}`), HOME: root };
+  const project = path.join(
+    environment.CLAUDE_CONFIG_DIR,
+    "projects",
+    claudeProjectDirName(yield* canonicalClaudeCwd(cwd), {}),
+  );
+  yield* fs.makeDirectory(project, { recursive: true });
+  yield* fs.writeFileString(
+    path.join(project, `${claudeSessionId}.jsonl`),
+    encode({ type: "user", uuid: "u1", sessionId: claudeSessionId, cwd }) + "\n",
+  );
+  const archive = yield* exportClaudeConversation({
+    environment,
+    sessionId: claudeSessionId,
+    sourceCwd: cwd,
+    resumeCursor: { threadId: turnId, resume: claudeSessionId },
+    artifactRoot,
+    readHistory: () => Effect.succeed([{ uuid: "u1" }]),
+  });
+  return { directory: archive.directory, nativeThreadId: archive.manifest.sessionId };
+});
 export const nativeCheckpointCatalogTestLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     if (!databaseUrl || !/^\/launchpad_vm_test_[a-z0-9_]+$/u.test(new URL(databaseUrl).pathname))
@@ -64,6 +100,7 @@ export const packedCheckpoint = Effect.fnUntraced(function* (input: {
   sourceEnvironmentId?: string;
   captureOperationId?: string;
   events?: Pick<OrchestrationEventStoreShape, "readAggregateRange">;
+  claude?: true;
 }) {
   const fs = yield* FileSystem.FileSystem,
     path = yield* Path.Path,
@@ -115,17 +152,16 @@ export const packedCheckpoint = Effect.fnUntraced(function* (input: {
       artifactRoot: path.join(input.root, `outbox-${input.turnId}`),
     },
     (artifactRoot) =>
-      exportCodexConversation({
-        codexHome: home,
-        rolloutPath: rollout,
-        threadId: selectedNativeId,
-        artifactRoot,
-      }).pipe(
-        Effect.map((archive) => ({
-          directory: archive.directory,
-          nativeThreadId: archive.manifest.threadId,
-        })),
-      ),
+      Effect.gen(function* () {
+        if (input.claude) return yield* exportClaudeSession(input.root, input.turnId, artifactRoot);
+        const archive = yield* exportCodexConversation({
+          codexHome: home,
+          rolloutPath: rollout,
+          threadId: selectedNativeId,
+          artifactRoot,
+        });
+        return { directory: archive.directory, nativeThreadId: archive.manifest.threadId };
+      }),
   );
   yield* sql`UPDATE thread_native_checkpoints SET source_sequence=${input.sourceSequence}
     WHERE thread_id=${input.threadId}`;
@@ -167,6 +203,10 @@ export const makeNativeCheckpointCatalogFixture = Effect.fnUntraced(function* (
       sourceSequence,
       ...(nativeThreadId === undefined ? {} : { nativeThreadId }),
     }).pipe(Effect.provide(SqlitePersistenceMemory));
+  const packClaude = (turnId: string, sourceSequence: number) =>
+    packedCheckpoint({ root, threadId, turnId, sourceSequence, claude: true }).pipe(
+      Effect.provide(SqlitePersistenceMemory),
+    );
   const upload = Effect.fnUntraced(function* (
     packed: Effect.Success<ReturnType<typeof pack>>,
     omit?: string,
@@ -201,7 +241,20 @@ export const makeNativeCheckpointCatalogFixture = Effect.fnUntraced(function* (
       generation: 1,
       sourceSequence,
     });
-  return { sql, fs, root, threadId, objects, transfer, store, pack, upload, publish, mirror };
+  return {
+    sql,
+    fs,
+    root,
+    threadId,
+    objects,
+    transfer,
+    store,
+    pack,
+    packClaude,
+    upload,
+    publish,
+    mirror,
+  };
 });
 
 export const nativeCheckpointCatalogFixture = makeNativeCheckpointCatalogFixture();

@@ -323,9 +323,20 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
       } else if (awaitingAutomaticStart && codex?.status !== "connected") {
         code = "vm_waiting_codex";
         detail = queueReasonText[code];
+      } else if (
+        awaitingAutomaticStart &&
+        !checkoutFailed &&
+        admission.claude &&
+        !(yield* store.getClaudeVmGatewayReady(row.organizationId))
+      ) {
+        code = "vm_waiting_claude";
+        detail = queueReasonText[code];
       } else if (preparation.capacityState === "waiting") {
         if (preparation.blocker === "workflow_codex_unavailable") {
           code = "vm_waiting_codex";
+          detail = queueReasonText[code];
+        } else if (preparation.blocker === "workflow_claude_unavailable") {
+          code = "vm_waiting_claude";
           detail = queueReasonText[code];
         } else if (preparation.blocker === "workflow_template_unverified") {
           code = "target_invalid";
@@ -492,6 +503,8 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
         yield* recheckWorkflowVmGitHub(sql, identity, git);
         const codex = yield* store.getWorkflowVmCodexConnection(row.organizationId, true);
         if (codex?.status !== "connected" || codex.connectionId !== admission.codexConnectionId)
+          return yield* unavailable();
+        if (admission.claude && !(yield* store.getClaudeVmGatewayReady(row.organizationId, true)))
           return yield* unavailable();
         yield* sql`UPDATE relay_thread_vm_allocations SET template_id=${settings.compute.templateId}
           WHERE allocation_id=${job.jobId}`;

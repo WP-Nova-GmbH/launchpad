@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
-import type { WorkflowStep } from "@t3tools/contracts/workflows";
+import { WORKFLOW_VM_DEFAULT_CODEX_MODEL, type WorkflowStep } from "@t3tools/contracts/workflows";
 import { vmWorkflowDefinitionIssue } from "../jobs/WorkflowTarget.ts";
 
 const definition: { readonly steps: ReadonlyArray<WorkflowStep> } = {
@@ -69,6 +69,60 @@ describe("VM workflow definition checks", () => {
         catalog,
       ),
     ).toMatch(/options supported/);
+  });
+
+  it("accepts Claude steps only from the build's Claude models, one provider per stage", () => {
+    const verified = (slug: string) => ({ slug, name: slug, isCustom: false, capabilities: null });
+    const codex = {
+      defaultModel: WORKFLOW_VM_DEFAULT_CODEX_MODEL,
+      models: [verified(WORKFLOW_VM_DEFAULT_CODEX_MODEL)],
+    };
+    const catalog = {
+      ...codex,
+      claude: { defaultModel: "claude-fable-5-1", models: [verified("claude-fable-5-1")] },
+    };
+    const agent = (id: string, instanceId: string | null, model = "claude-fable-5-1") => ({
+      kind: "agent" as const,
+      id,
+      title: id,
+      instruction: "Implement",
+      modelSelection: instanceId
+        ? { instanceId: ProviderInstanceId.make(instanceId), model }
+        : null,
+    });
+    const claude = agent("claude", "claudeAgent");
+    expect(
+      vmWorkflowDefinitionIssue(null, [claude, agent("next", "claudeAgent")], catalog),
+    ).toBeNull();
+    expect(vmWorkflowDefinitionIssue(null, [claude], codex)).toBe(
+      "This runner build has no Claude models. Rebuild the runner template.",
+    );
+    expect(
+      vmWorkflowDefinitionIssue(null, [agent("claude", "claudeAgent", "claude-gone")], catalog),
+    ).toMatch(/model supported/);
+    expect(
+      vmWorkflowDefinitionIssue(
+        null,
+        [
+          {
+            ...claude,
+            modelSelection: {
+              ...claude.modelSelection!,
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+        ],
+        catalog,
+      ),
+    ).toMatch(/options supported/);
+    for (const mixed of [
+      [agent("codex", "codex", WORKFLOW_VM_DEFAULT_CODEX_MODEL), claude],
+      [agent("default", null), claude],
+      [claude, agent("default", null)],
+    ])
+      expect(vmWorkflowDefinitionIssue(null, mixed, catalog)).toBe(
+        "Steps in one stage use one provider.",
+      );
   });
 
   it("requires a verified catalog to offer Sol for steps using the managed default", () => {

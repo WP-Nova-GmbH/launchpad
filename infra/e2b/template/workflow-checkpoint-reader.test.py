@@ -83,6 +83,45 @@ class ConversationFileTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Invalid native conversation lookup"):
                 reader.main("conversation-files", io.BytesIO(NATIVE_ID.encode()), io.BytesIO())
 
+    def test_lists_one_claude_session_with_its_sidecar_and_nothing_else(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            project = home / "projects" / "-workspace-project"
+            (project / NATIVE_ID / "subagents").mkdir(parents=True)
+            (project / NATIVE_ID / "tool-results").mkdir()
+            (project / f"{NATIVE_ID}.jsonl").write_text("{}\n")
+            (project / NATIVE_ID / "subagents" / "agent-1.jsonl").write_text("{}\n")
+            (project / NATIVE_ID / "tool-results" / "result.txt").write_text("output")
+            (project / "other-session.jsonl").write_text("{}\n")
+            (home / "settings.json").write_text("{}")
+            (home / ".credentials.json").write_text("fixture")
+            fd = os.open(home, reader.DIRECTORY_FLAGS)
+            try:
+                def listing():
+                    return reader.list_claude_conversation_files(fd, os.getuid(), NATIVE_ID)
+
+                self.assertEqual(listing(), [
+                    f"projects/-workspace-project/{NATIVE_ID}.jsonl",
+                    f"projects/-workspace-project/{NATIVE_ID}/subagents/agent-1.jsonl",
+                    f"projects/-workspace-project/{NATIVE_ID}/tool-results/result.txt",
+                ])
+                (project / NATIVE_ID / "tool-results" / "link").symlink_to(home / ".credentials.json")
+                with self.assertRaisesRegex(ValueError, "Invalid conversation file"):
+                    listing()
+                (project / NATIVE_ID / "tool-results" / "link").unlink()
+                copy = home / "projects" / "-workspace-copy"
+                copy.mkdir()
+                (copy / f"{NATIVE_ID}.jsonl").write_text("{}\n")
+                with self.assertRaisesRegex(ValueError, "More than one copy"):
+                    listing()
+            finally:
+                os.close(fd)
+            empty = os.open(home / "projects", reader.DIRECTORY_FLAGS)
+            try:
+                self.assertEqual(reader.list_claude_conversation_files(empty, os.getuid(), NATIVE_ID), [])
+            finally:
+                os.close(empty)
+
 
 if __name__ == "__main__":
     unittest.main()

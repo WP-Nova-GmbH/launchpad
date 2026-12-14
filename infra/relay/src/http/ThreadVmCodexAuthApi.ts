@@ -5,11 +5,7 @@ import type {
   RelayThreadVmProviderAuthRequest,
   RelayThreadVmCodexPreferenceRequest,
 } from "@t3tools/contracts/relay";
-import {
-  RelayApi,
-  RelayEnvironmentPrincipal,
-  CodexVmConnectionError,
-} from "@t3tools/contracts/relay";
+import { RelayApi, CodexVmConnectionError } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpApiBuilder from "effect/unstable/httpapi/HttpApiBuilder";
@@ -23,8 +19,8 @@ import {
 } from "../threads/ThreadVmCodexAuthStore.ts";
 import { readPendingThreadVmProviderAuth } from "../threads/ThreadVmPendingProviderAuth.ts";
 import { makeThreadVmCodexPreferenceStore } from "../threads/ThreadVmCodexPreferenceStore.ts";
-import { authorizeThreadEnvironment } from "./ThreadEnvironmentApi.ts";
-import { withPrivateThreadOwnerAccess, withPrivateThreadAccess } from "./privateThreadAccess.ts";
+import { withPrivateThreadAccess } from "./privateThreadAccess.ts";
+import { requireThreadVmPrincipal, withPrivateThreadVmGuest } from "./threadVmGuestScope.ts";
 import { tenancyConflict, tenancyNotFound } from "./tenancyErrors.ts";
 import { appendRelayCredentialResponseHeaders } from "./Api.ts";
 import { authorizeWorkflowVmGuest, isWorkflowVmThread } from "../jobs/WorkflowVmBinding.ts";
@@ -61,16 +57,8 @@ export const withThreadVmCodexAuthScope = <A, E, R>(
   use: (identity: ThreadVmCodexAuthIdentity) => Effect.Effect<A, E, R>,
 ) =>
   Effect.gen(function* () {
-    const principal = yield* RelayEnvironmentPrincipal,
+    const vm = (yield* requireThreadVmPrincipal(input)).threadVm,
       sql = (yield* RelayDb).$client;
-    if (
-      !principal.threadVm ||
-      principal.environmentId !== input.environmentId ||
-      principal.threadVm.threadId !== input.threadId ||
-      principal.threadVm.generation !== input.generation
-    )
-      return yield* tenancyNotFound("thread_not_found");
-    const vm = principal.threadVm;
     if (yield* isWorkflowVmThread(sql, input.threadId)) {
       return yield* sql.withTransaction(
         Effect.gen(function* () {
@@ -92,41 +80,7 @@ export const withThreadVmCodexAuthScope = <A, E, R>(
         }),
       );
     }
-    const [owner] = yield* sql<{
-      userId: string;
-    }>`SELECT owner_user_id AS "userId" FROM relay_thread_placements WHERE thread_id=${input.threadId}`;
-    if (!owner) return yield* tenancyNotFound("thread_not_found");
-    return yield* withPrivateThreadOwnerAccess(input.threadId, "read", owner.userId, (placement) =>
-      Effect.gen(function* () {
-        yield* authorizeThreadEnvironment(input, placement, true);
-        const [running] =
-          yield* sql`SELECT 1 FROM relay_thread_vm_allocations WHERE allocation_id=${vm.allocationId}
-        AND organization_id=${placement.organizationId} AND owner_user_id=${owner.userId} AND state='running' AND deleted_at IS NULL FOR SHARE`;
-        if (!running) return yield* tenancyNotFound("thread_not_found");
-        const pending = yield* readPendingThreadVmProviderAuth(sql, input.threadId);
-        const exactPending =
-          pending?.binding.allocationId === vm.allocationId &&
-          pending.binding.environmentId === input.environmentId &&
-          pending.binding.generation === input.generation;
-        if (!exactPending) {
-          if (
-            placement.environmentId !== input.environmentId ||
-            placement.generation !== input.generation ||
-            placement.operationId !== null
-          )
-            return yield* tenancyNotFound("thread_not_found");
-          const ready =
-            yield* sql`SELECT 1 FROM relay_thread_vm_ready WHERE allocation_id=${vm.allocationId}
-          AND environment_id=${input.environmentId} AND generation=${input.generation} AND phase='ready'`;
-          if (!ready.length) return yield* tenancyNotFound("thread_not_found");
-        }
-        return yield* use({
-          ...input,
-          allocationId: vm.allocationId,
-          organizationId: placement.organizationId,
-        });
-      }),
-    );
+    return yield* withPrivateThreadVmGuest(input, vm.allocationId, use);
   });
 
 const privateIdentity = Effect.fn("relay.vm_codex_auth.private_identity")(function* (

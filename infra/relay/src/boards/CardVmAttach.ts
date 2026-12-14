@@ -65,6 +65,8 @@ const acceptAttach = Effect.fnUntraced(function* (sql: PgClient, target: AttachT
   const codex = yield* store.getWorkflowVmCodexConnection(row.organizationId, true);
   if (codex?.status !== "connected" || codex.connectionId !== job.vmAdmission?.codexConnectionId)
     return yield* unavailable();
+  if (job.vmAdmission.claude && !(yield* store.getClaudeVmGatewayReady(row.organizationId, true)))
+    return yield* unavailable();
   yield* requireReleasedCardVm(sql, target, threadId);
   const [moved] = yield* sql`UPDATE relay_thread_placements SET workflow_job_id=${job.jobId}
     WHERE thread_id=${threadId} AND workflow_job_id=${previousJobId} AND operation_id IS NULL

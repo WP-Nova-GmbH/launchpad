@@ -15,6 +15,7 @@ import { RelayDb } from "../db.ts";
 import { lockWorkflowVmCheckpoint } from "../jobs/WorkflowVmCheckpoint.ts";
 import { type WorkflowJobRecord, Workflows } from "../jobs/Workflows.ts";
 import { vmWorkflowDefinitionIssue } from "../jobs/WorkflowTarget.ts";
+import { workflowStepsUseClaude } from "../jobs/WorkflowVmClaude.ts";
 import {
   recheckWorkflowVmGitHub,
   selectWorkflowVmGitHubBinding,
@@ -42,6 +43,7 @@ type PreparedStageJob = {
   readonly kind: "prepared";
   readonly workflow: RepositoryWorkflow;
   readonly codexConnectionId: string;
+  readonly claude: boolean;
   readonly github: Effect.Success<ReturnType<typeof selectWorkflowVmGitHubBinding>>;
 };
 type Refused = { readonly kind: "refused"; readonly reason: string };
@@ -66,7 +68,7 @@ const definitionIssue = Effect.fnUntraced(function* (
   if (settings?.workflowExecutionEnabled !== true)
     return "Workflow VMs are not available on this relay yet.";
   if (!settings.workflowModelCatalog)
-    return "Verify the workflow VM build and its Codex models before stages can run.";
+    return "Verify the workflow VM build and its models before stages can run.";
   const { target, steps } = workflow.definition;
   if (target.kind !== "vm") return "This stage's workflow does not run on a VM.";
   return (
@@ -87,6 +89,9 @@ export const prepareStageJob = Effect.fn("StageJobs.prepare")(
     const codex = yield* store.getWorkflowVmCodexConnection(request.organizationId);
     if (codex?.status !== "connected")
       return refused("Connect Codex for this organization before stages can run.");
+    const claude = workflowStepsUseClaude(workflow.definition.steps);
+    if (claude && !(yield* store.getClaudeVmGatewayReady(request.organizationId)))
+      return refused("Connect Claude for VMs for this organization before Claude stages can run.");
     if (Option.isNone(yield* Effect.serviceOption(GithubApp)))
       return refused(
         "Ask your Launchpad operator to configure the GitHub App before stages can run.",
@@ -96,6 +101,7 @@ export const prepareStageJob = Effect.fn("StageJobs.prepare")(
       kind: "prepared",
       workflow,
       codexConnectionId: codex.connectionId,
+      claude,
       github,
     } satisfies PreparedStageJob;
   },
@@ -136,7 +142,10 @@ const stageJobRow = Effect.fnUntraced(function* (
       origin: { kind: "board", organizationId, repositoryId, workflowId, boardId, cardId, visitId },
       board: { issueKey: request.issue.identifier, routes: request.routes },
       requiredProtocol: BOARD_JOB_PROTOCOL,
-      vmAdmission: { codexConnectionId: prepared.codexConnectionId },
+      vmAdmission: {
+        codexConnectionId: prepared.codexConnectionId,
+        ...(prepared.claude ? { claude: true } : {}),
+      },
       createdAt: timestamp,
       updatedAt: timestamp,
     },
@@ -154,6 +163,8 @@ export const insertStageJob = Effect.fn("StageJobs.insert")(function* (
   const store = yield* Workflows;
   const codex = yield* store.getWorkflowVmCodexConnection(request.organizationId, true);
   if (codex?.status !== "connected" || codex.connectionId !== prepared.codexConnectionId)
+    return retry;
+  if (prepared.claude && !(yield* store.getClaudeVmGatewayReady(request.organizationId, true)))
     return retry;
   const row = yield* stageJobRow(request, prepared);
   const bound = yield* recheckWorkflowVmGitHub(sql, row, prepared.github).pipe(

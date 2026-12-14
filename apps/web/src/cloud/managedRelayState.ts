@@ -1,5 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type ClaudeVmGatewaySnapshot,
+  createClaudeVmGatewayQuery,
   createManagedRelayQueryManager,
   createOrganizationSkillSuggestions,
   createManagedRelayOrganizationCatalogQueryManager,
@@ -22,6 +24,7 @@ import type {
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { useCallback, useEffect } from "react";
@@ -58,6 +61,8 @@ const workflowOrganizationCatalogQueryManager = createManagedRelayOrganizationCa
   { allowMissingProjects: true },
 );
 
+const claudeVmGatewayQuery = createClaudeVmGatewayQuery(managedRelayTenancyAtomRuntime);
+
 const managedRelayMutationScheduler = createAtomCommandScheduler();
 
 export const deregisterManagedRelayEnvironmentCommand = createRuntimeCommand(
@@ -85,6 +90,29 @@ const EMPTY_DEVICES_ATOM = Atom.make(
 const EMPTY_ORGANIZATION_CATALOG_ATOM = Atom.make(
   AsyncResult.initial<ManagedRelayOrganizationCatalogSnapshot, never>(false),
 ).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:organization-catalog:null"));
+
+const EMPTY_CLAUDE_VM_GATEWAY_ATOM = Atom.make(
+  AsyncResult.initial<ClaudeVmGatewaySnapshot, never>(false),
+).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:claude-vm-gateway:null"));
+
+export function useClaudeVmGatewayStatus(enabled = true) {
+  const session = useAtomValue(managedRelaySessionAtom);
+  const accountId = enabled ? (session?.accountId ?? null) : null;
+  const result = useAtomValue(
+    accountId ? claudeVmGatewayQuery.gatewayAtom(accountId) : EMPTY_CLAUDE_VM_GATEWAY_ATOM,
+  );
+  const refresh = useCallback(async () => {
+    if (!accountId) return null;
+    claudeVmGatewayQuery.refresh(appAtomRegistry, accountId);
+    const exit = await Effect.runPromise(
+      AtomRegistry.getResult(appAtomRegistry, claudeVmGatewayQuery.gatewayAtom(accountId), {
+        suspendOnWaiting: true,
+      }).pipe(Effect.exit),
+    );
+    return Exit.isSuccess(exit) ? exit.value : null;
+  }, [accountId]);
+  return { ...readManagedRelaySnapshotState(result), refresh };
+}
 
 export function useManagedRelayEnvironments() {
   const session = useAtomValue(managedRelaySessionAtom);

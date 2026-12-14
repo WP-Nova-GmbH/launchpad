@@ -121,6 +121,15 @@ import {
 export * from "./issueTrackers.ts";
 export * from "./workflowSources.ts";
 export * from "./codexVmConnection.ts";
+export * from "./claudeVmGateway.ts";
+import {
+  ClaudeVmGatewayError,
+  RelayClaudeVmGateway,
+  RelayClaudeVmGatewayConnect,
+  RelayClaudeVmGatewayExpectedEpoch,
+  RelayClaudeVmGatewayUpdate,
+  RelayClaudeVmPass,
+} from "./claudeVmGateway.ts";
 import {
   CodexVmConnectionError,
   RelayCodexVmConnection,
@@ -2168,9 +2177,10 @@ export type RelayMachineEnrollProofPayload = typeof RelayMachineEnrollProofPaylo
 export const RelayThreadVmInitialThread = Schema.Struct({
   title: TrimmedNonEmptyString,
   modelSelection: ModelSelection.check(
-    Schema.makeFilter((selection) => selection.instanceId === "codex", {
-      message: "The VM runner supports the Codex instance only",
-    }),
+    Schema.makeFilter(
+      (selection) => selection.instanceId === "codex" || selection.instanceId === "claudeAgent",
+      { message: "The VM runner supports the Codex and Claude instances only" },
+    ),
   ),
   createdAt: IsoDateTime,
 });
@@ -3054,6 +3064,29 @@ const RelayCodexVmConnectionsGroup = HttpApiGroup.make("codexVmConnections")
     }),
   )
   .middleware(RelayClientAuth);
+const claudeVmGatewayEndpoint = <const Name extends string, Payload extends Schema.Top>(
+  name: Name,
+  payload: Payload,
+) =>
+  HttpApiEndpoint.post(name, `/v1/organization/claude-vm-gateway/${name}`, {
+    headers: RelayBearerRequestHeaders,
+    payload,
+    success: RelayClaudeVmGateway,
+    error: [...RelayTenancyErrors, ClaudeVmGatewayError],
+  });
+const RelayClaudeVmGatewayGroup = HttpApiGroup.make("claudeVmGateway")
+  .add(
+    HttpApiEndpoint.get("status", "/v1/organization/claude-vm-gateway", {
+      headers: RelayBearerRequestHeaders,
+      success: RelayClaudeVmGateway,
+      error: [...RelayTenancyErrors, ClaudeVmGatewayError],
+    }),
+    claudeVmGatewayEndpoint("connect", RelayClaudeVmGatewayConnect),
+    claudeVmGatewayEndpoint("update", RelayClaudeVmGatewayUpdate),
+    claudeVmGatewayEndpoint("test", RelayClaudeVmGatewayExpectedEpoch),
+    claudeVmGatewayEndpoint("disconnect", RelayClaudeVmGatewayExpectedEpoch),
+  )
+  .middleware(RelayClientAuth);
 const RelayThreadGeneration = {
   generation: Schema.Number.check(Schema.isInt(), Schema.isGreaterThan(0)),
 };
@@ -3560,6 +3593,20 @@ const RelayThreadVmCodexAuthGroup = HttpApiGroup.make("threadVmCodexAuth")
     ),
   )
   .middleware(RelayEnvironmentAuth);
+const RelayThreadVmClaudeGatewayGroup = HttpApiGroup.make("threadVmClaudeGateway")
+  .add(
+    HttpApiEndpoint.post(
+      "claudeVmPass",
+      "/v1/environments/:environmentId/threads/:threadId/credentials/claude",
+      {
+        params: RelayThreadOwnerParams,
+        payload: Schema.Struct(RelayThreadGeneration),
+        success: RelayClaudeVmPass,
+        error: RelayTenancyErrors,
+      },
+    ),
+  )
+  .middleware(RelayEnvironmentAuth);
 const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
   .add(
     HttpApiEndpoint.post(
@@ -3609,7 +3656,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
         params: RelayThreadOwnerParams,
         payload: RelayThreadVmRestoreImportReceipt,
         success: Schema.Struct({ ready: Schema.Boolean }),
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(
@@ -3837,7 +3884,7 @@ const RelayThreadEnvironmentGroup = HttpApiGroup.make("threadEnvironment")
         params: RelayThreadOwnerParams,
         payload: RelayThreadVmSetupReceipt,
         success: Schema.Struct({ ready: Schema.Boolean }),
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(
@@ -4135,6 +4182,7 @@ export const RelayThreadMove = Schema.Struct({
   destinationEnvironmentId: EnvironmentId,
   destinationProjectId: ProjectId,
   repositoryCanonicalKeys: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  providerInstanceId: Schema.optionalKey(Schema.Literals(["codex", "claudeAgent"])),
   phase: Schema.Literals([
     "preparing",
     "frozen",
@@ -4317,7 +4365,7 @@ const RelayThreadMovesGroup = HttpApiGroup.make("threadMoves")
           destinationVerifiedCommit: Schema.optionalKey(Schema.Literal(true)),
         }),
         success: RelayThreadMove,
-        error: [...RelayTenancyErrors, CodexVmConnectionError],
+        error: [...RelayTenancyErrors, CodexVmConnectionError, ClaudeVmGatewayError],
       },
     ),
     HttpApiEndpoint.post(
@@ -4669,6 +4717,7 @@ export const RelayWorkflowVmFollowUp = Schema.Union([
     state: Schema.Literals([
       "waiting_capacity",
       "waiting_codex",
+      "waiting_claude",
       "resuming",
       "restoring",
       "expired",
@@ -5739,6 +5788,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayClientGroup,
     RelayOrganizationGroup,
     RelayCodexVmConnectionsGroup,
+    RelayClaudeVmGatewayGroup,
     RelayThreadVmPolicyGroup,
     RelayThreadHistoryGroup,
     RelayThreadCommandsGroup,
@@ -5746,6 +5796,7 @@ export const RelayApi = HttpApi.make("RelayApi")
     RelayThreadMovesGroup,
     RelayThreadEnvironmentGroup,
     RelayThreadVmCodexAuthGroup,
+    RelayThreadVmClaudeGatewayGroup,
     RelayThreadVmEnrollmentGroup,
     RelayThreadVmsGroup,
     RelayRepositoriesGroup,
@@ -5817,3 +5868,4 @@ export {
 } from "./threadVm.ts";
 
 export * from "./codexConversation.ts";
+export * from "./claudeConversation.ts";

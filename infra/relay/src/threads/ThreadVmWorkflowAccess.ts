@@ -8,6 +8,7 @@ export interface WorkflowVmPreparationScope {
   readonly organizationId: string;
   readonly repositoryId: string;
   readonly codexConnectionId: string;
+  readonly claude: boolean;
 }
 
 /** Holds the preparing job and exact placement across a DB-only worker operation. */
@@ -24,7 +25,7 @@ export const withPreparingWorkflowVm = <A, E, R>(
     .withTransaction(
       Effect.gen(function* () {
         const [hint] = yield* sql<
-          Omit<WorkflowVmPreparationScope, "codexConnectionId"> & {
+          Omit<WorkflowVmPreparationScope, "codexConnectionId" | "claude"> & {
             threadId: string;
             generation: number;
           }
@@ -39,8 +40,9 @@ export const withPreparingWorkflowVm = <A, E, R>(
         const [repository] = yield* sql`SELECT repository_id FROM relay_repositories
         WHERE organization_id=${hint.organizationId} AND repository_id=${hint.repositoryId} FOR SHARE`;
         if (!repository) return yield* tenancyNotFound("thread_not_found");
-        const [job] = yield* sql<{ codexConnectionId: string }>`
-        SELECT record#>>'{vmAdmission,codexConnectionId}' AS "codexConnectionId"
+        const [job] = yield* sql<{ codexConnectionId: string; claude: boolean }>`
+        SELECT record#>>'{vmAdmission,codexConnectionId}' AS "codexConnectionId",
+          record#>>'{vmAdmission,claude}' IS NOT DISTINCT FROM 'true' AS claude
         FROM relay_workflow_jobs WHERE job_id=${hint.workflowJobId}
           AND organization_id=${hint.organizationId} AND repository_id=${hint.repositoryId}
           AND status='preparing' AND pending_control IS NULL

@@ -4,6 +4,7 @@ import type {
   ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import { isThreadVmInstance } from "../provider/ThreadTransferDrivers.ts";
 import { OrchestrationCommandInvariantError } from "./Errors.ts";
 
 /** Follow each move in order: prompts retain their own model selection, and a
@@ -14,17 +15,24 @@ export const validateThreadQueueProviders = Effect.fn("validateThreadQueueProvid
   startsOnVm: boolean,
   commandType: OrchestrationCommand["type"],
   supportsTransfer: (id: ProviderInstanceId) => Effect.Effect<boolean>,
+  vmInstance?: ProviderInstanceId,
 ) {
   let onVm = startsOnVm;
+  let locked = vmInstance;
   let instanceId = thread.modelSelection.instanceId;
   const checked = new Set<ProviderInstanceId>();
-  const requireCodex = Effect.fnUntraced(function* (id: ProviderInstanceId, vm = false) {
-    // Fresh guests and Reset VM expose only the default Codex instance.
-    if (vm && id !== "codex")
+  const requireMovable = Effect.fnUntraced(function* (id: ProviderInstanceId, vm = false) {
+    if (vm && locked && id !== locked)
       return yield* new OrchestrationCommandInvariantError({
         commandType,
         reason: "queue-provider",
-        detail: "Private VMs currently require the default Codex provider.",
+        detail: "Move the thread out of the VM to change provider.",
+      });
+    if (vm && !isThreadVmInstance(id))
+      return yield* new OrchestrationCommandInvariantError({
+        commandType,
+        reason: "queue-provider",
+        detail: "Private VMs currently require the default Codex or Claude provider.",
       });
     if (checked.has(id)) return;
     if (!(yield* supportsTransfer(id)))
@@ -32,18 +40,19 @@ export const validateThreadQueueProviders = Effect.fn("validateThreadQueueProvid
         commandType,
         reason: "queue-provider",
         detail:
-          "VM work and conversation moves require an enabled Codex provider. Change the queued provider or the move order first.",
+          "VM work and conversation moves require an enabled Codex or Claude provider. Change the queued provider or the move order first.",
       });
     checked.add(id);
   });
-  if (onVm) yield* requireCodex(instanceId, true);
+  if (onVm) yield* requireMovable(instanceId, true);
   for (const entry of thread.promptQueue?.entries ?? []) {
     if (entry.kind === "move") {
-      yield* requireCodex(instanceId, onVm || entry.destination.kind === "vm");
+      yield* requireMovable(instanceId, onVm || entry.destination.kind === "vm");
       onVm = entry.destination.kind === "vm";
+      locked = undefined;
     } else {
       instanceId = entry.modelSelection?.instanceId ?? instanceId;
-      if (onVm) yield* requireCodex(instanceId, true);
+      if (onVm) yield* requireMovable(instanceId, true);
     }
   }
 });

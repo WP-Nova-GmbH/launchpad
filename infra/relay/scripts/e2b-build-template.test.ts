@@ -650,6 +650,83 @@ describe("E2B runner build inputs", () => {
       }
     },
   );
+  it.skipIf(hostPlatform === "win32").each(["arm64", "x64"])(
+    "installs the %s Claude native shim without npm scripts or hardlinks",
+    async (nodeArch) => {
+      const installer = await NodeFSP.readFile(
+        new URL("../../e2b/template/install.sh", import.meta.url),
+        "utf8",
+      );
+      expect(installer).toContain(
+        "\nnpm install --global --no-audit --no-fund --ignore-scripts @anthropic-ai/claude-code@2.1.337\n",
+      );
+      const claudeSetup =
+        /^node --input-type=module - "\$node_arch" <<'CLAUDE_JAVASCRIPT'\n([\s\S]*?)\nCLAUDE_JAVASCRIPT$/mu.exec(
+          installer,
+        )?.[1];
+      expect(claudeSetup).toBeDefined();
+      const fixture = await NodeFSP.realpath(
+        await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "runner-claude-shim-")),
+      );
+      try {
+        const image = fixture + "/image";
+        const root = image + "/opt/launchpad/node/lib/node_modules/@anthropic-ai/claude-code";
+        const optional = `${root}/node_modules/@anthropic-ai/claude-code-linux-${nodeArch}`;
+        const native = optional + "/claude";
+        const shim = image + "/opt/launchpad/node/bin/claude";
+        const manifest = image + "/opt/launchpad/claude-native.json";
+        await NodeFSP.mkdir(optional, { recursive: true });
+        await NodeFSP.mkdir(root + "/bin");
+        await NodeFSP.mkdir(NodePath.dirname(shim), { recursive: true });
+        await NodeFSP.writeFile(root + "/package.json", JSON.stringify({ version: "2.1.337" }));
+        await NodeFSP.writeFile(optional + "/package.json", JSON.stringify({ version: "2.1.337" }));
+        await NodeFSP.writeFile(
+          native,
+          '#!/bin/sh\nprintf "%s\\n" "$$" "$1" "${DISABLE_AUTOUPDATER-unset}"\n',
+          { mode: 0o755 },
+        );
+        await NodeFSP.writeFile(root + "/bin/claude.exe", "stub", { mode: 0o755 });
+        await NodeFSP.symlink(root + "/bin/claude.exe", shim);
+        const runSetup = () =>
+          NodeChildProcess.spawnSync(process.execPath, ["--input-type=module", "-", nodeArch], {
+            encoding: "utf8",
+            input: claudeSetup!.replaceAll("/opt/launchpad", image + "/opt/launchpad"),
+          });
+        const setup = runSetup();
+        expect(setup.status, setup.stderr).toBe(0);
+        expect(JSON.parse(await NodeFSP.readFile(manifest, "utf8"))).toEqual({
+          version: "2.1.337",
+          executable: native,
+          sha256: NodeCrypto.createHash("sha256")
+            .update(await NodeFSP.readFile(native))
+            .digest("hex"),
+        });
+        const launched = NodeChildProcess.spawnSync(shim, ["argument with spaces"], {
+          env: { PATH: "/usr/bin:/bin" },
+          encoding: "utf8",
+        });
+        expect(launched.status, launched.stderr).toBe(0);
+        expect(launched.stdout.trim().split("\n")).toEqual([
+          String(launched.pid),
+          "argument with spaces",
+          "1",
+        ]);
+        expect((await NodeFSP.lstat(shim)).isSymbolicLink()).toBe(false);
+        const manifestBefore = await NodeFSP.readFile(manifest);
+        const shimBefore = await NodeFSP.readFile(shim);
+        await NodeFSP.rm(root + "/bin/claude.exe");
+        await NodeFSP.link(native, root + "/bin/claude.exe");
+        expect(runSetup().status).not.toBe(0);
+        await NodeFSP.rm(root + "/bin/claude.exe");
+        await NodeFSP.writeFile(optional + "/package.json", JSON.stringify({ version: "2.1.336" }));
+        expect(runSetup().status).not.toBe(0);
+        expect(await NodeFSP.readFile(manifest)).toEqual(manifestBefore);
+        expect(await NodeFSP.readFile(shim)).toEqual(shimBefore);
+      } finally {
+        await NodeFSP.rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
   it("copies only the verified package, never sibling state or credentials", async () => {
     const source = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "runner-source-"));
     let context: string | undefined;

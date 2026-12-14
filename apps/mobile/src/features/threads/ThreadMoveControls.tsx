@@ -11,7 +11,12 @@ import { ThreadVmMenuActions, ThreadVmRefreshButton, useThreadVmUi } from "./Thr
 import { ThreadVmAccountPreference } from "./ThreadVmAccountPreference";
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, useRoute } from "@react-navigation/native";
-import { managedRelaySessionAtom, threadVmRepositoryBlocker } from "@t3tools/client-runtime/relay";
+import {
+  claudeVmGatewayBlock,
+  managedRelaySessionAtom,
+  threadMoveNotice,
+  threadVmRepositoryBlocker,
+} from "@t3tools/client-runtime/relay";
 import {
   threadMoveProjectTargets,
   threadMoveProjectTargetAvailability,
@@ -88,7 +93,10 @@ import {
 import { useAtomCommand } from "../../state/use-atom-command";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
-import { threadVmRepositoryEligibilityAtom } from "../cloud/managedRelayState";
+import {
+  threadVmRepositoryEligibilityAtom,
+  useClaudeVmGatewayStatus,
+} from "../cloud/managedRelayState";
 import { environmentCatalog } from "../../connection/catalog";
 
 import { ThreadMoveQueueItem, useThreadMovePlacement } from "./ThreadMoveQueueItem";
@@ -463,6 +471,7 @@ function PrivateVmEnvironmentFiles({
   projectId,
   sourceLabel,
   reselect,
+  notice,
   onCancel,
   onConfirm,
 }: {
@@ -473,6 +482,7 @@ function PrivateVmEnvironmentFiles({
   /** The machine that keeps every file the user leaves unchecked. */
   sourceLabel: string;
   reselect: boolean;
+  notice: string | null;
   onCancel: () => void;
   /**
    * A first move continues automatically when the checkout has no ignored .env files.
@@ -502,7 +512,7 @@ function PrivateVmEnvironmentFiles({
       }
       const next = result.value;
       // Nothing to choose: continue as if the user confirmed an empty choice.
-      if (next.files.length === 0 && !reselect) {
+      if (next.files.length === 0 && !reselect && notice === null) {
         if (active) confirm(next);
         return;
       }
@@ -521,7 +531,7 @@ function PrivateVmEnvironmentFiles({
     return () => {
       active = false;
     };
-  }, [environmentId, listFiles, loading, projectId, reselect, threadId]);
+  }, [environmentId, listFiles, loading, notice, projectId, reselect, threadId]);
 
   const selectedFiles = listing?.files.filter((file) => checked.has(file)) ?? [];
   const allSelected = selectedFiles.length === listing?.files.length;
@@ -529,6 +539,7 @@ function PrivateVmEnvironmentFiles({
 
   return (
     <View className="gap-3">
+      {notice ? <ThreadMoveNotice notice={notice} /> : null}
       {reselect && (
         <Text className="text-sm text-foreground-muted">
           Git-tracked and other non-ignored .env files will be copied.
@@ -615,6 +626,14 @@ function PrivateVmEnvironmentFiles({
         />
       )}
       <Action label="Back" onPress={onCancel} />
+    </View>
+  );
+}
+
+function ThreadMoveNotice({ notice }: { readonly notice: string }) {
+  return (
+    <View className="rounded-2xl border border-border bg-card p-3">
+      <Text className="text-sm text-foreground">{notice}</Text>
     </View>
   );
 }
@@ -931,7 +950,7 @@ function ThreadMachinePicker({
     // Composer settings can name a draft provider that has not run on this thread.
     (provider) => provider.instanceId === providerInstanceId,
   );
-  const codexSupported = threadMoveProviderSupported(selectedProvider, "environment");
+  const moveSupported = threadMoveProviderSupported(selectedProvider, "environment");
   const vmSupported = threadMoveProviderSupported(selectedProvider, "vm");
   const originalLocationBlocker = threadMoveOriginalLocationBlocker(
     config?.environment.threadVm?.threadId === threadId,
@@ -963,8 +982,8 @@ function ThreadMachinePicker({
     loadingBlocker ??
     (!config
       ? null
-      : !codexSupported
-        ? threadRunOnText.codexOnly
+      : !moveSupported
+        ? threadRunOnText.providerUnsupported
         : config.environment.capabilities.threadMoves !== true
           ? config.environment.capabilities.threadMoves === false
             ? "Open Launchpad on this thread’s machine to connect it for thread moves."
@@ -986,9 +1005,18 @@ function ThreadMachinePicker({
     session !== null &&
     route?.phase === "active" &&
     vmSupported &&
+    selectedProvider?.driver === "codex" &&
     !currentIsVm &&
     currentEnvironmentId === environmentId;
   const pickerVisible = openedLocation === locationKey;
+  const gateway = useClaudeVmGatewayStatus(
+    pickerVisible && selectedProvider?.driver === "claudeAgent",
+  );
+  const vmGatewayBlock = claudeVmGatewayBlock(gateway.data, {
+    driver: selectedProvider?.driver,
+    inVm: false,
+    canOpenSettings: false,
+  });
   const vmRepositoryAtom = threadVmRepositoryEligibilityAtom(
     pickerVisible &&
       session &&
@@ -1054,10 +1082,11 @@ function ThreadMachinePicker({
     isCurrent,
   ]);
   const vmBlocker = !vmSupported
-    ? threadRunOnText.vmRequiresDefaultCodex
-    : vmAccountPending
-      ? threadRunOnText.vmAccountPending
-      : (host.unavailableReason ?? vmRepositoryBlocker);
+    ? threadRunOnText.vmRequiresDefaultProvider
+    : (vmGatewayBlock?.message ??
+      (vmAccountPending
+        ? threadRunOnText.vmAccountPending
+        : (host.unavailableReason ?? vmRepositoryBlocker)));
   const vmFileSourceGeneration = route?.generation ?? thread.relayRouting?.generation;
   const vmFilePickerKey = JSON.stringify([
     accountId,
@@ -1361,6 +1390,11 @@ function ThreadMachinePicker({
                     projectId={source?.id}
                     sourceLabel={currentLabel}
                     reselect={vmFilePicker?.reselect === true}
+                    notice={threadMoveNotice({
+                      driver: selectedProvider?.driver,
+                      hasTurns: thread.latestTurn !== null,
+                      destination: { kind: "vm" },
+                    })}
                     onCancel={() => setVmFilePicker(null)}
                     onConfirm={(selection) => {
                       setVmFilePicker(null);
@@ -1401,8 +1435,9 @@ function ThreadMachinePicker({
                       title="Private VM"
                       subtitle={
                         setupBlocker
-                          ? privateVmOptionDetail(currentMachineName)
-                          : (vmBlocker ?? privateVmOptionDetail(currentMachineName))
+                          ? privateVmOptionDetail(currentMachineName, selectedProvider?.driver)
+                          : (vmBlocker ??
+                            privateVmOptionDetail(currentMachineName, selectedProvider?.driver))
                       }
                       accessibilityRole="radio"
                       accessibilityState={{ checked: false }}
@@ -1429,7 +1464,21 @@ function ThreadMachinePicker({
                           target={target}
                           environment={environment}
                           disabled={disabled}
-                          onMove={() => void run("send", target.destination)}
+                          onMove={() => {
+                            const notice = threadMoveNotice({
+                              driver: selectedProvider?.driver,
+                              hasTurns: thread.latestTurn !== null,
+                              destination: {
+                                kind: "environment",
+                                machine: destinationMachine(target.destination),
+                              },
+                            });
+                            if (!notice) return void run("send", target.destination);
+                            Alert.alert("Move this thread?", notice, [
+                              { text: "Cancel", style: "cancel" },
+                              { text: "Move", onPress: () => void run("send", target.destination) },
+                            ]);
+                          }}
                           onCheck={() => {
                             void reconnect(target.destination.environmentId).then((result) => {
                               if (result._tag === "Failure")

@@ -11,21 +11,24 @@ import {
   CloudIcon,
   CloudOffIcon,
   RotateCwIcon,
-  Settings2Icon,
   UnlinkIcon,
 } from "lucide-react";
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { connectWorkflowVmFollowUp } from "../../state/workflowVmFollowUp";
-import { searchableSetting } from "../settings/settingsSearch";
 import { Button } from "../ui/button";
 import { WorkflowOutcome } from "./WorkflowOutcome";
+import {
+  isWorkflowVmProviderWait,
+  WorkflowVmProviderSettingsLink,
+} from "./WorkflowVmProviderSettingsLink";
 import { useWorkflowClient, workflowError } from "./workflowState";
 
 const pendingStatus = {
   waiting_capacity: { title: "Waiting for a VM slot", icon: ClockIcon },
   waiting_codex: { title: "Reconnect Codex to continue", icon: UnlinkIcon },
+  waiting_claude: { title: "Connect Claude to continue", icon: UnlinkIcon },
   resuming: { title: "Resuming workspace", icon: ClockIcon },
   restoring: { title: "Restoring workspace", icon: CloudDownloadIcon },
 };
@@ -203,6 +206,15 @@ export function WorkflowVmFollowUpButton({
         detail = "Ask an organization admin to reconnect the run’s original Codex account.";
       }
     }
+    if (state.phase === "waiting_claude") {
+      tone = "warning";
+      if (organizationAdmin) {
+        detail = "Connect Claude for VMs. Then open this run again and select Continue in VM.";
+      } else {
+        heading = "Waiting for Claude for VMs";
+        detail = "Ask an organization admin to connect Claude for VMs.";
+      }
+    }
   } else if (state.state === "failed" || state.state === "unavailable") {
     const failed = state.state === "failed";
     heading = failed ? "Couldn’t open VM" : "Workspace unavailable";
@@ -228,20 +240,10 @@ export function WorkflowVmFollowUpButton({
               {state.state === "failed" ? <RotateCwIcon aria-hidden /> : <CloudIcon aria-hidden />}
               {state.state === "failed" ? "Retry opening VM" : "Continue in VM"}
             </Button>
-          ) : state.state === "pending" && state.phase === "waiting_codex" && organizationAdmin ? (
-            <Button
-              variant="outline"
-              size="sm"
-              render={
-                <Link
-                  to="/settings/organization"
-                  hash={searchableSetting("organization-codex-vms").id}
-                />
-              }
-            >
-              <Settings2Icon aria-hidden />
-              Open Codex for VMs
-            </Button>
+          ) : state.state === "pending" &&
+            isWorkflowVmProviderWait(state.phase) &&
+            organizationAdmin ? (
+            <WorkflowVmProviderSettingsLink waiting={state.phase} />
           ) : state.state === "unavailable" ? (
             (savedResultsAction ??
             (runDetailsFallback ? (

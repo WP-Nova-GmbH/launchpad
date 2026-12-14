@@ -1,6 +1,7 @@
 import { ThreadHistoryArchiveManifest } from "./threadHistory.ts";
 import { ThreadMoveFailureDiagnostic, ThreadMoveProgressSnapshot } from "./threadMoveProgress.ts";
-import { CodexConversationManifest } from "./codexConversation.ts";
+import { NativeConversationManifest } from "./claudeConversation.ts";
+import { NativeThreadId } from "./codexConversation.ts";
 import { AuthSessionUser } from "./auth.ts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -426,9 +427,9 @@ export const ThreadNativeCheckpointArchiveManifest = Schema.Struct({
   sourceSequence: NonNegativeInt,
   nativeManifestSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
   archiveSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
-  native: CodexConversationManifest,
+  native: NativeConversationManifest,
   recoveryHistory: Schema.optionalKey(ThreadHistoryArchiveManifest),
-  directories: Schema.Array(Schema.Literals(["files", "native-rollouts"])).check(
+  directories: Schema.Array(Schema.Literals(["files", "native-rollouts", "sidecar"])).check(
     Schema.isMaxLength(2),
   ),
 });
@@ -444,7 +445,7 @@ export const ThreadNativeCheckpointPublicationReceipt = Schema.Struct({
   sourceEnvironmentId: TrimmedNonEmptyString,
   generation: PositiveInt,
   sourceSequence: NonNegativeInt,
-  nativeThreadId: CodexConversationManifest.fields.threadId,
+  nativeThreadId: NativeThreadId,
   recoveryHistory: Schema.optionalKey(Schema.NullOr(ThreadHistoryArchiveManifest)),
   nativeManifestSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),
   archiveSha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u)),

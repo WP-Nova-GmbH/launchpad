@@ -347,9 +347,19 @@ it.effect("pauses at a Conversation question as an agent checkpoint, not before 
   }).pipe(Effect.provide(Layer.mergeAll(SqlitePersistenceMemory, NodeServices.layer))),
 );
 
-it.effect.each(["finished", "unfinished"] as const)(
-  "cold activation preserves the native ownership requirements for a %s workflow",
-  (state) =>
+const retainedCursor = {
+  codex: '{"threadId":"retained-native","resumePolicy":"require-existing"}',
+  claudeAgent: '{"threadId":"restored-thread","resume":"retained-native"}',
+};
+
+it.effect.each([
+  ["finished", "codex"],
+  ["unfinished", "codex"],
+  ["finished", "claudeAgent"],
+  ["unfinished", "claudeAgent"],
+] as const)(
+  "cold activation preserves the native ownership requirements for a %s %s workflow",
+  ([state, provider]) =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const fences = makeThreadExecutionFence(sql);
@@ -378,8 +388,8 @@ it.effect.each(["finished", "unfinished"] as const)(
         ...original,
         runtime: { kind: "vm", ...binding },
         providerContinuation: {
-          driver: ProviderDriverKind.make("codex"),
-          continuationKey: "codex:managed",
+          driver: ProviderDriverKind.make(provider),
+          continuationKey: `${provider}:managed`,
         },
         workflow: {
           ...original.workflow,
@@ -425,8 +435,8 @@ it.effect.each(["finished", "unfinished"] as const)(
       yield* sql`INSERT INTO provider_session_runtime
         (thread_id,provider_name,provider_instance_id,adapter_key,runtime_mode,status,
           last_seen_at,resume_cursor_json,runtime_payload_json)
-        VALUES (${restore.threadId},'codex','codex','codex','full-access','stopped',
-          ${run.createdAt},'{"threadId":"retained-native","resumePolicy":"require-existing"}',
+        VALUES (${restore.threadId},${provider},${provider},${provider},'full-access','stopped',
+          ${run.createdAt},${retainedCursor[provider]},
           '{"stoppedRuntimeEventsDrained":true}')`;
       const workflowCheckpoint = {
         jobId: run.jobId,

@@ -18,6 +18,11 @@ MAX_ROLLOUT = 64 * 1024 * 1024
 MAX_CONVERSATION_FILES = 256
 MAX_CONVERSATION_ENTRIES = 8192
 CODEX_HOME = "/home/launchpad-workflow/.codex"
+CLAUDE_HOME = "/home/launchpad-workflow/.claude"
+CLAUDE_SIDECAR_NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}")
+CLAUDE_FILE_LIMIT = 64 * 1024 * 1024
+CLAUDE_TOTAL_LIMIT = 256 * 1024 * 1024
+CLAUDE_FILE_COUNT = 256
 INSTALLED_READER = "/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py"
 WORKFLOW_GIT = "/opt/launchpad/bin/launchpad-workflow-git"
 NATIVE_ID = re.compile(rb"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\n?")
@@ -310,6 +315,76 @@ def list_conversation_files(root, owner, native_id):
     return sorted(paths)
 
 
+def list_claude_conversation_files(root, owner, session_id):
+    info = entry_info(root, "projects")
+    if info is None:
+        return []
+    projects = checked_open(root, "projects", info, DIRECTORY_FLAGS, owner)
+    paths, sizes, entries = [], [], 0
+
+    def add(directory, name, relative):
+        info = entry_info(directory, name)
+        if (info is None or not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_nlink != 1
+                or info.st_size > CLAUDE_FILE_LIMIT):
+            raise ValueError("Invalid conversation file")
+        paths.append(relative)
+        sizes.append(info.st_size)
+        if len(paths) > CLAUDE_FILE_COUNT or sum(sizes) > CLAUDE_TOTAL_LIMIT:
+            raise ValueError("Native history exceeds its export limit")
+
+    def walk(directory, prefix, depth):
+        nonlocal entries
+        for name in sorted(os.listdir(directory)):
+            entries += 1
+            if entries > MAX_CONVERSATION_ENTRIES or not CLAUDE_SIDECAR_NAME.fullmatch(name):
+                raise ValueError("Invalid conversation sidecar")
+            info = entry_info(directory, name)
+            if info is not None and stat.S_ISDIR(info.st_mode) and depth < 3:
+                fd = checked_open(directory, name, info, DIRECTORY_FLAGS, owner)
+                try:
+                    walk(fd, prefix + "/" + name, depth + 1)
+                finally:
+                    os.close(fd)
+            else:
+                add(directory, name, prefix + "/" + name)
+
+    try:
+        matches = []
+        for project in sorted(os.listdir(projects)):
+            entries += 1
+            if entries > MAX_CONVERSATION_ENTRIES:
+                raise ValueError("Too many conversation storage entries")
+            project_info = entry_info(projects, project)
+            if project_info is None or not stat.S_ISDIR(project_info.st_mode):
+                continue
+            fd = checked_open(projects, project, project_info, DIRECTORY_FLAGS, owner)
+            if entry_info(fd, session_id + ".jsonl") is None:
+                os.close(fd)
+            else:
+                matches.append((project, fd))
+        try:
+            if len(matches) > 1:
+                raise ValueError("More than one copy of the native conversation exists")
+            for project, fd in matches:
+                prefix = "projects/" + project
+                add(fd, session_id + ".jsonl", prefix + "/" + session_id + ".jsonl")
+                sidecar = entry_info(fd, session_id)
+                if sidecar is not None:
+                    sidecar_fd = checked_open(fd, session_id, sidecar, DIRECTORY_FLAGS, owner)
+                    try:
+                        walk(sidecar_fd, prefix + "/" + session_id, 0)
+                    finally:
+                        os.close(sidecar_fd)
+        finally:
+            for _, fd in matches:
+                os.close(fd)
+    finally:
+        os.close(projects)
+    if len(os.fsencode("\0".join(paths))) > MAX_PATH_LIST:
+        raise ValueError("Conversation paths exceed their limit")
+    return paths
+
+
 def main(mode, source, out):
     root = os.open(b".", DIRECTORY_FLAGS)
     try:
@@ -329,9 +404,10 @@ def main(mode, source, out):
             stream_paths(root, owner, path.decode("utf-8"), out)
         elif mode == "conversation-files":
             native_id = source.read(38)
-            if os.getcwd() != CODEX_HOME or not NATIVE_ID.fullmatch(native_id):
+            if os.getcwd() not in (CODEX_HOME, CLAUDE_HOME) or not NATIVE_ID.fullmatch(native_id):
                 raise ValueError("Invalid native conversation lookup")
-            paths = list_conversation_files(root, owner, native_id.rstrip(b"\n").decode("ascii"))
+            listing = list_conversation_files if os.getcwd() == CODEX_HOME else list_claude_conversation_files
+            paths = listing(root, owner, native_id.rstrip(b"\n").decode("ascii"))
             out.write(json.dumps(paths, ensure_ascii=False).encode("utf-8"))
         else:
             raise ValueError("Unknown checkpoint read")

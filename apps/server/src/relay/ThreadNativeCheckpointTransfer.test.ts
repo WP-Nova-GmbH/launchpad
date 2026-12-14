@@ -8,6 +8,7 @@ import * as Layer from "effect/Layer";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import * as Schema from "effect/Schema";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
+import { nativeConversationId } from "@t3tools/contracts/relay";
 import {
   exportCodexConversation,
   importCodexConversation,
@@ -21,9 +22,12 @@ import {
   materializeNativeCheckpoint,
 } from "./ThreadNativeCheckpointTransfer.ts";
 import { packThreadTransferArchiveV2 } from "./ThreadTransferChunks.ts";
+import { exportClaudeConversation } from "../provider/Drivers/ClaudeConversationTransfer.ts";
+import { canonicalClaudeCwd, claudeProjectDirName } from "../provider/Drivers/ClaudeProjectDir.ts";
 
 const nativeId = "01900000-0000-7000-8000-000000000001";
 const version = "0.159.3";
+const claudeSessionId = "2222aaaa-3333-4444-8555-666677778888";
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const fixture = Effect.fnUntraced(function* (graph = false) {
   const fs = yield* FileSystem.FileSystem,
@@ -437,7 +441,7 @@ it.effect(
           transferManifestSha256: packed.manifest.transferManifestSha256,
           expected: packed.header,
         });
-        expect(recovered.header.native.threadId).toBe(nativeId);
+        expect(nativeConversationId(recovered.header.native)).toBe(nativeId);
         expect(point?.archiveSha256).toBe(f.point.archiveSha256);
         yield* Effect.flip(
           materializeNativeCheckpoint({
@@ -452,4 +456,102 @@ it.effect(
         expect(yield* f.store.get("portable", 1, "turn-1")).toEqual(f.point);
       }),
     ),
+);
+
+const claudeSessionFixture = Effect.fnUntraced(function* () {
+  const fs = yield* FileSystem.FileSystem,
+    path = yield* Path.Path;
+  const root = yield* fs.realPath(
+    yield* fs.makeTempDirectoryScoped({ prefix: "claude-checkpoint-" }),
+  );
+  const cwd = path.join(root, "workspace");
+  yield* fs.makeDirectory(cwd);
+  const environment = { CLAUDE_CONFIG_DIR: path.join(root, "config"), HOME: root };
+  const project = path.join(
+    environment.CLAUDE_CONFIG_DIR,
+    "projects",
+    claudeProjectDirName(yield* canonicalClaudeCwd(cwd), {}),
+  );
+  yield* fs.makeDirectory(path.join(project, claudeSessionId, "subagents"), { recursive: true });
+  const record = (uuid: string, type: string) =>
+    encode({ type, uuid, sessionId: claudeSessionId, cwd, message: { role: type } }) + "\n";
+  yield* fs.writeFileString(
+    path.join(project, `${claudeSessionId}.jsonl`),
+    record("u1", "user") + record("a1", "assistant"),
+  );
+  yield* fs.writeFileString(
+    path.join(project, claudeSessionId, "subagents", "agent-1.jsonl"),
+    "{}\n",
+  );
+  return { fs, path, root, cwd, environment };
+});
+
+it.effect("a settled Claude session publishes and reconstructs its native checkpoint", () =>
+  run(
+    Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const { fs, path, root, cwd, environment } = yield* claudeSessionFixture();
+      yield* sql`INSERT INTO thread_execution_fences
+        (thread_id, relay_url, environment_id, project_id, generation, operation_id, phase)
+        VALUES ('claude', 'https://relay.invalid', 'source', 'project', 1, 'enroll', 'active')`;
+      const store = makeThreadNativeCheckpoint(sql);
+      const point = yield* store.capture(
+        { threadId: "claude", turnId: "turn-1", artifactRoot: path.join(root, "outbox") },
+        (artifactRoot) =>
+          exportClaudeConversation({
+            environment,
+            sessionId: claudeSessionId,
+            sourceCwd: cwd,
+            resumeCursor: { threadId: "claude", resume: claudeSessionId },
+            artifactRoot,
+            readHistory: () => Effect.succeed([{ uuid: "u1" }, { uuid: "a1" }]),
+          }).pipe(
+            Effect.map((archive) => ({
+              directory: archive.directory,
+              nativeThreadId: archive.manifest.sessionId,
+            })),
+          ),
+      );
+      const packed = yield* makeThreadNativeCheckpointTransfer(sql).pack({
+        threadId: "claude",
+        generation: 1,
+        turnId: "turn-1",
+        sourceEnvironmentId: "source",
+        scratchRoot: path.join(root, "packing"),
+        chunkSizeBytes: 128,
+      });
+      expect(packed.header.native.format).toBe("claude-session-v1");
+      const published = yield* store.markPublished({
+        ...packed.header,
+        nativeThreadId: claudeSessionId,
+        manifestArtifactId: packed.artifactId,
+        manifestSha256: packed.sha256,
+      });
+      expect(published?.publishedArtifactId).toBe(packed.artifactId);
+      const restored = yield* materializeNativeCheckpoint({
+        manifest: packed.manifest,
+        chunkDirectory: packed.directory,
+        destinationRoot: path.join(root, "recovered"),
+        threadId: "claude",
+        operationId: packed.header.operationId,
+        transferManifestSha256: packed.manifest.transferManifestSha256,
+        expected: {
+          threadId: "claude",
+          operationId: packed.header.operationId,
+          turnId: "turn-1",
+          sourceEnvironmentId: "source",
+          generation: 1,
+          sourceSequence: 0,
+        },
+      });
+      expect(yield* digestNativeCheckpointArchive(restored.nativeDirectory)).toBe(
+        point!.archiveSha256,
+      );
+      expect(
+        yield* fs.readFileString(
+          path.join(restored.nativeDirectory, "sidecar", "subagents+agent-1.jsonl"),
+        ),
+      ).toBe("{}\n");
+    }),
+  ),
 );

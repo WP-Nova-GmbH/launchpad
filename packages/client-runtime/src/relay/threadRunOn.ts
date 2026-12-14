@@ -22,11 +22,11 @@ export const threadRunOnText = {
   reconnect: "Reconnect to this thread’s machine before moving it.",
   checkingMachine: "Checking this thread’s machine…",
   syncingQueue: "Syncing this thread’s queue…",
-  codexOnly: "Thread moves currently require Codex.",
+  providerUnsupported: "Thread moves currently require Codex or Claude.",
   updateMachine: "Update Launchpad on this thread’s machine to support queued moves.",
   vmRepositoryUnavailable:
     "The VM’s repository isn’t available yet. Reconnect to its machine and try again.",
-  vmRequiresDefaultCodex: "Private VMs currently require the default Codex provider.",
+  vmRequiresDefaultProvider: "Private VMs run the default Codex or Claude provider.",
   vmAccountPending:
     "Your Codex account choice for the next VM isn’t confirmed yet. Check it under Codex account… before moving.",
   noRelayInBuild: "Launchpad Connect isn’t available in this build of the app.",
@@ -40,8 +40,11 @@ export const threadRunOnText = {
 } as const;
 
 /** Describes the Private VM option wherever a thread can be placed in one. */
-export function privateVmOptionDetail(machineLabel: string | undefined) {
-  return `Its own VM, with a copy of ${machineLabel ? `${machineLabel}’s` : "this"} checkout`;
+export function privateVmOptionDetail(machineLabel: string | undefined, driver?: string) {
+  const detail = `Its own VM, with a copy of ${machineLabel ? `${machineLabel}’s` : "this"} checkout`;
+  return driver === "claudeAgent"
+    ? `${detail}. Runs on your organization’s Claude gateway.`
+    : detail;
 }
 
 /**

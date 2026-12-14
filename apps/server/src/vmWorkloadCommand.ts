@@ -43,6 +43,7 @@ export const workflowVmBaseEnvironment = {
   SHELL: "/bin/bash",
   LANG: "C.UTF-8",
 } as const;
+export const WORKFLOW_VM_CLAUDE_HOME = "/home/launchpad-workflow/.claude";
 
 /** The cgroup helper starts before dropping UID. Keep loader settings out of that exec. */
 export const workflowVmProcessEnvironment = (env: NodeJS.ProcessEnv | undefined) => ({
@@ -319,13 +320,14 @@ export function makeVmWorkloadSpawner(
         args.length === 3 &&
         args[0] === "-IS" &&
         args[1] === "/opt/launchpad/bin/launchpad-workflow-checkpoint-reader.py";
-      const codexHome = cwd === workflowVmBaseEnvironment.CODEX_HOME;
+      const nativeHome =
+        cwd === workflowVmBaseEnvironment.CODEX_HOME || cwd === WORKFLOW_VM_CLAUDE_HOME;
       const conversationFiles = checkpointReader && args[2] === "conversation-files";
-      if (conversationFiles && !codexHome)
-        throw new Error("Workflow native conversation lookup requires the workflow Codex home.");
-      const codexRecoveryRead =
-        codexHome && checkpointReader && (args[2] === "capture" || conversationFiles);
-      if (admission && (!workflow || !(git || codexRecoveryRead) || kind !== "process"))
+      if (conversationFiles && !nativeHome)
+        throw new Error("Workflow native conversation lookup requires a workflow provider home.");
+      const nativeRecoveryRead =
+        nativeHome && checkpointReader && (args[2] === "capture" || conversationFiles);
+      if (admission && (!workflow || !(git || nativeRecoveryRead) || kind !== "process"))
         throw new Error("Workflow VM workload admission is sealed");
       return ChildProcess.make(
         helper,
