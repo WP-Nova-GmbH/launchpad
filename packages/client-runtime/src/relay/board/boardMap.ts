@@ -1,6 +1,5 @@
 import type { BoardStage } from "@t3tools/contracts/boards";
-import { isAutomaticWorkflowStep, type WorkflowStep } from "@t3tools/contracts/workflows";
-import type { BoardDraft } from "./draft.ts";
+import { stepKindOf, type BoardDraft, type StepKind } from "./draft.ts";
 
 type BoardMapSide = "above" | "below";
 
@@ -94,12 +93,14 @@ export function boardRouteLayout(draft: BoardDraft): BoardRouteLayout {
   };
 }
 
-type StepActor = "agent" | "person" | "action";
-
-function actorOf(step: WorkflowStep): StepActor {
-  if (step.kind === "action") return "action";
-  return isAutomaticWorkflowStep(step) ? "agent" : "person";
-}
+const stepActors = {
+  agent: "agent",
+  conversation: "person",
+  input: "person",
+  review: "person",
+  push: "action",
+  open_pull_request: "action",
+} as const satisfies Record<StepKind, "agent" | "person" | "action">;
 
 export const stepStrip = (stage: BoardStage) =>
-  stage.steps.map((step) => ({ stepId: step.id, actor: actorOf(step) }));
+  stage.steps.map((step) => ({ stepId: step.id, actor: stepActors[stepKindOf(step)] }));

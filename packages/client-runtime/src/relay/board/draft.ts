@@ -5,6 +5,7 @@ import {
   type Board,
   type BoardStage,
 } from "@t3tools/contracts/boards";
+import type { WorkflowStep } from "@t3tools/contracts/workflows";
 import * as Equal from "effect/Equal";
 
 export interface BoardDraft {
@@ -31,6 +32,51 @@ const comparedDraft = (draft: BoardDraft) => ({
 export const stageDisplayName = (name: string) => name.trim() || "Untitled stage";
 
 export const stepDisplayName = (title: string) => title.trim() || "Untitled step";
+
+export type StepKind = "agent" | "conversation" | "input" | "review" | "push" | "open_pull_request";
+
+export function stepKindOf(step: WorkflowStep): StepKind {
+  if (step.kind === "action") return step.action === "push" ? "push" : "open_pull_request";
+  if (step.kind === "agent" && step.conversation) return "conversation";
+  return step.kind;
+}
+
+export function newStep(kind: StepKind, id: string): WorkflowStep {
+  if (kind === "push" || kind === "open_pull_request")
+    return {
+      id,
+      kind: "action",
+      title: kind === "push" ? "Push branch" : "Open PR",
+      action: kind === "push" ? "push" : "open_pull_request",
+    };
+  if (kind === "agent")
+    return {
+      id,
+      kind,
+      title: "Agent",
+      instruction: "Implement the requested change and verify it.",
+      modelSelection: null,
+    };
+  if (kind === "conversation")
+    return {
+      id,
+      kind: "agent",
+      title: "Conversation",
+      instruction:
+        "Interview the person about this issue until you both share a clear understanding of what to build.",
+      modelSelection: null,
+      conversation: { role: "member" },
+    };
+  if (kind === "input")
+    return {
+      id,
+      kind,
+      title: "Human input",
+      question: "What should the agent know before continuing?",
+      role: "member",
+    };
+  return { id, kind, title: "Review changes", role: "maintainer" };
+}
 
 export const sameBoardDraft = (left: BoardDraft, right: BoardDraft) =>
   Equal.equals(comparedDraft(left), comparedDraft(right));

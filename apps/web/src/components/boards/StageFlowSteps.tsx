@@ -8,28 +8,26 @@ import {
   verticalListSortingStrategy,
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { stepDisplayName } from "@t3tools/client-runtime/relay/board";
-import {
-  isAutomaticWorkflowStep,
-  WORKFLOW_MAX_STEPS,
-  workflowZones,
-  type WorkflowStep,
-} from "@t3tools/contracts/workflows";
+import { stepDisplayName, stepKindOf, type StepKind } from "@t3tools/client-runtime/relay/board";
+import { WORKFLOW_MAX_STEPS, workflowZones, type WorkflowStep } from "@t3tools/contracts/workflows";
 import { GripVerticalIcon, TriangleAlertIcon } from "lucide-react";
 import { Fragment, useId, type ReactNode } from "react";
 import type { useWorkflowEditorModels } from "../workflows/WorkflowStepEditor";
 import styles from "./stageFlow.module.css";
-import { StageInsertMenu, stepKindIcons, stepKindOf } from "./StageInsertMenu";
-import type { StepKind } from "./stageSteps";
+import { StageInsertMenu, stepKindIcons } from "./StageInsertMenu";
 
 type Models = ReturnType<typeof useWorkflowEditorModels>;
 
 const zoneLabels = { agent: "Agent works", review: "You review", answer: "You answer" } as const;
 
-function zoneKind(step: WorkflowStep) {
-  if (isAutomaticWorkflowStep(step)) return "agent";
-  return step.kind === "review" ? "review" : "answer";
-}
+const zoneKinds = {
+  agent: "agent",
+  conversation: "answer",
+  input: "answer",
+  review: "review",
+  push: "agent",
+  open_pull_request: "agent",
+} as const satisfies Record<StepKind, keyof typeof zoneLabels>;
 
 const people = (role: "member" | "maintainer") =>
   role === "member" ? "repository members" : "maintainers";
@@ -204,7 +202,7 @@ function FlowZones({
     const [first] = zone;
     const last = zone.at(-1);
     if (!first || !last) return null;
-    const kind = zoneKind(first);
+    const kind = zoneKinds[stepKindOf(first)];
     return (
       <Fragment key={first.id}>
         <section className={styles.zone} data-kind={kind} aria-label={zoneLabels[kind]}>

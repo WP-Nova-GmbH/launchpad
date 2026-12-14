@@ -5,6 +5,7 @@ import {
   boardDraftProblem,
   boardDraftOf,
   moveStage,
+  newStep,
   nextStageName,
   normalizedBoardDraft,
   placeStage,
@@ -16,6 +17,8 @@ import {
   setLandingStage,
   setStageRoutes,
   setStageSteps,
+  stepKindOf,
+  type StepKind,
 } from "./draft.ts";
 import { agentStep, stage, testBoard } from "./testBoard.ts";
 
@@ -190,5 +193,17 @@ describe("board draft", () => {
     expect(sameBoardDraft(draft, boardDraftOf(testBoard(draft.stages)))).toBe(true);
     expect(sameBoardDraft(draft, renameStage(draft, "todo", "Backlog"))).toBe(false);
     expect(sameBoardDraft(draft, setBaseBranch(draft, "main"))).toBe(false);
+  });
+
+  it("reads back the kind every new step was made as", () => {
+    const kinds: ReadonlyArray<StepKind> = [
+      "agent",
+      "conversation",
+      "input",
+      "review",
+      "push",
+      "open_pull_request",
+    ];
+    expect(kinds.map((kind) => stepKindOf(newStep(kind, kind)))).toEqual(kinds);
   });
 });

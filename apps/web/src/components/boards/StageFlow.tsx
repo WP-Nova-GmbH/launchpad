@@ -1,9 +1,11 @@
 import {
   describeStage,
   renameStage,
+  newStep,
   setStageSteps,
   stageDisplayName,
   type BoardDraftProblem,
+  type StepKind,
 } from "@t3tools/client-runtime/relay/board";
 import { BOARD_STAGE_DESCRIPTION_LIMIT, type BoardStage } from "@t3tools/contracts/boards";
 import {
@@ -25,7 +27,7 @@ import { stageField, stepField } from "./fieldKeys";
 import styles from "./stageFlow.module.css";
 import { StageExits } from "./StageExits";
 import { FlowSteps } from "./StageFlowSteps";
-import { newStep, stageDefinition, type StepKind } from "./stageSteps";
+import { stageDefinition } from "./stageSteps";
 import type { RegisterField } from "./useFieldFocus";
 import type { VmModels } from "./vmModels";
 

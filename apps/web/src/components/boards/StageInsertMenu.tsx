@@ -1,4 +1,4 @@
-import { stepDisplayName } from "@t3tools/client-runtime/relay/board";
+import { stepDisplayName, type StepKind } from "@t3tools/client-runtime/relay/board";
 import { workflowPublishingPrerequisites, type WorkflowStep } from "@t3tools/contracts/workflows";
 import {
   AlertCircleIcon,
@@ -15,7 +15,7 @@ import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import styles from "./stageFlow.module.css";
-import { stepKinds, type StepKind } from "./stageSteps";
+import { stepKinds } from "./stageSteps";
 
 export const stepKindIcons = {
   agent: BotIcon,
@@ -25,12 +25,6 @@ export const stepKindIcons = {
   push: UploadIcon,
   open_pull_request: PullRequestGlyph.pullRequest,
 } satisfies Record<StepKind, unknown>;
-
-export function stepKindOf(step: WorkflowStep): StepKind {
-  if (step.kind === "action") return step.action === "push" ? "push" : "open_pull_request";
-  if (step.kind === "agent" && step.conversation) return "conversation";
-  return step.kind;
-}
 
 function insertAdvisory(kind: StepKind, steps: ReadonlyArray<WorkflowStep>, index: number) {
   const { agent, push } = workflowPublishingPrerequisites(steps, index);
