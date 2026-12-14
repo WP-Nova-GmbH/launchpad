@@ -231,11 +231,11 @@ repository under [Workflow sources](#workflow-sources). A card closes when its i
 canceled, archived, moved to another team, or loses an intake label. Closed cards are listed
 under **Done**, below the stages.
 
-Drag a card to another stage or use **Move to…**. Moving a card whose job is still running, or
-waits on a Review or Input, cancels that work after you confirm. A card stops when its job fails
-or is cancelled, when the agent gives no usable route, or after being sent back too many times.
-Move it or choose **Run this stage again**. Each card shows its recent moves and whether an agent
-or a person made them.
+Drag a card to another stage or choose **Move to** in its menu. Moving a card whose job is still
+running, or waits on a Review or Input, cancels that work after you confirm. A card stops when its
+job fails or is cancelled, when the agent gives no usable route, or after being sent back too many
+times. Move it or choose **Run this stage again**. Each card shows its recent moves and whether an
+agent or a person made them.
 
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
 to see its stage history, handoff notes, branch and pull request, and to continue its
