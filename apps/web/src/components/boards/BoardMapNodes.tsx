@@ -1,11 +1,6 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import {
-  addStage,
-  intakeStatus,
-  stageDisplayName,
-  stepStrip,
-} from "@t3tools/client-runtime/relay/board";
+import { intakeStatus, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
 import {
   BOARD_MAX_STAGES,
   type Board,
@@ -14,11 +9,15 @@ import {
 } from "@t3tools/contracts/boards";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useId } from "react";
-import { randomUUID } from "../../lib/utils";
 import { LinearIcon } from "../Icons";
 import { Badge } from "../ui/badge";
 import styles from "./boardMap.module.css";
-import { BoardMapStageMenu, cardCount, type StageMenuProps } from "./BoardMapStageMenu";
+import {
+  addStageAndFocus,
+  BoardMapStageMenu,
+  cardCount,
+  type StageMenuProps,
+} from "./BoardMapStageMenu";
 import { ADD_STAGE_FIELD, stageField } from "./fieldKeys";
 
 export const NODE_WIDTH = 152;
@@ -238,11 +237,7 @@ export function AddStageNode({
         className={styles.add}
         disabled={disabled || full}
         ref={(node) => registerField(ADD_STAGE_FIELD, node)}
-        onClick={() => {
-          const stageId = randomUUID();
-          onChange(addStage(draft, stageId));
-          void onSelect(stageId).then(() => requestFocus(stageField(stageId, "select")));
-        }}
+        onClick={() => addStageAndFocus({ draft, requestFocus, onSelect, onChange })}
       >
         <PlusIcon aria-hidden />
         Add stage

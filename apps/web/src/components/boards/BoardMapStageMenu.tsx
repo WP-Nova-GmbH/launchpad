@@ -31,18 +31,26 @@ export type StageMenuProps = StageEdit & {
   onSelect: (stageId: string) => Promise<void>;
 };
 
-function stageMenuActions(
-  stageId: string,
-  { draft, selected, requestFocus, onSelect, onChange }: StageMenuProps,
+export function addStageAndFocus(
+  {
+    draft,
+    requestFocus,
+    onSelect,
+    onChange,
+  }: Pick<StageMenuProps, "draft" | "requestFocus" | "onSelect" | "onChange">,
+  afterStageId?: string,
 ) {
+  const stageId = randomUUID();
+  onChange(addStage(draft, stageId, afterStageId));
+  void onSelect(stageId).then(() => requestFocus(stageField(stageId, "select")));
+}
+
+function stageMenuActions(stageId: string, props: StageMenuProps) {
+  const { draft, selected, requestFocus, onSelect, onChange } = props;
   const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
   return {
     move: (offset: -1 | 1) => onChange(moveStage(draft, stageId, offset)),
-    addAfter: () => {
-      const added = randomUUID();
-      onChange(addStage(draft, added, stageId));
-      void onSelect(added).then(() => requestFocus(stageField(added, "select")));
-    },
+    addAfter: () => addStageAndFocus(props, stageId),
     remove: () => {
       const neighbours = [draft.stages[index + 1], draft.stages[index - 1]].flatMap((entry) =>
         entry ? [entry.stageId] : [],
