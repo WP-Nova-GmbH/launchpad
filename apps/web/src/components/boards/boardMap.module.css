@@ -246,18 +246,24 @@
 
 .strip span {
   flex: 1;
+}
+
+.strip span,
+.swatch[data-actor] {
   height: 6px;
   border-radius: 3px;
   background: var(--muted-foreground);
   opacity: 0.5;
 }
 
-.strip span[data-actor="agent"] {
+.strip span[data-actor="agent"],
+.swatch[data-actor="agent"] {
   background: var(--primary);
   opacity: 0.75;
 }
 
-.strip span[data-actor="person"] {
+.strip span[data-actor="person"],
+.swatch[data-actor="person"] {
   background: var(--warning);
   opacity: 1;
 }
@@ -288,4 +294,9 @@
 
 .swatch[data-kind="person"] {
   border-top: 2px dashed var(--warning);
+}
+
+.swatch[data-actor] {
+  width: 14px;
+  border-top: none;
 }

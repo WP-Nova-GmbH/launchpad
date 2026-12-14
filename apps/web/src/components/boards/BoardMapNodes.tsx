@@ -33,6 +33,14 @@ type StageFacts = {
   readonly problem: boolean;
 };
 
+const STEP_ACTORS = { agent: "Agent", person: "Person", action: "Push or PR" } as const;
+
+function stepActorSummary(stage: BoardStage) {
+  const strip = stepStrip(stage);
+  if (strip.length === 0) return null;
+  return `Steps: ${strip.map(({ actor }) => STEP_ACTORS[actor]).join(", ")}.`;
+}
+
 function routeSummary(stage: BoardStage, names: ReadonlyMap<string, string>) {
   if (stage.steps.length === 0) return "Holding stage: people move cards on from here.";
   if (stage.routes.length === 0) return "No routes yet.";
@@ -47,6 +55,7 @@ export function stageDescription(
 ) {
   return [
     facts.landing ? "Landing stage." : null,
+    stepActorSummary(stage),
     routeSummary(stage, names),
     `${cardCount(facts.count)}.`,
     facts.problem ? "Needs a fix before saving." : null,
@@ -251,6 +260,12 @@ export function MapLegend() {
         <span className={styles.swatch} data-kind="person" />
         Moved by a person
       </span>
+      {Object.entries(STEP_ACTORS).map(([actor, label]) => (
+        <span key={actor}>
+          <span className={styles.swatch} data-actor={actor} />
+          {label} step
+        </span>
+      ))}
     </div>
   );
 }
