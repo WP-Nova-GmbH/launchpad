@@ -44,3 +44,8 @@ declare module "@tanstack/react-router" {
 }
 
 export const cardOpenedOnBoard = { cardOpenedOnBoard: true } as const;
+
+export function openCardNavigation(openCardId: string | undefined, openedOnBoard: boolean) {
+  if (openCardId === undefined) return { replace: false, state: cardOpenedOnBoard };
+  return { replace: true, ...(openedOnBoard ? { state: cardOpenedOnBoard } : {}) };
+}

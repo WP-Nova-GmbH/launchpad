@@ -31,7 +31,7 @@ import {
   useClosedCards,
   type ClosedCardsPager,
 } from "./ClosedCards";
-import { cardOpenedOnBoard } from "./boardNavigation";
+import { openCardNavigation } from "./boardNavigation";
 import { NoBoard } from "./CreateBoard";
 import { EarlierRuns } from "./EarlierRuns";
 import {
@@ -80,7 +80,7 @@ function useBoardRoute(
       ...(hash ? { hash, hashScrollIntoView: false } : {}),
     });
   const openCard = (card: { readonly cardId: string }) =>
-    go({ cardId: card.cardId }, { state: cardOpenedOnBoard });
+    go({ cardId: card.cardId }, openCardNavigation(search.cardId, openedOnBoard));
   const closeCard = () =>
     openedOnBoard && router.history.canGoBack()
       ? router.history.back()
