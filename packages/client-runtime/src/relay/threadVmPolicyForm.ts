@@ -24,7 +24,8 @@ export const THREAD_VM_POLICY_FIELDS = [
   {
     key: "backupIntervalMinutes",
     label: "Backup interval in minutes",
-    description: "Keep the last verified disk while a new backup is prepared.",
+    description:
+      "Skip VMs with no activity since their last backup. Keep the last verified disk while a new backup is prepared.",
     min: 1,
   },
   {

@@ -25,10 +25,13 @@ const fixture = Effect.fnUntraced(function* () {
     yield* f.complete(id);
     yield* f.source.confirmActivation({ ...f.owner, operationId: id });
   });
+  const intervalElapsed = (id: string) =>
+    f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 hour'
+      WHERE operation_id=${id}`;
   const pauseDue = makeThreadVmPauseStore(f.sql)
     .reserveIdle(f.hostId)
     .pipe(Effect.map((allocationId) => allocationId === f.input.allocationId));
-  return { ...f, activity, finish, check, backUp, pauseDue };
+  return { ...f, activity, finish, check, backUp, intervalElapsed, pauseDue };
 });
 
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
@@ -82,6 +85,31 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               expect(yield* f.pauseDue).toBe(false);
             }),
           ),
+      );
+      it.effect("a VM idle since its last backup gets no new periodic backup", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture(),
+              id = yield* f.enqueue;
+            yield* f.backUp(id);
+            yield* f.check("idle");
+            yield* f.intervalElapsed(id);
+            expect(yield* f.backup.enqueueDue(f.hostId)).toBeNull();
+          }),
+        ),
+      );
+      it.effect("work after the last backup makes the next periodic backup due", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture(),
+              id = yield* f.enqueue;
+            yield* f.backUp(id);
+            yield* f.work;
+            yield* f.check("idle");
+            yield* f.intervalElapsed(id);
+            expect(yield* f.backup.enqueueDue(f.hostId)).toBeTypeOf("string");
+          }),
+        ),
       );
     });
   },

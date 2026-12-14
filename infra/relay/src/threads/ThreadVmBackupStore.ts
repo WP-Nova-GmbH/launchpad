@@ -85,6 +85,9 @@ export function makeThreadVmBackupStore(sql: PgClient) {
           AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_backups x
             WHERE x.allocation_id = a.allocation_id AND x.phase = 'verified' AND x.native_capture_receipt IS NOT NULL
               AND x.verified_at > clock_timestamp() - make_interval(mins => policy.backup_interval_minutes))
+          AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_backups x
+            WHERE x.allocation_id = a.allocation_id AND x.phase = 'verified' AND x.native_capture_receipt IS NOT NULL
+              AND v.idle_since <= x.created_at)
         ORDER BY a.allocation_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
         if (!candidate) return null;
         // Deletion and manual power changes hold the allocation row. Recheck it

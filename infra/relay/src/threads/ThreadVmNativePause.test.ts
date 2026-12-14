@@ -460,7 +460,8 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                     f.hostId,
                   );
                   expect(yield* resume.runOne()).toBe(true);
-                  yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp(),idle_since=clock_timestamp()-interval '10 days' WHERE allocation_id=${f.input.allocationId}`;
+                  const idleFor = successor === "backup" ? "0 seconds" : "10 days";
+                  yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp(),idle_since=clock_timestamp()-${idleFor}::interval WHERE allocation_id=${f.input.allocationId}`;
                   yield* f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 day' WHERE allocation_id=${f.input.allocationId}`;
                   expect(yield* f.backup.enqueueDue(f.hostId)).toBeNull();
                   yield* Effect.flip(f.store.begin(f.input));

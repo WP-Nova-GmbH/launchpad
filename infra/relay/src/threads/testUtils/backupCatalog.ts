@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import { CommandId, ThreadId } from "@t3tools/contracts";
 import { makeThreadVmBackupSourceStore } from "../ThreadVmBackupSourceStore.ts";
 import { makeThreadNativeCheckpointStore } from "../ThreadNativeCheckpointStore.ts";
+import { makeThreadVmActivityStore } from "../ThreadVmActivityStore.ts";
 import { finalSaveCatalogFixture } from "./finalSaveCatalog.ts";
 import { laterAttachmentCheckpoint } from "./attachmentCheckpointCatalog.ts";
 
@@ -12,8 +13,10 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
   const source = makeThreadVmBackupSourceStore(f.sql, f.objects),
     natives = makeThreadNativeCheckpointStore(f.sql, f.objects);
   let offset = 0;
+  const work = makeThreadVmActivityStore(f.sql).recordWork(f.input.allocationId);
   const enqueue = Effect.gen(function* () {
-    yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp() WHERE allocation_id=${f.input.allocationId}`;
+    yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp(),
+      idle_since=COALESCE(idle_since,clock_timestamp()) WHERE allocation_id=${f.input.allocationId}`;
     const operationId = (yield* f.backup.enqueueDue(f.hostId))!;
     expect(operationId).toBeTypeOf("string");
     return operationId;
@@ -75,6 +78,7 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
     finalFreeze: f.freeze,
     source,
     natives,
+    work,
     enqueue,
     freeze,
     complete,
