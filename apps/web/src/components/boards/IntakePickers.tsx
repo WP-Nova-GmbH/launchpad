@@ -218,7 +218,7 @@ function InProgressStatus({ pickerProps, form, inProgressName, fields, edit }: I
         {...pickerProps}
         teamId={form.teamId}
         kind="states"
-        label="In Progress status (optional)"
+        label="Set the issue to"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
         selectedName={inProgressName}
