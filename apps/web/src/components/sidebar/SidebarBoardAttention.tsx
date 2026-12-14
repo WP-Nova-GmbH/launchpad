@@ -1,7 +1,7 @@
 import { readBoardAttention, type ManagedRelaySession } from "@t3tools/client-runtime/relay";
 import {
+  attentionCardDetail,
   attentionCardTitle,
-  attentionReason,
   createBoardAttentionStore,
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
@@ -42,6 +42,8 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
     select: (location) => location.state.cardOpenedOnBoard === true,
   });
   const Icon = card.stopReason ? CircleStopIcon : HandIcon;
+  const title = attentionCardTitle(card);
+  const detail = attentionCardDetail(card);
   return (
     <li>
       <Link
@@ -49,6 +51,7 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
         to="/workflows/$repositoryId"
         params={{ repositoryId: card.repositoryId }}
         search={{ cardId: card.cardId }}
+        title={`${title}\n${detail}`}
         {...(onThisBoard ? openCardNavigation(openCardId, openedOnBoard) : {})}
         activeProps={{ className: "bg-sidebar-row-selected" }}
         className="flex min-w-0 items-start gap-2 rounded-md px-2.5 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-ring"
@@ -66,10 +69,8 @@ export function BoardAttentionRow({ card, id }: { card: BoardAttentionCard; id: 
           }
         />
         <span className="min-w-0">
-          <span className="block truncate">{attentionCardTitle(card)}</span>
-          <span className="block truncate text-xs text-sidebar-muted-foreground">
-            {card.repositoryName} · {card.stageName} · {attentionReason(card)}
-          </span>
+          <span className="block truncate">{title}</span>
+          <span className="block truncate text-xs text-sidebar-muted-foreground">{detail}</span>
         </span>
       </Link>
     </li>

@@ -7,8 +7,8 @@ import {
   type ManagedRelaySession,
 } from "@t3tools/client-runtime/relay";
 import {
+  attentionCardDetail,
   attentionCardTitle,
-  attentionReason,
   workflowRunsTitle,
 } from "@t3tools/client-runtime/relay/board";
 import { workflowRunStatus } from "@t3tools/client-runtime/relay/workflow-session";
@@ -124,7 +124,7 @@ function AttentionCardRow(props: {
             sidebar ? "text-drawer-foreground-muted" : "text-foreground-muted",
           )}
         >
-          {card.repositoryName} · {card.stageName} · {attentionReason(card)}
+          {attentionCardDetail(card)}
         </Text>
       </View>
     </Pressable>

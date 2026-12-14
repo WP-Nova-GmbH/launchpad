@@ -80,15 +80,17 @@ export function boardJobState(job: BoardCardJob | null): BoardJobState | null {
 export const cardJobState = (card: Pick<BoardCardSummary, "job" | "stop">) =>
   card.stop ? null : boardJobState(card.job);
 
-export const WAITING_FOR_YOU = "Waiting for you";
+export function jobAttentionAction(status: BoardCardJob["status"] | null) {
+  if (status === "awaiting_review") return "Answer the Review";
+  if (status === "awaiting_input") return "Answer the Input";
+  return "Waiting for you";
+}
 
 export function cardAction(card: Pick<BoardCardSummary, "job" | "stop">) {
   if (card.stop) return "Decide what to do";
   const { job } = card;
   if (!job?.needsAttention || boardJobEnded(job)) return null;
-  if (job.status === "awaiting_review") return "Answer the Review";
-  if (job.status === "awaiting_input") return "Answer the Input";
-  return WAITING_FOR_YOU;
+  return jobAttentionAction(job.status);
 }
 
 export const cardStopLabels: Record<CardStop["reason"], string> = {

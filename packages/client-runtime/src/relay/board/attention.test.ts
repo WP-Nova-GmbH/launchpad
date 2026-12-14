@@ -1,6 +1,7 @@
 import type { BoardAttentionCard } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
 import {
+  attentionCardDetail,
   attentionCardTitle,
   attentionReason,
   groupAttentionCards,
@@ -58,19 +59,27 @@ describe("cards that need a person", () => {
     expect(groupAttentionCards([])).toEqual([]);
   });
 
-  it("names a stop's reason over the job, and what the job waits for otherwise", () => {
+  it("names a stop's reason over the job, and what the job waits for otherwise, as the board does", () => {
     const reason = (
       stopReason: BoardAttentionCard["stopReason"],
       jobStatus: BoardAttentionCard["jobStatus"],
     ) => attentionReason({ stopReason, jobStatus });
-    expect(reason("job_failed", "failed")).toBe("Failed");
-    expect(reason("job_cancelled", null)).toBe("Cancelled");
-    expect(reason("route_invalid", "done")).toBe("Invalid route");
+    expect(reason("job_failed", "failed")).toBe("The stage's job failed");
+    expect(reason("job_cancelled", null)).toBe("The stage's job was cancelled");
+    expect(reason("route_invalid", "done")).toBe("The agent gave no usable route");
     expect(reason("needs_attention", "awaiting_review")).toBe("Sent back too many times");
-    expect(reason(null, "awaiting_review")).toBe("Review waiting");
-    expect(reason(null, "awaiting_input")).toBe("Input waiting");
+    expect(reason(null, "awaiting_review")).toBe("Answer the Review");
+    expect(reason(null, "awaiting_input")).toBe("Answer the Input");
     expect(reason(null, "preparing")).toBe("Waiting for you");
     expect(reason(null, null)).toBe("Waiting for you");
+  });
+
+  it("leads a card's detail with its reason, then where it is", () => {
+    const card = attentionCard("1", "web", "review", "2026-12-04T10:00:00.000Z");
+    expect(attentionCardDetail(card)).toBe("Answer the Review · Web app · Review");
+    expect(attentionCardDetail({ ...card, stopReason: "route_invalid", repositoryName: "" })).toBe(
+      "The agent gave no usable route · Review",
+    );
   });
 
   it("titles a card by whichever of its issue key and title it has", () => {
