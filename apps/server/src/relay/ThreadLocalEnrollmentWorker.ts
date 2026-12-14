@@ -17,6 +17,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { ProviderService } from "../provider/Services/ProviderService.ts";
 import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
+import { threadTransferDriver } from "../provider/ThreadTransferDrivers.ts";
 import { RepositoryIdentityResolver } from "../project/RepositoryIdentityResolver.ts";
 import { TerminalManager } from "../terminal/Manager.ts";
 import type { ThreadHistoryOwner } from "./ThreadHistorySync.ts";
@@ -116,8 +117,9 @@ export const makeThreadLocalEnrollmentWorker = Effect.fn("ThreadLocalEnrollmentW
           !(yield* idle(threadId))
         )
           return false;
-        if ((yield* registry.getInstance(model.instanceId))?.driverKind !== "codex")
-          return yield* fail(threadId, "Portable moves currently require Codex.");
+        const instance = yield* registry.getInstance(model.instanceId);
+        if (!threadTransferDriver(instance?.driverKind ?? ""))
+          return yield* fail(threadId, "Portable moves currently require Codex or Claude.");
         const actorUserId = (head.editedBy ?? head.author)?.userId;
         if (!actorUserId)
           return yield* fail(threadId, "Sign in before moving this private thread.");

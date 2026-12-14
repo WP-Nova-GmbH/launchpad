@@ -1,4 +1,7 @@
-import { ThreadTransferNativeRuntime as NativeRuntime } from "../persistence/ThreadTransferRuntime.ts";
+import {
+  encodeThreadTransferRuntimeRow,
+  ThreadTransferNativeRuntime as NativeRuntime,
+} from "../persistence/ThreadTransferRuntime.ts";
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
 import {
@@ -27,15 +30,6 @@ import { makeThreadTransferAborts } from "./ThreadTransferAbort.ts";
 import { emptyThreadPromptQueue } from "@t3tools/shared/threadPromptQueue";
 import { ThreadHistoryArchiveManifest } from "./ThreadHistoryArchive.ts";
 
-const encodeNativeCursor = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      threadId: Schema.String,
-      resumePolicy: Schema.Literal("require-existing"),
-      portableStateId: Schema.String,
-    }),
-  ),
-);
 const decodeQueue = Schema.decodeEffect(Schema.fromJsonString(ThreadPromptQueue));
 const encodeNative = Schema.encodeEffect(Schema.fromJsonString(Schema.NullOr(NativeRuntime)));
 export const ThreadHistoryBaselineInput = Schema.Struct({
@@ -492,15 +486,15 @@ export function makeThreadHistoryBaseline(
               yield* sql`DELETE FROM provider_session_runtime WHERE thread_id = ${target.threadId}`;
             } else {
               const native = value.nativeRuntime;
-              const cursor = yield* encodeNativeCursor(native);
+              const row = yield* encodeThreadTransferRuntimeRow(target.threadId, native);
               yield* sql`INSERT INTO provider_session_runtime
                 (thread_id, provider_name, provider_instance_id, adapter_key, runtime_mode, status, last_seen_at, resume_cursor_json, runtime_payload_json)
-                SELECT ${target.threadId}, 'codex', ${native.providerInstanceId}, 'codex', runtime_mode, 'stopped', ${value.importedAt}, ${cursor}, NULL
+                SELECT ${target.threadId}, ${row.provider}, ${native.providerInstanceId}, ${row.provider}, runtime_mode, 'stopped', ${value.importedAt}, ${row.cursor}, ${row.payload}
                 FROM projection_threads WHERE thread_id = ${target.threadId}
                 ON CONFLICT(thread_id) DO UPDATE SET provider_name = excluded.provider_name,
                   provider_instance_id = excluded.provider_instance_id, adapter_key = excluded.adapter_key,
                   runtime_mode = excluded.runtime_mode, status = excluded.status, last_seen_at = excluded.last_seen_at,
-                  resume_cursor_json = excluded.resume_cursor_json, runtime_payload_json = NULL`;
+                  resume_cursor_json = excluded.resume_cursor_json, runtime_payload_json = excluded.runtime_payload_json`;
             }
           }
           yield* sql`INSERT INTO thread_transfer_baselines (operation_id, thread_id, generation, manifest_sha256,

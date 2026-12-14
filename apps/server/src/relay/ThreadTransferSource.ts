@@ -22,6 +22,7 @@ import type { OrchestrationEventStoreShape } from "../persistence/Services/Orche
 import { inspectVmWorkloads } from "../vmWorkload.ts";
 import { VmWorkloadTracking } from "../vmWorkloadCommand.ts";
 
+import { threadTransferDriver } from "../provider/ThreadTransferDrivers.ts";
 import { assertThreadVmQueueIdle } from "./ThreadVmQueueActivity.ts";
 
 const decodeQueue = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadPromptQueue));
@@ -92,8 +93,8 @@ export function makeThreadTransferSource(
       provider: string;
       status: string;
     }>`SELECT adapter_key AS provider, status FROM provider_session_runtime WHERE thread_id=${input.threadId}`;
-    if (runtime && (runtime.provider !== "codex" || runtime.status !== "stopped"))
-      return yield* fail("Stop the source Codex session before freezing its native conversation.");
+    if (runtime && (!threadTransferDriver(runtime.provider) || runtime.status !== "stopped"))
+      return yield* fail("Stop the source session before freezing its native conversation.");
     if ((yield* provider.listSessions()).some((session) => session.threadId === input.threadId))
       return yield* fail("The source provider still has a live session.");
     const [settled] = yield* sql<{

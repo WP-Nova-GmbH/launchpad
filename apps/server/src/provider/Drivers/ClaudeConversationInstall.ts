@@ -1,5 +1,5 @@
 import * as NodeCrypto from "node:crypto";
-import { type ClaudeSessionManifest, claudeSidecarArchiveName } from "@t3tools/contracts/relay";
+import { ClaudeSessionManifest, claudeSidecarArchiveName } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -7,25 +7,37 @@ import * as Schema from "effect/Schema";
 import { syncThreadArtifactPath } from "../../relay/ThreadArtifactDurability.ts";
 import {
   ClaudeConversationTransferError,
+  probeClaudeConversation,
   verifyClaudeArchive,
 } from "./ClaudeConversationTransfer.ts";
 import { canonicalClaudeCwd, claudeProjectDirName } from "./ClaudeProjectDir.ts";
-import { claudeConfigDir } from "./ClaudeSessionHistory.ts";
+import { claudeConfigDir, type readClaudeSessionMessages } from "./ClaudeSessionHistory.ts";
 
 const ClaudeInstallReceipt = Schema.Struct({
   sessionId: Schema.String,
   projectDir: Schema.String,
   destinationCwd: Schema.String,
   sha256: Schema.String,
+  claudeVersion: ClaudeSessionManifest.fields.claudeVersion,
+  history: ClaudeSessionManifest.fields.history,
 });
 const receiptCodec = Schema.fromJsonString(ClaudeInstallReceipt);
 const decodeReceipt = Schema.decodeEffect(receiptCodec);
 const encodeReceipt = Schema.encodeEffect(receiptCodec);
 const fail = (message: string) => new ClaudeConversationTransferError({ message });
-const conflict = (message: string) =>
-  new ClaudeConversationTransferError({ message, conflict: true });
 const sha256 = (bytes: Uint8Array | string) =>
   NodeCrypto.createHash("sha256").update(bytes).digest("hex");
+
+const installReceiptPath = (
+  path: Path.Path,
+  input: { readonly stateDir: string; readonly threadId: string; readonly operationId: string },
+) =>
+  path.join(
+    input.stateDir,
+    "claude-transfers",
+    sha256(input.threadId),
+    `${sha256(input.operationId)}.json`,
+  );
 
 const isWithin = (root: string, value: string) => value === root || value.startsWith(`${root}/`);
 
@@ -112,6 +124,37 @@ const listInstalled = Effect.fnUntraced(function* (projectDir: string, sessionId
   return found;
 });
 
+const extendsInstalled = Effect.fnUntraced(function* (
+  projectDir: string,
+  installed: readonly string[],
+  incoming: ReadonlyMap<string, Uint8Array>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const name of installed) {
+    const bytes = incoming.get(name);
+    if (!bytes || !isPrefix(yield* fs.readFile(path.join(projectDir, name)), bytes)) return false;
+  }
+  return true;
+});
+
+const matchesIncoming = Effect.fnUntraced(function* (
+  target: string,
+  incoming: ReadonlyMap<string, Uint8Array>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const [name, bytes] of incoming) {
+    const file = path.join(target, name);
+    if (
+      !(yield* fs.exists(file)) ||
+      !Buffer.from(yield* fs.readFile(file)).equals(Buffer.from(bytes))
+    )
+      return false;
+  }
+  return true;
+});
+
 const planInstall = Effect.fnUntraced(function* (input: {
   readonly projects: string;
   readonly target: string;
@@ -120,31 +163,41 @@ const planInstall = Effect.fnUntraced(function* (input: {
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  let existingInTarget = false;
+  const stale: { readonly projectDir: string; readonly names: readonly string[] }[] = [];
   if (yield* fs.exists(input.projects))
     for (const project of yield* fs.readDirectory(input.projects)) {
       const projectDir = path.join(input.projects, project);
-      const installed = yield* listInstalled(projectDir, input.sessionId);
-      if (installed.length === 0) continue;
-      if (projectDir !== input.target)
-        return yield* conflict("This Claude session already exists for another project here.");
-      existingInTarget = true;
-      for (const name of installed) {
-        const incoming = input.incoming.get(name);
-        if (!incoming || !isPrefix(yield* fs.readFile(path.join(projectDir, name)), incoming))
-          return yield* conflict("A different copy of this Claude session already exists here.");
-      }
+      const names = yield* listInstalled(projectDir, input.sessionId);
+      if (names.length === 0) continue;
+      if (
+        projectDir !== input.target ||
+        !(yield* extendsInstalled(projectDir, names, input.incoming))
+      )
+        stale.push({ projectDir, names });
     }
-  if (!existingInTarget) return "write" as const;
-  for (const [name, bytes] of input.incoming) {
-    const file = path.join(input.target, name);
-    if (
-      !(yield* fs.exists(file)) ||
-      !Buffer.from(yield* fs.readFile(file)).equals(Buffer.from(bytes))
-    )
-      return "write" as const;
-  }
-  return "reuse" as const;
+  return {
+    stale,
+    reuse: stale.length === 0 && (yield* matchesIncoming(input.target, input.incoming)),
+  };
+});
+
+const setAsideInstalled = Effect.fnUntraced(function* (input: {
+  readonly projectDir: string;
+  readonly names: readonly string[];
+  readonly sessionId: string;
+  readonly recoveryDir: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const destination = path.join(input.recoveryDir, path.basename(input.projectDir));
+  for (const name of input.names)
+    yield* writeAtomic(
+      path.join(destination, name),
+      yield* fs.readFile(path.join(input.projectDir, name)),
+    );
+  yield* fs.remove(path.join(input.projectDir, input.sessionId), { recursive: true, force: true });
+  yield* fs.remove(path.join(input.projectDir, `${input.sessionId}.jsonl`), { force: true });
+  yield* syncThreadArtifactPath(input.projectDir);
 });
 
 export const installClaudeConversation = Effect.fn("installClaudeConversation")(function* (input: {
@@ -166,12 +219,7 @@ export const installClaudeConversation = Effect.fn("installClaudeConversation")(
     },
     runtimePayload: { cwd: input.destinationCwd },
   };
-  const receiptPath = path.join(
-    input.stateDir,
-    "claude-transfers",
-    sha256(input.threadId),
-    `${sha256(input.operationId)}.json`,
-  );
+  const receiptPath = installReceiptPath(path, input);
   if (yield* fs.exists(receiptPath)) {
     const receipt = yield* decodeReceipt(yield* fs.readFileString(receiptPath));
     if (
@@ -193,7 +241,13 @@ export const installClaudeConversation = Effect.fn("installClaudeConversation")(
     sessionId: input.manifest.sessionId,
     incoming,
   });
-  if (plan === "write") {
+  for (const copy of plan.stale)
+    yield* setAsideInstalled({
+      ...copy,
+      sessionId: input.manifest.sessionId,
+      recoveryDir: path.join(path.dirname(receiptPath), "recovered", sha256(input.operationId)),
+    });
+  if (!plan.reuse) {
     const main = `${input.manifest.sessionId}.jsonl`;
     for (const [name, bytes] of incoming)
       if (name !== main) yield* writeAtomic(path.join(target, name), bytes);
@@ -204,7 +258,43 @@ export const installClaudeConversation = Effect.fn("installClaudeConversation")(
     projectDir: target,
     destinationCwd: input.destinationCwd,
     sha256: sha256(incoming.get(`${input.manifest.sessionId}.jsonl`)!),
+    claudeVersion: input.manifest.claudeVersion,
+    history: input.manifest.history,
   });
   yield* writeAtomic(receiptPath, new TextEncoder().encode(receipt));
   return result;
 });
+
+export const verifyInstalledClaudeConversation = Effect.fn("verifyInstalledClaudeConversation")(
+  function* (input: {
+    readonly stateDir: string;
+    readonly threadId: string;
+    readonly operationId: string;
+    readonly sessionId: string;
+    readonly destinationCwd: string;
+    readonly environment: NodeJS.ProcessEnv;
+    readonly claudeVersion: string | undefined;
+    readonly readHistory?: typeof readClaudeSessionMessages;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const file = installReceiptPath(path, input);
+    if (!(yield* fs.exists(file)))
+      return yield* fail("The transferred Claude conversation was not installed.");
+    const receipt = yield* decodeReceipt(yield* fs.readFileString(file));
+    if (receipt.sessionId !== input.sessionId || receipt.destinationCwd !== input.destinationCwd)
+      return yield* fail("The installed Claude conversation belongs to another move.");
+    yield* probeClaudeConversation({
+      manifest: receipt,
+      environment: input.environment,
+      destinationCwd: input.destinationCwd,
+      ...(input.readHistory ? { readHistory: input.readHistory } : {}),
+    }).pipe(
+      Effect.mapError((error) =>
+        fail(
+          `${error.message} Source Claude: ${receipt.claudeVersion ?? "unknown"}. Destination Claude: ${input.claudeVersion ?? "unknown"}.`,
+        ),
+      ),
+    );
+  },
+);

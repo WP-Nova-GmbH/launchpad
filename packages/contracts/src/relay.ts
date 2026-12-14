@@ -4182,6 +4182,7 @@ export const RelayThreadMove = Schema.Struct({
   destinationEnvironmentId: EnvironmentId,
   destinationProjectId: ProjectId,
   repositoryCanonicalKeys: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  providerInstanceId: Schema.optionalKey(Schema.Literals(["codex", "claudeAgent"])),
   phase: Schema.Literals([
     "preparing",
     "frozen",

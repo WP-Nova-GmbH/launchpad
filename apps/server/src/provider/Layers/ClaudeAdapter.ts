@@ -127,6 +127,7 @@ import {
   type ProviderAdapterError,
 } from "../Errors.ts";
 import { type ClaudeAdapterShape } from "../Services/ClaudeAdapter.ts";
+import type { ProviderConversationCheckpointInput } from "../Services/ProviderAdapter.ts";
 import { spawnAndCollect } from "../providerSnapshot.ts";
 import { type EventNdjsonLogger, makeEventNdjsonLogger } from "./EventNdjsonLogger.ts";
 const encodeUnknownJsonStringExit = Schema.encodeUnknownExit(Schema.fromJsonString(Schema.Unknown));
@@ -5829,22 +5830,45 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
     yield* Deferred.succeed(pending.answers, answers);
   });
 
+  const refuseCheckpoint = (issue: string) =>
+    new ProviderAdapterValidationError({
+      provider: PROVIDER,
+      operation: "checkpointConversation",
+      issue,
+    });
+
+  const settledCheckpointSource = Effect.fnUntraced(function* (
+    input: ProviderConversationCheckpointInput,
+  ) {
+    const stopped = input.stoppedSource;
+    if (stopped) {
+      const live = sessions.get(input.threadId);
+      if (live && !live.stopped && live.session.status !== "closed")
+        return yield* refuseCheckpoint("Stop the Claude session before saving its conversation.");
+      return {
+        sessionId: stopped.nativeThreadId,
+        sourceCwd: stopped.cwd,
+        resumeCursor: stopped.resumeCursor,
+      };
+    }
+    const context = yield* requireSession(input.threadId);
+    const sessionId = context.resumeSessionId;
+    if (context.turnState || !sessionId || !context.session.cwd)
+      return yield* refuseCheckpoint("Only a settled Claude turn can save its conversation.");
+    yield* updateResumeCursor(context);
+    return {
+      sessionId,
+      sourceCwd: context.session.cwd,
+      resumeCursor: context.session.resumeCursor,
+    };
+  });
+
   const checkpointConversation: NonNullable<ClaudeAdapterShape["checkpointConversation"]> =
     Effect.fn("ClaudeAdapter.checkpointConversation")(function* (input) {
-      const context = yield* requireSession(input.threadId);
-      const sessionId = context.resumeSessionId;
-      if (input.stoppedSource || context.turnState || !sessionId || !context.session.cwd)
-        return yield* new ProviderAdapterValidationError({
-          provider: PROVIDER,
-          operation: "checkpointConversation",
-          issue: "Only a settled Claude turn can save its conversation.",
-        });
-      yield* updateResumeCursor(context);
+      const source = yield* settledCheckpointSource(input);
       const archive = yield* exportClaudeConversation({
         environment: claudeEnvironment,
-        sessionId,
-        sourceCwd: context.session.cwd,
-        resumeCursor: context.session.resumeCursor,
+        ...source,
         artifactRoot: input.artifactRoot,
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),

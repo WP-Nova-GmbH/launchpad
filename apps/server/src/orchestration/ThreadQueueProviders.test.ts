@@ -48,7 +48,7 @@ const validate = (entries: readonly ThreadQueueEntry[], onVm = false, current = 
     { modelSelection: model(current), promptQueue: { ...emptyThreadPromptQueue(), entries } },
     onVm,
     "thread.queue.reorder",
-    (id) => Effect.succeed(id === "custom-codex" || id === "codex"),
+    (id) => Effect.succeed(["custom-codex", "codex", "claudeAgent"].includes(id)),
   );
 
 it.effect("allows ordinary queues without a VM-compatible provider", () =>
@@ -70,6 +70,13 @@ it.effect("validates every effective VM segment, including multiple moves", () =
       );
   }),
 );
+it.effect("admits the default Claude instance into and on a VM", () =>
+  Effect.gen(function* () {
+    yield* validate([vm, prompt("claudeAgent")], false, "claudeAgent");
+    yield* validate([prompt("claudeAgent"), vm, local], true);
+    yield* validate([local, vm], false, "claudeAgent");
+  }),
+);
 it.effect("keeps named Codex transfers and prompts on ordinary environments supported", () =>
   Effect.gen(function* () {
     yield* validate([local, prompt("custom-codex"), local], false, "custom-codex");
@@ -85,9 +92,11 @@ it.effect("rejects named instances before entering or executing on a VM", () =>
       [[vm, prompt("custom-codex")], false, "codex"],
       [[vm, local, prompt("custom-codex"), vm], false, "codex"],
       [[local], true, "custom-codex"],
+      [[vm], false, "claude"],
+      [[vm, prompt("claude")], false, "claudeAgent"],
     ] as const)
       expect((yield* Effect.flip(validate(entries, onVm, current))).detail).toBe(
-        "Private VMs currently require the default Codex provider.",
+        "Private VMs currently require the default Codex or Claude provider.",
       );
   }),
 );

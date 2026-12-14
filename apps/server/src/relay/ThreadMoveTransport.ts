@@ -1,5 +1,6 @@
 import { EnvironmentId, type MessageId, ThreadId } from "@t3tools/contracts";
 import {
+  ClaudeVmGatewayError,
   RelayTenancyConflictError,
   RelayTenancyNotFoundError,
   type RelayThreadMove,
@@ -26,6 +27,11 @@ export class ThreadMoveError extends Schema.TaggedError<ThreadMoveError>()("Thre
 
 const isNotFound = Schema.is(RelayTenancyNotFoundError);
 const isConflict = Schema.is(RelayTenancyConflictError);
+const isClaudeGatewayRefusal = Schema.is(ClaudeVmGatewayError);
+const describeReadyRejection = (error: unknown) =>
+  isClaudeGatewayRefusal(error)
+    ? "Claude for VMs is not connected. Ask an admin to connect it."
+    : undefined;
 
 export function describeThreadMoveAdmissionRejection(error: unknown): string | undefined {
   if (isNotFound(error)) {
@@ -209,8 +215,11 @@ export function makeThreadMoveTransport<E, R>(
         destinationVerifiedCommit?: true;
       },
     ) =>
-      request(owner, (client, params) =>
-        client.threadMoves.ready({ params, payload: { generation: owner.generation, ...input } }),
+      request(
+        owner,
+        (client, params) =>
+          client.threadMoves.ready({ params, payload: { generation: owner.generation, ...input } }),
+        describeReadyRejection,
       ),
     commit: (owner: ThreadMoveOwner) =>
       request(owner, (client, params) =>

@@ -12,6 +12,22 @@ const quotePath = Schema.encodeSync(Schema.fromJsonString(Schema.String));
 export const CLAUDE_VM_EXECUTABLE = "/opt/launchpad/node/bin/claude";
 export const CLAUDE_VM_HOME = "/home/user/.claude";
 
+const VM_MANAGED_ENDPOINT_VARIABLES = new Set([
+  "ANTHROPIC_API_KEY",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_BASE_URL",
+]);
+
+export const resolveClaudeProcessEnvironment = (
+  environment: NodeJS.ProcessEnv,
+  vmWorkloads: boolean,
+): NodeJS.ProcessEnv =>
+  vmWorkloads
+    ? Object.fromEntries(
+        Object.entries(environment).filter(([name]) => !VM_MANAGED_ENDPOINT_VARIABLES.has(name)),
+      )
+    : environment;
+
 export const resolveClaudeInstanceSettings = (
   config: ClaudeSettings,
   enabled: boolean,

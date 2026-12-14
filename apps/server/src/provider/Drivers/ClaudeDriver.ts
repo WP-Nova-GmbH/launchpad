@@ -70,7 +70,11 @@ import {
   makeClaudeContinuationGroupKey,
   resolveClaudeHomePath,
 } from "./ClaudeHome.ts";
-import { makeClaudeEnvironment, resolveClaudeInstanceSettings } from "./ClaudeHome.ts";
+import {
+  makeClaudeEnvironment,
+  resolveClaudeInstanceSettings,
+  resolveClaudeProcessEnvironment,
+} from "./ClaudeHome.ts";
 import { discoverClaudeSkills } from "./ClaudeSkills.ts";
 const decodeClaudeSettings = Schema.decodeSync(ClaudeSettings);
 
@@ -133,20 +137,18 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         driverKind: DRIVER_KIND,
         instanceId,
       });
-      const effectiveConfig = resolveClaudeInstanceSettings(
-        config,
-        enabled,
-        yield* VmWorkloadTracking,
-      );
+      const vmWorkloads = yield* VmWorkloadTracking;
+      const effectiveConfig = resolveClaudeInstanceSettings(config, enabled, vmWorkloads);
       // Claude Code reads `.credentials.json` from CLAUDE_CONFIG_DIR when set
       // and from `~/.claude` otherwise; the organization's sign-in goes
       // wherever this instance will look.
       const configDir = yield* resolveClaudeHomePath(effectiveConfig, inheritedEnv);
-      const { environment: processEnv } = yield* applyOrganizationProviderAccount({
+      const { environment: accountEnv } = yield* applyOrganizationProviderAccount({
         provider: "claudeAgent",
         environment: inheritedEnv,
         authStoreDirectory: configDir,
       });
+      const processEnv = resolveClaudeProcessEnvironment(accountEnv, vmWorkloads);
       // Claude Code loads user-level skills from `<config dir>/skills`, the
       // same root `discoverClaudeSkills` scans for the picker.
       yield* applyOrganizationSkills({
@@ -386,6 +388,7 @@ export const ClaudeDriver: ProviderDriver<ClaudeSettings, ClaudeDriverEnv> = {
         invalidateCaches: Cache.invalidateAll(capabilitiesProbeCache),
         snapshotForCwd,
         adapter,
+        conversationEnvironment: accountAuthEnvironment,
         textGeneration,
         accountAuth,
         accountExport,

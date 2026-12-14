@@ -172,6 +172,21 @@ for (const problem of [
     ),
   );
 }
+it.effect("freezes a stopped Claude source and refuses a provider that cannot move", () =>
+  runAttachmentCheckpointTest(
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      yield* f.sql`UPDATE provider_session_runtime SET provider_name='cursor',adapter_key='cursor' WHERE thread_id=${f.owner.threadId}`;
+      expect(yield* Effect.flip(f.source.freeze(f.input))).toMatchObject({
+        _tag: "ThreadExecutionFenceError",
+      });
+      expect(f.captures()).toBe(0);
+      yield* f.sql`UPDATE provider_session_runtime SET provider_name='claudeAgent',adapter_key='claudeAgent' WHERE thread_id=${f.owner.threadId}`;
+      expect((yield* f.source.freeze(f.input)).nativeCheckpointTurnId).toBe(f.nativeInput.turnId);
+      expect(f.captures()).toBe(1);
+    }),
+  ),
+);
 it.effect("a retry stays frozen if the checkpoint writer omits matching chat data", () =>
   runAttachmentCheckpointTest(
     Effect.gen(function* () {

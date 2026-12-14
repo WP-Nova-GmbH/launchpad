@@ -11,7 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import type { RelayDb } from "../db.ts";
 import { confirmInitialVmActivation } from "../http/ThreadEnvironmentApi.ts";
-import { readyPortableThreadMove } from "../http/ThreadMovesApi.ts";
+import { getPortableThreadMove, readyPortableThreadMove } from "../http/ThreadMovesApi.ts";
 import { confirmThreadVmRestoreActivation } from "../http/ThreadVmRestoreRecoveryApi.ts";
 import {
   allocationId,
@@ -197,6 +197,25 @@ const gates = [
 const refusal = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.flip(effect);
 
 describe.skipIf(!databaseUrl)("VM provider admission (PostgreSQL)", () => {
+  it.effect("tells the VM which provider a move into it carries", () =>
+    withGuest((db) =>
+      Effect.gen(function* () {
+        const sql = db.$client;
+        yield* freezeVmGuestMove(sql);
+        const read = provideVmGuest(db)(getPortableThreadMove({ ...owner, operationId }));
+        expect((yield* read).providerInstanceId).toBeUndefined();
+        yield* sql`UPDATE relay_thread_moves SET destination_project_id=${`vm:${threadId}`} WHERE operation_id=${operationId}`;
+        expect((yield* read).providerInstanceId).toBe("codex");
+        yield* historyEvent(sql, 1, "thread.created", { modelSelection: claude });
+        expect((yield* read).providerInstanceId).toBe("claudeAgent");
+        yield* historyEvent(sql, 2, "thread.meta-updated", {
+          modelSelection: { instanceId: "claude_work", model: "claude-opus-5-5" },
+        });
+        expect((yield* read).providerInstanceId).toBeUndefined();
+      }),
+    ),
+  );
+
   it.effect("names the provider from the latest history selection, then the seed, then Codex", () =>
     withGuest((db) =>
       Effect.gen(function* () {

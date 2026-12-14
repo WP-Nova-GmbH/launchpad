@@ -39,7 +39,10 @@ import { authorizeThreadEnvironment, withEnvironmentThread } from "./ThreadEnvir
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
 import { tenancyConflict, tenancyNotFound } from "./tenancyErrors.ts";
-import { requireVmProviderAdmission } from "../threads/ThreadVmProviderAdmission.ts";
+import {
+  requireVmProviderAdmission,
+  threadVmProviderInstance,
+} from "../threads/ThreadVmProviderAdmission.ts";
 import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
 
 type Participant = {
@@ -82,6 +85,12 @@ const response = Effect.fnUntraced(function* (move: ThreadMove, cleanupOnly?: tr
     FROM relay_repository_aliases a
     JOIN relay_thread_placements p ON p.repository_id=a.repository_id AND p.organization_id=a.organization_id
     WHERE p.thread_id=${move.threadId} ORDER BY a.canonical_key`;
+  const provider =
+    move.destinationProjectId === `vm:${move.threadId}`
+      ? yield* threadVmProviderInstance(sql, move.threadId)
+      : undefined;
+  const providerInstanceId =
+    provider === "claudeAgent" ? "claudeAgent" : provider === "codex" ? "codex" : undefined;
   const full: RelayThreadMove = {
     ...identity,
     sourceCursor: move.sourceCursor,
@@ -91,6 +100,7 @@ const response = Effect.fnUntraced(function* (move: ThreadMove, cleanupOnly?: tr
       : {}),
     ...(move.participantStates !== undefined ? { participantStates: move.participantStates } : {}),
     repositoryCanonicalKeys: aliases.map((alias) => alias.canonicalKey),
+    ...(providerInstanceId ? { providerInstanceId } : {}),
     progress: yield* makeThreadMoveProgressStore(sql).read(move.operationId),
     manifestArtifactId: artifact?.manifestArtifactId ?? null,
     recoveryVerified: artifact

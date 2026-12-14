@@ -644,6 +644,51 @@ describe("ClaudeAdapterLive", () => {
     );
   });
 
+  it.effect("saves a stopped Claude conversation without starting it", () => {
+    const root = NodeFS.realpathSync(
+      NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "claude-stopped-checkpoint-")),
+    );
+    const cwd = NodePath.join(root, "workspace");
+    const configDir = NodePath.join(root, "config");
+    const project = NodePath.join(configDir, "projects", claudeProjectDirName(cwd, {}));
+    NodeFS.mkdirSync(cwd);
+    NodeFS.mkdirSync(project, { recursive: true });
+    NodeFS.writeFileSync(
+      NodePath.join(project, `${CLAUDE_ORIGINAL_SESSION_ID}.jsonl`),
+      claudeSessionTranscript(cwd),
+    );
+    const harness = makeHarness({ claudeConfig: { homePath: configDir } });
+    const input = {
+      threadId: THREAD_ID,
+      artifactRoot: NodePath.join(root, "out"),
+      referencedFiles: [],
+      stoppedSource: {
+        nativeThreadId: CLAUDE_ORIGINAL_SESSION_ID,
+        cwd,
+        resumeCursor: { threadId: THREAD_ID, resume: CLAUDE_ORIGINAL_SESSION_ID, turnCount: 1 },
+      },
+    };
+    return Effect.gen(function* () {
+      const adapter = yield* ClaudeAdapter;
+      const saved = yield* adapter.checkpointConversation!(input);
+      assert.equal(saved.nativeThreadId, CLAUDE_ORIGINAL_SESSION_ID);
+      assert.equal(harness.getLastCreateQueryInput(), undefined);
+      const manifest = yield* decodeClaudeManifest(
+        NodeFS.readFileSync(NodePath.join(saved.directory, "manifest.json"), "utf8"),
+      );
+      assert.equal(manifest.sourceCwd, cwd);
+      assert.equal(manifest.resume.turnCount, 1);
+
+      yield* adapter.startSession({ threadId: THREAD_ID, runtimeMode: "full-access", cwd });
+      const refused = yield* Effect.flip(adapter.checkpointConversation!(input));
+      assert.equal(refused._tag, "ProviderAdapterValidationError");
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(root, { recursive: true, force: true }))),
+      Effect.provideService(Random.Random, makeDeterministicRandomService()),
+      Effect.provide(harness.layer),
+    );
+  });
+
   it.effect("forwards Claude thinking toggle for models that support it", () => {
     const harness = makeHarness();
     return Effect.gen(function* () {

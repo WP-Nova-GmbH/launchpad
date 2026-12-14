@@ -1,6 +1,9 @@
 import { assertWorkflowThreadReleased } from "../persistence/WorkflowThreadOwnership.ts";
 import {
   assertThreadTransferRuntime,
+  isClaudeTransferRuntime,
+  type ThreadTransferCodexRuntime,
+  ThreadTransferNativeCursor,
   ThreadTransferNativeRuntime as NativeRuntime,
 } from "../persistence/ThreadTransferRuntime.ts";
 import * as NodeCrypto from "node:crypto";
@@ -19,6 +22,8 @@ import {
   checkpointPortableCodexAfterProbe,
   verifyPortableCodexProbeCheckpoint,
 } from "../provider/Drivers/PortableCodexHome.ts";
+import { verifyInstalledClaudeConversation } from "../provider/Drivers/ClaudeConversationInstall.ts";
+import { threadTransferDriver } from "../provider/ThreadTransferDrivers.ts";
 import { captureThreadTransferSetupOutput } from "./ThreadTransferSetupOutput.ts";
 import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
 
@@ -28,13 +33,7 @@ const decodeNative = Schema.decodeUnknownEffect(
 const decodeModel = Schema.decodeUnknownEffect(Schema.fromJsonString(ModelSelection));
 const decodeMode = Schema.decodeUnknownEffect(RuntimeMode);
 const decodeProject = Schema.decodeEffect(T3ProjectFileFromJson);
-const isNativeCursor = Schema.is(
-  Schema.Struct({
-    threadId: NativeRuntime.fields.threadId,
-    resumePolicy: NativeRuntime.fields.resumePolicy,
-    portableStateId: NativeRuntime.fields.portableStateId,
-  }),
-);
+const isNativeCursor = Schema.is(ThreadTransferNativeCursor);
 const encodeSetup = Schema.encodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
@@ -66,7 +65,7 @@ type ThreadTransferPreparationIdentity = {
 
 const portableProbeIdentity = (
   input: { readonly stateDir: string; readonly threadId: string },
-  native: typeof NativeRuntime.Type,
+  native: ThreadTransferCodexRuntime,
 ) => ({
   stateDir: input.stateDir,
   threadId: input.threadId,
@@ -177,6 +176,7 @@ export const assertThreadTransferProbeCheckpoint = Effect.fn("assertThreadTransf
     const native = yield* decodeNative(ready.nativeRuntime);
     if (
       !native ||
+      isClaudeTransferRuntime(native) ||
       ready.fingerprint !==
         (yield* verifyPortableCodexProbeCheckpoint(
           portableProbeIdentity({ ...input, threadId: ready.threadId }, native),
@@ -236,17 +236,26 @@ export const prepareThreadTransfer = Effect.fn("prepareThreadTransfer")(
     } = yield* readThreadTransferInstallation(input);
     const registry = yield* ProviderInstanceRegistry;
     const instance = yield* registry.getInstance(modelSelection.instanceId);
-    if (!instance || !instance.enabled || instance.driverKind !== "codex")
-      return yield* fail("The destination requires an enabled Codex instance.");
+    const claude = native && isClaudeTransferRuntime(native) ? native : null;
+    const codex = native && !isClaudeTransferRuntime(native) ? native : null;
+    const driver = instance && threadTransferDriver(instance.driverKind);
+    const label = driver === "claudeAgent" ? "Claude" : "Codex";
+    if (
+      !instance ||
+      !instance.enabled ||
+      !driver ||
+      (native && (claude ? "claudeAgent" : "codex") !== driver)
+    )
+      return yield* fail("The destination requires an enabled instance of the thread's provider.");
     const probeSession = instance.adapter.probeSession;
-    if (!probeSession)
+    if (driver === "codex" && !probeSession)
       return yield* fail(
         "The destination cannot validate Codex without publishing provider output.",
       );
     const status = yield* instance.snapshot.refresh;
     if (!status.installed || status.auth.status !== "authenticated")
       return yield* fail(
-        "The destination requires Codex to be installed with a configured sign-in.",
+        `The destination requires ${label} to be installed with a configured sign-in.`,
       );
     const runtimeKey = NodeCrypto.createHash("sha256")
       .update(
@@ -342,7 +351,10 @@ export const prepareThreadTransfer = Effect.fn("prepareThreadTransfer")(
       return yield* fail("The moved checkout path changed during setup.");
     let startedAttempt: string | null = null;
     let cleanupConfirmed = false;
-    const stopProbe = (cursor: typeof NativeRuntime.Type) =>
+    const stopProbe = (
+      cursor: ThreadTransferCodexRuntime,
+      probe: NonNullable<typeof probeSession>,
+    ) =>
       Effect.gen(function* () {
         const attempt = NodeCrypto.randomUUID();
         yield* sql.withTransaction(
@@ -366,7 +378,7 @@ export const prepareThreadTransfer = Effect.fn("prepareThreadTransfer")(
         cleanupConfirmed = false;
         // Only a stopped probe can release this exact owner. Crashes, interruptions,
         // and unknown child ownership keep it held; setup success never permits replay.
-        const session = yield* probeSession({
+        const session = yield* probe({
           threadId: input.threadId,
           providerInstanceId: instance.instanceId,
           provider: instance.driverKind,
@@ -411,13 +423,25 @@ export const prepareThreadTransfer = Effect.fn("prepareThreadTransfer")(
         return { attempt, preflight: beforeProbe, runtimeKey };
       });
     yield* Effect.gen(function* () {
-      if (setupState.stopped && !native)
+      if (setupState.stopped && !codex)
         return yield* fail("Destination probe no longer matches the installed conversation.");
-      const stopped = setupState.stopped ?? (native ? yield* stopProbe(native) : null);
+      if (claude)
+        yield* verifyInstalledClaudeConversation({
+          stateDir: input.stateDir,
+          threadId: input.threadId,
+          operationId: input.operationId,
+          sessionId: claude.resume,
+          destinationCwd: claude.cwd,
+          environment: instance.conversationEnvironment ?? {},
+          claudeVersion: status.version ?? undefined,
+        }).pipe(Effect.mapError((error) => fail(error.message)));
+      const stopped =
+        setupState.stopped ??
+        (codex && probeSession ? yield* stopProbe(codex, probeSession) : null);
       let fingerprint: string | null = null;
-      if (native && stopped) {
+      if (codex && stopped) {
         fingerprint = yield* checkpointPortableCodexAfterProbe(
-          portableProbeIdentity(input, native),
+          portableProbeIdentity(input, codex),
           stopped.preflight,
         );
       }

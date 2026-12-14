@@ -4,6 +4,7 @@ import { ProviderEventBarrier, type ProviderIngestionEvent } from "../ProviderEv
 import { exportUnstartedPortableCodexConversation } from "../Drivers/PortableCodexHome.ts";
 import { exportWorkflowCodexConversation } from "../Drivers/WorkflowCodexConversation.ts";
 import { assertThreadTransferRuntime } from "../../persistence/ThreadTransferRuntime.ts";
+import { readNativeConversationCursor } from "../NativeConversationCursor.ts";
 import {
   VmControlSpawner,
   VmWorkloadTracking,
@@ -580,6 +581,11 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
   const skillDelivery = yield* OrganizationSkillDelivery;
   const vmWorkloads = yield* VmWorkloadTracking;
   const workflowGuest = yield* WorkflowVmGuest;
+  const vmProviderAllowed = (provider: string) =>
+    provider === "codex" || (provider === "claudeAgent" && !workflowGuest);
+  const vmProviderRefusal = workflowGuest
+    ? "Workflow VMs currently support only Codex."
+    : "Thread VMs currently support only Codex and Claude.";
   const processSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const controlSpawner = yield* VmControlSpawner;
   const cancellationSeals = new Map<string, { readonly bootId: string; readonly epoch: number }>();
@@ -2038,11 +2044,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       const policy = yield* validateContinuation(input.binding.threadId, input.binding, route);
       yield* requireRecoverableOwner(input.binding.threadId, input.binding, policy);
       const adapter = route.adapter;
-      if (vmWorkloads && adapter.provider !== "codex")
-        return yield* toValidationError(
-          input.operation,
-          "Thread VMs currently support only Codex.",
-        );
+      if (vmWorkloads && !vmProviderAllowed(adapter.provider))
+        return yield* toValidationError(input.operation, vmProviderRefusal);
       const hasResumeCursor =
         input.binding.resumeCursor !== null && input.binding.resumeCursor !== undefined;
       const hasActiveSession = yield* adapter.hasSession(input.binding.threadId);
@@ -2350,11 +2353,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
       return yield* Effect.gen(function* () {
         const instanceInfo = yield* registry.resolveInstance(resolvedInstanceId);
         const resolvedProvider = instanceInfo.driverKind;
-        if (vmWorkloads && resolvedProvider !== "codex")
-          return yield* toValidationError(
-            "ProviderService.startSession",
-            "Thread VMs currently support only Codex.",
-          );
+        if (vmWorkloads && !vmProviderAllowed(resolvedProvider))
+          return yield* toValidationError("ProviderService.startSession", vmProviderRefusal);
         metricProvider = resolvedProvider;
         if (parsed.provider !== undefined && parsed.provider !== resolvedProvider) {
           return yield* toValidationError(
@@ -4351,7 +4351,9 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 : null;
               if (
                 routed?.isActive ||
-                (routed && routed.adapter.provider !== "codex") ||
+                (routed &&
+                  routed.adapter.provider !== "codex" &&
+                  (routed.adapter.provider !== "claudeAgent" || workflow)) ||
                 Option.isNone(binding) ||
                 binding.value.status !== "stopped" ||
                 !fence ||
@@ -4362,10 +4364,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
               )
                 return yield* toValidationError(
                   "checkpointConversation",
-                  "Final recovery requires a stopped Codex binding and its settled native checkpoint.",
+                  "Final recovery requires a stopped binding and its settled native checkpoint.",
                 );
-              const cursor = yield* decodeCheckpointCursor(binding.value.resumeCursor);
-              if (workflow && cursor.threadId !== workflow.nativeThreadId)
+              const cursor = yield* readNativeConversationCursor(
+                binding.value.provider,
+                binding.value.resumeCursor,
+              );
+              if (workflow && cursor.nativeThreadId !== workflow.nativeThreadId)
                 return yield* toValidationError(
                   "checkpointConversation",
                   "The stopped native conversation identity changed.",
@@ -4452,18 +4457,19 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                   const archive = yield* routed.adapter.checkpointConversation({
                     threadId: input.threadId,
                     artifactRoot,
-                    stoppedSource: { nativeThreadId: cursor.threadId, cwd },
+                    stoppedSource: {
+                      nativeThreadId: cursor.nativeThreadId,
+                      cwd,
+                      resumeCursor: binding.value.resumeCursor,
+                    },
                     referencedFiles,
                   });
-                  if (archive.nativeThreadId !== cursor.threadId)
+                  if (archive.nativeThreadId !== cursor.nativeThreadId)
                     return yield* toValidationError(
                       "checkpointConversation",
                       "The stopped native conversation identity changed.",
                     );
-                  yield* directory.upsert({
-                    ...binding.value,
-                    resumeCursor: { ...cursor, resumePolicy: "require-existing" },
-                  });
+                  yield* directory.upsert({ ...binding.value, resumeCursor: cursor.settledCursor });
                   return archive;
                 }
                 const [baseline] = yield* checkpointSql<{
@@ -4473,10 +4479,38 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                 const [settled] = yield* checkpointSql<{
                   turnId: string;
                 }>`SELECT turn_id AS "turnId" FROM projection_turns WHERE thread_id=${input.threadId} AND completed_at IS NOT NULL AND state NOT IN ('pending','running') ORDER BY requested_at DESC,row_id DESC LIMIT 1`;
+                const exportUnstarted = cursor.portableStateId
+                  ? exportUnstartedPortableCodexConversation({
+                      stateDir: serverConfig.stateDir,
+                      threadId: input.threadId,
+                      providerInstanceId: routed.instanceId,
+                      nativeThreadId: cursor.nativeThreadId,
+                      portableStateId: cursor.portableStateId,
+                      artifactRoot,
+                    }).pipe(
+                      Effect.map((archive) => ({
+                        directory: archive.directory,
+                        nativeThreadId: archive.manifest.threadId,
+                      })),
+                    )
+                  : binding.value.provider === "claudeAgent" &&
+                      cwd &&
+                      routed.adapter.checkpointConversation
+                    ? routed.adapter.checkpointConversation({
+                        threadId: input.threadId,
+                        artifactRoot,
+                        stoppedSource: {
+                          nativeThreadId: cursor.nativeThreadId,
+                          cwd,
+                          resumeCursor: binding.value.resumeCursor,
+                        },
+                        referencedFiles: [],
+                      })
+                    : undefined;
                 if (
                   !baseline ||
-                  !cursor.portableStateId ||
-                  cursor.resumePolicy !== "require-existing" ||
+                  !exportUnstarted ||
+                  !cursor.settled ||
                   settled?.turnId !== input.turnId
                 )
                   return yield* toValidationError(
@@ -4491,18 +4525,13 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                     "Destination provider work must have its own settled checkpoint before final recovery.",
                   );
                 yield* assertThreadTransferRuntime(checkpointSql, baseline.operationId);
-                const archive = yield* exportUnstartedPortableCodexConversation({
-                  stateDir: serverConfig.stateDir,
-                  threadId: input.threadId,
-                  providerInstanceId: routed.instanceId,
-                  nativeThreadId: cursor.threadId,
-                  portableStateId: cursor.portableStateId,
-                  artifactRoot,
-                });
-                return {
-                  directory: archive.directory,
-                  nativeThreadId: archive.manifest.threadId,
-                };
+                const archive = yield* exportUnstarted;
+                if (archive.nativeThreadId !== cursor.nativeThreadId)
+                  return yield* toValidationError(
+                    "checkpointConversation",
+                    "The stopped native conversation identity changed.",
+                  );
+                return archive;
               }
               const [latest] = yield* checkpointSql<{
                 turnId: string;
@@ -4510,8 +4539,8 @@ const makeProviderService = Effect.fn("makeProviderService")(function* (
                   WHERE thread_id=${input.threadId} AND generation=${fence!.generation} AND capture_operation_id IS NULL
                   ORDER BY source_sequence DESC LIMIT 1`;
               if (
-                cursor.threadId !== point.nativeThreadId ||
-                cursor.resumePolicy !== "require-existing" ||
+                cursor.nativeThreadId !== point.nativeThreadId ||
+                !cursor.settled ||
                 latest?.turnId !== input.turnId
               )
                 return yield* toValidationError(

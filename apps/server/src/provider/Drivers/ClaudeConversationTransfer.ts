@@ -18,7 +18,7 @@ import { claudeConfigDir, readClaudeSessionMessages } from "./ClaudeSessionHisto
 
 export class ClaudeConversationTransferError extends Schema.TaggedError<ClaudeConversationTransferError>()(
   "ClaudeConversationTransferError",
-  { message: Schema.String, conflict: Schema.optionalKey(Schema.Literal(true)) },
+  { message: Schema.String },
 ) {}
 const fail = (message: string) => new ClaudeConversationTransferError({ message });
 const changed = () => fail("A Claude session file changed during export. Retry once it is idle.");
@@ -279,7 +279,7 @@ export const verifyClaudeArchive = Effect.fn("verifyClaudeArchive")(function* (
 });
 
 export const probeClaudeConversation = Effect.fn("probeClaudeConversation")(function* (input: {
-  readonly manifest: ClaudeSessionManifest;
+  readonly manifest: Pick<ClaudeSessionManifest, "sessionId" | "history">;
   readonly environment: NodeJS.ProcessEnv;
   readonly destinationCwd: string;
   readonly readHistory?: typeof readClaudeSessionMessages;

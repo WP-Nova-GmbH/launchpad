@@ -72,6 +72,7 @@ import {
   ThreadHistoryBaselineError,
   type ThreadHistoryBaselineInput,
 } from "../../relay/ThreadHistoryBaseline.ts";
+import { threadTransferDriver } from "../../provider/ThreadTransferDrivers.ts";
 
 interface BaselineEnvelope {
   baseline: ThreadHistoryBaselineInput;
@@ -609,7 +610,8 @@ const makeOrchestrationEngine = Effect.gen(function* () {
                         .pipe(
                           Effect.map(
                             (instance) =>
-                              instance?.enabled === true && instance.driverKind === "codex",
+                              instance?.enabled === true &&
+                              threadTransferDriver(instance.driverKind) !== undefined,
                           ),
                         )
                     : Effect.succeed(false),

@@ -6835,25 +6835,41 @@ portableProviders.layer("Portable provider execution", (it) => {
   );
 });
 
+const startClaudeInVm = (threadId: ThreadId) =>
+  Effect.flatMap(ProviderService.ProviderService, (provider) =>
+    provider
+      .startSession(threadId, {
+        provider: ProviderDriverKind.make("claudeAgent"),
+        providerInstanceId: claudeAgentInstanceId,
+        threadId,
+        runtimeMode: "full-access",
+      })
+      .pipe(Effect.exit),
+  );
 const vmOnly = makeProviderServiceLayer({ vmWorkloads: true });
 vmOnly.layer("ProviderService thread VM", (it) => {
-  it.effect("blocks an unsupported provider before starting its untracked SDK", () =>
+  it.effect("starts Claude in a thread VM", () =>
     Effect.gen(function* () {
-      const provider = yield* ProviderService.ProviderService;
-      const threadId = asThreadId("vm-unsupported-provider");
-      const result = yield* provider
-        .startSession(threadId, {
-          provider: ProviderDriverKind.make("claudeAgent"),
-          providerInstanceId: claudeAgentInstanceId,
-          threadId,
-          runtimeMode: "full-access",
-        })
-        .pipe(Effect.exit);
-      assert.isTrue(Exit.isFailure(result));
-      if (Exit.isFailure(result))
-        assert.instanceOf(Cause.squash(result.cause), ProviderValidationError);
-      assert.equal(vmOnly.claude.startSession.mock.calls.length, 0);
+      const result = yield* startClaudeInVm(asThreadId("vm-claude-provider"));
+      assert.isTrue(Exit.isSuccess(result));
+      assert.equal(vmOnly.claude.startSession.mock.calls.length, 1);
       assert.equal(vmOnly.codex.startSession.mock.calls.length, 0);
+    }),
+  );
+});
+const workflowVmOnly = makeProviderServiceLayer({ vmWorkloads: true, workflowGuest: true });
+workflowVmOnly.layer("ProviderService workflow VM", (it) => {
+  it.effect("refuses Claude before starting its untracked SDK", () =>
+    Effect.gen(function* () {
+      const result = yield* startClaudeInVm(asThreadId("workflow-vm-claude-provider"));
+      assert.isTrue(Exit.isFailure(result));
+      if (Exit.isFailure(result)) {
+        const error = Cause.squash(result.cause);
+        assert.instanceOf(error, ProviderValidationError);
+        assert.include(String(error), "Workflow VMs currently support only Codex.");
+      }
+      assert.equal(workflowVmOnly.claude.startSession.mock.calls.length, 0);
+      assert.equal(workflowVmOnly.codex.startSession.mock.calls.length, 0);
     }),
   );
 });
@@ -7360,6 +7376,7 @@ let nativeCheckpointExports = 0;
 const nativeIdForCheckpoint = "01900000-0000-7000-8000-000000000001";
 const claudeCheckpointAdapter = makeFakeCodexAdapter(CLAUDE_AGENT_DRIVER);
 const claudeCheckpointExports: Array<string> = [];
+const claudeStoppedSources: Array<unknown> = [];
 const claudeSessionForCheckpoint = "2222aaaa-3333-4444-8555-666677778888";
 
 const nativeCheckpointFacade = makeProviderServiceLayer({
@@ -7392,7 +7409,8 @@ const nativeCheckpointFacade = makeProviderServiceLayer({
         ...claudeCheckpointAdapter.adapter,
         checkpointConversation: (input) =>
           Effect.sync(() => {
-            claudeCheckpointExports.push(input.threadId);
+            if (input.stoppedSource) claudeStoppedSources.push(input.stoppedSource);
+            else claudeCheckpointExports.push(input.threadId);
             const directory = NodePath.join(input.artifactRoot, "claude");
             NodeFS.mkdirSync(directory, { recursive: true });
             NodeFS.writeFileSync(
@@ -8192,6 +8210,118 @@ nativeCheckpointFacade.layer("ProviderService native checkpoint", (it) => {
       }),
     );
   }
+
+  it.effect(
+    "first local frozen capture saves a stopped Claude conversation without resuming it",
+    () =>
+      Effect.gen(function* () {
+        const provider = yield* ProviderService.ProviderService,
+          sql = yield* SqlClient.SqlClient,
+          directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+        const threadId = asThreadId("first-local-frozen-claude");
+        yield* checkpointHistoryFixture(threadId);
+        const turnId = TurnId.make("first-local-settled-turn"),
+          operationId = NodeCrypto.randomUUID(),
+          cwd = fixtureCwd("first-local-frozen-claude"),
+          resumeCursor = { threadId, resume: claudeSessionForCheckpoint, turnCount: 1 };
+        yield* directory.upsert({
+          threadId,
+          provider: CLAUDE_AGENT_DRIVER,
+          providerInstanceId: claudeAgentInstanceId,
+          runtimeMode: "full-access",
+          status: "stopped",
+          resumeCursor,
+          runtimePayload: { cwd },
+        });
+        yield* sql`INSERT INTO projection_turns (thread_id,turn_id,state,requested_at,completed_at,checkpoint_status,checkpoint_files_json)
+        VALUES (${threadId},${turnId},'completed','2026-10-05T10:00:00.000Z','2026-10-05T10:01:00.000Z','ready','[]')`;
+        const [head] = yield* sql<{
+          sequence: number;
+        }>`SELECT MAX(sequence) AS sequence FROM orchestration_events WHERE stream_id=${threadId}`;
+        yield* sql`INSERT INTO thread_execution_fences(thread_id,relay_url,environment_id,project_id,generation,operation_id,phase,frozen_sequence)
+        VALUES (${threadId},'https://relay.invalid','environment','project',1,${operationId},'frozen',${head!.sequence})`;
+        yield* sql`INSERT INTO thread_local_enrollments(thread_id,operation_id,project_id,relay_url,environment_id,canonical_key,actor_user_id,phase)
+        VALUES (${threadId},${NodeCrypto.randomUUID()},'project','https://relay.invalid','environment','github:test/repo','owner','active')`;
+        const starts = claudeCheckpointAdapter.startSession.mock.calls.length;
+        yield* provider.checkpointConversation!({
+          threadId,
+          turnId,
+          captureOperationId: operationId,
+        });
+        assert.equal(claudeCheckpointAdapter.startSession.mock.calls.length, starts);
+        assert.deepEqual(claudeStoppedSources.at(-1), {
+          nativeThreadId: claudeSessionForCheckpoint,
+          cwd,
+          resumeCursor,
+        });
+        assert.deepEqual(
+          Option.getOrThrow(yield* directory.getBinding(threadId)).resumeCursor,
+          resumeCursor,
+        );
+        const [point] = yield* sql<{
+          id: string;
+        }>`SELECT native_thread_id AS id FROM thread_native_checkpoints WHERE thread_id=${threadId}`;
+        assert.equal(point?.id, claudeSessionForCheckpoint);
+      }),
+  );
+
+  it.effect("an imported Claude thread freezes before its first destination turn", () =>
+    Effect.gen(function* () {
+      const provider = yield* ProviderService.ProviderService,
+        sql = yield* SqlClient.SqlClient,
+        directory = yield* ProviderSessionDirectory.ProviderSessionDirectory;
+      const threadId = asThreadId("imported-unstarted-claude");
+      yield* checkpointHistoryFixture(threadId);
+      const turnId = TurnId.make("imported-claude-source-turn"),
+        importOperationId = NodeCrypto.randomUUID(),
+        operationId = NodeCrypto.randomUUID(),
+        cwd = fixtureCwd("imported-unstarted-claude"),
+        resumeCursor = { threadId, resume: claudeSessionForCheckpoint, turnCount: 1 },
+        at = "2026-10-07T10:00:00.000Z";
+      yield* directory.upsert({
+        threadId,
+        provider: CLAUDE_AGENT_DRIVER,
+        providerInstanceId: claudeAgentInstanceId,
+        adapterKey: "claudeAgent",
+        runtimeMode: "full-access",
+        status: "stopped",
+        resumeCursor,
+        runtimePayload: { cwd },
+      });
+      yield* sql`INSERT OR IGNORE INTO projection_projects(project_id,title,workspace_root,scripts_json,created_at,updated_at) VALUES ('project','Project',${cwd},'[]',${at},${at})`;
+      yield* sql`INSERT INTO projection_threads(thread_id,project_id,title,model_selection_json,runtime_mode,interaction_mode,created_at,updated_at) VALUES (${threadId},'project','Imported Claude thread','{"provider":"claudeAgent","model":"claude-sonnet-4-5","instanceId":"claudeAgent"}','full-access','default',${at},${at})`;
+      yield* sql`INSERT INTO projection_turns(thread_id,turn_id,state,requested_at,completed_at,checkpoint_files_json) VALUES (${threadId},${turnId},'completed',${at},${at},'[]')`;
+      const [head] = yield* sql<{
+        sequence: number;
+      }>`SELECT MAX(sequence) AS sequence FROM orchestration_events WHERE aggregate_kind='thread' AND stream_id=${threadId}`;
+      const nativeJson = yield* encodeImportedRuntime({
+        driver: "claudeAgent",
+        providerInstanceId: "claudeAgent",
+        resume: claudeSessionForCheckpoint,
+        cwd,
+        turnCount: 1,
+      });
+      yield* sql`INSERT INTO thread_execution_fences(thread_id,relay_url,environment_id,project_id,generation,operation_id,phase,frozen_sequence) VALUES (${threadId},'https://relay.invalid','destination','project',2,${operationId},'frozen',${head!.sequence})`;
+      yield* sql`INSERT INTO thread_transfer_baselines(operation_id,thread_id,generation,manifest_sha256,history_sha256,receipts_sha256,source_environment_id,source_sequence,destination_sequence,native_runtime_json) VALUES (${importOperationId},${threadId},2,${"a".repeat(64)},${"b".repeat(64)},${"c".repeat(64)},'source',2,${head!.sequence},${nativeJson})`;
+      const starts = claudeCheckpointAdapter.startSession.mock.calls.length;
+      yield* provider.checkpointConversation!({
+        threadId,
+        turnId,
+        captureOperationId: operationId,
+      });
+      assert.equal(claudeCheckpointAdapter.startSession.mock.calls.length, starts);
+      assert.deepEqual(claudeStoppedSources.at(-1), {
+        nativeThreadId: claudeSessionForCheckpoint,
+        cwd,
+        resumeCursor,
+      });
+      const [point] = yield* sql<{
+        id: string;
+        generation: number;
+      }>`SELECT native_thread_id AS id,generation FROM thread_native_checkpoints WHERE thread_id=${threadId}`;
+      assert.deepEqual(point, { id: claudeSessionForCheckpoint, generation: 2 });
+    }),
+  );
 
   for (const scenario of [
     "unchanged",

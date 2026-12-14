@@ -4788,7 +4788,7 @@ describe("queued move provider admission", () => {
         ] satisfies OrchestrationCommand[]) {
           expect(yield* Effect.flip(engine.dispatch(command))).toMatchObject({
             _tag: "OrchestrationCommandInvariantError",
-            detail: "Private VMs currently require the default Codex provider.",
+            detail: "Private VMs currently require the default Codex or Claude provider.",
           });
         }
         expect(yield* Stream.runCollect(engine.readEvents(namedPrompt.sequence))).toEqual([]);
@@ -4837,7 +4837,7 @@ describe("queued move provider admission", () => {
         ] satisfies OrchestrationCommand[]) {
           expect(yield* Effect.flip(engine.dispatch(command))).toMatchObject({
             _tag: "OrchestrationCommandInvariantError",
-            detail: "Private VMs currently require the default Codex provider.",
+            detail: "Private VMs currently require the default Codex or Claude provider.",
           });
         }
         // No accepted event can reach the move worker, quota admission or allocation.
@@ -4856,6 +4856,70 @@ describe("queued move provider admission", () => {
       }).pipe(Effect.provide(layer));
     },
   );
+  effectIt.effect("admits the default Claude instance into a VM and refuses a named one", () => {
+    const registry: ProviderInstanceRegistry["Service"] = {
+      getInstance: (id) =>
+        Effect.succeed({
+          enabled: true,
+          driverKind: "claudeAgent",
+          instanceId: id,
+        } as unknown as ProviderInstance),
+      listInstances: Effect.succeed([]),
+      listUnavailable: Effect.succeed([]),
+      streamChanges: Stream.empty,
+      subscribeChanges: Effect.die("unused"),
+    };
+    const layer = makeOrchestrationLayer().pipe(
+      Layer.provideMerge(Layer.succeed(ProviderInstanceRegistry, registry)),
+    );
+    const projectId = ProjectId.make("claude-queue-project");
+    const threadId = ThreadId.make("claude-queue-thread");
+    return Effect.gen(function* () {
+      const engine = yield* OrchestrationEngineService;
+      yield* engine.dispatch({
+        type: "project.create",
+        commandId: CommandId.make("claude-queue-project"),
+        projectId,
+        title: "Test",
+        workspaceRoot: "/tmp/claude-queue",
+        createdAt: now(),
+      });
+      yield* engine.dispatch({
+        type: "thread.create",
+        commandId: CommandId.make("claude-queue-thread"),
+        threadId,
+        projectId,
+        title: "Claude",
+        modelSelection: { instanceId: ProviderInstanceId.make("claudeAgent"), model: "test" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+        createdAt: now(),
+      });
+      yield* engine.dispatch({
+        type: "thread.move.enqueue",
+        commandId: CommandId.make("claude-to-vm"),
+        threadId,
+        messageId: MessageId.make("claude-to-vm"),
+        destination: { kind: "vm" },
+        createdAt: now(),
+      });
+      expect(
+        yield* Effect.flip(
+          engine.dispatch({
+            type: "thread.meta.update",
+            commandId: CommandId.make("claude-named-model"),
+            threadId,
+            modelSelection: { instanceId: ProviderInstanceId.make("claude_work"), model: "test" },
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "OrchestrationCommandInvariantError",
+        detail: "Private VMs currently require the default Codex or Claude provider.",
+      });
+    }).pipe(Effect.provide(layer));
+  });
 });
 effectIt.effect(
   "recovered workflow approval uses durable cleanup, settles the failed preparation, and permits deletion",

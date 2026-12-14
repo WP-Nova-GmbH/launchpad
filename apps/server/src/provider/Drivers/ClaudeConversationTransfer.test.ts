@@ -282,7 +282,7 @@ describe("installClaudeConversation", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("reuses identical or extended copies and refuses any other copy", () =>
+  it.effect("reuses identical or extended copies and sets any other copy aside", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
       const archive = yield* f.exportFrom();
@@ -302,20 +302,40 @@ describe("installClaudeConversation", () => {
       assert.equal(yield* f.fs.readFileString(target), installed);
 
       yield* f.fs.writeFileString(target, `${installed}{}\n`);
-      const diverged = yield* Effect.flip(f.install(archive, "op-diverged"));
-      assert.equal(diverged._tag === "ClaudeConversationTransferError" && diverged.conflict, true);
-      assert.equal(yield* f.fs.readFileString(target), `${installed}{}\n`);
+      yield* f.fs.writeFileString(
+        f.path.join(f.destinationProject, sessionId, "left-behind.txt"),
+        "local only",
+      );
+      yield* f.install(archive, "op-diverged");
+      assert.equal(yield* f.fs.readFileString(target), installed);
+      assert.isFalse(
+        yield* f.fs.exists(f.path.join(f.destinationProject, sessionId, "left-behind.txt")),
+      );
 
-      yield* f.fs.writeFileString(target, installed);
       const other = f.path.join(f.destinationEnv.CLAUDE_CONFIG_DIR, "projects", "-elsewhere");
       yield* f.fs.makeDirectory(other, { recursive: true });
       yield* f.fs.writeFileString(f.path.join(other, `${sessionId}.jsonl`), installed);
-      const elsewhere = yield* Effect.flip(f.install(archive, "op-elsewhere"));
-      assert.equal(
-        elsewhere._tag === "ClaudeConversationTransferError" && elsewhere.conflict,
-        true,
-      );
-      assert.match(elsewhere.message, /another project/);
+      yield* f.install(archive, "op-elsewhere");
+      assert.isFalse(yield* f.fs.exists(f.path.join(other, `${sessionId}.jsonl`)));
+      assert.equal(yield* f.fs.readFileString(target), installed);
+
+      const transfers = f.path.join(f.root, "state", "claude-transfers");
+      const [thread] = yield* f.fs.readDirectory(transfers);
+      const recovered = f.path.join(transfers, thread!, "recovered");
+      const copies: string[] = [];
+      for (const operation of yield* f.fs.readDirectory(recovered))
+        for (const project of yield* f.fs.readDirectory(f.path.join(recovered, operation))) {
+          const copy = f.path.join(recovered, operation, project);
+          const sidecar = f.path.join(copy, sessionId, "left-behind.txt");
+          copies.push(
+            `${project === "-elsewhere" ? "elsewhere" : "destination"}:${
+              (yield* f.fs.readFileString(f.path.join(copy, `${sessionId}.jsonl`))) === installed
+                ? "installed"
+                : "diverged"
+            }:${(yield* f.fs.exists(sidecar)) ? yield* f.fs.readFileString(sidecar) : "none"}`,
+          );
+        }
+      assert.sameMembers(copies, ["destination:diverged:local only", "elsewhere:installed:none"]);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

@@ -29,6 +29,8 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { installPortableCodexHome } from "../provider/Drivers/PortableCodexHome.ts";
 import { CODEX_CONVERSATION_TRANSFER_VERSION } from "../provider/Drivers/CodexConversationTransfer.ts";
+import { CLAUDE_VM_HOME } from "../provider/Drivers/ClaudeHome.ts";
+import { installTransferredClaude } from "./ThreadTransferInstall.ts";
 import { makeExecutorRelayApiClient } from "./executorRelayClient.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
 import { downloadThreadArtifactChunks } from "./ThreadArtifactDownload.ts";
@@ -99,6 +101,7 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
     recovery: RelayThreadVmRestoreRecovery;
     readArtifact: (id: string) => Effect.Effect<Stream.Stream<Uint8Array, E, R>, E, R>;
     workspaceRoot?: string;
+    claudeHome?: string;
     warmBootstrap?: ThreadVmWarmRestoreBootstrapReceipt;
   }) {
     const recovery = yield* decodeRecovery(input.recovery),
@@ -349,17 +352,22 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
                 expected: point,
               })
             : null;
-        if (native?.header.native.format === "claude-session-v1") return yield* fail();
+        const nativeManifest = native?.header.native;
+        const claudeManifest =
+          nativeManifest?.format === "claude-session-v1" ? nativeManifest : undefined;
+        const codexManifest =
+          nativeManifest?.format === "claude-session-v1" ? undefined : nativeManifest;
+        if (workflow && claudeManifest) return yield* fail();
         if (
           native &&
           point &&
           (native.header.archiveSha256 !== point.archiveSha256 ||
             native.header.nativeManifestSha256 !== point.nativeManifestSha256 ||
-            native.header.native.threadId !== point.nativeThreadId)
+            (claudeManifest?.sessionId ?? codexManifest?.threadId) !== point.nativeThreadId)
         )
           return yield* fail();
-        if (workflow && native)
-          yield* verifyRestoredWorkflowNativeHome(native.header.native, scratch);
+        if (workflow && codexManifest)
+          yield* verifyRestoredWorkflowNativeHome(codexManifest, scratch);
         const chatChunks = chat
           ? yield* index(
               chat,
@@ -434,7 +442,14 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
             event.payload.modelSelection
           )
             provider = event.payload.modelSelection.instanceId;
-        if (provider !== "codex") return yield* fail();
+        if (
+          !provider ||
+          (claudeManifest
+            ? provider !== "claudeAgent"
+            : provider !== "codex" &&
+              (provider !== "claudeAgent" || workflow || codexManifest !== undefined))
+        )
+          return yield* fail();
         const manifestSha256 = NodeCrypto.createHash("sha256")
           .update(
             yield* encodeIdentity({
@@ -472,16 +487,29 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
         )
           return yield* fail();
         const portable =
-          !workflow && native
+          !workflow && native && codexManifest
             ? yield* installPortableCodexHome({
                 stateDir: config.stateDir,
                 threadId: owner.threadId,
                 operationId: owner.operationId,
                 providerInstanceId: provider,
                 transferSha256: manifestSha256,
-                manifest: native.header.native,
+                manifest: codexManifest,
                 rolloutPath: path.join(native.nativeDirectory, "rollout.jsonl"),
                 codexVersion: CODEX_CONVERSATION_TRANSFER_VERSION,
+              })
+            : null;
+        const claude =
+          native && claudeManifest
+            ? yield* installTransferredClaude({
+                manifest: claudeManifest,
+                archiveDirectory: native.nativeDirectory,
+                environment: { CLAUDE_CONFIG_DIR: input.claudeHome ?? CLAUDE_VM_HOME },
+                destinationCwd: checkout.checkoutPath,
+                stateDir: config.stateDir,
+                threadId: owner.threadId,
+                operationId: owner.operationId,
+                providerInstanceId: provider,
               })
             : null;
         const references = yield* collectThreadAttachmentReferences(
@@ -511,9 +539,9 @@ export const installThreadVmRestoreRecovery = Effect.fn("ThreadVmRestoreInstall.
           importedAt: DateTime.formatIso(yield* DateTime.now),
           ...(recovery.reset ? { resetVm: true } : {}),
           ...(independent ? { backupRecovery: true } : {}),
-          nativeRuntime: portable
-            ? { ...portable.resumeCursor, providerInstanceId: provider }
-            : null,
+          nativeRuntime:
+            claude ??
+            (portable ? { ...portable.resumeCursor, providerInstanceId: provider } : null),
         });
         yield* assertFrozen;
         if (workflow && capsule) {

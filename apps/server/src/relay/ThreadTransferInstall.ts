@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { installPortableCodexHome } from "../provider/Drivers/PortableCodexHome.ts";
+import { installClaudeConversation } from "../provider/Drivers/ClaudeConversationInstall.ts";
 import { collectThreadAttachmentReferences } from "./ThreadAttachmentReferences.ts";
 import { installThreadAttachments } from "./ThreadAttachmentTransfer.ts";
 import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
@@ -13,6 +14,29 @@ import { ThreadHistoryBaselineImporter } from "./ThreadHistoryBaseline.ts";
 import { stageThreadTransferArchive, ThreadTransferArchiveError } from "./ThreadTransferArchive.ts";
 import type { FetchWorkspaceBase } from "./ThreadWorkspaceTransfer.ts";
 import type { ThreadHistoryArchiveManifest } from "./ThreadHistoryArchive.ts";
+
+export const installTransferredClaude = Effect.fnUntraced(function* (
+  input: Omit<Parameters<typeof installClaudeConversation>[0], "environment"> & {
+    readonly environment: NodeJS.ProcessEnv | undefined;
+    readonly providerInstanceId: ProviderInstanceId;
+  },
+) {
+  const { environment, providerInstanceId, ...install } = input;
+  if (!environment)
+    return yield* new ThreadTransferArchiveError({
+      message: "The destination has no Claude instance for this conversation.",
+    });
+  yield* installClaudeConversation({ ...install, environment }).pipe(
+    Effect.mapError((error) => new ThreadTransferArchiveError({ message: error.message })),
+  );
+  return {
+    driver: "claudeAgent" as const,
+    providerInstanceId,
+    resume: input.manifest.sessionId,
+    cwd: input.destinationCwd,
+    ...input.manifest.resume,
+  };
+});
 
 /** Install one complete archive under an already frozen destination. This is not
  * readiness: setup and relay ownership confirmation must still precede activation.
@@ -40,6 +64,7 @@ export const installThreadTransferArchive = Effect.fn("installThreadTransferArch
     readonly importedAt: IsoDateTime;
     readonly freshCheckoutRoot?: string;
     readonly useLocalCodexAccount?: true;
+    readonly conversationEnvironment?: NodeJS.ProcessEnv;
     readonly fetchBase?: FetchWorkspaceBase<never, never>;
   }) {
     const sql = yield* SqlClient.SqlClient;
@@ -103,8 +128,22 @@ export const installThreadTransferArchive = Effect.fn("installThreadTransferArch
           recoveryRoot: input.recoveryRoot,
           ...(input.freshCheckoutRoot ? { freshCheckoutRoot: input.freshCheckoutRoot } : {}),
         });
+        const nativeManifest = staged.manifest.native;
+        const claude =
+          nativeManifest?.format === "claude-session-v1"
+            ? yield* installTransferredClaude({
+                manifest: nativeManifest,
+                archiveDirectory: path.join(input.artifactDirectory, "native"),
+                environment: input.conversationEnvironment,
+                destinationCwd: checkout.checkoutPath,
+                stateDir: input.stateDir,
+                threadId: target.threadId,
+                operationId: target.operationId,
+                providerInstanceId: input.providerInstanceId,
+              })
+            : null;
         const native =
-          staged.native && staged.manifest.native
+          staged.native && nativeManifest && !claude
             ? yield* installPortableCodexHome({
                 stateDir: input.stateDir,
                 threadId: target.threadId,
@@ -139,9 +178,11 @@ export const installThreadTransferArchive = Effect.fn("installThreadTransferArch
           events,
           receipts: staged.history.receipts,
           importedAt: input.importedAt,
-          nativeRuntime: native
-            ? { ...native.resumeCursor, providerInstanceId: input.providerInstanceId }
-            : null,
+          nativeRuntime:
+            claude ??
+            (native
+              ? { ...native.resumeCursor, providerInstanceId: input.providerInstanceId }
+              : null),
         });
         return {
           ...baseline,

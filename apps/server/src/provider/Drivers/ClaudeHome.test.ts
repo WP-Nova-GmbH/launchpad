@@ -15,6 +15,7 @@ import {
   makeClaudeEnvironment,
   resolveClaudeHomePath,
   resolveClaudeInstanceSettings,
+  resolveClaudeProcessEnvironment,
 } from "./ClaudeHome.ts";
 
 const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
@@ -124,5 +125,26 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         );
       }),
     );
+  });
+});
+
+const inheritedEndpoint = {
+  PATH: "/usr/bin",
+  ANTHROPIC_API_KEY: "inherited-key",
+  ANTHROPIC_AUTH_TOKEN: "inherited-token",
+  ANTHROPIC_BASE_URL: "https://elsewhere.example",
+  ANTHROPIC_MODEL: "claude-opus-5-5",
+};
+
+describe("Claude process environment", () => {
+  it("leaves the endpoint to the VM's managed settings", () => {
+    expect(resolveClaudeProcessEnvironment(inheritedEndpoint, true)).toEqual({
+      PATH: "/usr/bin",
+      ANTHROPIC_MODEL: "claude-opus-5-5",
+    });
+  });
+
+  it("keeps a machine's environment unchanged", () => {
+    expect(resolveClaudeProcessEnvironment(inheritedEndpoint, false)).toBe(inheritedEndpoint);
   });
 });
