@@ -1,4 +1,4 @@
-import { describe, expect, layer } from "@effect/vitest";
+import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { makeThreadVmPauseStore } from "./ThreadVmPauseStore.ts";
 import { backupCatalogFixture } from "./testUtils/backupCatalog.ts";
@@ -31,7 +31,7 @@ const fixture = Effect.fnUntraced(function* () {
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "periodic backups of idle VMs (Postgres)",
   () => {
-    layer(nativeCheckpointCatalogTestLayer)((it) => {
+    it.layer(nativeCheckpointCatalogTestLayer)((it) => {
       it.effect("an unknown check during a periodic backup keeps the idle timer", () =>
         Effect.scoped(
           Effect.gen(function* () {

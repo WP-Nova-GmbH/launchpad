@@ -8,6 +8,34 @@ import { makeThreadVmActivityStore } from "../ThreadVmActivityStore.ts";
 import { finalSaveCatalogFixture } from "./finalSaveCatalog.ts";
 import { laterAttachmentCheckpoint } from "./attachmentCheckpointCatalog.ts";
 
+type CatalogFixture = Effect.Success<ReturnType<typeof finalSaveCatalogFixture>>;
+
+const intervalElapsed = (f: CatalogFixture) => (operationId: string) =>
+  f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 hour'
+    WHERE operation_id=${operationId}`;
+const stageQueuePause = (f: CatalogFixture) =>
+  Effect.gen(function* () {
+    const commandId = CommandId.make(NodeCrypto.randomUUID());
+    yield* f.journal.stage({
+      threadId: f.threadId,
+      actor: { userId: f.input.actorUserId, displayName: "Test", imageUrl: null },
+      command: {
+        type: "thread.queue.pause",
+        commandId,
+        threadId: ThreadId.make(f.threadId),
+        createdAt: "2026-10-28T10:00:00Z",
+      },
+    });
+    return commandId;
+  });
+const checkpointPhase = (f: CatalogFixture) =>
+  Effect.fnUntraced(function* (id: string) {
+    const [row] = yield* f.sql<{
+      phase: string;
+    }>`SELECT phase FROM relay_thread_native_checkpoint_operations WHERE operation_id=${id}`;
+    return row?.phase;
+  });
+
 export const backupCatalogFixture = Effect.fnUntraced(function* () {
   const f = yield* finalSaveCatalogFixture();
   const source = makeThreadVmBackupSourceStore(f.sql, f.objects),
@@ -59,29 +87,6 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
     yield* complete(operationId);
     yield* source.confirmActivation({ ...f.owner, operationId });
   });
-  const intervalElapsed = (operationId: string) =>
-    f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 hour'
-      WHERE operation_id=${operationId}`;
-  const queue = Effect.gen(function* () {
-    const commandId = CommandId.make(NodeCrypto.randomUUID());
-    yield* f.journal.stage({
-      threadId: f.threadId,
-      actor: { userId: f.input.actorUserId, displayName: "Test", imageUrl: null },
-      command: {
-        type: "thread.queue.pause",
-        commandId,
-        threadId: ThreadId.make(f.threadId),
-        createdAt: "2026-10-28T10:00:00Z",
-      },
-    });
-    return commandId;
-  });
-  const pinPhase = Effect.fnUntraced(function* (id: string) {
-    const [row] = yield* f.sql<{
-      phase: string;
-    }>`SELECT phase FROM relay_thread_native_checkpoint_operations WHERE operation_id=${id}`;
-    return row?.phase;
-  });
   return {
     ...f,
     finalFreeze: f.freeze,
@@ -93,8 +98,8 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
     freeze,
     complete,
     backUp,
-    intervalElapsed,
-    queue,
-    pinPhase,
+    intervalElapsed: intervalElapsed(f),
+    queue: stageQueuePause(f),
+    pinPhase: checkpointPhase(f),
   };
 });
