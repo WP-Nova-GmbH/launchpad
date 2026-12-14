@@ -50,7 +50,7 @@ export function useBoardSave({
 }) {
   const { editor: intake, change: changeIntake } = useIntakeEditorEntry(scope);
   const [notice, setNotice] = useState("");
-  const [savedFirst, setSavedFirst] = useState(false);
+  const [boardSavedLastTime, setBoardSavedLastTime] = useState(false);
   const intakeProblem =
     changedIntake(intake) && !intake.saving
       ? intakeFormProblem(intake.draft, intakeGrantAvailable(intake.draft.grantId))
@@ -77,7 +77,7 @@ export function useBoardSave({
     if (snapshot) store.update(() => snapshot);
     if (result.board?.kind !== "stale") void store.refresh();
     const failed = result.board?.kind === "stale" || result.board?.kind === "refused";
-    setSavedFirst(result.board?.kind === "saved");
+    setBoardSavedLastTime(result.board?.kind === "saved");
     if (failed || result.intake?.kind === "refused") return;
     setNotice(
       intakeProblem ? "Board changes saved. Linear intake is still unsaved." : "Changes saved.",
@@ -95,7 +95,7 @@ export function useBoardSave({
     intakeProblem,
     error:
       boardError ??
-      (intakeError && savedFirst
+      (intakeError && boardSavedLastTime
         ? `Board changes were saved, but Linear intake is still unsaved. ${intakeError}`
         : intakeError),
     notice,
