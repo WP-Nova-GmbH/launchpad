@@ -11,6 +11,7 @@
     "dev:web": "node scripts/dev-runner.ts dev:web",
     "dev:marketing": "vp run --filter @t3tools/marketing dev",
     "dev:desktop": "node scripts/dev-runner.ts dev:desktop",
+    "beta:mac": "/usr/bin/lockf -kt 0 .t3/beta-desktop/.mac-build.lock node scripts/rebuild-mac-beta.ts",
     "dev:vm": "node scripts/dev-vm.ts",
     "dev:mobile": "vp run --filter @t3tools/mobile dev:client",
     "migrate-dev-db": "node apps/server/scripts/migrate-dev-db.ts",

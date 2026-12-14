@@ -20,6 +20,11 @@ separate T3 Code installation or environment.
 
 Prefer a container? See [Dev container](../internals/devcontainer.md) for VS Code and Codespaces setup.
 
+On the Apple Silicon Mac with the internal beta already installed, run `vp run beta:mac`
+to rebuild from the current checkout (including local edits) and reopen the beta with
+its existing profile. It uses the installation under `.t3/beta-desktop` and the public
+connection settings in `.t3/beta.env`. The current app stays open during the build.
+
 ## Choosing a dev process
 
 Choose the command for the surface you are working on:
