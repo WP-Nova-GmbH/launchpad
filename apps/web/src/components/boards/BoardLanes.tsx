@@ -12,7 +12,7 @@ import {
 } from "@dnd-kit/core";
 import { boardLanes, moveCancellation, type BoardLane } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot, BoardStage } from "@t3tools/contracts/boards";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../lib/utils";
 import { Badge } from "../ui/badge";
@@ -132,9 +132,17 @@ function LaneBadge({
   hint: string;
   children: ReactNode;
 }) {
+  const hintId = useId();
   return (
     <Tooltip>
-      <TooltipTrigger render={<Badge variant={variant} size="sm" />}>{children}</TooltipTrigger>
+      <TooltipTrigger
+        render={<Badge variant={variant} size="sm" tabIndex={0} aria-describedby={hintId} />}
+      >
+        {children}
+        <span id={hintId} hidden>
+          {hint}
+        </span>
+      </TooltipTrigger>
       <TooltipPopup>{hint}</TooltipPopup>
     </Tooltip>
   );
