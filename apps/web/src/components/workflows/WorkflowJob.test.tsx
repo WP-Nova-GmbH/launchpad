@@ -414,7 +414,7 @@ it.each([
   {
     label: "an earlier run",
     origin: undefined,
-    back: "Back to earlier runs",
+    back: "Back to history",
     search: "?view=earlier",
   },
   {
@@ -2851,7 +2851,7 @@ describe("workflow run outcomes", () => {
       );
 
       await act(() => renderer!.unmount());
-      let focused = "Back to earlier runs";
+      let focused = "Back to history";
       await mount(false, {
         createNodeMock({ props }) {
           const node = props as { role?: string; "aria-label"?: string; tabIndex?: number };
@@ -2886,14 +2886,14 @@ describe("workflow run outcomes", () => {
       await pressPage("Earlier messages");
       expect(text(activity())).toContain("Loading messages…");
       expect(messageGroup()).toBe(originalGroup);
-      focused = "Back to earlier runs";
+      focused = "Back to history";
       await act(() => delayedPage.resolve(undefined));
       expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
       expect(messageGroup()).toBe(originalGroup);
-      expect(focused).toBe("Back to earlier runs");
+      expect(focused).toBe("Back to history");
       all.push(reply(41));
       await pollRun();
-      expect(focused).toBe("Back to earlier runs");
+      expect(focused).toBe("Back to history");
       expect(transcript()).toEqual(all.slice(0, 20).map((entry) => entry.text));
       await pressPage("Newer messages");
       expect(transcript()).toEqual(all.slice(20, 40).map((entry) => entry.text));
@@ -4279,7 +4279,7 @@ describe("workflow run outcomes", () => {
     const content = text(renderer!.toJSON());
     expect(content).toContain("Agent failed");
     expect(content).toContain("The provider connection closed.");
-    expect(content.match(/Back to earlier runs/g)).toHaveLength(1);
+    expect(content.match(/Back to history/g)).toHaveLength(1);
   });
 
   it.each([

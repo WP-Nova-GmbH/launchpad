@@ -354,16 +354,11 @@ function BoardViewSwitch({
   onView: (view: BoardView) => void;
   onRefresh: () => void;
 }) {
-  const views: ReadonlyArray<readonly [BoardView, string]> = hasBoard
-    ? [
-        ["board", "Cards"],
-        ["earlier", "Earlier runs"],
-        ...(canEdit ? ([["settings", "Settings"]] as const) : []),
-      ]
-    : [
-        ["board", "Board"],
-        ["earlier", "Earlier runs"],
-      ];
+  const views: ReadonlyArray<readonly [BoardView, string]> = [
+    ["board", "Board"],
+    ["earlier", "History"],
+    ...(hasBoard && canEdit ? ([["settings", "Configure"]] as const) : []),
+  ];
   return (
     <>
       <div className="flex flex-wrap items-center gap-1">

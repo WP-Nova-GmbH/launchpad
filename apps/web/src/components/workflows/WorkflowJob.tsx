@@ -369,7 +369,7 @@ function workflowJobBack(job: RepositoryWorkflowJob | null) {
   if (job.origin?.kind === "board")
     return { label: "Back to card", search: { cardId: job.origin.cardId } };
   if (job.originSummary?.kind === "board") return { label: "Back to board", search: {} };
-  return { label: "Back to earlier runs", search: { view: "earlier" as const } };
+  return { label: "Back to history", search: { view: "earlier" as const } };
 }
 
 export function WorkflowJob({

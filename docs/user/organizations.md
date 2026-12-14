@@ -208,10 +208,10 @@ the next, and a Done stage. Its intake is filled in from the workflows' Linear t
 had one, but starts off: nothing reaches the board until a maintainer or admin reviews
 **Linear intake** and turns it on. Turning intake on also adds cards for matching issues already
 in Linear. Machine workflows were not carried over, and workflows that could not become stages are
-listed in the board's **Settings** with the reason. The board's **Earlier runs** keeps the
+listed in the board's **Configure** tab with the reason. The board's **History** keeps the
 repository's runs from before boards readable, newest first, for everyone who can see the board.
 
-The board's **Settings** show **Linear intake** and the stages as a map. Select a stage to rename
+The board's **Configure** tab shows **Linear intake** and the stages as a map. Select a stage to rename
 it, edit its steps, and choose which stages its cards can move to and which of them is the default.
 Reorder stages and steps by dragging them or from their menus.
 
