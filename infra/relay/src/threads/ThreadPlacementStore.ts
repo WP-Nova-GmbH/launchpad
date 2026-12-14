@@ -23,6 +23,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { makeThreadVmActivityStore } from "./ThreadVmActivityStore.ts";
+import { threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
 import { makeThreadMoveParticipantStatus, sourceMoveRetry } from "./ThreadMoveParticipantStatus.ts";
 import { fenceThreadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
 
@@ -108,9 +109,7 @@ export function makeThreadPlacementStore(sql: PgClient) {
       WHERE allocation_id = ${binding.allocationId} AND generation=${input.generation}
         AND (phase IN ('pending','sealed') OR (phase IN ('cancelled','completed') AND source_reopened_at IS NULL))
       UNION ALL SELECT 1 FROM relay_thread_vm_backups x WHERE x.allocation_id=${binding.allocationId} AND x.generation=${input.generation}
-        AND x.source_reopened_at IS NULL AND (x.phase IN ('pending','creating') OR x.source_receipt IS NOT NULL
-          OR (x.phase='failed' AND x.capture_started_at IS NULL))
-        AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_pauses p WHERE p.backup_operation_id=x.operation_id)`;
+        AND ${threadVmBackupHoldsSource(sql)}`;
     if (pausing.length && requireRunning) return yield* conflict("VM pause is in progress");
     const resuming = yield* sql`SELECT 1 FROM relay_thread_vm_resumes
       WHERE allocation_id = ${binding.allocationId} AND phase IN ('waiting','resuming')`;

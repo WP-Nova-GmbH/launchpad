@@ -15,6 +15,7 @@ import { ThreadPlacementConflict } from "./ThreadPlacementStore.ts";
 import { makeThreadVmResumeStore, threadVmResumePlacement } from "./ThreadVmResumeStore.ts";
 import { makeThreadVmPauseStore } from "./ThreadVmPauseStore.ts";
 import { threadCommandRequestsWake } from "./ThreadVmWakeAdmission.ts";
+import { threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
 
 type ThreadCommand = Extract<ClientOrchestrationCommand, { readonly threadId: string }>;
 type Receipt = RelayThreadPersistedReceipt;
@@ -324,9 +325,8 @@ export function makeThreadJournalStore(sql: PgClient) {
           WHERE a.thread_id = ${input.threadId} AND x.generation=${input.generation}
             AND (x.phase IN ('pending','sealed') OR (x.phase IN ('cancelled','completed') AND x.source_reopened_at IS NULL))
           UNION ALL SELECT 1 FROM relay_thread_vm_backups x JOIN relay_thread_vm_allocations a USING(allocation_id)
-            WHERE a.thread_id=${input.threadId} AND x.generation=${input.generation} AND x.source_reopened_at IS NULL
-              AND (x.phase IN ('pending','creating') OR x.source_receipt IS NOT NULL OR (x.phase='failed' AND x.capture_started_at IS NULL))
-              AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_pauses p WHERE p.backup_operation_id=x.operation_id)`;
+            WHERE a.thread_id=${input.threadId} AND x.generation=${input.generation}
+              AND ${threadVmBackupHoldsSource(sql)}`;
         if (pausing.length) return null;
         const resuming = yield* sql`SELECT 1 FROM relay_thread_vm_resumes r
           JOIN relay_thread_vm_allocations a ON a.allocation_id = r.allocation_id

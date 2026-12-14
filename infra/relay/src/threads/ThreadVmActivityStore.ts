@@ -7,16 +7,18 @@ export class ThreadVmActivityConflict extends Schema.TaggedError<ThreadVmActivit
   { message: Schema.String },
 ) {}
 
+import type { Fragment } from "effect/unstable/sql/Statement";
 import { lockThreadVmPolicy, writeThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
+import { threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
 
 type Activity = "busy" | "idle" | "unknown";
 
-const backupHeldThreadRecently = (sql: PgClient, allocationId: string) => sql`EXISTS (
-  SELECT 1 FROM relay_thread_vm_backups x WHERE x.allocation_id = ${allocationId}
-    AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_pauses p WHERE p.backup_operation_id = x.operation_id)
-    AND (x.source_reopened_at >= clock_timestamp() - interval '2 minutes'
-      OR (x.source_reopened_at IS NULL AND (x.phase IN ('pending','creating') OR x.source_receipt IS NOT NULL
-        OR (x.phase = 'failed' AND x.capture_started_at IS NULL)))))`;
+const backupHeldThreadSince = (sql: PgClient, allocationId: string, since: Fragment) => sql`EXISTS (
+  SELECT 1 FROM relay_thread_vm_backups x
+  JOIN relay_thread_vm_allocations a ON a.allocation_id = x.allocation_id
+  JOIN relay_thread_placements t ON t.thread_id = a.thread_id AND t.generation = x.generation
+  WHERE x.allocation_id = ${allocationId}
+    AND (${threadVmBackupHoldsSource(sql)} OR x.source_reopened_at >= ${since}))`;
 
 /** Inspection revisions prevent a delayed idle reply from erasing newer work. */
 export function makeThreadVmActivityStore(sql: PgClient) {
@@ -58,10 +60,11 @@ export function makeThreadVmActivityStore(sql: PgClient) {
       Effect.gen(function* () {
         yield* requireRunning(allocationId, workflowCheckpoint);
         yield* ensure(allocationId);
+        const sinceLastCheck = sql`GREATEST(relay_thread_vm_activity.observed_at, clock_timestamp() - interval '2 minutes')`;
         const [row] = yield* sql<{ revision: number }>`UPDATE relay_thread_vm_activity
           SET revision = revision + 1,
           idle_since = CASE WHEN (activity = 'idle' AND observed_at >= clock_timestamp() - interval '2 minutes')
-            OR ${backupHeldThreadRecently(sql, allocationId)} THEN idle_since ELSE NULL END,
+            OR ${backupHeldThreadSince(sql, allocationId, sinceLastCheck)} THEN idle_since ELSE NULL END,
           activity = 'unknown', observed_at = clock_timestamp(), inactive_work_ids='[]'::jsonb
           WHERE allocation_id = ${allocationId}
             AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_pauses x
@@ -89,15 +92,23 @@ export function makeThreadVmActivityStore(sql: PgClient) {
           );
           const policy = yield* lockThreadVmPolicy(sql, organizationId);
           const backgroundRevision = input.backgroundRevision ?? null;
+          const unknownDuringBackup =
+            input.activity === "unknown"
+              ? backupHeldThreadSince(
+                  sql,
+                  input.allocationId,
+                  sql`relay_thread_vm_activity.observed_at`,
+                )
+              : sql`FALSE`;
           const rows = yield* sql`UPDATE relay_thread_vm_activity
-          SET activity = ${input.activity}, observed_at = clock_timestamp(),
+          SET activity = ${input.activity},
+          observed_at = CASE WHEN ${unknownDuringBackup} THEN observed_at ELSE clock_timestamp() END,
           inactive_work_ids = ${sql.json(input.activity === "idle" ? [...(input.inactiveWorkIds ?? [])] : [])},
           background_revision = ${backgroundRevision},
           idle_since = CASE WHEN ${input.activity} = 'idle' THEN
             CASE WHEN background_revision IS DISTINCT FROM ${backgroundRevision}::text
               THEN clock_timestamp() ELSE COALESCE(idle_since, clock_timestamp()) END
-            WHEN ${input.activity} = 'unknown' AND ${backupHeldThreadRecently(sql, input.allocationId)}
-              THEN idle_since ELSE NULL END
+            WHEN ${unknownDuringBackup} THEN idle_since ELSE NULL END
           WHERE allocation_id = ${input.allocationId} AND revision = ${input.revision}
             AND activity = 'unknown'
             AND observed_at >= clock_timestamp() - interval '2 minutes'

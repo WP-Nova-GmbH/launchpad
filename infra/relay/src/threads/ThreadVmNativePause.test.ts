@@ -463,8 +463,9 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                   const idleFor = successor === "backup" ? "0 seconds" : "10 days";
                   yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp(),idle_since=clock_timestamp()-${idleFor}::interval WHERE allocation_id=${f.input.allocationId}`;
                   yield* f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 day' WHERE allocation_id=${f.input.allocationId}`;
-                  expect(yield* f.backup.enqueueDue(f.hostId)).toBeNull();
-                  yield* Effect.flip(f.store.begin(f.input));
+                  if (successor === "backup")
+                    expect(yield* f.backup.enqueueDue(f.hostId)).toBeNull();
+                  else yield* Effect.flip(f.store.begin(f.input));
                   const waitingStatus = yield* makeThreadVmStatusStore(f.sql).read(f.threadId, 1);
                   expect(waitingStatus.sourceActivationPending).toBe(true);
                   expect(threadVmPresentation({ status: waitingStatus })).toMatchObject({

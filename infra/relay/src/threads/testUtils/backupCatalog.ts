@@ -11,9 +11,10 @@ import { laterAttachmentCheckpoint } from "./attachmentCheckpointCatalog.ts";
 export const backupCatalogFixture = Effect.fnUntraced(function* () {
   const f = yield* finalSaveCatalogFixture();
   const source = makeThreadVmBackupSourceStore(f.sql, f.objects),
-    natives = makeThreadNativeCheckpointStore(f.sql, f.objects);
+    natives = makeThreadNativeCheckpointStore(f.sql, f.objects),
+    activity = makeThreadVmActivityStore(f.sql);
   let offset = 0;
-  const work = makeThreadVmActivityStore(f.sql).recordWork(f.input.allocationId);
+  const work = activity.recordWork(f.input.allocationId);
   const enqueue = Effect.gen(function* () {
     yield* f.sql`UPDATE relay_thread_vm_activity SET activity='idle',observed_at=clock_timestamp(),
       idle_since=COALESCE(idle_since,clock_timestamp()) WHERE allocation_id=${f.input.allocationId}`;
@@ -53,6 +54,14 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
     ).toBe(true);
     return (yield* f.backup.get(operationId))!;
   });
+  const backUp = Effect.fnUntraced(function* (operationId: string) {
+    yield* freeze(operationId);
+    yield* complete(operationId);
+    yield* source.confirmActivation({ ...f.owner, operationId });
+  });
+  const intervalElapsed = (operationId: string) =>
+    f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 hour'
+      WHERE operation_id=${operationId}`;
   const queue = Effect.gen(function* () {
     const commandId = CommandId.make(NodeCrypto.randomUUID());
     yield* f.journal.stage({
@@ -78,10 +87,13 @@ export const backupCatalogFixture = Effect.fnUntraced(function* () {
     finalFreeze: f.freeze,
     source,
     natives,
+    activity,
     work,
     enqueue,
     freeze,
     complete,
+    backUp,
+    intervalElapsed,
     queue,
     pinPhase,
   };

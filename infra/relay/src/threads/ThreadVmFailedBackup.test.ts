@@ -169,15 +169,11 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             Effect.gen(function* () {
               const f = yield* fixture(),
                 old = yield* f.enqueue;
-              yield* f.freeze(old);
-              yield* f.complete(old);
-              yield* f.source.confirmActivation({ ...f.owner, operationId: old });
-              yield* f.sql`UPDATE relay_thread_vm_backups SET verified_at=clock_timestamp()-interval '1 hour' WHERE operation_id=${old}`;
+              yield* f.backUp(old);
+              yield* f.intervalElapsed(old);
               yield* f.work;
               const current = yield* f.enqueue;
-              yield* f.freeze(current);
-              yield* f.complete(current);
-              yield* f.source.confirmActivation({ ...f.owner, operationId: current });
+              yield* f.backUp(current);
               const retention = makeThreadVmBackupRetentionStore(f.sql);
               yield* retention.pin({
                 threadId: f.threadId,
