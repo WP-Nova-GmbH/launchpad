@@ -221,16 +221,18 @@ route. New cards start in the landing stage. To change it, select **Linear intak
 **Lands in**.
 
 Changes to stages and intake are kept until you choose **Save** or **Discard**. Save stores them
-all, except intake settings that are still unfinished. If someone saves the board while you edit,
-reload and choose whether to keep your edits. If someone changed Linear intake while you edited it,
-your intake changes can't be saved: choose **Discard** to load theirs, then edit again.
+all. While intake settings are still unfinished, the button reads **Save stages** and leaves intake
+unsaved. If someone saves the board while you edit, reload and choose whether to keep your edits. If
+someone changed Linear intake while you edited it, your intake changes can't be saved: choose
+**Discard** to load theirs, then edit again.
 
 **Linear intake** turns Linear issues into cards. Choose a team, the status that makes an issue a
 card, any labels it must have, and optionally, under **Set the issue to**, the status the issue
 moves to when an agent first works on it. Intake needs a Linear workspace that an organization admin
 allowed for the repository under [Workflow sources](#workflow-sources). A card closes when its issue
 is completed, canceled, archived, moved to another team, or loses an intake label. Closed cards are
-listed under **Done**, below the stages.
+listed under **Closed**, below the stages. A closed card returns to the landing stage when its issue
+matches the intake again.
 
 Drag a card to another stage or choose **Move to** in its menu. Moving a card whose job is still
 running, or waits on a Review or Input, cancels that work after you confirm. A card stops when its
