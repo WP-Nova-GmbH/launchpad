@@ -8,9 +8,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for broken behavior, regressions, crashes, or reliability problems.
-        Feature requests belong in [Discussions](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-        Search existing issues first and keep the report focused on one problem.
+        Use this form to report one Launchpad bug. Search existing issues for a duplicate first.
+        For suspected vulnerabilities, [contact a WP Nova maintainer privately](https://github.com/WP-Nova-GmbH/launchpad/security/policy).
 
   - type: checkboxes
     id: checks
@@ -99,14 +98,14 @@ body:
     id: logs
     attributes:
       label: Logs or stack traces
-      description: Paste the most relevant output only. Redact secrets.
+      description: Include only the relevant lines. Remove credentials, customer data, and other confidential material.
       render: shell
 
   - type: upload
     id: attachments
     attributes:
       label: Screenshots, recordings, or supporting files
-      description: Upload screenshots, short recordings, repro archives, or log files. Redact secrets before uploading.
+      description: Use a minimal example with sample data. Review attachments for credentials and confidential material before uploading.
     validations:
       required: false
       accept: ".png,.jpg,.jpeg,.gif,.webp,.svg,.mp4,.mov,.webm,.log,.txt,.json,.zip"

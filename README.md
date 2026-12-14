@@ -110,9 +110,6 @@ remote sharing, reusable browser authentication, and focused checks.
 Local desktop and browser development work without an `.env` file. Connect is
 disabled in a fresh clone.
 
-The `T3CODE_*` variables are Launchpad settings with names inherited from T3 Code.
-They do not require a separate T3 Code installation or environment.
-
 To use the hosted deployment configured by this repository, copy the public example
 to `.env` in a fresh checkout, before starting or building:
 
@@ -173,6 +170,3 @@ see [desktop artifacts and platform prerequisites](./docs/operations/development
 - [User guides](./docs/README.md#using-launchpad): providers, projects, permissions, remote access, and updates.
 - [Architecture overview](./docs/internals/overview.md): how the clients and server fit together.
 - [Contribution policy](./CONTRIBUTING.md): read before reporting a bug or opening a pull request.
-
-Launchpad is early software. Expect bugs; small fixes may be considered, while large
-contributions are generally not being accepted. See the contribution policy for details.

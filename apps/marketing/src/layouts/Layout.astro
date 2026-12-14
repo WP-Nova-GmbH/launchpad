@@ -15,12 +15,14 @@ interface Props {
   title?: string;
   description?: string;
   pageClass?: string;
+  includeCanonicalUrl?: boolean;
 }
 
 const {
   title = "Launchpad",
   description = "Launchpad. The open-source control plane for coding agents.",
   pageClass,
+  includeCanonicalUrl = true,
 } = Astro.props;
 
 // Social preview card. Link unfurlers (Instagram, iMessage, X, Slack) want a
@@ -44,10 +46,10 @@ const canonicalUrl = new URL(Astro.url.pathname, Astro.site);
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonicalUrl} />
+    {includeCanonicalUrl && <link rel="canonical" href={canonicalUrl} />}
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Launchpad" />
-    <meta property="og:url" content={canonicalUrl} />
+    {includeCanonicalUrl && <meta property="og:url" content={canonicalUrl} />}
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={socialImageUrl} />

@@ -30,10 +30,10 @@ export function SettingsLegalDocumentCloseHeaderButton() {
   );
 }
 
-export function SettingsLegalDocumentExternalHeaderButton({
-  externalUrl = LEGAL_URL,
+function SettingsLegalDocumentExternalHeaderButton({
+  externalUrl,
 }: {
-  readonly externalUrl?: string;
+  readonly externalUrl: string;
 }) {
   const safeExternalUrl = isLegalDocumentUrl(externalUrl) ? externalUrl : LEGAL_URL;
 

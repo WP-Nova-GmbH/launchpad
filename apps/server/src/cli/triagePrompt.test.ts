@@ -66,6 +66,7 @@ it("context file carries every path the playbook depends on", () => {
   assert.include(context, "/home/u/.t3/userdata/logs/provider/events.log");
   assert.include(context, "/home/u/.t3/userdata/secrets");
   assert.include(context, "/home/u/.t3/source");
+  assert.include(context, "https://github.com/WP-Nova-GmbH/launchpad");
   assert.include(context, "npx t3 triage");
   assert.include(context, "v0.0.33");
 });

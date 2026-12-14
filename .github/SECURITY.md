@@ -1,8 +1,8 @@
-# Security policy
+# Launchpad security policy
 
-Report security vulnerabilities affecting T3 Code or T3 Tools-operated infrastructure to
-[security@ping.gg](mailto:security@ping.gg). Please do not disclose them publicly until we have had
-a reasonable opportunity to investigate and remediate them.
+Report security issues privately to a WP Nova maintainer. Keep vulnerability details out of public
+issues and discussions while the maintainer investigates.
 
-See the [full security policy](https://t3.codes/security-policy) for reporting details, scope,
-and safe harbor terms for good-faith research.
+Include the affected Launchpad version or commit, the component involved, the potential impact,
+and steps to reproduce the issue. Remove credentials and private data from logs and screenshots
+before sharing them.
