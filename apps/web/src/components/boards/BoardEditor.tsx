@@ -257,6 +257,7 @@ function BoardForm({
         problem={problem}
         error={saveState.error}
         notice={saveState.notice}
+        shownNotice={saveState.shownNotice}
         onDiscard={() => {
           saveState.discard();
           returnFocus();

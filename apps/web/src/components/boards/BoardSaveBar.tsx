@@ -50,6 +50,7 @@ export function useBoardSave({
 }) {
   const { editor: intake, change: changeIntake } = useIntakeEditorEntry(scope);
   const [notice, setNotice] = useState("");
+  const [skippedIntake, setSkippedIntake] = useState(false);
   const [boardSavedLastTime, setBoardSavedLastTime] = useState(false);
   const intakeProblem =
     changedIntake(intake) && !intake.saving
@@ -57,6 +58,7 @@ export function useBoardSave({
       : null;
   const save = async () => {
     setNotice("");
+    setSkippedIntake(false);
     const sentIntake = intakeProblem ? undefined : intake;
     if (changedBoard(entry)) change((current) => ({ ...current, saving: true, error: null }));
     if (changedIntake(sentIntake))
@@ -79,11 +81,13 @@ export function useBoardSave({
     const failed = result.board?.kind === "stale" || result.board?.kind === "refused";
     setBoardSavedLastTime(result.board?.kind === "saved");
     if (failed || result.intake?.kind === "refused") return;
+    setSkippedIntake(!!intakeProblem);
     setNotice(
       intakeProblem ? "Board changes saved. Linear intake is still unsaved." : "Changes saved.",
     );
   };
   const discard = () => {
+    setSkippedIntake(false);
     change((current) => discardBoardDraft(current, board));
     changeIntake((current) => discardIntakeDraft(current, board));
   };
@@ -99,6 +103,7 @@ export function useBoardSave({
         ? `Board changes were saved, but Linear intake is still unsaved. ${intakeError}`
         : intakeError),
     notice,
+    shownNotice: skippedIntake && !changedBoard(entry) && changedIntake(intake) ? notice : null,
     save,
     discard,
   };
@@ -110,6 +115,7 @@ export function BoardSaveBar({
   problem,
   error,
   notice,
+  shownNotice,
   onDiscard,
 }: {
   parts: ReadonlyArray<string>;
@@ -117,6 +123,7 @@ export function BoardSaveBar({
   problem: SaveProblem | null;
   error: string | null;
   notice: string;
+  shownNotice: string | null;
   onDiscard: () => void;
 }) {
   const problemId = useId();
@@ -154,9 +161,10 @@ export function BoardSaveBar({
               disabled={saving || problem?.blocksSave}
               aria-describedby={problem ? problemId : undefined}
             >
-              {saving ? "Saving…" : "Save"}
+              {saving ? "Saving…" : problem?.skipsIntake ? "Save stages" : "Save"}
             </Button>
           </div>
+          {shownNotice ? <p className="text-sm text-muted-foreground">{shownNotice}</p> : null}
           {error ? (
             <p role="alert" className="text-sm text-destructive-foreground">
               {error}

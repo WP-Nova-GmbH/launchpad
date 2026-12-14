@@ -16,10 +16,12 @@ describe("save problem", () => {
     expect(saveProblemOf({ problem: null, changed: true }, intakeProblem, show)).toMatchObject({
       message: "Choose a status.",
       blocksSave: false,
+      skipsIntake: true,
     });
     expect(saveProblemOf({ problem: null, changed: false }, intakeProblem, show)).toMatchObject({
       message: "Choose a status.",
       blocksSave: true,
+      skipsIntake: false,
     });
     expect(saveProblemOf({ problem: null, changed: true }, null, show)).toBeNull();
   });
