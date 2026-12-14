@@ -5,7 +5,8 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { BoardStage } from "@t3tools/contracts/boards";
 import { ArrowRightIcon, CheckIcon, PlusIcon, Trash2Icon, Undo2Icon } from "lucide-react";
-import { useId, useRef } from "react";
+import { useId } from "react";
+import { useMenuFocusHandoff } from "../../hooks/useMenuFocusHandoff";
 import { Badge } from "../ui/badge";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import type { StageEdit } from "./BoardMapStageMenu";
@@ -29,14 +30,10 @@ function RouteChip({
   onMakeDefault: () => void;
   onRemove: () => void;
 }) {
-  const removed = useRef(false);
+  const menuFocus = useMenuFocusHandoff();
   const Icon = earlier ? Undo2Icon : ArrowRightIcon;
   return (
-    <Menu
-      onOpenChange={(open) => {
-        if (open) removed.current = false;
-      }}
-    >
+    <Menu onOpenChange={menuFocus.onOpenChange}>
       <MenuTrigger
         ref={triggerRef}
         disabled={disabled}
@@ -52,7 +49,7 @@ function RouteChip({
           </Badge>
         ) : null}
       </MenuTrigger>
-      <MenuPopup align="start" finalFocus={() => !removed.current}>
+      <MenuPopup align="start" finalFocus={menuFocus.finalFocus}>
         <MenuItem disabled={isDefault} onClick={onMakeDefault}>
           <CheckIcon aria-hidden />
           Make default
@@ -60,7 +57,7 @@ function RouteChip({
         <MenuItem
           variant="destructive"
           onClick={() => {
-            removed.current = true;
+            menuFocus.handOff();
             onRemove();
           }}
         >
@@ -75,7 +72,7 @@ function RouteChip({
 export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit }) {
   const { draft, disabled, registerField, requestFocus, onChange } = edit;
   const id = useId();
-  const added = useRef(false);
+  const menuFocus = useMenuFocusHandoff();
   const addRoute = routeField(stage.stageId, "add");
   const position = draft.stages.findIndex((entry) => entry.stageId === stage.stageId);
   const routes = draft.stages.flatMap((entry, index) =>
@@ -115,11 +112,7 @@ export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit
           </li>
         ))}
         <li>
-          <Menu
-            onOpenChange={(open) => {
-              if (open) added.current = false;
-            }}
-          >
+          <Menu onOpenChange={menuFocus.onOpenChange}>
             <MenuTrigger
               ref={(node) => registerField(addRoute, node)}
               disabled={disabled || others.length === 0}
@@ -129,12 +122,12 @@ export function StageExits({ stage, edit }: { stage: BoardStage; edit: StageEdit
               <PlusIcon aria-hidden />
               Route
             </MenuTrigger>
-            <MenuPopup align="start" finalFocus={() => !added.current}>
+            <MenuPopup align="start" finalFocus={menuFocus.finalFocus}>
               {others.map((other) => (
                 <MenuItem
                   key={other.stageId}
                   onClick={() => {
-                    added.current = true;
+                    menuFocus.handOff();
                     setRoutes([...stage.routes, other.stageId]);
                     requestFocus(addRoute, routeField(stage.stageId, other.stageId));
                   }}

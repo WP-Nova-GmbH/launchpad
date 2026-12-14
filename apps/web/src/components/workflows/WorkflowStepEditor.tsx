@@ -1,4 +1,5 @@
-import { useId, useRef } from "react";
+import { useId } from "react";
+import { useMenuFocusHandoff } from "../../hooks/useMenuFocusHandoff";
 import { OrganizationSkillTextarea } from "./OrganizationSkillTextarea";
 import { WorkflowAlert } from "./WorkflowAlert";
 import { WorkflowReviewReworkPicker } from "./WorkflowReviewReworkPicker";
@@ -220,7 +221,7 @@ export function WorkflowStepEditor({
   registerField: (field: string, node: HTMLElement | null) => void;
 }) {
   const id = useId();
-  const skipMenuFocus = useRef(false);
+  const menuFocus = useMenuFocusHandoff();
   const index = definition.steps.findIndex((step) => step.id === selectedId);
   const step = definition.steps[index];
   const conversation = step?.kind === "agent" ? step.conversation : undefined;
@@ -334,11 +335,7 @@ export function WorkflowStepEditor({
               ) : null}
             </div>
             <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-4">
-              <Menu
-                onOpenChange={(open) => {
-                  if (open) skipMenuFocus.current = false;
-                }}
-              >
+              <Menu onOpenChange={menuFocus.onOpenChange}>
                 <MenuTrigger
                   disabled={disabled}
                   ref={(node) => registerField("actions", node)}
@@ -356,7 +353,7 @@ export function WorkflowStepEditor({
                 <MenuPopup
                   align="end"
                   className="w-[min(17rem,calc(100vw-2rem))]"
-                  finalFocus={() => !skipMenuFocus.current}
+                  finalFocus={menuFocus.finalFocus}
                 >
                   {moveOptions.map(({ offset, label, direction, boundary, Icon }) => {
                     const destination = index + offset;
@@ -371,8 +368,8 @@ export function WorkflowStepEditor({
                         aria-describedby={neighbor ? `${detailId} ${positionId}` : detailId}
                         disabled={disabled || !neighbor}
                         onClick={() => {
-                          if (!disabled && neighbor)
-                            skipMenuFocus.current = onRequestMove(step, offset);
+                          if (!disabled && neighbor && onRequestMove(step, offset))
+                            menuFocus.handOff();
                         }}
                       >
                         <Icon aria-hidden />
@@ -402,7 +399,7 @@ export function WorkflowStepEditor({
                     disabled={disabled}
                     variant="destructive"
                     onClick={() => {
-                      if (!disabled && step) skipMenuFocus.current = onRequestRemove(step);
+                      if (!disabled && step && onRequestRemove(step)) menuFocus.handOff();
                     }}
                   >
                     Remove step

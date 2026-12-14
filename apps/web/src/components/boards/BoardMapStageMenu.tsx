@@ -7,7 +7,8 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import { BOARD_MAX_STAGES } from "@t3tools/contracts/boards";
 import { ArrowLeftIcon, ArrowRightIcon, EllipsisIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { useId, useRef } from "react";
+import { useId } from "react";
+import { useMenuFocusHandoff } from "../../hooks/useMenuFocusHandoff";
 import { randomUUID } from "../../lib/utils";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
@@ -59,21 +60,17 @@ function stageMenuActions(
 export function BoardMapStageMenu({ stageId, ...props }: StageMenuProps & { stageId: string }) {
   const { draft, openCards, disabled, registerField } = props;
   const reasonId = useId();
-  const skipFocus = useRef(false);
+  const menuFocus = useMenuFocusHandoff();
   const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
   const name = stageDisplayName(draft.stages[index]?.name ?? "");
   const actions = stageMenuActions(stageId, props);
   const blocked = openCards > 0;
   const leaving = (action: () => void) => () => {
-    skipFocus.current = true;
+    menuFocus.handOff();
     action();
   };
   return (
-    <Menu
-      onOpenChange={(open) => {
-        if (open) skipFocus.current = false;
-      }}
-    >
+    <Menu onOpenChange={menuFocus.onOpenChange}>
       <MenuTrigger
         disabled={disabled}
         ref={(node) => registerField(stageField(stageId, "menu"), node)}
@@ -83,7 +80,7 @@ export function BoardMapStageMenu({ stageId, ...props }: StageMenuProps & { stag
       >
         <EllipsisIcon aria-hidden />
       </MenuTrigger>
-      <MenuPopup align="start" finalFocus={() => !skipFocus.current}>
+      <MenuPopup align="start" finalFocus={menuFocus.finalFocus}>
         <MenuItem disabled={index === 0} onClick={() => actions.move(-1)}>
           <ArrowLeftIcon aria-hidden />
           Move left

@@ -9,7 +9,8 @@ import {
   UploadIcon,
   UserRoundCheckIcon,
 } from "lucide-react";
-import { Fragment, useId, useRef } from "react";
+import { Fragment, useId } from "react";
+import { useMenuFocusHandoff } from "../../hooks/useMenuFocusHandoff";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
@@ -57,14 +58,10 @@ export function StageInsertMenu({
   onInsert: (kind: StepKind, index: number) => void;
 }) {
   const contextId = useId();
-  const inserted = useRef(false);
+  const menuFocus = useMenuFocusHandoff();
   const index = afterId === null ? 0 : steps.findIndex((step) => step.id === afterId) + 1;
   return (
-    <Menu
-      onOpenChange={(open) => {
-        if (open) inserted.current = false;
-      }}
-    >
+    <Menu onOpenChange={menuFocus.onOpenChange}>
       <MenuTrigger
         ref={triggerRef}
         disabled={disabled}
@@ -80,13 +77,13 @@ export function StageInsertMenu({
         <PlusIcon aria-hidden />
         {first ? "Add a first step" : null}
       </MenuTrigger>
-      <MenuPopup align="center" aria-describedby={contextId} finalFocus={() => !inserted.current}>
+      <MenuPopup align="center" aria-describedby={contextId} finalFocus={menuFocus.finalFocus}>
         <InsertStepOptions
           steps={steps}
           index={index}
           contextId={contextId}
           onChoose={(kind) => {
-            inserted.current = true;
+            menuFocus.handOff();
             onInsert(kind, index);
           }}
         />
