@@ -6,8 +6,6 @@ import {
 } from "@t3tools/client-runtime/relay/board";
 import type { WorkflowScope } from "@t3tools/client-runtime/relay/workflow-session";
 import type { Board } from "@t3tools/contracts/boards";
-import type { WorkflowSourceSelection } from "@t3tools/contracts/relay";
-import * as Effect from "effect/Effect";
 import { useCallback } from "react";
 import { useWorkflowSources } from "../../cloud/workflowSources";
 import { useIntakeEditorEntry } from "./editorEntries";
@@ -27,17 +25,15 @@ function useSelection(
 ) {
   const read = useCallback(
     (client: WorkflowSources.Client, token: string) =>
-      grantId && teamId
-        ? client.selection(token, scope.repositoryId, {
-            grantId,
-            teamId,
-            ...(stateId ? { stateId } : {}),
-            labelIds: labelKey ? labelKey.split(",") : [],
-          })
-        : Effect.succeed<WorkflowSourceSelection | null>(null),
+      client.selection(token, scope.repositoryId, {
+        grantId,
+        teamId,
+        ...(stateId ? { stateId } : {}),
+        labelIds: labelKey ? labelKey.split(",") : [],
+      }),
     [scope.repositoryId, grantId, teamId, stateId, labelKey],
   );
-  return useWorkflowSources(scope.accountId, read).snapshot;
+  return useWorkflowSources(scope.accountId, read, { enabled: !!(grantId && teamId) }).snapshot;
 }
 
 const nameOf = (item: { id: string; name: string } | null | undefined, id: string | null) =>
