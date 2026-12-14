@@ -45,7 +45,7 @@ import { RetryButton } from "./RetryButton";
 import { useCardActions } from "./useCardActions";
 
 type BoardView = "board" | "settings" | "earlier";
-type BoardSearch = {
+export type BoardSearch = {
   cardId?: string;
   view?: Exclude<BoardView, "board">;
   node?: string;

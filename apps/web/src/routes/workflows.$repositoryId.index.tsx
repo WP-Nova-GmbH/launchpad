@@ -1,7 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
+import type { BoardSearch } from "../components/boards/BoardPage";
 import { WorkflowsPage } from "../components/workflows/WorkflowsPage";
-
-type BoardSearch = { cardId?: string; view?: "settings" | "earlier"; node?: string; step?: string };
 
 const settingsSelection = (search: Record<string, unknown>) => {
   if (search.view !== "settings") return {};

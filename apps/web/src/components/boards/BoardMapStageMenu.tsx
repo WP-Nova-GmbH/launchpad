@@ -45,9 +45,8 @@ export function addStageAndFocus(
   void onSelect(stageId).then(() => requestFocus(stageField(stageId, "select")));
 }
 
-function stageMenuActions(stageId: string, props: StageMenuProps) {
+function stageMenuActions(stageId: string, index: number, props: StageMenuProps) {
   const { draft, selected, requestFocus, onSelect, onChange } = props;
-  const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
   return {
     move: (offset: -1 | 1) => onChange(moveStage(draft, stageId, offset)),
     addAfter: () => addStageAndFocus(props, stageId),
@@ -71,7 +70,7 @@ export function BoardMapStageMenu({ stageId, ...props }: StageMenuProps & { stag
   const menuFocus = useMenuFocusHandoff();
   const index = draft.stages.findIndex((stage) => stage.stageId === stageId);
   const name = stageDisplayName(draft.stages[index]?.name ?? "");
-  const actions = stageMenuActions(stageId, props);
+  const actions = stageMenuActions(stageId, index, props);
   const blocked = openCards > 0;
   const leaving = (action: () => void) => () => {
     menuFocus.handOff();
