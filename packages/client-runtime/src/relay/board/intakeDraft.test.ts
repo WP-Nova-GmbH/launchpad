@@ -2,6 +2,7 @@ import type { BoardIntake } from "@t3tools/contracts/boards";
 import { describe, expect, it } from "vite-plus/test";
 import { hasUnsavedBoardWork } from "./editorState.ts";
 import {
+  discardIntakeDraft,
   intakeEditorDirty,
   intakeFormOf,
   intakeFormProblem,
@@ -55,6 +56,10 @@ describe("intake draft", () => {
     const refreshed = openIntakeEditor(stale, form(intakeChanged));
     expect(refreshed).toMatchObject({ saving: false, error: "This board changed." });
     expect(refreshed.draft.teamId).toBe("platform");
+    const discarded = discardIntakeDraft(refreshed, intakeChanged);
+    expect(discarded).toMatchObject({ saving: false, error: null });
+    expect(discarded.draft).toMatchObject({ teamId: "team", labelIds: ["bug", "agent"] });
+    expect(intakeEditorDirty(discarded)).toBe(false);
     const saved = settleIntakeSave(
       { ...refreshed, saving: true },
       { kind: "saved", saved: refreshed.draft },
