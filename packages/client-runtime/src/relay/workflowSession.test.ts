@@ -11,6 +11,7 @@ import {
 import {
   activateWorkflowJobView,
   beginWorkflowJobRequest,
+  clearWorkflowActionError,
   recordWorkflowResponse,
   settleWorkflowJobRequest,
   invalidateWorkflowJobRead,
@@ -800,6 +801,35 @@ describe("workflow session and request ownership", () => {
     const read = registry.get(workflowJobReadAtom).jobs[workflowSessionKey(scope, "job")]!;
     expect(read.job?.progress?.revision).toBe(4);
     expect(read.error).toBe("Disconnected");
+  });
+  it("clears a failed read once a later read succeeds", () => {
+    const registry = setup();
+    const read = () => registry.get(workflowJobReadAtom).jobs[workflowSessionKey(scope, "job")];
+    settleWorkflowJobRequest(registry, beginWorkflowJobRequest(registry, scope, "job")!, "Offline");
+    expect(read()).toMatchObject({ error: "Offline", actionError: null });
+    settleWorkflowJobRequest(registry, beginWorkflowJobRequest(registry, scope, "job")!, job(2));
+    expect(read()).toMatchObject({ error: null, actionError: null });
+  });
+  it("keeps a failed action through later reads until another action starts or the run is left", () => {
+    const registry = setup();
+    const read = () => registry.get(workflowJobReadAtom).jobs[workflowSessionKey(scope, "job")];
+    const failed = { action: "approve", message: "Relay unavailable" };
+    settleWorkflowJobRequest(registry, beginWorkflowJobRequest(registry, scope, "job")!, job());
+    settleWorkflowJobRequest(
+      registry,
+      beginWorkflowJobRequest(registry, scope, "job", "approve")!,
+      failed.message,
+    );
+    settleWorkflowJobRequest(registry, beginWorkflowJobRequest(registry, scope, "job")!, "Offline");
+    settleWorkflowJobRequest(registry, beginWorkflowJobRequest(registry, scope, "job")!, job(2));
+    expect(read()).toMatchObject({ error: null, actionError: failed });
+
+    const cancel = beginWorkflowJobRequest(registry, scope, "job", "cancel")!;
+    expect(read()?.actionError).toBeNull();
+    settleWorkflowJobRequest(registry, cancel, "Busy");
+    expect(read()?.actionError).toEqual({ action: "cancel", message: "Busy" });
+    clearWorkflowActionError(registry, scope, "job");
+    expect(read()?.actionError).toBeNull();
   });
   it("isolates response text by repository, job and checkpoint and clears it on sign-out", () => {
     const registry = setup();

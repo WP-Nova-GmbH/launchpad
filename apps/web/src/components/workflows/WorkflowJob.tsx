@@ -88,6 +88,7 @@ import {
   updateWorkflowDrafts,
   activateWorkflowJobView,
   beginWorkflowJobRequest,
+  clearWorkflowActionError,
   recordWorkflowResponse,
   setWorkflowResponseDraft,
   settleWorkflowJobRequest,
@@ -148,6 +149,21 @@ type Operation = Exclude<WorkflowControl["operation"], "start" | "status">;
 type SavedReviewRender = { key: string; visitId: string };
 type WorkflowResultOpening = { status: "opening" } | { status: "failed"; detail: string };
 
+const actionFailureTitles = new Map(
+  Object.entries({
+    approve: "Couldn’t approve the result",
+    input: "Couldn’t send your answer",
+    finish: "Couldn’t end planning",
+    request_changes: "Couldn’t send feedback",
+    cancel: "Couldn’t cancel the run",
+    pause: "Couldn’t pause the run",
+    resume: "Couldn’t resume the run",
+    retry_saving: "Couldn’t retry saving",
+    retry_action: "Couldn’t retry publishing",
+    retry_preparation: "Couldn’t retry preparation",
+    retry_cancellation: "Couldn’t retry cancellation",
+  } satisfies Record<Operation | "finish", string>),
+);
 const checkingCheckpointAccess = "Checking who can respond…";
 const resultOpeningLabel = "Opening conversation…";
 const unconfirmedCheckpointAccess =
@@ -738,6 +754,7 @@ export function WorkflowJob({
     activateWorkflowJobView(appAtomRegistry, scope, jobId);
     requireFreshWorkflowReviewRead(appAtomRegistry, scope, jobId);
   }, [scope, jobId, isRunEntryCurrent]);
+  useEffect(() => () => clearWorkflowActionError(appAtomRegistry, scope, jobId), [scope, jobId]);
   useEffect(() => {
     if (read.mutation) return;
     void refresh();
@@ -861,7 +878,12 @@ export function WorkflowJob({
         vmRecovery)
     )
       return;
-    const request = beginWorkflowJobRequest(appAtomRegistry, scope, jobId, randomUUID());
+    const request = beginWorkflowJobRequest(
+      appAtomRegistry,
+      scope,
+      jobId,
+      answer && "finish" in answer ? "finish" : operation,
+    );
     if (!request) return;
     if (
       operation === "retry_preparation" ||
@@ -2301,6 +2323,13 @@ export function WorkflowJob({
             }
           >
             {read.error} Showing the last acknowledged state.
+          </WorkflowAlert>
+        ) : null}
+        {read.actionError ? (
+          <WorkflowAlert
+            title={actionFailureTitles.get(read.actionError.action) ?? "That didn’t go through"}
+          >
+            {read.actionError.message}
           </WorkflowAlert>
         ) : null}
         <div className={layout["workflow-run-grid"]}>

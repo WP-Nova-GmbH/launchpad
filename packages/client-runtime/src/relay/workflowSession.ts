@@ -79,6 +79,7 @@ export interface WorkflowJobRead {
   readonly reading: boolean;
   readonly mutation: string | null;
   readonly error: string | null;
+  readonly actionError: { readonly action: string; readonly message: string } | null;
 }
 export interface WorkflowReadState {
   readonly accountId: string | null;
@@ -109,6 +110,7 @@ export const emptyWorkflowJobRead: WorkflowJobRead = {
   reading: false,
   mutation: null,
   error: null,
+  actionError: null,
 };
 
 /** Keys never cross account, organization or repository boundaries. */
@@ -598,7 +600,13 @@ export function beginWorkflowJobRequest(
     sequence: epoch,
     jobs: {
       ...state.jobs,
-      [key]: { ...previous, epoch, reading: !mutation, mutation: mutation ?? null },
+      [key]: {
+        ...previous,
+        epoch,
+        reading: !mutation,
+        mutation: mutation ?? null,
+        actionError: mutation ? null : previous.actionError,
+      },
     },
   });
   return { accountId: scope.accountId, key, epoch } satisfies JobRequest;
@@ -618,6 +626,10 @@ export function settleWorkflowJobRequest(
     result.progress !== null &&
     result.progress.revision < previous.highestRevision;
   const accepted = typeof result !== "string" && !lowerRevision;
+  const actionError =
+    previous.mutation && typeof result === "string" && !accessLost
+      ? { action: previous.mutation, message: result }
+      : null;
   registry.set(workflowJobReadAtom, {
     ...state,
     jobs: {
@@ -630,7 +642,8 @@ export function settleWorkflowJobRequest(
           accepted && previous.reading && state.activeKey === request.key
             ? request.epoch
             : previous.acceptedReadEpoch,
-        error: typeof result === "string" ? result : null,
+        error: actionError ? previous.error : typeof result === "string" ? result : null,
+        actionError: actionError ?? previous.actionError,
         highestRevision:
           typeof result === "string"
             ? previous.highestRevision
@@ -807,6 +820,21 @@ export function invalidateWorkflowJobRead(
     ...state,
     sequence: state.sequence + 1,
     jobs: { ...state.jobs, [key]: { ...previous, epoch: state.sequence + 1, reading: false } },
+  });
+}
+
+export function clearWorkflowActionError(
+  registry: AtomRegistry.AtomRegistry,
+  scope: WorkflowScope,
+  jobId: string,
+) {
+  const state = registry.get(workflowJobReadAtom);
+  const key = workflowSessionKey(scope, jobId);
+  const previous = state.jobs[key];
+  if (state.accountId !== scope.accountId || !previous?.actionError) return;
+  registry.set(workflowJobReadAtom, {
+    ...state,
+    jobs: { ...state.jobs, [key]: { ...previous, actionError: null } },
   });
 }
 
