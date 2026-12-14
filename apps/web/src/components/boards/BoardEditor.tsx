@@ -30,7 +30,6 @@ import {
   stageField,
   stepField,
 } from "./fieldKeys";
-import { openCardCounts } from "./BoardMapNodes";
 import { saveProblemOf, type SaveProblem } from "./saveProblem";
 import { StageFlow } from "./StageFlow";
 import { stageDefinition } from "./stageSteps";
@@ -56,6 +55,13 @@ const problemFields = ({ stageId, stepId, field }: BoardDraftProblem) => {
   const stage = stageField(stageId, "select");
   return stepId ? [stepField(stepId, "model"), stepField(stepId, "title"), stage] : [stage];
 };
+
+function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
+  const counts = new Map<string, number>();
+  for (const card of cards)
+    if (card.state === "open") counts.set(card.stageId, (counts.get(card.stageId) ?? 0) + 1);
+  return counts;
+}
 
 type Selection = { readonly stageId: string | null; readonly stepId: string | null };
 
@@ -130,7 +136,8 @@ export function BoardEditor(props: BoardEditorProps) {
     saveState.intakeProblem,
     { problem: actions.showProblem, intake: actions.showIntake },
   );
-  const shared = { draft, cards, disabled: saving, fields, onChange: edit };
+  const openCards = openCardCounts(cards);
+  const shared = { draft, openCards, disabled: saving, fields, onChange: edit };
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-col gap-2">
@@ -239,7 +246,7 @@ function BoardForm({
 function StagePanel({
   organizationId,
   draft,
-  cards,
+  openCards,
   problem,
   vmModels,
   stage,
@@ -251,7 +258,7 @@ function StagePanel({
 }: {
   organizationId: string;
   draft: BoardDraft;
-  cards: ReadonlyArray<BoardCardSummary>;
+  openCards: ReadonlyMap<string, number>;
   problem: BoardDraftProblem | null;
   vmModels: VmModels;
   stage: BoardStage;
@@ -271,7 +278,7 @@ function StagePanel({
       vmModels={vmModels}
       edit={{
         draft,
-        openCards: openCardCounts(cards).get(stage.stageId) ?? 0,
+        openCards: openCards.get(stage.stageId) ?? 0,
         disabled,
         selected: true,
         ...fields,

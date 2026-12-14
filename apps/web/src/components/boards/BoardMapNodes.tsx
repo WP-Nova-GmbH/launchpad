@@ -1,12 +1,7 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { intakeStatus, stageDisplayName, stepStrip } from "@t3tools/client-runtime/relay/board";
-import {
-  BOARD_MAX_STAGES,
-  type Board,
-  type BoardCardSummary,
-  type BoardStage,
-} from "@t3tools/contracts/boards";
+import { BOARD_MAX_STAGES, type Board, type BoardStage } from "@t3tools/contracts/boards";
 import { PlusIcon, TriangleAlertIcon } from "lucide-react";
 import { useId } from "react";
 import { LinearIcon } from "../Icons";
@@ -24,13 +19,6 @@ export const NODE_WIDTH = 152;
 export const NODE_HEIGHT = 92;
 
 export type DragKind = "stage" | "intake";
-
-export function openCardCounts(cards: ReadonlyArray<BoardCardSummary>) {
-  const counts = new Map<string, number>();
-  for (const card of cards)
-    if (card.state === "open") counts.set(card.stageId, (counts.get(card.stageId) ?? 0) + 1);
-  return counts;
-}
 
 function stageSummary(stage: BoardStage) {
   const description = stage.description.trim().split("\n")[0] ?? "";

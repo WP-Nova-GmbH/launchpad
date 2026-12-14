@@ -21,7 +21,7 @@ import {
   type BoardMapRoute,
   type BoardRouteLayout,
 } from "@t3tools/client-runtime/relay/board";
-import type { Board, BoardCardSummary } from "@t3tools/contracts/boards";
+import type { Board } from "@t3tools/contracts/boards";
 import { useId, useState, type ComponentProps } from "react";
 import styles from "./boardMap.module.css";
 import {
@@ -30,7 +30,6 @@ import {
   MapLegend,
   NODE_HEIGHT,
   NODE_WIDTH,
-  openCardCounts,
   stageDescription,
   StageNode,
   type DragKind,
@@ -240,7 +239,7 @@ type BoardMapProps = {
   draft: BoardDraft;
   intake: Board["intake"];
   intakeMatch: string;
-  cards: ReadonlyArray<BoardCardSummary>;
+  openCards: ReadonlyMap<string, number>;
   selectedNode: string;
   problemStageId: string | null;
   disabled: boolean;
@@ -253,7 +252,7 @@ function MapNodes({
   draft,
   intake,
   intakeMatch,
-  cards,
+  openCards,
   selectedNode,
   problemStageId,
   disabled,
@@ -262,7 +261,6 @@ function MapNodes({
   onChange,
   top,
 }: BoardMapProps & { top: number }) {
-  const openCards = openCardCounts(cards);
   const names = new Map(draft.stages.map((stage) => [stage.stageId, stage.name]));
   const shared = { draft, disabled, ...fields, onSelect, onChange };
   return (
