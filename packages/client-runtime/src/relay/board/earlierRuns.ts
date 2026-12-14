@@ -106,7 +106,7 @@ export function createEarlierRuns(readPage: (query: EarlierRunsQuery) => Promise
         publish({
           ...state,
           pending: false,
-          error: boardRequestError(cause, "Could not load earlier runs."),
+          error: boardRequestError(cause, "Could not load the history."),
         });
       }
     },

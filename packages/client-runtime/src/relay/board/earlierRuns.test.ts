@@ -79,7 +79,7 @@ describe("earlier runs", () => {
     await runs.loadMore();
     expect(ids(runs)).toEqual(["done-18"]);
     expect(runs.getSnapshot()).toMatchObject({
-      error: "Could not load earlier runs.",
+      error: "Could not load the history.",
       hasMore: true,
       pending: false,
     });
