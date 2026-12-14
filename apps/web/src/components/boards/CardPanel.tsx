@@ -145,6 +145,7 @@ function CardPanelFrame({
         size="wide"
         showCloseButton={false}
         aria-labelledby={headingId}
+        initialFocus={() => document.getElementById(headingId)}
         finalFocus={() => boardCardTarget(cardId)}
       >
         {children}
