@@ -23,28 +23,24 @@ export type PickerAccess = {
 
 export type Grants = WorkflowRepositorySources["sources"];
 
+type IntakeEditing = {
+  readonly pickerProps: PickerAccess;
+  readonly form: IntakeForm;
+  readonly names: IntakeNames;
+  readonly inProgressName: string | undefined;
+  readonly fields: FieldFocus;
+  readonly edit: (change: Partial<IntakeForm>) => void;
+};
+
 const registerAs = (fields: FieldFocus, field: string) => (node: HTMLElement | null) =>
   fields.registerField(field, node);
 
 export function IntakePickers({
   grants,
   grantAvailable,
-  pickerProps,
-  form,
-  names,
-  inProgressName,
-  fields,
-  edit,
-}: {
-  grants: Grants;
-  grantAvailable: boolean;
-  pickerProps: PickerAccess;
-  form: IntakeForm;
-  names: IntakeNames;
-  inProgressName: string | undefined;
-  fields: FieldFocus;
-  edit: (change: Partial<IntakeForm>) => void;
-}) {
+  ...editing
+}: IntakeEditing & { grants: Grants; grantAvailable: boolean }) {
+  const { pickerProps, form, names, fields, edit } = editing;
   return (
     <>
       {grants.length > 1 || !grantAvailable ? (
@@ -73,17 +69,7 @@ export function IntakePickers({
               edit({ teamId, stateId: "", labelIds: [], inProgressStateId: null })
             }
           />
-          {form.teamId ? (
-            <TeamPickers
-              key={`${form.grantId}:${form.teamId}`}
-              pickerProps={pickerProps}
-              form={form}
-              names={names}
-              inProgressName={inProgressName}
-              fields={fields}
-              edit={edit}
-            />
-          ) : null}
+          {form.teamId ? <TeamPickers key={`${form.grantId}:${form.teamId}`} {...editing} /> : null}
         </>
       ) : null}
     </>
@@ -132,21 +118,8 @@ function WorkspaceSelect({
   );
 }
 
-function TeamPickers({
-  pickerProps,
-  form,
-  names,
-  inProgressName,
-  fields,
-  edit,
-}: {
-  pickerProps: PickerAccess;
-  form: IntakeForm;
-  names: IntakeNames;
-  inProgressName: string | undefined;
-  fields: FieldFocus;
-  edit: (change: Partial<IntakeForm>) => void;
-}) {
+function TeamPickers(editing: IntakeEditing) {
+  const { pickerProps, form, names, fields, edit } = editing;
   return (
     <>
       <MetadataPicker
@@ -184,13 +157,7 @@ function TeamPickers({
           edit({ labelIds: form.labelIds.filter((label) => label !== labelId) })
         }
       />
-      <InProgressStatus
-        pickerProps={pickerProps}
-        form={form}
-        name={inProgressName}
-        fields={fields}
-        edit={edit}
-      />
+      <InProgressStatus {...editing} />
     </>
   );
 }
@@ -244,19 +211,7 @@ function IntakeLabels({
   );
 }
 
-function InProgressStatus({
-  pickerProps,
-  form,
-  name,
-  fields,
-  edit,
-}: {
-  pickerProps: PickerAccess;
-  form: IntakeForm;
-  name: string | undefined;
-  fields: FieldFocus;
-  edit: (change: Partial<IntakeForm>) => void;
-}) {
+function InProgressStatus({ pickerProps, form, inProgressName, fields, edit }: IntakeEditing) {
   return (
     <div className="grid gap-1.5">
       <MetadataPicker
@@ -266,7 +221,7 @@ function InProgressStatus({
         label="In Progress status (optional)"
         placeholder="Leave the issue's status alone"
         value={form.inProgressStateId ?? ""}
-        selectedName={name}
+        selectedName={inProgressName}
         triggerRef={registerAs(fields, intakeField("inProgressStateId"))}
         excludedIds={[form.stateId]}
         onChoose={(inProgressStateId) => edit({ inProgressStateId })}
