@@ -119,7 +119,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
       readonly base?: { readonly commit: string; readonly token: Redacted.Redacted<string> };
     },
     workflowGitToken?: Redacted.Redacted<string>,
-    cardRebuild?: Pick<ThreadVmCardRebuild, "patch">,
+    card?: { readonly rebuild: Pick<ThreadVmCardRebuild, "patch"> | undefined },
   ) {
     const vm = yield* readInstalledThreadVm().pipe(
       Effect.mapError(() => failure("identity_changed")),
@@ -146,6 +146,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         (!path.isAbsolute(repository.bundlePath) || !/^[0-9a-f]{64}$/u.test(repository.sha256)))
     )
       return yield* failure("identity_changed");
+    const cardRebuild = card?.rebuild;
     const rebuildSha256 = cardRebuild && cardRebuildDigest(cardRebuild);
     const prior = yield* secrets
       .get(THREAD_VM_WORKSPACE_SECRET)
@@ -172,7 +173,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
         ? !workflowGitToken || !reviewGitDirectory || !GITHUB_REPOSITORY.test(input.canonicalKey)
         : !repository ||
           workflowGitToken ||
-          cardRebuild ||
+          card ||
           (repository.base && !GITHUB_REPOSITORY.test(input.canonicalKey))
     )
       return yield* failure("repository_unavailable");
@@ -277,7 +278,7 @@ export const prepareThreadVmWorkspace = Effect.fn("ThreadVmWorkspace.prepare")(
           authorized,
         );
         yield* reviewGit(["update-ref", BASELINE_REF, input.revision]);
-        if (cardRebuild)
+        if (card)
           publishedHead = yield* importCardPublishedHead(
             reviewGit,
             { remote, branch: input.branch, env: authorized },

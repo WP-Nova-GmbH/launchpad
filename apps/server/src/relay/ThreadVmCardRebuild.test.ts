@@ -152,15 +152,10 @@ const fixture = Effect.fnUntraced(function* (options: { readonly published: bool
     branch: "launchpad/card-1",
     revision: repository.base,
   };
-  const prepare = (rebuild: { readonly patch: string | null }) =>
-    prepareThreadVmWorkspace(
-      input,
-      workspace,
-      "initial",
-      undefined,
-      Redacted.make("test-token"),
+  const prepare = (rebuild: { readonly patch: string | null } | undefined) =>
+    prepareThreadVmWorkspace(input, workspace, "initial", undefined, Redacted.make("test-token"), {
       rebuild,
-    ).pipe(provide);
+    }).pipe(provide);
   const workingTree = Effect.gen(function* () {
     const env = { ...process.env, GIT_INDEX_FILE: `${dir}/inspect.index` };
     yield* gitIn(workspace, ["add", "-A"], env);
@@ -244,27 +239,44 @@ describe("card VM rebuild", () => {
   );
 });
 
-describe("card VM rebuild with a published branch", () => {
+const pushOnPublishedHead = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof fixture>>,
+) {
+  yield* f.fs.writeFileString(`${f.workspace}/next.ts`, "export const next = 2;\n");
+  const tree = yield* f.workingTree;
+  const identity = "Launchpad <launchpad@users.noreply.github.com> 0 +0000";
+  const raw = `tree ${tree}\nparent ${f.result}\nauthor ${identity}\ncommitter ${identity}\n\nNext stage\n`;
+  const pushed = (yield* f.reviewGit(["hash-object", "-t", "commit", "--stdin"], raw)).stdout;
+  const branch = "refs/heads/launchpad/card-1";
+  const stored = yield* f.workspaceGit(["hash-object", "-w", "-t", "commit", "--stdin"], raw);
+  assert.equal(stored, pushed.trim());
+  yield* f.workspaceGit(["update-ref", "--no-deref", branch, stored, f.base]);
+  assert.deepEqual((yield* f.workspaceGit(["log", "--format=%H", branch])).split("\n"), [
+    stored,
+    f.result,
+    f.base,
+  ]);
+  yield* f.workspaceGit(["fsck", "--full", "--strict", "--no-reflogs"]);
+});
+
+describe("card VM with a published branch", () => {
   it.effect("keeps the published head so the next push's catch-up commit has its parent", () =>
     test(
       Effect.gen(function* () {
         const f = yield* fixture({ published: true });
         yield* f.prepare({ patch: f.patch });
-        yield* f.fs.writeFileString(`${f.workspace}/src/next.ts`, "export const next = 2;\n");
-        const tree = yield* f.workingTree;
-        const identity = "Launchpad <launchpad@users.noreply.github.com> 0 +0000";
-        const raw = `tree ${tree}\nparent ${f.result}\nauthor ${identity}\ncommitter ${identity}\n\nNext stage\n`;
-        const pushed = (yield* f.reviewGit(["hash-object", "-t", "commit", "--stdin"], raw)).stdout;
-        const branch = "refs/heads/launchpad/card-1";
-        const stored = yield* f.workspaceGit(["hash-object", "-w", "-t", "commit", "--stdin"], raw);
-        assert.equal(stored, pushed.trim());
-        yield* f.workspaceGit(["update-ref", "--no-deref", branch, stored, f.base]);
-        assert.deepEqual((yield* f.workspaceGit(["log", "--format=%H", branch])).split("\n"), [
-          stored,
-          f.result,
-          f.base,
-        ]);
-        yield* f.workspaceGit(["fsck", "--full", "--strict", "--no-reflogs"]);
+        yield* pushOnPublishedHead(f);
+      }),
+    ),
+  );
+
+  it.effect("keeps the published head in a fresh VM after a reset, without the old result", () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture({ published: true });
+        yield* f.prepare(undefined);
+        assert.isFalse(yield* f.fs.exists(`${f.workspace}/src/feature.ts`));
+        yield* pushOnPublishedHead(f);
       }),
     ),
   );

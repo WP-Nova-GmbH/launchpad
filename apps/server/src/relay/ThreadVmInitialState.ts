@@ -131,7 +131,7 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       "initial",
       undefined,
       gitToken,
-      rebuild,
+      input.workflow?.cardId === undefined ? undefined : { rebuild },
     );
     const snapshot = yield* (yield* ProjectionSnapshotQuery).getSnapshot();
     if (snapshot.projects.length || snapshot.threads.length || (yield* fence.get(owner.threadId)))
