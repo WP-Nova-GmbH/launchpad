@@ -2350,6 +2350,22 @@ describe("simplified VM controls", () => {
     expect(JSON.stringify(renderer!.toJSON())).not.toContain(message);
     expect(dialogs()[0]!.findAllByProps({ role: "alert" })).toHaveLength(0);
   });
+  it("shows an account choice the command refused before saving it", async () => {
+    fixture.local = true;
+    fixture.status = { pendingProviderAuth: moveAuthBinding, setupPhase: "running" };
+    fixture.accountSelectionRequired = true;
+    fixture.workerAuth = "account_selection";
+    const message = "VM preparation changed. Refresh before signing in.";
+    fixture.authAction.mockResolvedValueOnce(AsyncResult.fail(new Error(message)));
+    await mount(true);
+    await act(async () => button("Choose account").props.onClick());
+    await act(async () => accountPicker().props.onValueChange("personal"));
+    expect(fixture.authAction).toHaveBeenCalledWith(
+      expect.objectContaining({ action: { type: "select_source", source: { mode: "personal" } } }),
+    );
+    const alerts = dialogs()[0]!.findAllByProps({ role: "alert" });
+    expect(alerts.map((alert) => alert.children.join(""))).toEqual([message]);
+  });
   it("opens organization account setup without selecting an account or changing the move", async () => {
     fixture.local = true;
     fixture.status = {

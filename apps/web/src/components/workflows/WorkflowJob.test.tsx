@@ -582,6 +582,44 @@ describe("successful run outcome", () => {
     );
   });
 
+  it("stops checking a long VM wait until the user checks again", async () => {
+    await mountVmFollowUp();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000);
+    try {
+      const client = {
+        continueWorkflowVm: vi
+          .fn()
+          .mockResolvedValueOnce({
+            state: "waiting_capacity",
+            detail: "Waiting for a workflow VM slot.",
+          })
+          .mockResolvedValueOnce(restoredVm),
+        getWorkflowVmFollowUp: vi.fn().mockResolvedValue({
+          state: "waiting_capacity",
+          detail: "Waiting for a workflow VM slot.",
+        }),
+      };
+      fixture.call.mockImplementation((operation) => operation(client, "token"));
+      await press("Continue in VM");
+      await pollFollowUp();
+      expect(client.getWorkflowVmFollowUp).toHaveBeenCalledOnce();
+
+      now.mockReturnValue(601_001);
+      await pollFollowUp();
+      expect(client.getWorkflowVmFollowUp).toHaveBeenCalledOnce();
+      expect(text(renderer!.root)).toContain("Launchpad stopped checking");
+      const timers = vi.mocked(window.setTimeout).mock.calls.length;
+      await act(() => renderer!.update(view("job", true)));
+      expect(vi.mocked(window.setTimeout).mock.calls.length).toBe(timers);
+
+      await press("Check again");
+      expect(client.continueWorkflowVm).toHaveBeenCalledTimes(2);
+      expect(fixture.open).toHaveBeenCalledWith(expect.objectContaining({ generation: 3 }));
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("offers role-appropriate recovery while the follow-up waits for the original Codex account", async () => {
     await mountVmFollowUp();
     fixture.call.mockResolvedValueOnce({

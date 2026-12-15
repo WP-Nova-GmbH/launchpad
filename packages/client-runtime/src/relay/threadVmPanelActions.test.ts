@@ -56,12 +56,27 @@ describe("VM panel deletion", () => {
     expect(lost.events).toContain("error:Couldn’t confirm the delete. Try again.");
   });
 
-  it("ignores a reply that arrives after the dialog was closed", async () => {
+  it("keeps a failure that arrives after the dialog was closed", async () => {
     const reply = Promise.withResolvers<AtomCommandResult<unknown, unknown>>();
     const p = panel(() => reply.promise);
     const pending = runThreadVmPanelAction("delete", p.context);
     p.reopen();
     reply.resolve(AsyncResult.failure(Cause.fail(new Error("Too late"))));
+    await pending;
+    expect(p.events).toEqual(["busy:true", "error:null", "error:Too late", "busy:false"]);
+    const lost = panel(() => Promise.reject(new Error("Lost response")));
+    const lostPending = runThreadVmPanelAction("delete", lost.context);
+    lost.reopen();
+    await lostPending;
+    expect(lost.events).toContain("error:Couldn’t confirm the delete. Try again.");
+  });
+
+  it("does not close a newer dialog when a delete succeeds late", async () => {
+    const reply = Promise.withResolvers<AtomCommandResult<unknown, unknown>>();
+    const p = panel(() => reply.promise);
+    const pending = runThreadVmPanelAction("delete", p.context);
+    p.reopen();
+    reply.resolve(AsyncResult.success({ phase: "stopping" }));
     await pending;
     expect(p.events).toEqual(["busy:true", "error:null", "busy:false"]);
   });

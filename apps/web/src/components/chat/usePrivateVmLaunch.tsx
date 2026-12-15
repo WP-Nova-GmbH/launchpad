@@ -69,6 +69,7 @@ import {
 } from "./PrivateVmStartFrom.logic";
 
 const PRIVATE_VM_CONNECTION_GRACE_MS = 120_000;
+const PRIVATE_VM_WAIT_LIMIT_MS = 600_000;
 
 function commandValue<A, E>(result: AtomCommandResult<A, E>): A {
   if (result._tag === "Failure") throw squashAtomCommandFailure(result);
@@ -243,10 +244,12 @@ export function usePrivateVmStartup({
   );
   const [wake, setWake] = useState(0);
   const [cancelledNotice, setCancelledNotice] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
   const [recoveringDraft, setRecoveringDraft] = useState(false);
   const reattachFiles = useRef(new Map<string, File>());
   const pendingReattachment = useRef<string | null>(null);
   const destinationRetryingSince = useRef<number | null>(null);
+  const waitingSince = useRef<{ launch: PrivateVmLaunch; since: number } | null>(null);
   const openedDestination = useRef<{
     session: typeof session;
     environmentId: EnvironmentIdType;
@@ -272,7 +275,12 @@ export function usePrivateVmStartup({
     let disposed = false;
     let receiptTimer: ReturnType<typeof setTimeout> | undefined;
     const later = () => {
-      if (!disposed) receiptTimer = setTimeout(() => setWake((value) => value + 1), 2000);
+      if (disposed) return;
+      if (waitingSince.current?.launch !== launch)
+        waitingSince.current = { launch, since: Date.now() };
+      if (Date.now() - waitingSince.current.since > PRIVATE_VM_WAIT_LIMIT_MS)
+        throw new Error("The private VM is taking longer than expected. Retry to keep waiting.");
+      receiptTimer = setTimeout(() => setWake((value) => value + 1), 2000);
     };
     const isCurrent = () =>
       appAtomRegistry.get(managedRelaySessionAtom)?.accountId === launch.accountId &&
@@ -812,9 +820,14 @@ export function usePrivateVmStartup({
               : {}),
           });
       }
-    }).catch(() => {
-      // Creation checks lock availability before it saves any setup.
-    });
+    }).then(
+      () => {
+        if (!disposed) setSetupError(null);
+      },
+      (cause) => {
+        if (!disposed) setSetupError(errorText(cause));
+      },
+    );
     return () => {
       disposed = true;
       clearTimeout(receiptTimer);
@@ -876,6 +889,10 @@ export function usePrivateVmStartup({
   const retry = (file?: File) => {
     const current = readPrivateVmLaunch(threadId);
     if (!current || !belongsToAccount) return;
+    if (setupError) {
+      setSetupError(null);
+      setWake((value) => value + 1);
+    }
     if (file && current.reattachId) {
       reattachFiles.current.set(current.reattachId, file);
       pendingReattachment.current = current.reattachId;
@@ -1005,6 +1022,7 @@ export function usePrivateVmStartup({
         ? EnvironmentId.make(placement.environmentId)
         : null,
     cancelledNotice,
+    setupError,
     connectingToVm: destinationConnection?.phase !== "connected",
   };
 }
@@ -1031,6 +1049,7 @@ export function PrivateVmStartupPanel({
     recoveryEnvironmentId,
   } = startup;
   if (!launch) return null;
+  const error = launch.error ?? startup.setupError;
   if (!belongsToAccount)
     return (
       <p role="status" className="rounded-xl border border-border bg-card p-4 text-sm">
@@ -1087,7 +1106,7 @@ export function PrivateVmStartupPanel({
           <ThreadVmNotice />
         </ThreadVmControlsProvider>
       )}
-      {(!showMoveProgress || launch.error || hasChangedPlacement) && (
+      {(!showMoveProgress || error || hasChangedPlacement) && (
         <div className="flex flex-wrap items-start gap-3 rounded-xl border border-border bg-card p-3 text-sm">
           <CloudIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
           <div className="min-w-0 flex-1">
@@ -1096,7 +1115,7 @@ export function PrivateVmStartupPanel({
                 ? "Private VM is ready"
                 : cancelling
                   ? "Cancelling setup…"
-                  : launch.error
+                  : error
                     ? "Couldn’t start the chat"
                     : launch.phase === "open" || launch.phase === "open-draft"
                       ? "Opening chat…"
@@ -1106,9 +1125,9 @@ export function PrivateVmStartupPanel({
                           : "Sending first message…"
                         : "Preparing VM…"}
             </p>
-            {launch.error && (
+            {error && (
               <p role="alert" className="mt-1 break-words text-destructive">
-                {launch.error}
+                {error}
               </p>
             )}
             {committedDuringCancel && (
@@ -1160,7 +1179,7 @@ export function PrivateVmStartupPanel({
               Edit draft in VM
             </Button>
           ) : (
-            (launch.error || committedDuringCancel) && (
+            (error || committedDuringCancel) && (
               <Button size="xs" variant="secondary" onClick={() => retry()}>
                 {committedDuringCancel ? "Open draft in VM" : "Retry"}
               </Button>

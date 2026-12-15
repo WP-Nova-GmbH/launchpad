@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { RelayThreadVmStatus } from "@t3tools/contracts/relay";
 import {
   createThreadVmActionJournal,
+  savedVmRequestSettled,
   type ThreadVmActionSubmission,
 } from "./threadVmActionSubmission.ts";
 import type { ThreadMoveSubmissionStorage } from "./threadMoveSubmission.ts";
@@ -252,6 +254,29 @@ describe("durable VM lifecycle requests", () => {
       phase: "cancelled",
     });
     expect(await journal.list(scope)).toEqual([]);
+  });
+  it("settles a saved request only once the VM moved past it with nothing in flight", () => {
+    const status = { threadId: request.threadId, generation: 5 } as RelayThreadVmStatus;
+    expect(savedVmRequestSettled(request, status)).toBe(true);
+    expect(savedVmRequestSettled(request, { ...status, generation: 4 })).toBe(false);
+    expect(savedVmRequestSettled(request, { ...status, threadId: ThreadId.make("other") })).toBe(
+      false,
+    );
+    expect(savedVmRequestSettled(request, null)).toBe(false);
+    for (const inFlight of [
+      { restore: { ...accepted.restore, phase: "creating", canCancel: false } },
+      { reset: { operationId, phase: "creating", errorCode: null } },
+      {
+        replacement: {
+          requestId: operationId,
+          threadId: request.threadId,
+          phase: "waiting",
+          victimAllocationId: null,
+          errorCode: null,
+        },
+      },
+    ] as const)
+      expect(savedVmRequestSettled(request, { ...status, ...inFlight })).toBe(false);
   });
   it("drops deletes saved by older versions so they stop blocking the thread", async () => {
     const disk = storage(),

@@ -5,6 +5,7 @@ import {
 } from "@t3tools/client-runtime/relay/threadVmPanelActions";
 import { portableThreadPlacementsAtom } from "@t3tools/client-runtime/relay/portableThreadPresentation";
 import { threadMoveQueueOwnership } from "@t3tools/client-runtime/relay/threadMoveQueuePresentation";
+import { savedVmRequestSettled } from "@t3tools/client-runtime/relay/threadVmActionSubmission";
 import { useThreadVmActionJournal } from "../../state/use-thread-vm-actions";
 import { claudeVmGatewayBlock, managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import { threadMoveRelayUrl } from "../../state/thread-move-submissions";
@@ -513,13 +514,7 @@ function VmCodexSignIn({
     try {
       const result = await dispatch({ environmentId, threadId, accountId, binding, action });
       if (action.type === "select_source") onChoiceSaved();
-      if (
-        result._tag === "Failure" &&
-        actionRevision.current === revision &&
-        action.type !== "select_source" &&
-        action.type !== "check_selection" &&
-        action.type !== "retry_selection"
-      ) {
+      if (result._tag === "Failure" && actionRevision.current === revision) {
         const failure = squashAtomCommandFailure(result);
         setError(
           failure instanceof Error
@@ -874,6 +869,18 @@ function ThreadVmControlPanel({
     submit,
   );
   const pending = lifecycle.entries.find((entry) => entry.threadId === threadId);
+  const settledRequest = useRef<string | null>(null);
+  const finishedRequest =
+    pending && savedVmRequestSettled(pending, status)
+      ? `${pending.action.payload.operationId}:${status?.generation}`
+      : null;
+  const { ready: lifecycleReady, busy: lifecycleBusy, run: runLifecycle } = lifecycle;
+  useEffect(() => {
+    if (!pending || !finishedRequest || !lifecycleReady || lifecycleBusy) return;
+    if (settledRequest.current === finishedRequest) return;
+    settledRequest.current = finishedRequest;
+    void runLifecycle(pending, "retry");
+  }, [pending, finishedRequest, lifecycleReady, lifecycleBusy, runLifecycle]);
   const run = async (action: ThreadVmControlAction) => {
     if (busy) return;
     setError(null);

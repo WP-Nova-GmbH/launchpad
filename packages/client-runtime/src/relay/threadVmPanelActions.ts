@@ -147,12 +147,14 @@ export async function runThreadVmPanelAction(
       panel.setError(null);
       try {
         const result = await panel.deleteThread();
-        if (panel.currentDialogRevision() !== openedAt) return;
-        if (result._tag === "Success") return panel.closeConfirmation();
+        if (result._tag === "Success") {
+          if (panel.currentDialogRevision() === openedAt) panel.closeConfirmation();
+          return;
+        }
         const failure = squashAtomCommandFailure(result);
         panel.setError(failure instanceof Error ? failure.message : deletionUnconfirmed);
       } catch {
-        if (panel.currentDialogRevision() === openedAt) panel.setError(deletionUnconfirmed);
+        panel.setError(deletionUnconfirmed);
       } finally {
         panel.setBusy(false);
       }

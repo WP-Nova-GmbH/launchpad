@@ -40,6 +40,7 @@ import { layer as tenancyLayer } from "./managedRelayTenancy.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
 import { managedRelaySessionAtom } from "./managedRelayState.ts";
 import { rememberPortableThreadPlacement } from "./portableThreadPresentation.ts";
+import { squashAtomCommandFailure } from "../state/runtime.ts";
 import { createThreadVmActionController } from "./threadVmActionController.ts";
 import {
   createThreadVmActionJournal,
@@ -4805,7 +4806,7 @@ async function mountSavedVmController(
     relayUrl,
     async (input) => {
       const result = await h.controls.action.run(h.registry, input);
-      if (result._tag === "Failure") throw result.cause;
+      if (result._tag === "Failure") throw squashAtomCommandFailure(result);
       return result.value;
     },
   );
@@ -5096,6 +5097,33 @@ describe("shared VM controls", () => {
             ["404", "403", "503", "network", "aborting"].includes(outcome) ? 0 : 1,
           );
           expect(methods).not.toContain("POST");
+          dispose();
+        });
+      }),
+    ),
+  );
+  it.effect("explains why the relay refused a VM request", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* harness(async (url, init) => {
+          if (new Request(url, init).method === "POST")
+            return Response.json(
+              {
+                _tag: "RelayTenancyConflictError",
+                code: "tenancy_conflict",
+                reason: "thread_placement_changed",
+                traceId: "vm-test",
+              },
+              { status: 409 },
+            );
+          return Response.json(availableRestore);
+        });
+        yield* Effect.promise(async () => {
+          const { controller, dispose } = await mountSavedVmController(savedVmJournal(), h);
+          expect(await controller.run(savedRestore)).toBe(false);
+          expect(controller.getSnapshot().error).toBe(
+            "Could not restore thread VM. The thread location changed or is moving. Refresh its location before retrying.",
+          );
           dispose();
         });
       }),
@@ -5447,6 +5475,72 @@ describe("shared VM controls", () => {
       ),
   );
 
+  it.effect(
+    "settles a quota restore the relay admitted and completed without sending it again",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const payload = savedVmRequest;
+          const replacement = {
+            requestId: payload.operationId,
+            threadId,
+            phase: "awaiting_choice",
+            victimAllocationId: null,
+            errorCode: null,
+          };
+          let admitted = false;
+          const posts: unknown[] = [];
+          const h = yield* harness(async (url, init) => {
+            const request = new Request(url, init);
+            if (request.method === "POST") {
+              posts.push(await request.json());
+              return Response.json({
+                status: "quota_reached",
+                maxVms: 1,
+                reservedVms: 1,
+                replacement,
+                suggestedReplacement: null,
+              });
+            }
+            if (request.url.endsWith(`/vm-restores/${payload.operationId}`))
+              return Response.json({
+                threadId,
+                operationId: payload.operationId,
+                allocationId: payload.allocationId,
+                generation: 2,
+                phase: "completed",
+                errorCode: null,
+              });
+            if (request.url.endsWith("/candidates")) return Response.json([]);
+            if (!admitted) return Response.json({ ...availableRestore, replacement });
+            return Response.json({
+              ...status,
+              savedDisk: undefined,
+              generation: 2,
+              setupPhase: "ready",
+              capacityState: "started",
+              allocation: {
+                allocationId: payload.allocationId,
+                ownerUserId: "owner",
+                state: "running",
+              },
+            });
+          });
+          yield* Effect.promise(async () => {
+            const journal = savedVmJournal();
+            const { controller, dispose } = await mountSavedVmController(journal, h);
+            expect(await controller.run(savedRestore)).toBe(true);
+            const [pending] = controller.getSnapshot().entries;
+            expect(pending).toEqual(savedRestore);
+            admitted = true;
+            expect(await controller.run(pending!, "retry")).toBe(true);
+            expect(controller.getSnapshot().entries).toEqual([]);
+            expect(posts).toEqual([payload]);
+            dispose();
+          });
+        }),
+      ),
+  );
   it.effect.each([
     "missing",
     "failed",

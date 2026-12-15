@@ -18,6 +18,7 @@ const fixture = vi.hoisted(() => ({
     data: null as RelayThreadVmCodexPreference | null,
     connection: null as RelayCodexVmConnection | null,
     phase: "idle" as "idle" | "saving" | "unknown" | "rejected",
+    epoch: 0,
     requested: null as RelayThreadVmCodexAuthSelection | null,
     hasRequested: false,
     isPending: false,
@@ -129,6 +130,7 @@ beforeEach(() => {
       refreshing: false,
     },
     phase: "idle",
+    epoch: 0,
     requested: null,
     hasRequested: false,
     isPending: false,
@@ -271,6 +273,25 @@ describe("account for the next VM", () => {
     expect(fixture.save).not.toHaveBeenCalled();
     expect(text()).toContain("Resolve the current move");
     expect(button("Close").props.disabled).not.toBe(true);
+  });
+
+  it("shows a choice the save refused before recording it, once", async () => {
+    const refused = "Check the pending account choice before choosing another.";
+    fixture.save.mockResolvedValueOnce(AsyncResult.fail(new Error(refused)));
+    await mount();
+    await act(async () => radio("organization:organization-codex").props.onChange());
+    const alerts = () =>
+      renderer!.root.findAllByProps({ role: "alert" }).map((node) => node.children.join(""));
+    expect(alerts()).toEqual([refused]);
+
+    const recorded = "The saved choice or thread location changed. Refresh before saving.";
+    fixture.save.mockImplementationOnce(async () => {
+      fixture.state = { ...fixture.state, phase: "rejected", epoch: 1, error: recorded };
+      return AsyncResult.fail(new Error("Could not save VM account."));
+    });
+    await act(async () => radio("organization:organization-codex").props.onChange());
+    await refresh();
+    expect(alerts()).toEqual([recorded]);
   });
 
   it("keeps the previous selection and rejection visible when a save is refused", async () => {

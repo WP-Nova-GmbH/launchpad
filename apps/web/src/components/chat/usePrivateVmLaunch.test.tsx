@@ -553,6 +553,61 @@ describe("starting a private VM from a draft", () => {
     }
   });
 
+  it("stops waiting for a VM that never gets ready until the user retries", async () => {
+    vi.useFakeTimers();
+    try {
+      writePrivateVmLaunch(threadId, {
+        ...launch,
+        phase: "send",
+        destination: { environmentId: target.environmentId, generation: 2 },
+      });
+      fixtures.placement = completed;
+      fixtures.actions.openPortableThreadChat.mockResolvedValue({
+        _tag: "Failure",
+        cause: Cause.fail(new PortableThreadVmNotReadyError()),
+      } as const);
+      await mount();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600_000);
+      });
+      expect(readPrivateVmLaunch(threadId)?.error ?? null).toBeNull();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4_000);
+      });
+      expect(readPrivateVmLaunch(threadId)?.error).toMatch(/taking longer than expected/);
+      const attempts = fixtures.actions.openPortableThreadChat.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(fixtures.actions.openPortableThreadChat).toHaveBeenCalledTimes(attempts);
+
+      fixtures.actions.openPortableThreadChat.mockResolvedValue(success(target));
+      await act(async () => startup.retry());
+      expect(fixtures.actions.startTurn).toHaveBeenCalledOnce();
+      expect(readPrivateVmLaunch(threadId)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows a setup failure this device could not save and retries it", async () => {
+    writePrivateVmLaunch(threadId, launch);
+    const { setItem } = window.localStorage;
+    window.localStorage.setItem = () => {
+      throw new Error("Storage is full.");
+    };
+    fixtures.actions.getLocalCommandReceipt.mockResolvedValueOnce(failure("Source unavailable"));
+    await mount();
+    expect(startup.setupError).toBe("Storage is full.");
+    expect(fixtures.actions.create).not.toHaveBeenCalled();
+
+    window.localStorage.setItem = setItem;
+    await act(async () => startup.retry());
+    expect(startup.setupError).toBeNull();
+    expect(fixtures.actions.create).toHaveBeenCalledOnce();
+    expect(readPrivateVmLaunch(threadId)?.phase).not.toBe("create");
+  });
+
   it("keeps waiting while a booting VM endpoint is still retrying", async () => {
     writePrivateVmLaunch(threadId, {
       ...launch,

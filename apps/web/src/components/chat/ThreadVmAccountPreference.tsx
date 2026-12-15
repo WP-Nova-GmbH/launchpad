@@ -2,7 +2,11 @@ import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import type { RelayThreadVmCodexAuthSelection } from "@t3tools/contracts/relay";
 import { threadVmAuthSourceChoice } from "@t3tools/client-runtime/relay/threadVmControls";
-import type { RefObject } from "react";
+import {
+  squashAtomCommandFailure,
+  type AtomCommandResult,
+} from "@t3tools/client-runtime/state/runtime";
+import { useState, type RefObject } from "react";
 import { threadVmControls } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
@@ -50,16 +54,32 @@ export function ThreadVmAccountPreference({
     selection?.mode === "organization" &&
     (state.connection?.connectionId !== selection.connectionId ||
       state.connection.status !== "connected");
+  const scope = `${state.epoch}:${state.phase}`;
+  const [failure, setFailure] = useState<{ scope: string; message: string } | null>(null);
+  const refused = failure?.scope === scope && failure.message !== state.error ? failure : null;
+  const report = (request: Promise<AtomCommandResult<unknown, unknown>>) => {
+    setFailure(null);
+    void request.then((result) => {
+      if (result._tag === "Success") return;
+      const cause = squashAtomCommandFailure(result);
+      setFailure({
+        scope,
+        message: cause instanceof Error ? cause.message : "Could not save the account choice.",
+      });
+    });
+  };
   const select = (value: RelayThreadVmCodexAuthSelection | null) => {
     if (blocked || !state.data) return;
-    void save({
-      environmentId,
-      threadId,
-      accountId,
-      selection: value,
-      expectedGeneration: state.data.generation,
-      expectedRevision: state.data.revision,
-    });
+    report(
+      save({
+        environmentId,
+        threadId,
+        accountId,
+        selection: value,
+        expectedGeneration: state.data.generation,
+        expectedRevision: state.data.revision,
+      }),
+    );
   };
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -133,6 +153,11 @@ export function ThreadVmAccountPreference({
               {state.error}
             </p>
           ) : null}
+          {refused ? (
+            <p role="alert" className="text-sm text-destructive">
+              {refused.message}
+            </p>
+          ) : null}
           {state.phase === "unknown" ? (
             <div className="flex flex-wrap gap-2">
               <Button
@@ -153,7 +178,7 @@ export function ThreadVmAccountPreference({
                     (state.connection?.connectionId !== state.requested.connectionId ||
                       state.connection.status !== "connected"))
                 }
-                onClick={() => void retry({ environmentId, threadId, accountId })}
+                onClick={() => report(retry({ environmentId, threadId, accountId }))}
               >
                 Retry same choice
               </Button>

@@ -249,6 +249,7 @@ export function createThreadVmCodexPreferenceAtoms<R, E>(
         isPending: query.isPending,
         error: state?.error ?? state?.readError ?? query.error,
         phase: state?.phase ?? "idle",
+        epoch: state?.epoch ?? 0,
         requested: state?.requested ?? null,
         hasRequested: state?.hasRequested ?? false,
       };

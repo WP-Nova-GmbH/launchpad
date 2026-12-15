@@ -49,6 +49,7 @@ import * as HttpClientError from "effect/unstable/http/HttpClientError";
 import type * as HttpMethod from "effect/unstable/http/HttpMethod";
 import * as HttpApiClient from "effect/unstable/httpapi/HttpApiClient";
 import { NETWORK_BLOCKING_HINT } from "../errors/network.ts";
+import { relayProtectedErrorMessage } from "./errorPresentation.ts";
 
 export interface ManagedRelayDpopProofInput {
   readonly method: HttpMethod.HttpMethod;
@@ -419,6 +420,7 @@ export class ManagedRelayRequestFailedError extends Schema.TaggedError<ManagedRe
     )
       return this.cause.message;
     const message = `Could not ${this.action}.`;
+    if (this.relayError) return `${message} ${relayProtectedErrorMessage(this.relayError)}`;
     return this.transportFailed ? `${message} ${NETWORK_BLOCKING_HINT}` : message;
   }
 }

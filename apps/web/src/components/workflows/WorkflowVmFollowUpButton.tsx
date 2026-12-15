@@ -33,10 +33,12 @@ const pendingStatus = {
   restoring: { title: "Restoring workspace", icon: CloudDownloadIcon },
 };
 
+const FOLLOW_UP_POLL_LIMIT_MS = 600_000;
+
 type FollowUpState =
   | { state: "idle" }
   | { state: "opening" }
-  | { state: "pending"; phase: keyof typeof pendingStatus; detail: string }
+  | { state: "pending"; phase: keyof typeof pendingStatus; detail: string; stalled?: true }
   | { state: "failed"; detail: string; publishingDetail?: string | null }
   | { state: "unavailable"; detail: string; publishingDetail: string | null };
 
@@ -63,6 +65,7 @@ export function WorkflowVmFollowUpButton({
   const call = useWorkflowClient(scope);
   const connect = useAtomCommand(connectWorkflowVmFollowUp, { reportFailure: false });
   const request = useRef<symbol | null>(null);
+  const requestedAt = useRef(0);
   const task = useRef<HTMLDivElement>(null);
   const actionButton = useRef<HTMLButtonElement>(null);
   const [state, setState] = useState<FollowUpState>({ state: "idle" });
@@ -142,8 +145,13 @@ export function WorkflowVmFollowUpButton({
 
   useEffect(() => {
     const current = request.current;
-    if (state.state !== "pending" || !current) return;
+    if (state.state !== "pending" || state.stalled || !current) return;
     const timeout = window.setTimeout(() => {
+      if (Date.now() - requestedAt.current > FOLLOW_UP_POLL_LIMIT_MS) {
+        request.current = null;
+        setState({ ...state, stalled: true });
+        return;
+      }
       void call((client, clerkToken) =>
         client.getWorkflowVmFollowUp({ clerkToken, repositoryId: scope.repositoryId, jobId }),
       )
@@ -161,6 +169,7 @@ export function WorkflowVmFollowUpButton({
     }
     const current = Symbol();
     request.current = current;
+    requestedAt.current = Date.now();
     setState({ state: "opening" });
     void call((client, clerkToken) =>
       client.continueWorkflowVm({ clerkToken, repositoryId: scope.repositoryId, jobId }),
@@ -215,6 +224,7 @@ export function WorkflowVmFollowUpButton({
         detail = "Ask an organization admin to connect Claude for VMs.";
       }
     }
+    if (state.stalled) detail = `${detail} Launchpad stopped checking. Check again for updates.`;
   } else if (state.state === "failed" || state.state === "unavailable") {
     const failed = state.state === "failed";
     heading = failed ? "Couldn’t open VM" : "Workspace unavailable";
@@ -235,7 +245,12 @@ export function WorkflowVmFollowUpButton({
         tone={tone}
         icon={state.state === "failed" ? undefined : icon}
         actions={
-          state.state === "idle" || state.state === "failed" ? (
+          state.state === "pending" && state.stalled ? (
+            <Button ref={actionButton} size="sm" onClick={start}>
+              <RotateCwIcon aria-hidden />
+              Check again
+            </Button>
+          ) : state.state === "idle" || state.state === "failed" ? (
             <Button ref={actionButton} size="sm" onClick={start}>
               {state.state === "failed" ? <RotateCwIcon aria-hidden /> : <CloudIcon aria-hidden />}
               {state.state === "failed" ? "Retry opening VM" : "Continue in VM"}

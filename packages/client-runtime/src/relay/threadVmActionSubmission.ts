@@ -10,6 +10,7 @@ import {
   RelayThreadVmReplacement,
   type RelayThreadVmReset,
   type RelayThreadVmRestore,
+  type RelayThreadVmStatus,
 } from "@t3tools/contracts/relay";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
@@ -93,6 +94,19 @@ export function matchesVmRequest(
     receipt.operationId === request.operationId &&
     receipt.allocationId === request.allocationId &&
     receipt.generation === request.expectedGeneration + 1
+  );
+}
+
+export function savedVmRequestSettled(
+  { threadId, action }: ThreadVmActionSubmission,
+  status: RelayThreadVmStatus | null,
+) {
+  return (
+    status?.threadId === threadId &&
+    status.generation > action.payload.expectedGeneration &&
+    !status.restore &&
+    !status.reset &&
+    !status.replacement
   );
 }
 
