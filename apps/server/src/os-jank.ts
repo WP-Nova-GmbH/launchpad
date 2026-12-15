@@ -74,6 +74,7 @@ export const fixPath = Effect.fn("fixPath")(function* (): Effect.fn.Return<
   }
 
   if (platform !== "darwin" && platform !== "linux") return;
+  if (env.LAUNCHPAD_WORKFLOW_GUEST === "1") return;
 
   yield* Effect.sync(() => hydratePosixHome(env)).pipe(
     Effect.catchDefect((defect) =>

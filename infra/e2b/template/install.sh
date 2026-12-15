@@ -12,11 +12,15 @@ case "$runner_arch:$machine" in
     node_arch=arm64
     node_sha256=81d8f0fdea9dcd3bfdcfeafc5f8359c151f097e9880b0007c0645ca670d07971
     cloudflared_sha256=5a4e8ce2701105271412059f44b6a0bf1ae4542b4d98ff3180c0c019443a5815
+    codex_native_integrity=sha512-84C1yhAI+i0hqh77Akp/Ma09Z4d5oLKcZKqW1WZpEDh8bKbNvvbNEd6pE+GMUe2Kwg7jCbuvkRNH1zgK+SCM3Q==
+    claude_native_integrity=sha512-qsDicYqT3y0KDVh2mIJ0fqRDC/We1cHG9dPAEcL4lf0VqnETKIQT1BBePi0VzP75EbcROI0sZckPNVsDKIn2Mg==
     ;;
   amd64:x86_64)
     node_arch=x64
     node_sha256=40e1d3225c1c9ae9a2671c98ecb9857e4d5555026394f348645676798840d5c5
     cloudflared_sha256=5286698547f03df745adb2355f04c12dde52ef425491e81f433642d695521886
+    codex_native_integrity=sha512-xlHydfOksnNt/qz4BEVFvjMWunweaVSNtha/DkVUwWZnVZxbqiJwsXSl2iZDk04b6k/g0OI7jU06XqzHB2s5og==
+    claude_native_integrity=sha512-Wce/AADPVSsX4txVsbtajQ8dHgqUZo5JP6DskT91BUHEMsnzlO4oodZMXpc8skllMfIdj6s3sd6ClGQ6ebnOAg==
     ;;
   *)
     printf 'Runner architecture %s does not match E2B guest architecture %s.\n' "$runner_arch" "$machine" >&2
@@ -37,7 +41,20 @@ curl --fail --silent --show-error --location "https://nodejs.org/dist/v26.8.2/no
 printf '%s  /tmp/node.tar.xz\n' "$node_sha256" | sha256sum --check --strict
 tar -xJf /tmp/node.tar.xz --strip-components=1 --no-same-owner -C /opt/launchpad/node
 rm /tmp/node.tar.xz
-npm install --global --no-audit --no-fund @openai/codex@0.159.3 pnpm@11.10.0
+npm_package() {
+  curl --fail --silent --show-error --location "https://registry.npmjs.org/$1" -o "/tmp/${1##*/}"
+  node -e 'const [file, integrity] = process.argv.slice(1);
+const digest = require("node:crypto").createHash("sha512").update(require("node:fs").readFileSync(file)).digest("base64");
+if ("sha512-" + digest !== integrity) throw Error("Unexpected npm package " + file);' "/tmp/${1##*/}" "$2"
+}
+npm_package @openai/codex/-/codex-0.159.3.tgz sha512-hg4nlqCwRb87GocxNnHvz4sadOrdJ71mO0a4CUYWXjAozJe2gtuAdRFldKGSQXw9m7SgR4ydis12KDVVPgzDkQ==
+npm_package "@openai/codex/-/codex-0.159.3-linux-$node_arch.tgz" "$codex_native_integrity"
+npm_package pnpm/-/pnpm-11.10.0.tgz sha512-C3+LmAYAMZBMAX46QesYehbUDuuCm5XE+MsDaBdh/Eq1PdIZEVubRH9NzhoFohR2RGHn03AzkqnzL5URzoyGyA==
+npm install --global --no-audit --no-fund --os=none /tmp/codex-0.159.3.tgz /tmp/pnpm-11.10.0.tgz
+codex_native=/opt/launchpad/node/lib/node_modules/@openai/codex/node_modules/@openai/codex-linux-$node_arch
+mkdir -p "$codex_native"
+tar -xzf "/tmp/codex-0.159.3-linux-$node_arch.tgz" --strip-components=1 --no-same-owner --no-same-permissions -C "$codex_native"
+rm /tmp/codex-0.159.3.tgz "/tmp/codex-0.159.3-linux-$node_arch.tgz" /tmp/pnpm-11.10.0.tgz
 npm cache clean --force
 
 # Exec the native harness in the tracked PID rather than its npm Node wrapper.
@@ -74,7 +91,13 @@ fs.writeFileSync("/opt/launchpad/node/bin/codex", shim, { mode: 0o755 });
 JAVASCRIPT
 codex --version
 
-npm install --global --no-audit --no-fund --ignore-scripts @anthropic-ai/claude-code@2.1.337
+npm_package @anthropic-ai/claude-code/-/claude-code-2.1.337.tgz sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==
+npm_package "@anthropic-ai/claude-code-linux-$node_arch/-/claude-code-linux-$node_arch-2.1.337.tgz" "$claude_native_integrity"
+npm install --global --no-audit --no-fund --ignore-scripts --os=none /tmp/claude-code-2.1.337.tgz
+claude_native=/opt/launchpad/node/lib/node_modules/@anthropic-ai/claude-code/node_modules/@anthropic-ai/claude-code-linux-$node_arch
+mkdir -p "$claude_native"
+tar -xzf "/tmp/claude-code-linux-$node_arch-2.1.337.tgz" --strip-components=1 --no-same-owner --no-same-permissions -C "$claude_native"
+rm /tmp/claude-code-2.1.337.tgz "/tmp/claude-code-linux-$node_arch-2.1.337.tgz"
 npm cache clean --force
 node --input-type=module - "$node_arch" <<'CLAUDE_JAVASCRIPT'
 import fs from "node:fs";

@@ -39,6 +39,8 @@ CLAUDE_COMMANDS = {'claude', '/usr/bin/claude', '/opt/launchpad/node/bin/claude'
 WORKFLOW_GIT = Path('/opt/launchpad/bin/launchpad-workflow-git')
 RESOURCE_MONITOR = Path('/opt/launchpad/server/resource-monitor/t3-resource-monitor')
 WORKFLOW_SETUP_OWNER = Path('/opt/launchpad/bin/launchpad-workflow-setup-owner')
+TRUSTED_PATH = '/opt/launchpad/bin:/opt/launchpad/node/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+SHARED_TOOLS = Path('/usr/local')
 
 
 def identifier(value):
@@ -889,16 +891,30 @@ def exec_coordinator(command, workflow=False):
     os.environ.pop('LAUNCHPAD_RELAY_ORIGIN', None)
     os.environ.pop('LAUNCHPAD_WORKFLOW_GUEST', None)
     if workflow:
-        os.environ['LAUNCHPAD_WORKFLOW_GUEST'] = '1'
+        os.environ.update(LAUNCHPAD_WORKFLOW_GUEST='1', PATH=TRUSTED_PATH)
     os.environ.update(HOME=owner.pw_dir, USER=owner.pw_name, LOGNAME=owner.pw_name)
     os.chdir(owner.pw_dir)
     os.execv(command[0], command)
+
+
+def remove_shared_write(root):
+    import stat
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError('Shared tool directory changed')
+    os.chmod(root, stat.S_IMODE(info.st_mode) & ~0o022)
+    for _, directories, files, parent in os.fwalk(root):
+        for name in directories + files:
+            entry = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not stat.S_ISLNK(entry.st_mode):
+                os.chmod(name, stat.S_IMODE(entry.st_mode) & ~0o022, dir_fd=parent)
 
 
 def enroll_workflow():
     if os.getuid() != 0:
         raise RuntimeError('Workflow enrollment requires root')
     with coordinator_locked():
+        remove_shared_write(SHARED_TOOLS)
         require_workflow_peer_support()
         for provider in NATIVES:
             _, executable, _ = pinned_native(provider)
@@ -1171,7 +1187,7 @@ def main(args):
                 os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec-provider' if provider == 'codex' else 'exec-claude-provider',
                                          cwd, '--', str(executable), *command[1:]])
             os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, 'exec', cwd, '--', *command])
-        os.execvpe(command[0], command, os.environ)
+        os.execvpe(command[0], command, {**os.environ, 'PATH': TRUSTED_PATH} if workflow_guest() else os.environ)
     if action in {'provider-identity', 'stop-idle-provider', 'signal-workflow', 'stop-workflow-probe', 'verify-workflow-provider-peer', 'workflow-setup-control', 'stop-workflow-publishing'} and os.getuid() == COORDINATOR_UID and workflow_guest():
         os.execv(WORKFLOW_EXEC, [WORKFLOW_EXEC, *args])
     if (action, len(args)) in {('prepare-idle-provider', 5), ('inspect-idle-provider-stop', 4), ('recover-idle-provider-stop', 4)} and os.getuid() == COORDINATOR_UID and workflow_guest():

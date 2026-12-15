@@ -789,7 +789,7 @@ class CoordinatorLaunchTest(unittest.TestCase):
             stack.enter_context(mock.patch.object(workload,'immutable'))
             stack.enter_context(mock.patch.object(workload,'workflow_guest',return_value=workflow))
             stack.enter_context(mock.patch.object(workload,'process_identity',return_value={'startTicks':'123'}))
-            stack.enter_context(mock.patch.dict(os.environ,{'LAUNCHPAD_COORDINATOR_SCOPE':json.dumps(scope),'LAUNCHPAD_RELAY_ORIGIN':'https://relay.example.com:8443','HOME':'/root'}))
+            stack.enter_context(mock.patch.dict(os.environ,{'LAUNCHPAD_COORDINATOR_SCOPE':json.dumps(scope),'LAUNCHPAD_RELAY_ORIGIN':'https://relay.example.com:8443','HOME':'/root','PATH':'/usr/local/bin:/usr/bin'}))
             stack.enter_context(mock.patch('pwd.getpwnam',return_value=types.SimpleNamespace(pw_uid=1000,pw_gid=1000,pw_dir='/home/user',pw_name='user')))
             groups_call=stack.enter_context(mock.patch.object(os,'setgroups'))
             uid_call=stack.enter_context(mock.patch.object(os,'setuid'))
@@ -804,6 +804,7 @@ class CoordinatorLaunchTest(unittest.TestCase):
             self.assertNotIn('LAUNCHPAD_COORDINATOR_SCOPE',os.environ)
             self.assertNotIn('LAUNCHPAD_RELAY_ORIGIN',os.environ)
             self.assertEqual(os.environ.get('LAUNCHPAD_WORKFLOW_GUEST'), '1' if workflow else None)
+            self.assertEqual(os.environ['PATH'], workload.TRUSTED_PATH if workflow else '/usr/local/bin:/usr/bin')
             self.assertEqual(claude_settings.stat().st_mode & 0o777, 0o644)
             if workflow:
                 self.assertEqual(json.loads(claude_settings.read_text()), {
@@ -867,6 +868,63 @@ class CoordinatorLaunchTest(unittest.TestCase):
             with mock.patch.object(workload,'COORDINATOR_STATE',root),mock.patch.object(workload,'immutable'):
                 with self.assertRaises(RuntimeError):workload.coordinator_admission(source)
                 workload.coordinator_admission(target)
+
+
+class TrustedToolPathTest(unittest.TestCase):
+    def test_enrollment_removes_shared_tool_writes_before_the_workflow_user_runs(self):
+        with tempfile.TemporaryDirectory(prefix='launchpad-shared-tools-') as temporary:
+            root = Path(temporary)
+            tools, outside = root / 'usr-local', root / 'outside'
+            (tools / 'bin').mkdir(parents=True)
+            (tools / 'bin' / 'e2b-seed-certs').write_text('#!/bin/sh\n')
+            outside.write_text('untouched')
+            outside.chmod(0o666)
+            (tools / 'bin' / 'linked').symlink_to(outside)
+            for path in (tools, tools / 'bin', tools / 'bin' / 'e2b-seed-certs'):
+                path.chmod(0o777)
+            observed = {}
+
+            def workflow_user_runs():
+                observed.update({str(path.relative_to(tools)): path.lstat().st_mode & 0o777
+                                 for path in (tools, tools / 'bin', tools / 'bin' / 'e2b-seed-certs')})
+                raise RuntimeError('workflow user started')
+
+            with (
+                mock.patch.object(workload, 'SHARED_TOOLS', tools),
+                mock.patch.object(workload, 'coordinator_locked', lambda: contextlib.nullcontext()),
+                mock.patch.object(os, 'getuid', return_value=0),
+                mock.patch.object(workload, 'require_workflow_peer_support', side_effect=workflow_user_runs),
+            ):
+                with self.assertRaisesRegex(RuntimeError, 'workflow user started'):
+                    workload.enroll_workflow()
+            self.assertEqual(observed, {'.': 0o755, 'bin': 0o755, 'bin/e2b-seed-certs': 0o755})
+            self.assertEqual(outside.stat().st_mode & 0o777, 0o666)
+
+    def test_trusted_workflow_guest_commands_resolve_only_the_fixed_path(self):
+        with tempfile.TemporaryDirectory(prefix='launchpad-trusted-run-') as temporary, contextlib.ExitStack() as stack:
+            root = Path(temporary)
+            groups, state = root / 'groups', root / 'state'
+            groups.mkdir()
+            state.mkdir()
+            gate = {'bootId': 'current-boot', 'sealedBy': None, 'lastSweep': float('inf')}
+            stack.enter_context(mock.patch.object(workload, 'ROOT', groups))
+            stack.enter_context(mock.patch.object(workload, 'STATE', state))
+            stack.enter_context(mock.patch.object(workload, 'locked', lambda: contextlib.nullcontext(gate)))
+            stack.enter_context(mock.patch.object(workload, 'process_identity', return_value={'startTicks': '42'}))
+            stack.enter_context(mock.patch.dict(os.environ, {'PATH': '/usr/local/bin:/usr/bin', 'GIT_TERMINAL_PROMPT': '0'}))
+            guest = stack.enter_context(mock.patch.object(workload, 'workflow_guest'))
+            execute = stack.enter_context(mock.patch.object(os, 'execvpe', side_effect=RuntimeError('exec captured')))
+            for workflow, expected in ((True, workload.TRUSTED_PATH), (False, '/usr/local/bin:/usr/bin')):
+                with self.subTest(workflow=workflow):
+                    guest.return_value = workflow
+                    work_id = ('a' if workflow else 'b') * 32
+                    with self.assertRaisesRegex(RuntimeError, 'exec captured'):
+                        workload.main(['run', work_id, 'process', '--', 'git', 'status'])
+                    command, argv, environment = execute.call_args.args
+                    self.assertEqual((command, argv), ('git', ['git', 'status']))
+                    self.assertEqual(environment['PATH'], expected)
+                    self.assertEqual(environment['GIT_TERMINAL_PROMPT'], '0')
+        self.assertNotIn('/usr/local', workload.TRUSTED_PATH)
 
 
 class WorkflowRecoveryTest(unittest.TestCase):

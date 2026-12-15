@@ -58,6 +58,31 @@ def turn_receipts():
     ]
 
 
+class TrustedToolPathProofTests(unittest.TestCase):
+    def test_finds_every_replaceable_tool_entry_but_not_symlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            tools, bin_directory, outside = root / "tools", root / "tools" / "bin", root / "outside"
+            bin_directory.mkdir(parents=True)
+            tool = bin_directory / "git"
+            tool.write_text("#!/bin/sh\n")
+            outside.write_text("writable")
+            (bin_directory / "linked").symlink_to(outside)
+            try:
+                tool.chmod(0o555)
+                for locked in (bin_directory, tools):
+                    locked.chmod(0o555)
+                self.assertEqual(proof.writable_entries(str(tools)), [])
+                tool.chmod(0o755)
+                self.assertEqual(proof.writable_entries(str(tools)), [str(tool)])
+                bin_directory.chmod(0o755)
+                self.assertEqual(proof.writable_entries(str(tools)), [str(bin_directory), str(tool)])
+            finally:
+                tools.chmod(0o755)
+                bin_directory.chmod(0o755)
+        self.assertNotIn("/usr/local", proof.TRUSTED_PATH)
+
+
 class NativeExecutionProofTests(unittest.TestCase):
     def test_cold_replacement_stops_only_owned_group_before_parent_or_pipe_loss(self):
         with tempfile.TemporaryDirectory() as directory:

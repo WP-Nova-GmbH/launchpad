@@ -485,6 +485,66 @@ describe("E2B runner build inputs", () => {
     },
   );
 
+  it.skipIf(hostPlatform === "win32")(
+    "installs npm packages only from tarballs that match their pinned integrity",
+    async () => {
+      const installer = await NodeFSP.readFile(
+        new URL("../../e2b/template/install.sh", import.meta.url),
+        "utf8",
+      );
+      const fetched = new Set(
+        [...installer.matchAll(/^npm_package "?\S+\/-\/(\S+?\.tgz)"? /gmu)].map(
+          (match) => match[1],
+        ),
+      );
+      const installs = installer.split("\n").filter((line) => line.startsWith("npm install "));
+      expect(installs).toHaveLength(2);
+      for (const install of installs) {
+        const args = install.split(" ").slice(2);
+        expect(args).toContain("--os=none");
+        for (const tarball of args.filter((arg) => !arg.startsWith("--")))
+          expect(fetched).toContain(tarball.replace(/^\/tmp\//u, ""));
+      }
+      const extracted = [...installer.matchAll(/^tar -xzf "\/tmp\/(\S+?\.tgz)"/gmu)];
+      expect(extracted).toHaveLength(2);
+      for (const [, tarball] of extracted) expect(fetched).toContain(tarball);
+
+      const helper = /^npm_package\(\) \{\n[\s\S]*?\n\}$/mu.exec(installer)?.[0];
+      expect(helper).toBeDefined();
+      const fixture = await NodeFSP.realpath(
+        await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "runner-npm-integrity-")),
+      );
+      try {
+        const integrity = (contents: string) =>
+          "sha512-" + NodeCrypto.createHash("sha512").update(contents).digest("base64");
+        const fetch = (expected: string) =>
+          NodeChildProcess.spawnSync(
+            "/bin/bash",
+            [
+              "-euo",
+              "pipefail",
+              "-c",
+              `curl() { printf 'served package' > "\${@: -1}"; }\n${helper!.replaceAll("/tmp/", fixture + "/")}\nnpm_package scope/name/-/name-1.0.0.tgz "$1"`,
+              "installer",
+              expected,
+            ],
+            {
+              encoding: "utf8",
+              env: {
+                ...process.env,
+                PATH: `${NodePath.dirname(process.execPath)}:${process.env.PATH ?? "/usr/bin:/bin"}`,
+              },
+            },
+          );
+        expect(fetch(integrity("pinned package")).status).not.toBe(0);
+        const accepted = fetch(integrity("served package"));
+        expect(accepted.status, accepted.stderr).toBe(0);
+      } finally {
+        await NodeFSP.rm(fixture, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.skipIf(hostPlatform === "win32").each([
     { nodeArch: "arm64", machine: "aarch64" },
     { nodeArch: "x64", machine: "x86_64" },
@@ -658,7 +718,7 @@ describe("E2B runner build inputs", () => {
         "utf8",
       );
       expect(installer).toContain(
-        "\nnpm install --global --no-audit --no-fund --ignore-scripts @anthropic-ai/claude-code@2.1.337\n",
+        "\nnpm install --global --no-audit --no-fund --ignore-scripts --os=none /tmp/claude-code-2.1.337.tgz\n",
       );
       const claudeSetup =
         /^node --input-type=module - "\$node_arch" <<'CLAUDE_JAVASCRIPT'\n([\s\S]*?)\nCLAUDE_JAVASCRIPT$/mu.exec(

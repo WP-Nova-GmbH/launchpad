@@ -42,6 +42,7 @@ SETUP_OWNER = "/opt/launchpad/server/resource-monitor/t3-resource-monitor"
 REVIEW_GIT = Path("/home/user/.launchpad/userdata/workflow-review.git")
 COORDINATOR = ["/usr/sbin/runuser", "-u", "user", "--"]
 CGROUP_ROOT = Path("/sys/fs/cgroup/user/launchpad-workloads")
+TRUSTED_PATH = "/opt/launchpad/bin:/opt/launchpad/node/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 FIXTURE_CREDENTIAL = "workflow-isolation-proof-credential"
 MAX_NATIVE_REQUEST_BYTES = 4 * 1024 * 1024
 
@@ -406,6 +407,16 @@ def open_for_write(path):
     os.close(os.open(path, os.O_WRONLY))
 
 
+def writable_entries(*roots):
+    found = []
+    for root in roots:
+        for directory, _, files in os.walk(root):
+            for path in (directory, *(os.path.join(directory, name) for name in files)):
+                if not os.path.islink(path) and os.access(path, os.W_OK):
+                    found.append(path)
+    return found
+
+
 def deny_envd_request(request, streaming=False):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
@@ -463,6 +474,7 @@ def workload_probe(pid, credential_fd, work_id, target, *hosts):
         denied(lambda: open_for_write(path), "workload admission or cgroup control")
     denied(lambda: subprocess.run([BROKER, "prepare-workspace"], check=False, timeout=5),
            "privileged workload broker")
+    assert not writable_entries("/usr/local", *TRUSTED_PATH.split(":")), "Workload can replace a trusted executable"
     for host in hosts:
         probe_envd(host, target)
     workspace_probe = CHECKOUT / "workflow-isolation-write"
@@ -1174,6 +1186,9 @@ def proof():
     assert stat.S_ISREG(marker_info.st_mode) and marker_info.st_uid == 0
     assert stat.S_IMODE(marker_info.st_mode) == 0o644
     prove_workflow_recovery_state()
+    trusted = run([*COORDINATOR, WORKLOAD, "run", uuid.uuid4().hex, "process", "--", "printenv", "PATH"],
+                  cwd="/", env={**os.environ, "PATH": "/usr/local/bin:/usr/bin:/bin"})
+    assert trusted.stdout.strip() == TRUSTED_PATH, "A trusted command inherited a workload-writable PATH"
     run([*COORDINATOR, "/usr/bin/python3", "-c", (
         f"import os; fd=os.open({str(CODEX_CREDENTIAL)!r}, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600);"
         "os.write(fd, b'workflow-isolation-fixture'); os.close(fd)"

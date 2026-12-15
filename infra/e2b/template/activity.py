@@ -67,13 +67,13 @@ def verify_cancelled_workloads(db, owner, workloads):
     if (phase != "active" or workloads.get("stopped") is not True or workloads.get("groups") != [] or
             not workloads.get("sealedBy") or type(workloads.get("epoch")) is not int or workloads["epoch"] < 1):
         raise ValueError("Cancelled VM workloads are unconfirmed")
-    row = db.execute("""SELECT j.job_id,j.record_json,p.provider_instance_id,p.runtime_payload_json
+    row = db.execute("""SELECT j.job_id,j.record_json,p.provider_name,p.provider_instance_id,p.runtime_payload_json
         FROM repository_workflow_jobs j JOIN provider_session_runtime p USING(thread_id)
         WHERE j.thread_id=? AND j.status='cancelled' AND j.execution_reserved=0
-          AND p.status='stopped' AND p.provider_name='codex'""", (thread_id,)).fetchone()
+          AND p.status='stopped' AND p.provider_name IN ('codex','claudeAgent')""", (thread_id,)).fetchone()
     if row is None:
         raise ValueError("Cancelled VM runtime is unconfirmed")
-    job_id, run_json, instance_id, provider_json = row
+    job_id, run_json, provider_name, instance_id, provider_json = row
     run, provider = json.loads(run_json), json.loads(provider_json)
     runtime, progress = run["runtime"], run["progress"]
     # Match the guest run's ownership-release predicate before accepting its stop proof.
@@ -97,7 +97,7 @@ def verify_cancelled_workloads(db, owner, workloads):
             ))):
         raise ValueError("Cancelled VM stop proof does not match its current owner")
     if (proof["providerInstanceId"] != instance_id or
-            run["providerContinuation"]["driver"] != "codex" or
+            run["providerContinuation"]["driver"] != provider_name or
             run["providerContinuation"]["continuationKey"] != proof["continuationKey"] or
             continuation["workflowJobId"] != job_id or continuation["runtimeEpisode"] != proof["runtimeEpisode"] or
             continuation["continuationKey"] != proof["continuationKey"] or

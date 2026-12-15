@@ -4,10 +4,29 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it as effectIt } from "@effect/vitest";
+import { HostProcessEnvironment, HostProcessPlatform } from "@t3tools/shared/hostProcess";
 import * as Effect from "effect/Effect";
 import { assert, it } from "vite-plus/test";
 
-import { hydratePosixHome, resolveBaseDir } from "./os-jank.ts";
+import { fixPath, hydratePosixHome, resolveBaseDir } from "./os-jank.ts";
+
+effectIt.effect("keeps a workflow VM coordinator on its fixed trusted PATH", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = {
+      LAUNCHPAD_WORKFLOW_GUEST: "1",
+      HOME: "/home/user",
+      SHELL: "/bin/sh",
+      PATH: "/opt/launchpad/bin:/usr/bin:/bin",
+    };
+
+    yield* fixPath().pipe(
+      Effect.provideService(HostProcessEnvironment, env),
+      Effect.provideService(HostProcessPlatform, "linux"),
+    );
+
+    assert.equal(env.PATH, "/opt/launchpad/bin:/usr/bin:/bin");
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
 
 it("hydrates HOME for minimal service environments from the user account", () => {
   const env: NodeJS.ProcessEnv = {};

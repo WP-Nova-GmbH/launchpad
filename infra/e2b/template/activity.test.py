@@ -175,15 +175,15 @@ class DurableActivityTests(unittest.TestCase):
                 self.writer.execute("DELETE FROM thread_execution_work WHERE work_id=?", (work_id,))
                 self.writer.commit()
 
-    def cancelled_run(self):
+    def cancelled_run(self, provider="codex", driver=None):
         binding = {"jobId": "job", "threadId": "thread", "environmentId": "environment",
                    "generation": 1, "operationId": "enroll", "allocationId": "allocation"}
         run = {"jobId": "job", "executionReserved": False,
                "runtime": {**binding, "kind": "vm", "projectId": "project"},
                "progress": {"status": "cancelled", "threadId": "thread"},
-               "providerContinuation": {"driver": "codex", "continuationKey": "secret-continuation"}}
+               "providerContinuation": {"driver": driver or provider, "continuationKey": "secret-continuation"}}
         proof = {**binding, "cancellationId": "cancel", "runtimeEpisode": "secret-episode",
-                 "continuationKey": "secret-continuation", "providerInstanceId": "codex",
+                 "continuationKey": "secret-continuation", "providerInstanceId": provider,
                  "bootId": "cb7c9212-2128-478f-9d11-6e4c8ed6f882", "epoch": 1}
         payload = {"workflowVmCancellation": proof, "stoppedRuntimeEventsDrained": True,
                    "providerContinuation": {"workflowJobId": "job", "runtimeEpisode": "secret-episode",
@@ -198,7 +198,8 @@ class DurableActivityTests(unittest.TestCase):
                 status TEXT,runtime_payload_json TEXT);
         """)
         self.writer.execute("INSERT INTO repository_workflow_jobs VALUES('job','thread','cancelled',0,?)", (json.dumps(run),))
-        self.writer.execute("INSERT INTO provider_session_runtime VALUES('thread','codex','codex','stopped',?)", (json.dumps(payload),))
+        self.writer.execute("INSERT INTO provider_session_runtime VALUES('thread',?,?,'stopped',?)",
+                            (provider, provider, json.dumps(payload)))
         self.writer.commit()
         return workloads, payload
 
@@ -220,6 +221,18 @@ class DurableActivityTests(unittest.TestCase):
         result = activity.projection_activity(self.path, cancelled_workloads=workloads)
         self.assertTrue(result["unfinished"])
         self.assertEqual(result["queue"]["entries"], [{"state": "pending"}])
+
+    def test_cancelled_claude_workflow_reports_stopped_only_for_its_own_driver(self):
+        workloads, _ = self.cancelled_run("claudeAgent")
+        result = activity.projection_activity(self.path, cancelled_workloads=workloads)
+        self.assertTrue(result["cancelledStopped"])
+        self.assertFalse(result["unfinished"])
+        self.writer.execute("DROP TABLE repository_workflow_jobs")
+        self.writer.execute("DROP TABLE provider_session_runtime")
+        self.writer.commit()
+        workloads, _ = self.cancelled_run("claudeAgent", driver="codex")
+        with self.assertRaisesRegex(ValueError, "provider shutdown is unconfirmed"):
+            activity.projection_activity(self.path, cancelled_workloads=workloads)
 
     def test_cancelled_seal_covers_only_outstanding_process_reservations_for_current_owner(self):
         workloads, _ = self.cancelled_run()

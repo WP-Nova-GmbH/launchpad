@@ -8,6 +8,7 @@ import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts
 import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
 import { workspaceGit as git, workspaceGitText as gitText } from "./ThreadWorkspaceGit.ts";
 import { scanWorkspaceFiles, workspaceFileHash, workspaceFailure } from "./ThreadWorkspaceFiles.ts";
+import { physicalFs } from "./ThreadWorkspaceFileSystem.ts";
 
 const encodeInspection = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 /** Adopt an attested cold disk in a fresh one-thread VM. This never checks out,
@@ -103,10 +104,16 @@ export const adoptThreadVmRestoreCheckout = Effect.fn("ThreadVmRestoreCheckout.a
     const branch = symbolic.code === 0 ? symbolic.stdout.trim() : null;
     // Finished follow-ups can switch branches after the thread's last placement event.
     if (input.retainedWorkflow !== "finished" && branch !== input.branch) return yield* fail();
+    const indexPath = path.join(gitDir, "index");
+    const indexEntry = yield* Effect.tryPromise({
+      try: () => physicalFs.promises.lstat(indexPath),
+      catch: fail,
+    });
+    if (!indexEntry.isFile()) return yield* fail();
     const inspection = yield* encodeInspection({
       head,
       branch,
-      index: yield* workspaceFileHash(path.join(gitDir, "index")),
+      index: yield* workspaceFileHash(indexPath),
       // A root-certified workflow disk already retains the complete worktree.
       // File-by-file move restrictions would reject otherwise valid VM content.
       ...(!input.retainedWorkflow

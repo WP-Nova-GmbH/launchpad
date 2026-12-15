@@ -609,6 +609,52 @@ it.layer(
     ),
   );
 
+  it.effect("restored workflow adoption hashes only a regular Git index", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const owner = {
+          threadId: f.threadId,
+          projectId: ProjectId.make(`vm:${f.threadId}`),
+          environmentId: f.recovery.environmentId,
+          relayUrl: "https://relay.test",
+          generation: f.recovery.scope.generation,
+          operationId: f.operationId,
+        };
+        const index = f.path.join(f.checkoutPath, ".git", "index");
+        yield* f.fs.rename(index, `${index}.saved`);
+        yield* f.fs.symlink(`${index}.saved`, index);
+        yield* Effect.gen(function* () {
+          yield* (yield* OrchestrationEngineService).dispatch({
+            type: "project.create",
+            commandId: CommandId.make(`${f.operationId}:restore-project`),
+            projectId: owner.projectId,
+            title: "VM workspace",
+            workspaceRoot: f.workspaceRoot,
+            createdAt: at,
+          });
+          yield* makeThreadExecutionFence(yield* SqlClient.SqlClient).prepare(owner);
+          const adoption = {
+            ...owner,
+            manifestSha256: "a".repeat(64),
+            repositoryRoot: f.workspaceRoot,
+            checkoutPath: f.checkoutPath,
+            branch: null,
+            worktreesRoot: f.path.join(f.baseDir, "worktrees"),
+            retainedWorkflow: "finished" as const,
+          };
+          const linked = yield* Effect.flip(adoptThreadVmRestoreCheckout(adoption));
+          expect(linked.message).toContain("does not match this frozen restore");
+          yield* f.fs.remove(index);
+          yield* f.fs.rename(`${index}.saved`, index);
+          expect((yield* adoptThreadVmRestoreCheckout(adoption)).head).toBe(
+            yield* f.git(f.checkoutPath, ["rev-parse", "HEAD"]),
+          );
+        }).pipe(Effect.provide(f.destinationLayer));
+      }),
+    ),
+  );
+
   for (const worktree of [false, true])
     it.effect(
       `independent backup import replaces snapshot app/native state and pauses the idle ready conversation in ${worktree ? "saved worktree" : "main checkout"}`,
