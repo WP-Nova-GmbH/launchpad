@@ -1,3 +1,4 @@
+import { moveCancellationLabels, type MoveCancellation } from "@t3tools/client-runtime/relay/board";
 import type { BoardCardSummary, BoardSnapshot } from "@t3tools/contracts/boards";
 import {
   AlertDialog,
@@ -12,6 +13,7 @@ import { Button } from "../ui/button";
 export type PendingReset = {
   readonly card: BoardCardSummary;
   readonly firstStage: string;
+  readonly cancels: MoveCancellation | null;
 };
 
 export function firstStageName(snapshot: BoardSnapshot | null) {
@@ -42,14 +44,15 @@ export function CardResetDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Reset {reset?.card.issue.identifier}?</AlertDialogTitle>
           <AlertDialogDescription>
-            The card's work, its VM and its stage notes are thrown away, and a running job is
-            cancelled. The card starts again in {reset?.firstStage}. Its history, branch and pull
+            {reset?.cancels ? `Resetting cancels ${moveCancellationLabels[reset.cancels]}. ` : null}
+            The card's VM and unpushed work are deleted, and notes from before the reset no longer
+            reach its agents. It starts again in {reset?.firstStage}. Its history, branch and pull
             request stay.
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <Button variant="outline" onClick={onKeep}>
-            Keep the card
+            Don't reset
           </Button>
           <Button variant="destructive" onClick={onConfirm}>
             Reset card

@@ -258,9 +258,10 @@ times. Move it or choose **Run this stage again**. Each card shows its recent mo
 agent or a person made them.
 
 To start a card over, for example after changing a stage's workflow, choose **Reset card** in its
-menu on the web or desktop. Its running job is cancelled, its VM, work and stage notes are thrown
-away, and it starts again in the landing stage. The next stage starts from the current base branch.
-The card keeps its history, branch and pull request, and the next push puts the new work on top.
+menu on the web or desktop. Anything the card is running or waiting on is cancelled, its VM and
+unpushed work are deleted, and it starts again in the landing stage. Notes from before the reset no
+longer reach its agents, and the next stage starts from the current base branch. The card keeps its
+history, branch and pull request, and the next push puts the new work on top.
 
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
 to see its timeline of stages, handoff notes, branch and pull request, and to continue its

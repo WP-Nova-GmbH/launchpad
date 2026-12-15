@@ -155,7 +155,11 @@ export function useCardActions(input: CardActionsInput) {
   };
   const requestReset = (card: BoardCardSummary) => {
     if (pendingCardIds.has(card.cardId)) return Promise.resolve(false);
-    return resets.ask({ card, firstStage: firstStageName(input.store.getSnapshot().value) });
+    return resets.ask({
+      card,
+      firstStage: firstStageName(input.store.getSnapshot().value),
+      cancels: moveCancellation(card),
+    });
   };
   const dialog = (
     <>
