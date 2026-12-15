@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as BoardCards from "../boards/BoardCards.ts";
 import * as Boards from "../boards/Boards.ts";
+import { readStageNotes } from "../boards/StageContext.ts";
 import * as StageRuns from "../boards/StageRuns.ts";
 import { openCard, readCard, visitsOf } from "../boards/test-board.ts";
 import { asUser, databaseUrl, withDatabase } from "../boards/test-fixture.ts";
@@ -15,6 +16,7 @@ import {
   pageClosedBoardCards,
   readBoard,
   readBoardCard,
+  resetBoardCard,
   runBoardStageAgain,
   saveBoard,
 } from "./BoardsApi.ts";
@@ -248,6 +250,52 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
         yield* endJob(jobId, { status: "cancelled" });
         expect((yield* StageRuns.sweep()).settled).toEqual([]);
         expect(yield* readCard(card.cardId)).toMatchObject({ stageId: "plan", stop: null });
+      }),
+    ),
+  );
+
+  it.effect("resets a card into the first stage, cancelling its job and leaving its notes", () =>
+    withStages(
+      Effect.gen(function* () {
+        const sql = (yield* RelayDb).$client;
+        const { todo } = yield* setupFlow;
+        const { card, jobId, visitId } = yield* enterStage("1", "implement");
+        yield* BoardCards.setHandoffNote(visitId, "Built the first version.");
+        const seen = { expectedRevision: card.revision };
+        const reset = yield* asUser("developer")(resetBoardCard("repo", card.cardId, seen));
+        expect(reset).toMatchObject({ stageId: todo.stageId, stop: null, state: "open" });
+        expect(yield* pendingControlOf(jobId)).toEqual({
+          status: "cancelling",
+          pending: { userId: "developer", authority: "board", response: { operation: "cancel" } },
+        });
+        expect((yield* visitsOf(card.cardId)).at(-1)).toMatchObject({
+          stageName: todo.name,
+          active: true,
+          entry: { by: "person", userId: "developer", reset: true },
+        });
+        expect(yield* readStageNotes(sql, card.cardId)).toEqual([]);
+        expect(
+          yield* Effect.flip(asUser("developer")(resetBoardCard("repo", card.cardId, seen))),
+        ).toMatchObject({
+          _tag: "WorkflowConflictError",
+          message: "This card changed. Reload the board before resetting it.",
+        });
+        yield* endJob(jobId, { status: "cancelled" });
+        expect((yield* StageRuns.sweep()).settled).toEqual([]);
+        const again = yield* asUser("developer")(
+          moveBoardCard("repo", card.cardId, { expectedRevision: reset.revision, stageId: "plan" }),
+        );
+        yield* BoardCards.setHandoffNote((yield* currentVisit(card.cardId)).visitId, "Replanned.");
+        yield* asUser("developer")(
+          moveBoardCard("repo", card.cardId, {
+            expectedRevision: again.revision,
+            stageId: "implement",
+            cancelRunningJob: true,
+          }),
+        );
+        expect(yield* readStageNotes(sql, card.cardId)).toEqual([
+          { stageName: "Plan", note: "Replanned." },
+        ]);
       }),
     ),
   );

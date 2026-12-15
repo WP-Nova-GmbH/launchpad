@@ -18,7 +18,7 @@ import {
 import { makeThreadDeletionStore } from "../threads/ThreadDeletionStore.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
 import { makeThreadVmProvisionStore } from "../threads/ThreadVmProvisionStore.ts";
-import { admitClosedCardDeletions } from "./CardVmClose.ts";
+import { admitRetiredCardDeletions } from "./CardVmClose.ts";
 import { recordCardResult } from "./CardVmRecord.ts";
 import { cardThreadId } from "./CardVmSql.ts";
 import { cancelBoardJob } from "./StageJobs.ts";
@@ -297,9 +297,9 @@ export const savedObjects = (objects: Map<string, Uint8Array>) =>
     },
   });
 
-export const deleteClosedCardVm = Effect.fnUntraced(function* (threadId: string) {
+export const deleteRetiredCardVm = Effect.fnUntraced(function* (threadId: string) {
   const sql = (yield* RelayDb).$client;
-  expect(yield* admitClosedCardDeletions(sql, "host")).toBe(1);
+  expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(1);
   yield* sql`UPDATE relay_thread_vm_allocations SET state='deleted',deleted_at=clock_timestamp()
     WHERE thread_id=${threadId}`;
   yield* sql`UPDATE relay_thread_vm_bindings SET deletion_endpoint_removed_at=clock_timestamp()

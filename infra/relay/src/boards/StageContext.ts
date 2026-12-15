@@ -71,11 +71,15 @@ export const readIssueContext = Effect.fnUntraced(function* (card: {
   return Option.isSome(reader) ? yield* reader.value.read(card) : cardIssueContext(card.issue);
 });
 
+export const sinceLastReset = (sql: PgClient, cardId: string) =>
+  sql`sequence >= COALESCE((SELECT max(sequence) FROM relay_board_stage_visits
+    WHERE card_id=${cardId} AND entry->>'reset'='true'), 0)`;
+
 export const readStageNotes = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
   const rows = yield* sql<StageNote & { stageId: string }>`
     SELECT stage_id AS "stageId", stage_name AS "stageName", handoff_note AS note
     FROM relay_board_stage_visits
-    WHERE card_id=${cardId} AND handoff_note IS NOT NULL
+    WHERE card_id=${cardId} AND handoff_note IS NOT NULL AND ${sinceLastReset(sql, cardId)}
     ORDER BY left_at IS NULL DESC, left_at DESC, sequence DESC`;
   const seen = new Set<string>();
   return rows.flatMap(({ stageId, stageName, note }) => {

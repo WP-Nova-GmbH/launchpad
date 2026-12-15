@@ -130,7 +130,7 @@ const readLatestPatch = Effect.fnUntraced(function* (
 
 export const readCardRebuildSource = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
   const card = yield* readCardVm(sql, cardId);
-  if (!card) return { kind: "first" } as const;
+  if (!card || card.predatesReset) return { kind: "first" } as const;
   const base = {
     kind: "rebuild",
     baseCommit: card.baseCommit,

@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { RelayDb } from "../db.ts";
 import type { BoardStageRecord } from "../persistence/boardSchema.ts";
 import * as BoardCards from "./BoardCards.ts";
+import { sinceLastReset } from "./StageContext.ts";
 import { decideRoute, type VisitHistoryEntry } from "./StageRoutes.ts";
 
 const SETTLES_PER_SWEEP = 50;
@@ -51,7 +52,7 @@ const boardRouting = Effect.fnUntraced(function* (
     WHERE board_id=${card.boardId} AND removed_at IS NULL`;
   const history = yield* sql<VisitHistoryEntry>`
     SELECT stage_id AS "stageId", entry FROM relay_board_stage_visits
-    WHERE card_id=${card.cardId} ORDER BY sequence`;
+    WHERE card_id=${card.cardId} AND ${sinceLastReset(sql, card.cardId)} ORDER BY sequence`;
   const current = stages.find((stage) => stage.stageId === visit.stageId)?.record;
   return {
     routes: current?.routes ?? [],

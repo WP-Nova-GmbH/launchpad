@@ -143,6 +143,12 @@ function CardStopLine({ stop, onOpen }: { stop: CardStop | null; onOpen: () => v
   );
 }
 
+type CardMenuActions = {
+  readonly onMove: (stage: BoardStage) => void;
+  readonly onRunAgain: () => void;
+  readonly onReset: () => void;
+};
+
 export function BoardCardTile({
   card,
   stage,
@@ -153,8 +159,7 @@ export function BoardCardTile({
   selected,
   registerOpen,
   onOpen,
-  onMove,
-  onRunAgain,
+  actions,
 }: {
   card: BoardCardSummary;
   stage: BoardStage | undefined;
@@ -165,8 +170,7 @@ export function BoardCardTile({
   selected: boolean;
   registerOpen?: (node: HTMLButtonElement | null) => void;
   onOpen: () => void;
-  onMove: (stage: BoardStage) => void;
-  onRunAgain: () => void;
+  actions: CardMenuActions;
 }) {
   const { listeners, setNodeRef, isDragging } = useDraggable({
     id: card.cardId,
@@ -209,8 +213,7 @@ export function BoardCardTile({
             stages={stages}
             runAgain={runAgain}
             pending={pending}
-            onMove={onMove}
-            onRunAgain={onRunAgain}
+            {...actions}
           />
         )}
       </div>
@@ -239,14 +242,13 @@ function CardMenu({
   pending,
   onMove,
   onRunAgain,
+  onReset,
 }: {
   card: BoardCardSummary;
   stages: ReadonlyArray<BoardStage>;
   runAgain: boolean;
   pending: boolean;
-  onMove: (stage: BoardStage) => void;
-  onRunAgain: () => void;
-}) {
+} & CardMenuActions) {
   const targets = stages.filter((stage) => stage.stageId !== card.stageId);
   return (
     <Menu
@@ -282,6 +284,10 @@ function CardMenu({
             </MenuItem>
           ))}
         </MenuGroup>
+        <MenuSeparator />
+        <MenuItem variant="destructive" onClick={onReset}>
+          Reset card…
+        </MenuItem>
       </MenuPopup>
     </Menu>
   );

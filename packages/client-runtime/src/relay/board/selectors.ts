@@ -245,7 +245,8 @@ export const selectedReviewRoute = (
 
 export function visitEntryLabel(entry: VisitEntry, personName: (userId: string) => string) {
   if (entry.by === "linear") return "Arrived from Linear";
-  if (entry.by === "person") return `Moved by ${personName(entry.userId)}`;
+  if (entry.by === "person")
+    return `${entry.reset ? "Reset" : "Moved"} by ${personName(entry.userId)}`;
   return entry.reason ? `Moved by an agent: ${entry.reason}` : "Moved by an agent";
 }
 

@@ -3,9 +3,18 @@ import * as Effect from "effect/Effect";
 
 export const cardThreadId = (cardId: string) => `workflow:${cardId}`;
 
+export const cardVmPredatesReset = (sql: PgClient) => sql`COALESCE(
+  (SELECT max(reset.sequence) FROM relay_board_stage_visits reset
+    WHERE reset.card_id=cv.card_id AND reset.entry->>'reset'='true')
+  > COALESCE((SELECT max(ran.sequence) FROM relay_board_stage_visits ran
+    CROSS JOIN LATERAL jsonb_array_elements_text(ran.job_ids) AS ran_job(job_id)
+    JOIN relay_workflow_jobs vm_job ON vm_job.job_id=ran_job.job_id
+    WHERE ran.card_id=cv.card_id AND vm_job.record#>>'{runtime,threadId}'=cv.thread_id), 0),
+  false)`;
+
 export const cardVmKeepsRunning = (sql: PgClient) => sql`EXISTS (
   SELECT 1 FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
-  WHERE cv.thread_id=t.thread_id AND (card.state<>'open'
+  WHERE cv.thread_id=t.thread_id AND (card.state<>'open' OR ${cardVmPredatesReset(sql)}
     OR EXISTS (SELECT 1 FROM relay_board_stage_visits sv WHERE sv.card_id=cv.card_id
       AND sv.left_at IS NULL AND (sv.run_requested OR sv.settled_job_id IS DISTINCT FROM sv.job_ids->>-1))
     OR EXISTS (SELECT 1 FROM relay_board_stage_visits sv
@@ -14,13 +23,15 @@ export const cardVmKeepsRunning = (sql: PgClient) => sql`EXISTS (
       WHERE sv.card_id=cv.card_id AND other.job_id<>t.workflow_job_id
         AND other.status NOT IN ('done','failed','cancelled'))))`;
 
-export const closedCardThread = (sql: PgClient) => sql`EXISTS (
+export const retiredCardThread = (sql: PgClient) => sql`EXISTS (
   SELECT 1 FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
-  WHERE cv.thread_id=t.thread_id AND card.state='closed'
+  WHERE cv.thread_id=t.thread_id AND (card.state='closed' OR ${cardVmPredatesReset(sql)})
     AND NOT EXISTS (SELECT 1 FROM relay_board_stage_visits sv
       CROSS JOIN LATERAL jsonb_array_elements_text(sv.job_ids) AS card_job(job_id)
       JOIN relay_workflow_jobs other ON other.job_id=card_job.job_id
-      WHERE sv.card_id=cv.card_id AND (other.status NOT IN ('done','failed','cancelled')
+      WHERE sv.card_id=cv.card_id AND ((other.status NOT IN ('done','failed','cancelled')
+          AND NOT (card.state='open' AND other.status='queued'
+            AND jsonb_typeof(other.record->'runtime') IS DISTINCT FROM 'object'))
         OR other.pending_control IS NOT NULL
         OR COALESCE(other.record#>'{progress,resultSaving}','null'::jsonb)<>'null'::jsonb)))`;
 
@@ -49,6 +60,8 @@ export const clearCardAttach = (sql: PgClient, jobId: string) =>
     RETURNING cv.thread_id AS "threadId",t.workflow_job_id AS "placementJobId"`;
 
 export const cardConversationOpen = (sql: PgClient) => sql`card.state='open'
+  AND NOT EXISTS (SELECT 1 FROM relay_board_card_vms cv
+    WHERE cv.card_id=card.card_id AND ${cardVmPredatesReset(sql)})
   AND NOT EXISTS (SELECT 1 FROM relay_board_stage_visits sv
     CROSS JOIN LATERAL jsonb_array_elements_text(sv.job_ids) AS card_job(job_id)
     JOIN relay_workflow_jobs other ON other.job_id=card_job.job_id

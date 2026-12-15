@@ -84,6 +84,12 @@ holding stage, waits for a person or is stopped, so it does not count against th
 deleted after confirmed cleanup when the card closes. The card's base commit is fixed when its VM
 is created.
 
+A person can reset an open card to start it over, for example after its stages' workflows
+changed. The card returns to the landing stage, its old VM is deleted once its jobs have settled,
+and its next stage creates a VM from the current base branch without the earlier result. Notes and
+agent send-backs from before the reset no longer count. The card keeps its history, branch and
+pull request; the next push commits the new workspace on top of the branch.
+
 Setup, not the agent, dominates a stage's start: cloning, installing dependencies and building.
 A VM per stage would repeat that work and would need code handed over between stages, either by
 pushing every stage's result or by carrying saved results between VMs. Keeping the workspace makes

@@ -274,6 +274,7 @@ function BoardContent({
         onOpen={route.openCard}
         onMove={actions.requestMove}
         onRunAgain={actions.runAgain}
+        onReset={actions.requestReset}
       />
       <div className="max-w-5xl">
         <ClosedCards

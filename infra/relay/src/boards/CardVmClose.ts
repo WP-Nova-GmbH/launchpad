@@ -3,9 +3,9 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import { makeThreadDeletionStore } from "../threads/ThreadDeletionStore.ts";
 import { CARD_VM_WAKE_ACTOR } from "../threads/WorkflowVmFollowUpState.ts";
-import { releaseClosedCardRebuilds } from "./CardVmSql.ts";
+import { cardVmPredatesReset, releaseClosedCardRebuilds } from "./CardVmSql.ts";
 
-type ClosedCardVm = {
+type RetiredCardVm = {
   readonly threadId: string;
   readonly jobId: string;
   readonly organizationId: string;
@@ -14,19 +14,19 @@ type ClosedCardVm = {
   readonly live: boolean;
 };
 
-export const admitClosedCardDeletions = Effect.fnUntraced(function* (
+export const admitRetiredCardDeletions = Effect.fnUntraced(function* (
   sql: PgClient,
   hostId: string,
 ) {
   yield* releaseClosedCardRebuilds(sql);
-  const candidates = yield* sql<ClosedCardVm>`SELECT t.thread_id AS "threadId",
+  const candidates = yield* sql<RetiredCardVm>`SELECT t.thread_id AS "threadId",
     t.workflow_job_id AS "jobId",t.organization_id AS "organizationId",
     t.repository_id AS "repositoryId",t.generation,
     EXISTS(SELECT 1 FROM relay_thread_vm_allocations a
       WHERE a.thread_id=t.thread_id AND a.deleted_at IS NULL) AS live
     FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id
     JOIN relay_thread_placements t ON t.thread_id=cv.thread_id
-    WHERE card.state='closed' AND t.operation_id IS NULL AND t.workflow_job_id IS NOT NULL
+    WHERE (card.state='closed' OR ${cardVmPredatesReset(sql)}) AND t.operation_id IS NULL AND t.workflow_job_id IS NOT NULL
       AND t.organization_id IS NOT NULL AND t.repository_id IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM relay_thread_deletions d WHERE d.thread_id=t.thread_id)
       AND EXISTS(SELECT 1 FROM relay_thread_vm_allocations a JOIN relay_thread_vm_capacity c USING(allocation_id)
@@ -53,7 +53,7 @@ export const admitClosedCardDeletions = Effect.fnUntraced(function* (
           organizationId: candidate.organizationId,
           repositoryId: candidate.repositoryId,
         },
-        closedCard: true,
+        retiredCard: true,
         sourceDeleted: !candidate.live,
       })
       .pipe(

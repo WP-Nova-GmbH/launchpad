@@ -18,7 +18,15 @@ import { EllipsisIcon, ExternalLinkIcon, XIcon } from "lucide-react";
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Button } from "../ui/button";
-import { Menu, MenuGroup, MenuGroupLabel, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
+import {
+  Menu,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from "../ui/menu";
 import { Sheet, SheetPopup } from "../ui/sheet";
 import { Spinner } from "../ui/spinner";
 import { WorkflowAlert } from "../workflows/WorkflowAlert";
@@ -32,6 +40,7 @@ import type { useCardActions } from "./useCardActions";
 
 type MoveCard = (card: BoardCardSummary, stage: BoardStage) => void;
 type RunAgain = (card: BoardCardSummary) => void;
+type ResetCard = (card: BoardCardSummary) => void;
 type CardActions = ReturnType<typeof useCardActions>;
 
 type CardPanelProps = Parameters<typeof CardPanelContainer>[0];
@@ -59,7 +68,7 @@ function CardPanelContainer({
   cardId: string;
   members: ReadonlyMap<string, RelayOrganizationMember>;
   organizationAdmin: boolean;
-  actions: Pick<CardActions, "pendingCardIds" | "requestMove" | "runAgain">;
+  actions: Pick<CardActions, "pendingCardIds" | "requestMove" | "runAgain" | "requestReset">;
   onClose: () => void;
 }) {
   const docked = useMediaQuery("lg");
@@ -102,6 +111,7 @@ function CardPanelContainer({
       onClose={close}
       onMove={actions.requestMove}
       onRunAgain={actions.runAgain}
+      onReset={actions.requestReset}
       retrying={retrying.busy}
       onRetry={() => retrying.track(() => cardStore.refresh())}
     />
@@ -172,6 +182,7 @@ function CardPanel({
   onClose,
   onMove,
   onRunAgain,
+  onReset,
   retrying,
   onRetry,
 }: {
@@ -185,6 +196,7 @@ function CardPanel({
   onClose: () => void;
   onMove: MoveCard;
   onRunAgain: RunAgain;
+  onReset: ResetCard;
   retrying: boolean;
   onRetry: () => void;
 }) {
@@ -201,6 +213,7 @@ function CardPanel({
         snapshot={snapshot}
         pending={pending}
         onMove={onMove}
+        onReset={onReset}
         onClose={onClose}
       />
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-5 pb-6">
@@ -242,6 +255,7 @@ function CardPanelHeader({
   snapshot,
   pending,
   onMove,
+  onReset,
   onClose,
 }: {
   headingId: string;
@@ -251,6 +265,7 @@ function CardPanelHeader({
   snapshot: BoardSnapshot | null;
   pending: boolean;
   onMove: MoveCard;
+  onReset: ResetCard;
   onClose: () => void;
 }) {
   const stageName = stage?.name ?? "";
@@ -284,11 +299,12 @@ function CardPanelHeader({
         ) : null}
       </div>
       {summary && snapshot ? (
-        <CardMoveMenu
+        <CardActionsMenu
           summary={summary}
           targets={moveTargets(snapshot, summary)}
           pending={pending}
           onMove={onMove}
+          onReset={onReset}
         />
       ) : null}
       <Button size="icon" variant="ghost" aria-label="Close" onClick={onClose}>
@@ -298,18 +314,19 @@ function CardPanelHeader({
   );
 }
 
-function CardMoveMenu({
+function CardActionsMenu({
   summary,
   targets,
   pending,
   onMove,
+  onReset,
 }: {
   summary: BoardCardSummary;
   targets: ReadonlyArray<BoardStage>;
   pending: boolean;
   onMove: MoveCard;
+  onReset: ResetCard;
 }) {
-  if (targets.length === 0) return null;
   return (
     <Menu
       onOpenChange={(open, details) => {
@@ -329,14 +346,22 @@ function CardMoveMenu({
         <EllipsisIcon />
       </MenuTrigger>
       <MenuPopup align="end">
-        <MenuGroup>
-          <MenuGroupLabel>Move to</MenuGroupLabel>
-          {targets.map((target) => (
-            <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
-              {target.name}
-            </MenuItem>
-          ))}
-        </MenuGroup>
+        {targets.length > 0 ? (
+          <>
+            <MenuGroup>
+              <MenuGroupLabel>Move to</MenuGroupLabel>
+              {targets.map((target) => (
+                <MenuItem key={target.stageId} onClick={() => onMove(summary, target)}>
+                  {target.name}
+                </MenuItem>
+              ))}
+            </MenuGroup>
+            <MenuSeparator />
+          </>
+        ) : null}
+        <MenuItem variant="destructive" onClick={() => onReset(summary)}>
+          Reset card…
+        </MenuItem>
       </MenuPopup>
     </Menu>
   );

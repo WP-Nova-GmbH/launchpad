@@ -17,7 +17,7 @@ import { attachToCardVm } from "./CardVmAttach.ts";
 import { advanceAttachedCardJob } from "./CardVmAttached.ts";
 import { reserveCardRebuild } from "./CardVmRebuild.ts";
 import { releaseCardAttach } from "./CardVmRecord.ts";
-import { cardThreadId, endedCardRebuild } from "./CardVmSql.ts";
+import { cardThreadId, cardVmPredatesReset, endedCardRebuild } from "./CardVmSql.ts";
 
 class CardVmWaiting extends Schema.TaggedError<CardVmWaiting>()("CardVmWaiting", {}) {}
 
@@ -36,6 +36,7 @@ type AttachState = {
   readonly savedDiskOperationId: string | null;
   readonly heldByOtherJob: boolean;
   readonly deletionPhase: string | null;
+  readonly predatesReset: boolean;
 };
 
 export const cardIsOpen = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
@@ -56,7 +57,8 @@ const readAttachState = Effect.fnUntraced(function* (sql: PgClient, cardId: stri
     COALESCE(f.operation_id IS NOT NULL OR f.reclaim_operation_id IS NOT NULL,false) AS "wakePending",
     disk.operation_id AS "savedDiskOperationId",
     COALESCE(cv.attach_job_id<>${jobId} AND other.status NOT IN ('done','failed','cancelled'),false) AS "heldByOtherJob",
-    (SELECT d.phase FROM relay_thread_deletions d WHERE d.thread_id=cv.thread_id) AS "deletionPhase"
+    (SELECT d.phase FROM relay_thread_deletions d WHERE d.thread_id=cv.thread_id) AS "deletionPhase",
+    ${cardVmPredatesReset(sql)} AS "predatesReset"
     FROM relay_board_card_vms cv
     LEFT JOIN relay_thread_placements t ON t.thread_id=cv.thread_id
     LEFT JOIN relay_workflow_jobs j ON j.job_id=t.workflow_job_id
@@ -82,6 +84,7 @@ const attachStep = (state: AttachState, jobId: string) => {
   if (state.heldByOtherJob || (state.placementOperationId && !state.rebuildEnded))
     return "wait" as const;
   if (!state.allocationId && !state.savedDiskOperationId) return "gone" as const;
+  if (state.predatesReset) return "wait" as const;
   if (!state.previousReleased) return "wait" as const;
   if (state.allocationState === "running") return "attach" as const;
   if (state.wakePending) return "wait" as const;

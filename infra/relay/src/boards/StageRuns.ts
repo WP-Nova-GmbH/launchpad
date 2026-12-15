@@ -172,3 +172,18 @@ export const movePersonCard = Effect.fn("StageRuns.movePersonCard")(function* (m
     }),
   );
 });
+
+export const resetPersonCard = Effect.fn("StageRuns.resetPersonCard")(function* (
+  reset: BoardCards.CardReset,
+) {
+  return yield* BoardCards.resetCard(reset, (sql, card) =>
+    Effect.gen(function* () {
+      const jobId = yield* BoardCards.unendedVisitJob(sql, card.activeVisitId);
+      if (!jobId) return;
+      yield* cancelBoardJob(sql, jobId, {
+        userId: reset.userId,
+        detail: "Cancelled because a person reset the card.",
+      });
+    }),
+  );
+});

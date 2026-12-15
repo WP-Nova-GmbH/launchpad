@@ -13,7 +13,7 @@ import { makeThreadDeletionStore } from "../threads/ThreadDeletionStore.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
 import { discardRevokedWorkflowVmFollowUp } from "../threads/WorkflowVmFollowUpLifecycle.ts";
 import * as BoardCards from "./BoardCards.ts";
-import { admitClosedCardDeletions } from "./CardVmClose.ts";
+import { admitRetiredCardDeletions } from "./CardVmClose.ts";
 import {
   cardPullRequestTaken,
   publishedBranch,
@@ -148,10 +148,10 @@ describe.skipIf(!databaseUrl)("a card VM's lifecycle (PostgreSQL)", () => {
           }),
         );
         expect(person._tag).toBe("ThreadDeletionConflict");
-        expect(yield* admitClosedCardDeletions(sql, "host")).toBe(0);
+        expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(0);
         yield* BoardCards.closeCard(card.cardId);
-        expect(yield* admitClosedCardDeletions(sql, "host")).toBe(1);
-        expect(yield* admitClosedCardDeletions(sql, "host")).toBe(0);
+        expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(1);
+        expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(0);
         expect(yield* store.get(threadId)).toMatchObject({
           requesterUserId: "board",
           workflowJobId: jobId,

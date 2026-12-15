@@ -231,6 +231,7 @@ describe("visit history", () => {
     const name = (userId: string) => (userId === "u1" ? "Ada" : "A person");
     expect(visitEntryLabel({ by: "linear" }, name)).toBe("Arrived from Linear");
     expect(visitEntryLabel({ by: "person", userId: "u1" }, name)).toBe("Moved by Ada");
+    expect(visitEntryLabel({ by: "person", userId: "u1", reset: true }, name)).toBe("Reset by Ada");
     expect(visitEntryLabel({ by: "agent", fromVisitId: "v1", reason: "Tests pass" }, name)).toBe(
       "Moved by an agent: Tests pass",
     );

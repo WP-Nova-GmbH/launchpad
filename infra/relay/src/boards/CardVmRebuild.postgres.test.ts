@@ -11,7 +11,7 @@ import { setupBoard } from "./test-board.ts";
 import {
   cancelStageJob,
   cardRun,
-  deleteClosedCardVm,
+  deleteRetiredCardVm,
   finishJob,
   firstStage,
   jobState,
@@ -139,7 +139,7 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
         const resultId = yield* savePatch(objects, { cardId: card.cardId, jobId: first, patch });
         yield* finishJob(run, first, done.stageId);
         yield* BoardCards.closeCard(card.cardId);
-        yield* deleteClosedCardVm(threadId);
+        yield* deleteRetiredCardVm(threadId);
         yield* BoardCards.reopenCard(card.cardId);
         yield* moveCardTo(card.cardId, implement.stageId);
         const second = yield* nextStage();
@@ -199,7 +199,7 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
         yield* saveBackup(first);
         yield* cancelStageJob(second);
         yield* BoardCards.closeCard(cardId);
-        yield* deleteClosedCardVm(threadId);
+        yield* deleteRetiredCardVm(threadId);
         expect(
           yield* sql`SELECT phase FROM relay_thread_deletions WHERE thread_id=${threadId}`,
         ).toEqual([{ phase: "completed" }]);

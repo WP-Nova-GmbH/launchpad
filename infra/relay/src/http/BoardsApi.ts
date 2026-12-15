@@ -2,6 +2,7 @@ import type {
   ClosedCardPageQuery,
   CreateBoard,
   MoveBoardCard,
+  ResetBoardCard,
   RunBoardStageAgain,
   SaveBoard,
   SaveBoardIntake,
@@ -126,6 +127,21 @@ export const runBoardStageAgain = Effect.fn("BoardsApi.runAgain")(function* (
   return card;
 });
 
+export const resetBoardCard = Effect.fn("BoardsApi.resetCard")(function* (
+  repositoryId: string,
+  cardId: string,
+  request: ResetBoardCard,
+) {
+  const { userId } = yield* requireRepositoryCard(repositoryId, cardId);
+  const card = yield* StageRuns.resetPersonCard({
+    cardId,
+    expectedRevision: request.expectedRevision,
+    userId,
+  });
+  yield* wakeWorkflows();
+  return card;
+});
+
 export const pageClosedBoardCards = Effect.fn("BoardsApi.pageClosedCards")(function* (
   repositoryId: string,
   query: ClosedCardPageQuery,
@@ -179,6 +195,9 @@ export const boardsApi = HttpApiBuilder.group(RelayApi, "boards", (handlers) =>
     )
     .handle("runAgain", ({ params, payload }) =>
       runBoardStageAgain(params.repositoryId, params.cardId, payload).pipe(errors),
+    )
+    .handle("resetCard", ({ params, payload }) =>
+      resetBoardCard(params.repositoryId, params.cardId, payload).pipe(errors),
     )
     .handle("pageClosedCards", ({ params, query }) =>
       pageClosedBoardCards(params.repositoryId, query).pipe(errors),

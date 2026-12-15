@@ -1,7 +1,7 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import { makeThreadVmResumeStore } from "../threads/ThreadVmResumeStore.ts";
-import { cardThreadId, clearCardAttach } from "./CardVmSql.ts";
+import { cardThreadId, cardVmPredatesReset, clearCardAttach } from "./CardVmSql.ts";
 
 export type CardVm = {
   readonly cardId: string;
@@ -12,14 +12,15 @@ export type CardVm = {
   readonly wakeOperationId: string | null;
   readonly latestResultJobId: string | null;
   readonly latestResultId: string | null;
+  readonly predatesReset: boolean;
 };
 
 export const readCardVm = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
   const [row] = yield* sql<CardVm>`SELECT card_id AS "cardId",thread_id AS "threadId",
     base_commit AS "baseCommit",previous_job_id AS "previousJobId",attach_job_id AS "attachJobId",
     wake_operation_id AS "wakeOperationId",latest_result_job_id AS "latestResultJobId",
-    latest_result_id AS "latestResultId"
-    FROM relay_board_card_vms WHERE card_id=${cardId}`;
+    latest_result_id AS "latestResultId",${cardVmPredatesReset(sql)} AS "predatesReset"
+    FROM relay_board_card_vms cv WHERE card_id=${cardId}`;
   return row ?? null;
 });
 
@@ -75,7 +76,11 @@ export const saveCardVm = Effect.fnUntraced(function* (
       ${rebuild?.allocationId ?? null},${rebuild?.resultId ?? null},${rebuild?.patch ?? null})
     ON CONFLICT(card_id) DO UPDATE SET base_commit=excluded.base_commit,previous_job_id=NULL,
       attach_job_id=NULL,wake_operation_id=NULL,rebuild_allocation_id=excluded.rebuild_allocation_id,
-      rebuild_result_id=excluded.rebuild_result_id,rebuild_patch=excluded.rebuild_patch`;
+      rebuild_result_id=excluded.rebuild_result_id,rebuild_patch=excluded.rebuild_patch,
+      latest_result_job_id=CASE WHEN excluded.rebuild_allocation_id IS NULL THEN NULL
+        ELSE relay_board_card_vms.latest_result_job_id END,
+      latest_result_id=CASE WHEN excluded.rebuild_allocation_id IS NULL THEN NULL
+        ELSE relay_board_card_vms.latest_result_id END`;
 });
 
 export const recordCardResult = Effect.fnUntraced(function* (

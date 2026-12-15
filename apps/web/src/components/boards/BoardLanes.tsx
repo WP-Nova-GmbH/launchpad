@@ -58,6 +58,7 @@ export function BoardLanes({
   onOpen,
   onMove,
   onRunAgain,
+  onReset,
 }: {
   snapshot: BoardSnapshot;
   pendingCardIds: ReadonlySet<string>;
@@ -65,6 +66,7 @@ export function BoardLanes({
   onOpen: (card: BoardCardSummary) => void;
   onMove: (card: BoardCardSummary, stage: BoardStage) => Promise<boolean>;
   onRunAgain: (card: BoardCardSummary) => void;
+  onReset: (card: BoardCardSummary) => Promise<boolean>;
 }) {
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const [draggingId, setDraggingId] = useState<string | null>(null);
@@ -72,10 +74,11 @@ export function BoardLanes({
   const lanes = boardLanes(snapshot);
   const stages = snapshot.board?.stages ?? [];
   const dragging = snapshot.cards.find(({ cardId }) => cardId === draggingId);
+  const refocus = (card: BoardCardSummary) => (changed: boolean) => {
+    if (changed && !focusInDialog()) requestFocus(cardField(card.cardId));
+  };
   const move = (card: BoardCardSummary, stage: BoardStage) =>
-    void onMove(card, stage).then((moved) => {
-      if (moved && !focusInDialog()) requestFocus(cardField(card.cardId));
-    });
+    void onMove(card, stage).then(refocus(card));
   const pick = ({ active }: DragStartEvent) => setDraggingId(String(active.id));
   const drop = ({ active, over }: DragEndEvent) => {
     setDraggingId(null);
@@ -106,8 +109,11 @@ export function BoardLanes({
                 selected={card.cardId === selectedCardId}
                 registerOpen={(node) => registerField(cardField(card.cardId), node)}
                 onOpen={() => onOpen(card)}
-                onMove={(stage) => move(card, stage)}
-                onRunAgain={() => onRunAgain(card)}
+                actions={{
+                  onMove: (stage) => move(card, stage),
+                  onRunAgain: () => onRunAgain(card),
+                  onReset: () => void onReset(card).then(refocus(card)),
+                }}
               />
             ))}
           </Lane>

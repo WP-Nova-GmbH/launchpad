@@ -109,7 +109,7 @@ sent back to three times. A person decides where it goes next.
 
 **Card VM**:
 The managed VM that runs every stage of one card, from its first stage with steps until the card
-closes. It pauses whenever nothing runs on it.
+closes or a person resets it. It pauses whenever nothing runs on it.
 _Avoid_: Thread VM, which belongs to a single thread
 
 ## Workflows

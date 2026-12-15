@@ -4,6 +4,7 @@ import {
   type BoardCardTrail,
   type BoardSnapshot,
   type MoveBoardCard,
+  type ResetBoardCard,
   type RunBoardStageAgain,
 } from "@t3tools/contracts/boards";
 import { WorkflowConflictError, WorkflowInvalidError } from "@t3tools/contracts/workflows";
@@ -116,3 +117,9 @@ export const runBoardStageAgain = (
   send: (payload: RunBoardStageAgain) => Promise<BoardCard>,
   card: Pick<BoardCard, "revision">,
 ) => change(store, () => send({ expectedRevision: card.revision }), applyRerunCard);
+
+export const resetBoardCard = (
+  store: PolledStore<BoardSnapshot>,
+  send: (payload: ResetBoardCard) => Promise<BoardCard>,
+  card: Pick<BoardCard, "revision">,
+) => change(store, () => send({ expectedRevision: card.revision }), applyMovedCard);

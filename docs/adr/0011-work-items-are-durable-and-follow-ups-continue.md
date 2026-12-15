@@ -75,7 +75,8 @@ keeps its disk while the card stays open. A lost VM is rebuilt from its latest
 from the card's base commit with its latest saved result applied, so continuation no longer
 depends on one machine staying available.
 
-Forking a work item's thread, or resetting it to start clean, are wanted and deferred.
+Forking a work item's thread is wanted and deferred. A person can reset a board card to start it
+clean ([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)).
 
 ## Consequences
 

@@ -2,7 +2,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import * as Crypto from "effect/Crypto";
 import * as Schema from "effect/Schema";
-import { closedCardThread, isCardThread } from "../boards/CardVmSql.ts";
+import { isCardThread, retiredCardThread } from "../boards/CardVmSql.ts";
 import { ThreadVmCaptureSourceReceipt } from "../machines/E2BNativeSnapshotReceipt.ts";
 import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
 
@@ -57,7 +57,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
     > & {
       readonly requesterUserId?: string;
       readonly workflow?: { jobId: string; organizationId: string; repositoryId: string };
-      readonly closedCard?: boolean;
+      readonly retiredCard?: boolean;
       readonly sourceDeleted?: boolean;
     },
   ) {
@@ -110,9 +110,9 @@ export function makeThreadDeletionStore(sql: PgClient) {
             return yield* fail();
         }
         const identity =
-          input.workflow && input.closedCard
+          input.workflow && input.retiredCard
             ? sql`t.audience='repository' AND t.owner_user_id IS NULL AND t.workflow_job_id=${input.workflow.jobId} AND t.organization_id=${input.workflow.organizationId} AND t.repository_id=${input.workflow.repositoryId}
-            AND ${closedCardThread(sql)}`
+            AND ${retiredCardThread(sql)}`
             : input.workflow
               ? sql`t.audience='repository' AND t.owner_user_id IS NULL AND t.workflow_job_id=${input.workflow.jobId} AND t.organization_id=${input.workflow.organizationId} AND t.repository_id=${input.workflow.repositoryId}
             AND NOT EXISTS(SELECT 1 FROM relay_board_card_vms cv WHERE cv.thread_id=t.thread_id)
@@ -159,7 +159,7 @@ export function makeThreadDeletionStore(sql: PgClient) {
         yield* sql`UPDATE relay_thread_vm_allocations SET state='deleting' WHERE thread_id=${input.threadId} AND deleted_at IS NULL`;
         yield* sql`UPDATE relay_environment_credentials SET revoked_at=COALESCE(revoked_at,to_char(clock_timestamp() AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) WHERE credential_id IN(SELECT credential_id FROM relay_thread_vm_bindings WHERE thread_id=${input.threadId})`;
         yield* sql`UPDATE relay_thread_vm_bindings SET revoked_at=COALESCE(revoked_at,clock_timestamp()) WHERE thread_id=${input.threadId}`;
-        if (input.workflow && !input.closedCard)
+        if (input.workflow && !input.retiredCard)
           yield* sql`UPDATE relay_workflow_jobs
           SET record=jsonb_set(jsonb_set(record #- '{progress,resultSaving}','{progress,hasThread}','false'),'{progress,threadDeletionRequested}','true'),
             pending_control=NULL,revision=revision+1,lease_until=NULL

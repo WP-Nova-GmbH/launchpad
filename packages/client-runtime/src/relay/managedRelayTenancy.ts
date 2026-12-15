@@ -130,6 +130,7 @@ import type {
   ClosedCardPage,
   CreateBoard,
   MoveBoardCard,
+  ResetBoardCard,
   RunBoardStageAgain,
   SaveBoard,
   SaveBoardIntake,
@@ -300,6 +301,12 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly repositoryId: RelayRepositoryId;
       readonly cardId: string;
       readonly payload: RunBoardStageAgain;
+    }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
+    readonly resetBoardCard: (input: {
+      readonly clerkToken: string;
+      readonly repositoryId: RelayRepositoryId;
+      readonly cardId: string;
+      readonly payload: ResetBoardCard;
     }) => Effect.Effect<BoardCard, ManagedRelayClientError>;
     readonly pageClosedCards: (input: {
       readonly clerkToken: string;
@@ -775,6 +782,7 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     readBoardCard: unavailable("clientRuntime.managedRelayTenancy.readBoardCard"),
     moveBoardCard: unavailable("clientRuntime.managedRelayTenancy.moveBoardCard"),
     runBoardStageAgain: unavailable("clientRuntime.managedRelayTenancy.runBoardStageAgain"),
+    resetBoardCard: unavailable("clientRuntime.managedRelayTenancy.resetBoardCard"),
     pageClosedCards: unavailable("clientRuntime.managedRelayTenancy.pageClosedCards"),
     listBoardSources: unavailable("clientRuntime.managedRelayTenancy.listBoardSources"),
     listBoardAttention: unavailable("clientRuntime.managedRelayTenancy.listBoardAttention"),
@@ -1329,6 +1337,20 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
           .pipe(
             Effect.mapError(relayRequestError("runBoardStageAgain")),
             timeoutRelayRequest("runBoardStageAgain"),
+          );
+      },
+    ),
+    resetBoardCard: Effect.fn("clientRuntime.managedRelayTenancy.resetBoardCard")(
+      function* (input) {
+        return yield* client.boards
+          .resetCard({
+            headers: bearerHeaders(input.clerkToken),
+            params: { repositoryId: input.repositoryId, cardId: input.cardId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("resetBoardCard")),
+            timeoutRelayRequest("resetBoardCard"),
           );
       },
     ),

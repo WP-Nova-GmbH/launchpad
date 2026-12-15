@@ -202,7 +202,11 @@ export type BoardCardSummary = typeof BoardCardSummary.Type;
 
 export const VisitEntry = Schema.Union([
   Schema.Struct({ by: Schema.Literal("linear") }),
-  Schema.Struct({ by: Schema.Literal("person"), userId: TrimmedNonEmptyString }),
+  Schema.Struct({
+    by: Schema.Literal("person"),
+    userId: TrimmedNonEmptyString,
+    reset: Schema.optionalKey(Schema.Literal(true)),
+  }),
   Schema.Struct({
     by: Schema.Literal("agent"),
     fromVisitId: StageVisitId,
@@ -289,6 +293,9 @@ export type MoveBoardCard = typeof MoveBoardCard.Type;
 
 export const RunBoardStageAgain = Schema.Struct({ expectedRevision: Revision });
 export type RunBoardStageAgain = typeof RunBoardStageAgain.Type;
+
+export const ResetBoardCard = Schema.Struct({ expectedRevision: Revision });
+export type ResetBoardCard = typeof ResetBoardCard.Type;
 
 export const ClosedCardPageQuery = Schema.Struct({
   state: Schema.Literal("closed"),

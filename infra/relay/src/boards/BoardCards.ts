@@ -203,6 +203,36 @@ export const moveCard = <E = never, R = never>(
     );
   }).pipe(Effect.withSpan("BoardCards.move"));
 
+export type CardReset = {
+  readonly cardId: string;
+  readonly expectedRevision: number;
+  readonly userId: string;
+};
+
+export const resetCard = <E = never, R = never>(
+  reset: CardReset,
+  leave: (sql: PgClient, card: BoardCard) => Effect.Effect<void, E, R>,
+) =>
+  Effect.gen(function* () {
+    const timestamp = yield* now;
+    return yield* inTransaction((sql) =>
+      Effect.gen(function* () {
+        const card = yield* lockCard(sql, reset.cardId);
+        if (card.state === "closed") return yield* closedCard();
+        if (card.revision !== reset.expectedRevision)
+          return yield* new WorkflowConflictError({
+            message: "This card changed. Reload the board before resetting it.",
+          });
+        const landing = yield* landingStage(sql, card.boardId);
+        yield* leave(sql, card);
+        yield* endVisit(sql, card.cardId, timestamp);
+        const entry = { by: "person", userId: reset.userId, reset: true } as const;
+        yield* startVisit(sql, card.cardId, landing, entry, timestamp);
+        return yield* writeCard(sql, { ...card, stageId: landing.stageId, stop: null });
+      }),
+    );
+  }).pipe(Effect.withSpan("BoardCards.reset"));
+
 export const setStop = Effect.fn("BoardCards.setStop")(function* (
   visitId: string,
   input: CardStop | null,

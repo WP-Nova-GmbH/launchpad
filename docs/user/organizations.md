@@ -257,6 +257,11 @@ job fails or is cancelled, when the agent gives no usable route, or after being 
 times. Move it or choose **Run this stage again**. Each card shows its recent moves and whether an
 agent or a person made them.
 
+To start a card over, for example after changing a stage's workflow, choose **Reset card** in its
+menu on the web or desktop. Its running job is cancelled, its VM, work and stage notes are thrown
+away, and it starts again in the landing stage. The next stage starts from the current base branch.
+The card keeps its history, branch and pull request, and the next push puts the new work on top.
+
 Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
 to see its timeline of stages, handoff notes, branch and pull request, and to continue its
 conversation in the VM until the card closes. When you approve a Review, choose where the card
