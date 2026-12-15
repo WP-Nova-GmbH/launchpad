@@ -77,4 +77,36 @@ describe.skipIf(!databaseUrl)("resetting a card's VM (PostgreSQL)", () => {
       run.dispatch,
     );
   });
+
+  it.effect("runs a first stage with steps in a VM that counts as after the reset", () => {
+    const run = cardRun();
+    return withVmChain(
+      Effect.gen(function* () {
+        const sql = (yield* RelayDb).$client;
+        const { implement, done } = yield* setupBoard;
+        const { card, jobId: first } = yield* firstStage("8", implement.stageId);
+        const threadId = cardThreadId(card.cardId);
+        yield* sql`UPDATE relay_boards SET landing_stage_id=${implement.stageId}
+          WHERE board_id=${card.boardId}`;
+        yield* finishJob(run, first, done.stageId);
+
+        const seen = yield* readCard(card.cardId);
+        const reset = yield* StageRuns.resetPersonCard({
+          cardId: card.cardId,
+          expectedRevision: seen?.revision ?? 0,
+          userId: "maintainer",
+        });
+        expect(reset.stageId).toBe(implement.stageId);
+        const second = yield* nextStage();
+        yield* refreshWorkflowJob(second);
+        expect((yield* jobState(second))?.status).toBe("queued");
+
+        yield* deleteRetiredCardVm(threadId);
+        yield* refreshWorkflowJob(second);
+        expect(yield* jobState(second)).toMatchObject({ status: "preparing", threadId });
+        expect(yield* readCardVm(sql, card.cardId)).toMatchObject({ predatesReset: false });
+      }),
+      run.dispatch,
+    );
+  });
 });
