@@ -112,11 +112,9 @@ export function BoardPage({
   const route = useBoardRoute(scope.repositoryId, canEdit, !!snapshot);
   const closed = useClosedCards(scope, call);
   const reload = useBoardReload(store, route.view === "board" ? closed : null, snapshot);
-  const lanes = route.view === "board" && snapshot?.board !== null;
-  const full = lanes || (route.view === "settings" && !!snapshot?.board);
   return (
     <WorkflowPageFrame
-      width={full ? "full" : "wide"}
+      width={snapshot?.board === null ? "wide" : "full"}
       contentClassName="gap-3 md:pt-3"
       aside={
         <CardPanelSlot
@@ -150,7 +148,9 @@ export function BoardPage({
         />
       ) : null}
       {route.view === "earlier" ? (
-        <EarlierRuns key={reload.reloads} scope={scope} call={call} />
+        <div className="max-w-5xl">
+          <EarlierRuns key={reload.reloads} scope={scope} call={call} />
+        </div>
       ) : snapshot ? (
         <BoardContent
           scope={scope}
