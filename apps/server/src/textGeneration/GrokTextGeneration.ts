@@ -266,13 +266,7 @@ export const makeGrokTextGeneration = Effect.fn("makeGrokTextGeneration")(functi
 
   const generateApprovalVerdict: TextGeneration.TextGeneration["Service"]["generateApprovalVerdict"] =
     Effect.fn("GrokTextGeneration.generateApprovalVerdict")(function* (input) {
-      const { prompt, outputSchema } = buildApprovalVerdictPrompt({
-        toolKind: input.toolKind,
-        requestType: input.requestType,
-        requestDetail: input.requestDetail,
-        stepInstruction: input.stepInstruction,
-        policy: input.policy,
-      });
+      const { prompt, outputSchema } = buildApprovalVerdictPrompt(input);
 
       const generated = yield* runGrokJson({
         operation: "generateApprovalVerdict",

@@ -265,13 +265,7 @@ export const makeCursorTextGeneration = Effect.fn("makeCursorTextGeneration")(fu
 
   const generateApprovalVerdict: TextGeneration.TextGeneration["Service"]["generateApprovalVerdict"] =
     Effect.fn("CursorTextGeneration.generateApprovalVerdict")(function* (input) {
-      const { prompt, outputSchema } = buildApprovalVerdictPrompt({
-        toolKind: input.toolKind,
-        requestType: input.requestType,
-        requestDetail: input.requestDetail,
-        stepInstruction: input.stepInstruction,
-        policy: input.policy,
-      });
+      const { prompt, outputSchema } = buildApprovalVerdictPrompt(input);
 
       const generated = yield* runCursorJson({
         operation: "generateApprovalVerdict",

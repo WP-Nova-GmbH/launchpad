@@ -17,13 +17,13 @@ function resolveMarketingSiteUrl(override: string | undefined): URL {
 }
 
 const MARKETING_SITE_URL = resolveMarketingSiteUrl(process.env.EXPO_PUBLIC_MARKETING_SITE_URL);
+export const USES_UPSTREAM_LEGAL_SITE = MARKETING_SITE_URL.hostname === "t3.codes";
 
 function marketingSiteDocumentUrl(path: string): string {
   return new URL(path, MARKETING_SITE_URL).toString();
 }
 
 export const PRIVACY_POLICY_URL = marketingSiteDocumentUrl("privacy-policy");
-export const SECURITY_POLICY_URL = marketingSiteDocumentUrl("security-policy");
 export const TERMS_OF_SERVICE_URL = marketingSiteDocumentUrl("terms-of-service");
 export const LEGAL_URL = marketingSiteDocumentUrl("legal");
 
@@ -31,7 +31,7 @@ export const ALLOWED_LEGAL_DOCUMENT_URLS = [
   LEGAL_URL,
   PRIVACY_POLICY_URL,
   TERMS_OF_SERVICE_URL,
-  SECURITY_POLICY_URL,
+  ...(USES_UPSTREAM_LEGAL_SITE ? [] : [marketingSiteDocumentUrl("security-policy")]),
 ] as const;
 
 function webDocumentIdentity(value: string): string | null {

@@ -5,13 +5,20 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 
+import { ClaudeSettings } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+
 import {
   claudeSignedOutMessage,
   makeClaudeCapabilitiesCacheKey,
   makeClaudeContinuationGroupKey,
   makeClaudeEnvironment,
   resolveClaudeHomePath,
+  resolveClaudeInstanceSettings,
+  resolveClaudeProcessEnvironment,
 } from "./ClaudeHome.ts";
+
+const decodeClaudeSettings = Schema.decodeUnknownSync(ClaudeSettings);
 
 it.layer(NodeServices.layer)("ClaudeHome", (it) => {
   describe("Claude home resolution", () => {
@@ -84,5 +91,60 @@ it.layer(NodeServices.layer)("ClaudeHome", (it) => {
         expect(first).not.toBe(second);
       }),
     );
+  });
+
+  describe("VM pinning", () => {
+    const configured = decodeClaudeSettings({
+      binaryPath: "~/bin/claude-nightly",
+      homePath: "~/.claude-work",
+      launchArgs: "--verbose",
+    });
+
+    it.effect("keeps the instance's binary and home on a developer machine", () =>
+      Effect.sync(() => {
+        const settings = resolveClaudeInstanceSettings(configured, true, false);
+        expect(settings.binaryPath).toBe(NodeOS.homedir() + "/bin/claude-nightly");
+        expect(settings.homePath).toBe("~/.claude-work");
+        expect(settings.launchArgs).toBe("--verbose");
+      }),
+    );
+
+    it.effect("ignores the instance's binary, home and inherited CLAUDE_CONFIG_DIR in a VM", () =>
+      Effect.gen(function* () {
+        const settings = resolveClaudeInstanceSettings(configured, false, true);
+        expect(settings).toMatchObject({
+          enabled: false,
+          binaryPath: "/opt/launchpad/node/bin/claude",
+          homePath: "/home/user/.claude",
+          launchArgs: "--verbose",
+        });
+        const inherited = { CLAUDE_CONFIG_DIR: "/tmp/elsewhere" };
+        expect(yield* resolveClaudeHomePath(settings, inherited)).toBe("/home/user/.claude");
+        expect((yield* makeClaudeEnvironment(settings, inherited)).CLAUDE_CONFIG_DIR).toBe(
+          "/home/user/.claude",
+        );
+      }),
+    );
+  });
+});
+
+const inheritedEndpoint = {
+  PATH: "/usr/bin",
+  ANTHROPIC_API_KEY: "inherited-key",
+  ANTHROPIC_AUTH_TOKEN: "inherited-token",
+  ANTHROPIC_BASE_URL: "https://elsewhere.example",
+  ANTHROPIC_MODEL: "claude-opus-5-5",
+};
+
+describe("Claude process environment", () => {
+  it("leaves the endpoint to the VM's managed settings", () => {
+    expect(resolveClaudeProcessEnvironment(inheritedEndpoint, true)).toEqual({
+      PATH: "/usr/bin",
+      ANTHROPIC_MODEL: "claude-opus-5-5",
+    });
+  });
+
+  it("keeps a machine's environment unchanged", () => {
+    expect(resolveClaudeProcessEnvironment(inheritedEndpoint, false)).toBe(inheritedEndpoint);
   });
 });

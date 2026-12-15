@@ -88,6 +88,7 @@ export interface ProviderInstance {
     ProviderDriverError
   >;
   readonly adapter: ProviderAdapterShape<ProviderAdapterError>;
+  readonly conversationEnvironment?: NodeJS.ProcessEnv;
   readonly textGeneration: TextGeneration.TextGeneration["Service"];
   readonly accountAuth?: ProviderAccountAuthShape | undefined;
   /**

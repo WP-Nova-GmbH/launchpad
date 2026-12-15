@@ -65,6 +65,7 @@ describe("applyWslEnableSelection", () => {
       mode: "both",
       nextDistro: "Debian",
       persistedDistro: "Ubuntu",
+      persistedWslOnly: true,
     });
 
     expect(calls).toEqual(["setWslOnly:false", "setWslDistro:Debian", "setWslBackendEnabled:true"]);
@@ -90,11 +91,33 @@ describe("applyWslEnableSelection", () => {
       mode: "wsl-only",
       nextDistro: null,
       persistedDistro: null,
+      persistedWslOnly: false,
     });
 
     expect(calls).toEqual(["setWslOnly:true", "setWslBackendEnabled:true"]);
     expect(setWslDistro).not.toHaveBeenCalled();
     expect(state).toMatchObject({ enabled: true, wslOnly: true });
+  });
+
+  it("restores staged preferences when the WSL-only restart is declined", async () => {
+    let settings: DesktopWslState = {
+      ...baseWslState,
+      enabled: false,
+      distro: "Ubuntu",
+      wslOnly: false,
+    };
+    const state = await applyWslEnableSelection({
+      bridge: {
+        setWslBackendEnabled: async () => settings,
+        setWslOnly: async (wslOnly) => (settings = { ...settings, wslOnly }),
+        setWslDistro: async (distro) => (settings = { ...settings, distro }),
+      },
+      mode: "wsl-only",
+      nextDistro: "Debian",
+      persistedDistro: "Ubuntu",
+      persistedWslOnly: false,
+    });
+    expect(state).toMatchObject({ enabled: false, distro: "Ubuntu", wslOnly: false });
   });
 });
 

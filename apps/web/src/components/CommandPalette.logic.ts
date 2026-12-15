@@ -11,7 +11,7 @@ import type { SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import { type ReactNode } from "react";
-import { getThreadSortTimestamp, sortThreads } from "../lib/threadSort";
+import { getThreadSortTimestamp, isRegularThreadListEntry, sortThreads } from "../lib/threadSort";
 import { normalizeSearchText } from "../lib/utils";
 import { formatRelativeTimeLabel } from "../timestampFormat";
 import { type Project, type SidebarThreadSummary, type Thread } from "../types";
@@ -77,6 +77,13 @@ export function browseInputEndPaddingClass(input: {
  * stack and re-triggering a mode's shortcut toggles it closed.
  */
 export type SearchOverlayMode = "command" | "files" | "content";
+
+export function allowedSearchOverlayMode(
+  mode: SearchOverlayMode,
+  canUseLiveWorkspace: boolean,
+): SearchOverlayMode | null {
+  return mode === "command" || canUseLiveWorkspace ? mode : null;
+}
 
 export type CommandPaletteOpenIntent =
   | { readonly kind: "add-project" | "new-thread-in" | "change-theme" }
@@ -294,7 +301,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
   limit?: number;
 }): CommandPaletteActionItem[] {
   const sortedThreads = sortThreads(
-    input.threads.filter((thread) => thread.archivedAt === null),
+    input.threads.filter(isRegularThreadListEntry),
     input.sortOrder,
   );
   const visibleThreads =

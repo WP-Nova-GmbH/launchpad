@@ -773,6 +773,64 @@ describe("thread outbox recovery rollback", () => {
     );
   });
 
+  it("restores selected skills and attachments when the VM rejects a private chat send", async () => {
+    const message = {
+      ...queuedMessage({
+        messageId: "missing-skill",
+        text: "Use $org:review",
+        fileUri: "file:///documents/t3-composer-attachments/report.pdf",
+      }),
+      organizationSkills: ["review"],
+    };
+    await harness.manager.enqueue(message);
+    await expect(restoreRejectedQueuedMessage(message, "Skill review was removed")).resolves.toBe(
+      "restored",
+    );
+    expect(
+      composerDrafts.getComposerDraftSnapshot(`${message.environmentId}:${message.threadId}`),
+    ).toMatchObject({
+      text: message.text,
+      organizationSkills: ["review"],
+      attachments: message.attachments,
+    });
+  });
+
+  it("holds a rejected skill prompt in the outbox until the active draft has room", async () => {
+    const message = {
+      ...queuedMessage({
+        messageId: "skill-overflow",
+        text: "Use $org:review",
+        fileUri: "file:///documents/t3-composer-attachments/report.pdf",
+      }),
+      organizationSkills: ["review"],
+    };
+    const key = `${message.environmentId}:${message.threadId}`;
+    const names = Array.from({ length: 16 }, (_, i) => "skill-" + i);
+    const currentText = names.map((s) => "$org:" + s).join(" ");
+    composerDrafts.setComposerDraftText(key, currentText, names);
+    await harness.manager.enqueue(message);
+    await expect(restoreRejectedQueuedMessage(message, "rejected")).resolves.toBe("blocked");
+    expect(composerDrafts.getComposerDraftSnapshot(key)).toMatchObject({
+      text: currentText,
+      organizationSkills: names,
+      attachments: [],
+    });
+    expect(remainingMessages()).toContainEqual(
+      expect.objectContaining({
+        messageId: message.messageId,
+        organizationSkills: ["review"],
+        attachments: message.attachments,
+      }),
+    );
+    composerDrafts.setComposerDraftText(key, "");
+    await expect(restoreRejectedQueuedMessage(message, "rejected")).resolves.toBe("restored");
+    expect(composerDrafts.getComposerDraftSnapshot(key)).toMatchObject({
+      text: message.text,
+      organizationSkills: ["review"],
+      attachments: message.attachments,
+    });
+    expect(remainingMessages()).toEqual([]);
+  });
   it("restores a rejected new task as its own draft for the project", async () => {
     const message: QueuedThreadMessage = {
       ...queuedMessage({ messageId: "message-creation-restore", text: "new task text" }),

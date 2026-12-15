@@ -71,9 +71,10 @@ The Launchpad mobile app connects to a server on another machine. Follow
 
 If the app crashes during launch, open Settings → Diagnostics on the next launch
 that succeeds. It lists startup crashes from the last 7 days with the error and
-component stack that store crash reports leave out. Copy the report and paste it
-into a GitHub issue. Error messages can quote values from the app, so read it over
-before sharing.
+component stack that store crash reports leave out. Error messages can include values
+from the app. Remove credentials and confidential material before including the relevant
+lines in a [Launchpad bug report](https://github.com/WP-Nova-GmbH/launchpad/issues/new?template=bug_report.yml).
+For suspected vulnerabilities, [contact a WP Nova maintainer privately](../../.github/SECURITY.md).
 
 ## Providers
 

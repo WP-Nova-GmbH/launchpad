@@ -3,12 +3,23 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { releaseDraftAttachments } from "./attachmentUploadQueue";
+import { readPrivateVmLaunch } from "./privateVmLaunch";
 
 export function releaseComposerDraftUploads(target: ScopedThreadRef | DraftId): void {
   const draft = useComposerDraftStore.getState().getComposerDraft(target);
   if (draft) {
     releaseDraftAttachments([...draft.images, ...draft.files]);
   }
+}
+
+export function discardSidebarComposerDraft(target: ScopedThreadRef | DraftId): void {
+  const store = useComposerDraftStore.getState();
+  const thread = typeof target === "string" ? store.getDraftSession(target) : target;
+  // The held first message can only be released by Cancel setup or confirmed delivery.
+  if (!thread || readPrivateVmLaunch(thread.threadId)) return;
+  releaseComposerDraftUploads(target);
+  if (typeof target === "string") store.clearDraftThread(target);
+  else store.clearComposerContent(target);
 }
 
 /**

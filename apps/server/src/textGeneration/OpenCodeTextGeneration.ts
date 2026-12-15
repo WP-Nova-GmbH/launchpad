@@ -457,13 +457,7 @@ export const makeOpenCodeTextGeneration = Effect.fn("makeOpenCodeTextGeneration"
 
   const generateApprovalVerdict: TextGeneration.TextGeneration["Service"]["generateApprovalVerdict"] =
     Effect.fn("OpenCodeTextGeneration.generateApprovalVerdict")(function* (input) {
-      const { prompt, outputSchema } = buildApprovalVerdictPrompt({
-        toolKind: input.toolKind,
-        requestType: input.requestType,
-        requestDetail: input.requestDetail,
-        stepInstruction: input.stepInstruction,
-        policy: input.policy,
-      });
+      const { prompt, outputSchema } = buildApprovalVerdictPrompt(input);
       const generated = yield* runOpenCodeJson({
         operation: "generateApprovalVerdict",
         cwd: input.cwd,

@@ -73,7 +73,7 @@ import {
   collapseExpandedComposerCursor,
   composerStateAtPromptEnd,
   composerSubmissionIntentForEnter,
-  detectComposerTrigger,
+  detectComposerTrigger as detectExistingComposerTrigger,
   expandCollapsedComposerCursor,
   formatAssistantCitationForComposer,
   replaceTextRange,
@@ -246,6 +246,15 @@ import { useEnvironmentQuery } from "~/state/query";
 import { useDebouncedValue } from "~/state/queries";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 import { resolveModelPickerSelectedModel } from "./ModelPickerContent";
+import {
+  insertOrganizationSkill,
+  canSelectOrganizationSkill,
+  organizationSkillLimitMessage,
+  supportsOrganizationSkillProvider,
+  matchOrganizationSkills,
+  organizationSkillTrigger,
+} from "@t3tools/client-runtime/organizationSkillMentions";
+import { useOrganizationSkillSuggestions } from "../../cloud/managedRelayState";
 import { type ComposerCommandItem, ComposerCommandMenu } from "./ComposerCommandMenu";
 import { ComposerPendingApprovalActions } from "./ComposerPendingApprovalActions";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
@@ -1319,11 +1328,13 @@ export interface ChatComposerHandle {
 // --------------------------------------------------------------------------
 
 export interface ChatComposerProps {
+  readonly privateVmSkillPicker?: boolean;
   composerDraftTarget: ScopedThreadRef | DraftId;
   environmentId: EnvironmentId;
   attachmentUploadsCapabilityKnown: boolean;
   supportsAttachmentUploads: boolean;
   supportsQuestionAttachments: boolean;
+  attachmentDisabledReason: string | null;
   maxFileAttachmentBytes: number | null;
   routeKind: "server" | "draft";
   routeThreadRef: ScopedThreadRef;
@@ -1484,12 +1495,22 @@ export interface ChatComposerProps {
 // --------------------------------------------------------------------------
 
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
+  const detectComposerTrigger = useCallback(
+    (text: string, cursor: number) => {
+      const trigger = detectExistingComposerTrigger(text, cursor);
+      const inline =
+        !trigger && props.privateVmSkillPicker ? organizationSkillTrigger(text, cursor) : null;
+      return inline ? { kind: "slash-command" as const, ...inline } : trigger;
+    },
+    [props.privateVmSkillPicker],
+  );
   const {
     composerDraftTarget,
     environmentId,
     attachmentUploadsCapabilityKnown,
     supportsAttachmentUploads,
     supportsQuestionAttachments,
+    attachmentDisabledReason,
     maxFileAttachmentBytes,
     routeKind,
     routeThreadRef,
@@ -1621,6 +1642,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   );
   const composerImages = attachmentDraft.images;
   const composerFiles = attachmentDraft.files;
+  const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   // A question answer has no chips: its files live in the question draft and show in the
   // strip. Only the thread prompt's references decide which files leave the strip.
   const inlineFileIdSet = useMemo(() => {
@@ -1639,6 +1661,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     composerFiles,
     environmentId,
     inlineFileIdSet,
+    uploadsByImageId,
   );
   const composerTerminalContexts = composerDraft.terminalContexts;
   const composerPreviewAnnotations = composerDraft.previewAnnotations;
@@ -1663,7 +1686,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     return composerImages.filter((image) => !previewAnnotationIds.has(image.id));
   }, [composerImages, composerPreviewAnnotations]);
   const nonPersistedComposerImageIds = attachmentDraft.nonPersistedImageIds;
-  const uploadsByImageId = useAttachmentUploadStore((state) => state.uploadsByImageId);
   const openPrLink = useOpenPrLink(routeThreadRef);
   const [previewFileId, setPreviewFileId] = useState<string | null>(null);
   const previewFile = composerFiles.find((file) => file.id === previewFileId);
@@ -1734,6 +1756,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     maxFileAttachmentBytes,
   });
   const attachmentBlockReason =
+    (attachmentDisabledReason && (composerImages.length > 0 || composerFiles.length > 0)
+      ? attachmentDisabledReason
+      : null) ??
     (questionAttachmentTarget &&
     !supportsQuestionAttachments &&
     (composerImages.length > 0 || composerFiles.length > 0)
@@ -2349,6 +2374,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }),
   );
 
+  const orgSkillPicker =
+    props.privateVmSkillPicker === true &&
+    supportsOrganizationSkillProvider(selectedProvider) &&
+    multipleModelSelections === null &&
+    pendingUserInputs.length === 0;
+  const organizationSkillCatalog = useOrganizationSkillSuggestions(
+    orgSkillPicker && composerTrigger?.kind === "slash-command",
+  );
   const composerMenuItems = useMemo<ComposerCommandItem[]>(() => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
@@ -2423,7 +2456,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
         composerTrigger.rangeStart === 0,
       );
-      return searchSlashCommandItems(slashCommandItems, query);
+      const orgItems = orgSkillPicker
+        ? matchOrganizationSkills(organizationSkillCatalog.data ?? [], query).map((skill) => ({
+            type: "organization-skill" as const,
+            id: `organization-skill:${skill.name}`,
+            name: skill.name,
+            label: `/${skill.name}`,
+            description: `Organization · ${composerDraft?.organizationSkills?.includes(skill.name) ? "Already selected" : skill.description}`,
+          }))
+        : [];
+      return [...orgItems, ...searchSlashCommandItems(slashCommandItems, query)];
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({
@@ -2500,6 +2542,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     pullRequestRepository,
     pullRequestTriggerNumber,
     selectedProvider,
+    orgSkillPicker,
+    composerDraft?.organizationSkills,
+    organizationSkillCatalog.data,
     selectedProviderSkills,
     selectedProviderSlashCommands,
     selectedProviderStatus,
@@ -2546,6 +2591,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const showCollapsedMobilePromptRow =
     isComposerCollapsedMobile && !isComposerApprovalState && pendingUserInputs.length === 0;
   const showComposerAttachAction =
+    !attachmentDisabledReason &&
     fileStagingLimit !== null &&
     (!activePendingProgress ||
       (supportsQuestionAttachments &&
@@ -2631,6 +2677,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
     [
       composerDraftTarget,
+      detectComposerTrigger,
       promptRef,
       scheduleComposerFocus,
       setComposerDraftPrompt,
@@ -3024,6 +3071,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           }
           case "image":
           case "file": {
+            if (attachmentDisabledReason && sourceEnvironmentId !== null) break;
             if (skippedDependentAttachmentIds.has(record.contextId)) break;
             if (sourceEnvironmentId === null && !conflicts) {
               rewritten.set(record.contextId, record.contextId);
@@ -3047,15 +3095,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       addComposerDraftPreviewAnnotation,
       addComposerDraftReviewComment,
       addComposerDraftTerminalContexts,
+      attachmentDisabledReason,
       composerContextRecords,
       composerDraftTarget,
       importAttachmentRecord,
     ],
   );
   const importContextFragment = useCallback(
-    (fragment: ComposerContextClipboardFragment): ReadonlyMap<string, string> =>
-      importContextRecords(fragment.records, fragment.source.environmentId),
-    [importContextRecords],
+    (fragment: ComposerContextClipboardFragment): ReadonlyMap<string, string> => {
+      if (
+        attachmentDisabledReason &&
+        fragment.records.some((record) => record.kind === "image" || record.kind === "file")
+      ) {
+        toastManager.add({ type: "error", title: attachmentDisabledReason });
+      }
+      return importContextRecords(fragment.records, fragment.source.environmentId);
+    },
+    [attachmentDisabledReason, importContextRecords],
   );
 
   // ------------------------------------------------------------------
@@ -3189,7 +3245,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     resetComposerTrigger(detectComposerTrigger(promptRef.current, promptRef.current.length));
     setIsDragOverComposer(false);
     setIsComposerScrollCollapsed(false);
-  }, [draftId, activeThreadId, promptRef, resetComposerTrigger, setIsComposerScrollCollapsed]);
+  }, [
+    detectComposerTrigger,
+    draftId,
+    activeThreadId,
+    promptRef,
+    resetComposerTrigger,
+    setIsComposerScrollCollapsed,
+  ]);
 
   // ------------------------------------------------------------------
   // Footer compact layout observation
@@ -3449,6 +3512,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activePendingProgress?.activeQuestion,
       expandComposerForEditorChange,
+      detectComposerTrigger,
       pendingUserInputs.length,
       onChangeActivePendingUserInputCustomAnswer,
       promptRef,
@@ -3546,6 +3610,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       activePendingProgress?.activeQuestion,
       activePendingUserInput,
+      detectComposerTrigger,
       onChangeActivePendingUserInputCustomAnswer,
       promptRef,
       setPrompt,
@@ -3582,7 +3647,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         detectComposerTrigger(snapshot.value, snapshot.expandedCursor),
       ),
     };
-  }, [readComposerSnapshot, resolveComposerTrigger]);
+  }, [detectComposerTrigger, readComposerSnapshot, resolveComposerTrigger]);
 
   const { onUsageLimitsCommand } = props;
   const onSelectComposerItem = useCallback(
@@ -3663,6 +3728,45 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         }
         return;
       }
+      if (item.type === "organization-skill") {
+        if (
+          !orgSkillPicker ||
+          !organizationSkillCatalog.data?.some((skill) => skill.name === item.name)
+        )
+          return;
+        const selected =
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)
+            ?.organizationSkills ?? [];
+        if (!canSelectOrganizationSkill(item.name, selected)) {
+          toastManager.add({
+            type: "info",
+            title: selected.includes(item.name)
+              ? "This skill is already selected."
+              : organizationSkillLimitMessage,
+          });
+          return;
+        }
+        const edit = insertOrganizationSkill(
+          snapshot.value,
+          snapshot.expandedCursor,
+          item.name,
+          selected,
+        );
+        const selection = organizationSkillTrigger(snapshot.value, snapshot.expandedCursor);
+        if (!edit || !selection) return;
+        if (
+          applyPromptReplacement(
+            selection.rangeStart,
+            selection.rangeEnd,
+            edit.text.slice(selection.rangeStart, edit.cursor),
+            { expectedText: snapshot.value.slice(selection.rangeStart, selection.rangeEnd) },
+          )
+        ) {
+          setComposerDraftPrompt(composerDraftTarget, promptRef.current, edit.organizationSkills);
+          setComposerHighlightedItemId(null);
+        }
+        return;
+      }
       if (item.type === "skill") {
         const replacement = `$${item.skill.name} `;
         const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
@@ -3715,6 +3819,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     [
       addComposerDraftReviewComment,
       applyPromptReplacement,
+      orgSkillPicker,
+      organizationSkillCatalog.data,
+      setComposerDraftPrompt,
+      promptRef,
       composerDraftTarget,
       handleInteractionModeChange,
       planModeUiEnabled,
@@ -5289,6 +5397,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     },
   ): Promise<boolean> => {
     if (!activeThreadId || files.length === 0 || isRevertingCheckpointRef.current) return false;
+    if (attachmentDisabledReason) {
+      toastManager.add({ type: "error", title: attachmentDisabledReason });
+      return false;
+    }
     if (
       pendingUserInputs.length > 0 &&
       (!supportsQuestionAttachments ||
@@ -5581,6 +5693,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }
 
     const canStageAttachment =
+      !attachmentDisabledReason &&
       Boolean(activeThreadId) &&
       !isRevertingCheckpointRef.current &&
       questionCanAttach &&
@@ -5592,7 +5705,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       toastManager.add({
         type: "error",
         title: "Pasted text is too large for this message",
-        description: "Remove some text or an attachment, then paste again.",
+        description: attachmentDisabledReason
+          ? "Reduce the clipboard text, then paste again."
+          : "Remove some text or an attachment, then paste again.",
         data: { hideCopyButton: true },
       });
       return true;
@@ -6058,6 +6173,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     }),
     [
       activeThread,
+      detectComposerTrigger,
       addComposerAttachments,
       foldPastedText,
       composerDraftTarget,
@@ -6748,7 +6864,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                           />
                           <button
                             type="button"
-                            disabled={needsReattach}
+                            disabled={file.file === null && file.uploadedAttachmentId === undefined}
                             className="min-w-0 flex-1 truncate text-left hover:underline focus-visible:outline-2"
                             onClick={() => setPreviewFileId(file.id)}
                           >

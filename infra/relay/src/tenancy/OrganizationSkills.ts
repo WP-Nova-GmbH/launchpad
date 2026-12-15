@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import * as Context from "effect/Context";
 import * as Crypto from "effect/Crypto";
 import * as DateTime from "effect/DateTime";
@@ -52,6 +52,7 @@ export class OrganizationSkills extends Context.Service<
   {
     readonly listForOrganization: (input: {
       readonly organizationId: string;
+      readonly names?: ReadonlyArray<string>;
     }) => Effect.Effect<ReadonlyArray<OrganizationSkillRecord>, OrganizationSkillPersistenceError>;
     readonly save: (input: {
       readonly organizationId: string;
@@ -76,7 +77,12 @@ export const make = Effect.gen(function* () {
       return yield* db
         .select(columns)
         .from(relayOrganizationSkills)
-        .where(eq(relayOrganizationSkills.organizationId, input.organizationId))
+        .where(
+          and(
+            eq(relayOrganizationSkills.organizationId, input.organizationId),
+            input.names && inArray(relayOrganizationSkills.name, [...input.names]),
+          ),
+        )
         .orderBy(relayOrganizationSkills.name)
         .pipe(
           Effect.mapError(

@@ -132,6 +132,13 @@ const makeEntityId = <Brand extends string>(brand: Brand) => {
 
 export const ThreadId = makeEntityId("ThreadId");
 export type ThreadId = typeof ThreadId.Type;
+
+export const WORKFLOW_THREAD_ID_PREFIX = "workflow:";
+/** Both Machine and VM workflow chats keep this identifier after the run ends. */
+export function isWorkflowThreadId(threadId: string): boolean {
+  return threadId.startsWith(WORKFLOW_THREAD_ID_PREFIX);
+}
+
 export const ProjectId = makeEntityId("ProjectId");
 export type ProjectId = typeof ProjectId.Type;
 export const EnvironmentId = makeEntityId("EnvironmentId");

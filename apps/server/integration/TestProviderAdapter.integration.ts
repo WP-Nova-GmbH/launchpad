@@ -246,7 +246,10 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
       return EventId.make(`test-provider:${provider}:${threadId}:${eventCount}`);
     };
 
-    const startSession: ProviderAdapterShape<ProviderAdapterError>["startSession"] = (input) =>
+    const startSession: ProviderAdapterShape<ProviderAdapterError>["startSession"] = (
+      input,
+      sessionOptions,
+    ) =>
       Effect.gen(function* () {
         if (input.provider !== undefined && input.provider !== provider) {
           return yield* new ProviderAdapterValidationError({
@@ -257,6 +260,7 @@ export const makeTestProviderAdapterHarness = (options?: MakeTestProviderAdapter
         }
 
         sessionCount += 1;
+        yield* sessionOptions?.beforeStart?.(`fixture-${provider}-${sessionCount}`) ?? Effect.void;
         const threadId = input.threadId;
         const createdAt = nowIso();
 

@@ -112,19 +112,25 @@ jobs:
             exit 1
           fi
 
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
-          echo "name=Launchpad v$version" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "name=Launchpad v$version"
+          } >> "$GITHUB_OUTPUT"
 
           # Plain X.Y.Z is a stable release and becomes the repository's latest.
           # Anything with a suffix (0.2.0-beta.1) is published as a prerelease,
           # which installed apps on the stable track ignore.
           if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
-            echo "make_latest=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "is_prerelease=false"
+              echo "make_latest=true"
+            } >> "$GITHUB_OUTPUT"
           else
-            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
-            echo "make_latest=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "is_prerelease=true"
+              echo "make_latest=false"
+            } >> "$GITHUB_OUTPUT"
           fi
 
           if [[ "${DISPATCH_DRY_RUN:-false}" == "true" ]]; then
@@ -163,10 +169,12 @@ jobs:
             exit 1
           fi
 
-          echo "relay_url=${RELAY_URL%/}" >> "$GITHUB_OUTPUT"
-          echo "clerk_publishable_key=$CLERK_PUBLISHABLE_KEY" >> "$GITHUB_OUTPUT"
-          echo "clerk_jwt_template=$CLERK_JWT_TEMPLATE" >> "$GITHUB_OUTPUT"
-          echo "clerk_cli_oauth_client_id=${CLERK_CLI_OAUTH_CLIENT_ID:-}" >> "$GITHUB_OUTPUT"
+          {
+            echo "relay_url=${RELAY_URL%/}"
+            echo "clerk_publishable_key=$CLERK_PUBLISHABLE_KEY"
+            echo "clerk_jwt_template=$CLERK_JWT_TEMPLATE"
+            echo "clerk_cli_oauth_client_id=${CLERK_CLI_OAUTH_CLIENT_ID:-}"
+          } >> "$GITHUB_OUTPUT"
 
       - id: previous_tag
         name: Resolve previous release tag
@@ -224,6 +232,20 @@ jobs:
     if: ${{ !failure() && !cancelled() && needs.preflight.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      workflow_postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: workflow-test
+          POSTGRES_DB: workflow_vm_merge_20261027_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -252,6 +274,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y libsecret-1-dev pkg-config build-essential
 
       - name: Test
+        env:
+          WORKFLOW_SOURCES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
+          WORKFLOW_PAGES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' test
 
   test_server:

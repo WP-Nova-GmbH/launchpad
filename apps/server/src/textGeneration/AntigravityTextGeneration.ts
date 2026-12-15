@@ -412,13 +412,7 @@ export const makeAntigravityTextGeneration = Effect.fn("makeAntigravityTextGener
     Effect.fn("AntigravityTextGeneration.generateApprovalVerdict")(function* (input) {
       const generated = yield* runAntigravityJson({
         operation: "generateApprovalVerdict",
-        ...buildApprovalVerdictPrompt({
-          toolKind: input.toolKind,
-          requestType: input.requestType,
-          requestDetail: input.requestDetail,
-          stepInstruction: input.stepInstruction,
-          policy: input.policy,
-        }),
+        ...buildApprovalVerdictPrompt(input),
         modelSelection: input.modelSelection,
       });
       return {

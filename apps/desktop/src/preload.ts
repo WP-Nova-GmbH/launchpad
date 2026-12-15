@@ -84,6 +84,19 @@ contextBridge.exposeInMainWorld("desktopBridge", {
     ipcRenderer.on(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
     return () => ipcRenderer.removeListener(IpcChannels.TRACKPAD_SCROLL_END_CHANNEL, handler);
   },
+  onWindowCloseBlocked: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, intent: unknown) =>
+      listener(intent === "quit" ? "quit" : "close");
+    ipcRenderer.on(IpcChannels.WINDOW_CLOSE_BLOCKED_CHANNEL, handler);
+    return () => ipcRenderer.removeListener(IpcChannels.WINDOW_CLOSE_BLOCKED_CHANNEL, handler);
+  },
+  confirmWindowClose: (decision) =>
+    decision
+      ? ipcRenderer.invoke(IpcChannels.CONFIRM_WINDOW_CLOSE_CHANNEL, decision)
+      : ipcRenderer.invoke(IpcChannels.CONFIRM_WINDOW_CLOSE_CHANNEL),
+  setUnsavedWorkflowWork: (unsaved) => {
+    ipcRenderer.sendSync(IpcChannels.SET_UNSAVED_WORKFLOW_WORK_CHANNEL, unsaved);
+  },
   getSystemLocale: () => {
     const result = ipcRenderer.sendSync(IpcChannels.GET_SYSTEM_LOCALE_CHANNEL);
     return typeof result === "string" ? result : null;

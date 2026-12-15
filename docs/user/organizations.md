@@ -55,9 +55,9 @@ Jira and Linear connections belong to individual users. See [Personal issue trac
 
 ## Provider accounts
 
-Your executors need to be signed in to Codex, Claude, Cursor, or OpenCode to do anything, and
+Your organization machines need to be signed in to Codex, Claude, Cursor, or OpenCode to do anything, and
 nobody should have to sign in on a machine. So you sign in **once**, on your own device, and share
-that sign-in with the organization: under **Settings → Organization → Provider accounts**, press
+that sign-in with the organization: under **Settings → Organization → Machine provider accounts**, press
 **Share this device's sign-in** next to a provider. Launchpad copies the provider's session from
 this device to the organization, and every executor picks it up within a few minutes, including
 executors you add later. Sign in on this device first if you have not (**Settings → Providers**).
@@ -70,6 +70,64 @@ not be shared.
 
 Providers refresh their own sessions over time. If executors ever fall out of sign-in for a
 provider, share it again from a signed-in device.
+
+Private VMs have separate [Codex for VMs](#codex-for-vms) and [Claude for VMs](#claude-for-vms)
+connections.
+
+## Codex for VMs
+
+For a private or self-hosted Launchpad organization, an admin can connect a dedicated ChatGPT
+account once in **Settings → Organization → Codex for VMs**. Several VMs can use it at the same
+time and share that account's ChatGPT plan allowance. **Manage usage** opens
+[ChatGPT usage settings](https://chatgpt.com/settings/usage); sign in there with the connected account.
+
+Connect, reconnect or replace the account from Launchpad desktop, or a local web client whose
+browser and Launchpad server run on the same computer. A remote browser, SSH connection or mobile
+client cannot receive this sign-in callback. Those clients can still use the account after it is connected.
+
+During VM preparation, choose **Organization Codex** to use the connected account without signing
+in inside that VM. Choose **Personal sign-in** to use a separate Codex login in the VM instead.
+Launchpad remembers the choice for that chat's next move from a local machine to a new VM.
+When a previously moved chat is back on your machine, use **Run on → Codex account…** to change or
+clear that choice. Personal mode still requires Codex sign-in when the new VM has no
+login. Reset and restore keep the source VM's account choice.
+The current VM's account can be changed while preparation is pending; active and paused VMs show
+their current source without changing it or starting the VM. Organization Codex offers a smaller model list;
+choose a supported model on the source thread before moving it. If preparation reports an
+unsupported model, cancel the move and change the source thread's model before trying again.
+The conversation is kept. Organization Codex doesn't run subagents; use **Personal sign-in** for
+chats that need them.
+Project setup runs once per preparation. If cleanup cannot be confirmed, preparation stays
+blocked; use the available VM cancellation or recovery controls.
+
+An admin uses **Reconnect with ChatGPT** for the same account when its session expires or needs
+attention. This restores access for VMs already using that connection. **Replace account…** is
+for a different account: existing VM selections remain tied to the previous account. Select the
+replacement during VM preparation; for an active VM, move the thread back to a machine and prepare
+a new VM with the replacement selected.
+
+**Disconnect…** blocks new Codex work through this connection and tries to revoke the session.
+It does not stop VMs or cancel work already in progress, and previously issued access may remain
+valid for a while. If revocation cannot be confirmed, review Launchpad's connection in ChatGPT
+Settings. Changing this connection does not remove personal VM sign-ins or the provider accounts
+shared with organization machines.
+
+## Claude for VMs
+
+Claude threads in private VMs run through your organization's Claude gateway, not through anyone's
+own Claude login. An admin connects it once in **Settings → Organization → Claude for VMs** with the
+gateway's base URL and a token. The token stays with Launchpad Connect and never reaches a VM.
+**Test again** checks the gateway; **Disconnect…** stops new Claude work in VMs.
+
+While Claude for VMs is not connected, Claude threads can't move into a private VM; ask an admin to
+connect it. A Claude thread already in a VM shows a note above the composer while the gateway is
+disconnected or failing, and its turns fail until an admin fixes it. The thread continues once the
+gateway works again, without restarting the VM.
+
+Before a Claude thread with earlier turns moves, Launchpad asks you to confirm who runs it next:
+the organization's gateway in a VM, or the Claude login on the machine it moves back to. Inside a
+VM a thread keeps its provider; move it back to a machine to switch. Titles, branch names and
+commit messages for Claude threads in VMs use Claude Haiku through the gateway.
 
 ## Skills
 
@@ -85,6 +143,13 @@ is the `name` in the `SKILL.md` frontmatter, or the folder's name when there is 
 letters, digits, and hyphens. If your skill is that one file, **Upload a SKILL.md only** does the
 same. Uploading a skill whose name already exists replaces it, and the trash can takes it away from
 every executor on their next check, within a few minutes.
+
+Type `/` in a stage Agent's instructions, in **Request changes**, or in private VM chat and
+choose an organization skill. Workflow selections work with Codex on VMs. For example, pick your
+team's `review` skill when requesting changes. The Agent revising that step gets the skill and its
+helper files. Other steps keep their own selections.
+Each new Agent pass loads the latest copy. If someone has removed a required skill, restore it
+under the same name and retry from the job.
 
 Skills that belong to one repository still belong in that repository (`.claude/skills` or
 `.agents/skills` in the checkout); organization skills are for what applies everywhere. Your own
@@ -127,25 +192,217 @@ checkout — a repository the organization has not registered is simply not gove
 What the organization does govern is work it runs for you: starting a job against a repository that
 _is_ registered requires a role on that repository.
 
+## Workflow sources
+
+An organization admin opens **Settings → Organization → Workflow sources**, then uses
+**Connect Linear workspace** to install the app in Linear. Use **Allow repository** to make the
+connection available to a repository. This workflow connection is separate from the personal
+issue-tracker connection in the composer.
+
+Repository maintainers choose an allowed connection in their board's [intake](#boards). After a
+repository's access is withdrawn, an organization admin must grant it again, and a maintainer then
+chooses the connection again in the board's intake.
+
+An organization admin can reconnect the same Linear workspace and keep the repository grants.
+Disconnect removes Launchpad's authorization and blocks new cards and starts. Work already
+Starting or running can continue. Use **Cancel run** to stop it. If the relay needs configuration,
+ask the relay operator to check it.
+
+Manage Linear connections and intake in the web or desktop app. Mobile shows source health.
+
+## Boards
+
+A board moves a repository's Linear issues through stages, one card per issue, and is how work
+runs on a repository. Open it from **Workflows** in the sidebar or the command palette and choose
+a repository, or from **Settings → Organization → Repositories → Manage workflows**. Boards need
+Launchpad Connect and are available on web and desktop.
+
+Maintainers and admins choose **Create board**, or **Copy from repository** to reuse another
+board's stages. A copy brings no cards, and its intake starts off.
+
+If a repository had workflows before boards, Launchpad generated its board from them: a Todo
+stage where new cards land, one stage per VM workflow in their old order, each sending cards on to
+the next, and a Done stage. Its intake is filled in from the workflows' Linear trigger where they
+had one, but starts off: nothing reaches the board until a maintainer or admin reviews
+**Linear intake** and turns it on. Turning intake on also adds cards for matching issues already
+in Linear. Machine workflows were not carried over, and workflows that could not become stages are
+listed in the board's **Configure** tab with the reason. The board's **History** keeps the
+repository's runs from before boards readable, newest first, for everyone who can see the board.
+
+In the board's **Configure** tab, select a stage to rename it, edit its steps, and choose which
+stages its cards can move to and which of them is the default.
+Reorder stages and steps by dragging them or from their menus.
+
+A stage without steps holds cards until someone moves them. A stage with steps runs them on a VM
+when a card arrives, then the agent sends the card to one of the stage's routes, or to its default
+route. New cards start in the landing stage. To change it, select **Linear intake** and choose
+**Lands in**.
+
+Changes to stages and intake are kept until you choose **Save** or **Discard**. Save stores them
+all, except intake settings that are still unfinished. If someone saves the board while you edit,
+reload and choose whether to keep your edits. If someone changed Linear intake while you edited it,
+your intake changes can't be saved: choose **Discard** to load theirs, then edit again.
+
+**Linear intake** turns Linear issues into cards. Choose a team, the status that makes an issue a
+card, any labels it must have, and optionally, under **Set the issue to**, the status the issue
+moves to when an agent first works on it. Intake needs a Linear workspace that an organization admin
+allowed for the repository under [Workflow sources](#workflow-sources). A card closes when its issue
+is completed, canceled, archived, moved to another team, or loses an intake label. Closed cards are
+listed under **Closed**, below the stages. A closed card returns to the landing stage when its issue
+matches the intake again.
+
+Drag a card to another stage or choose **Move to** in its menu. Moving a card whose job is still
+running, or waits on a Review or Input, cancels that work after you confirm. A card stops when its
+job fails or is cancelled, when the agent gives no usable route, or after being sent back too many
+times. Move it or choose **Run this stage again**. Each card shows its recent moves and whether an
+agent or a person made them.
+
+To start a card over, for example after changing a stage's workflow, choose **Reset card** in its
+menu on the web or desktop. Its running job is cancelled, its VM, work and stage notes are thrown
+away, and it starts again in the landing stage. The next stage starts from the current base branch.
+The card keeps its history, branch and pull request, and the next push puts the new work on top.
+
+Every stage of a card works in the card's own VM, on one branch and one pull request. Open a card
+to see its timeline of stages, handoff notes, branch and pull request, and to continue its
+conversation in the VM until the card closes. When you approve a Review, choose where the card
+goes next. The default route is preselected and the agent's choice is labelled. Cards that need
+you or have stopped appear in the sidebar under **Workflow Runs**.
+
+On mobile, **Settings → Needs you** lists the same cards by repository and stage, and the home
+screen's **Workflow Runs** shows them too. Open a card to run its stage again, move it, or open its
+job to answer a Review or Input, approve results, request changes, open the PR, retry publishing,
+pause, resume, or cancel.
+
+### Stage steps
+
+A stage runs Agent, Conversation, Review, Input, Push branch, and Open PR steps in order. Agents
+use the organization's Codex connection, and the organization's GitHub App needs read access to
+the repository. Each checkpoint can require a repository maintainer or allow anyone with
+repository access. Review defaults to maintainers; Input and Conversation default to all
+repository members.
+
+A **Conversation** step is an Agent that asks one question at a time, each with a few suggested
+answers and room for your own, and continues after every answer. When the agent has nothing left
+to ask, it sums up and asks whether planning is finished; choose **Yes, carry on** to start the
+next step, or **End planning now** on any question to stop early. Turn on **Skip when the issue
+needs no questions** to let the agent skip the step when it has no questions before anyone was
+asked; the job shows its reason.
+
+**Push branch** commits the saved result, including normal commit hooks, and pushes the card's
+branch. Set **Commit subject** if your repository requires a specific format, such as
+`fix({{issueKey}}): update {{workflowName}}`, where `{{workflowName}}` is the stage's name. Leave
+the field blank to use `chore: update` followed by the stage name. Commit hooks can validate this
+message. A hook that rewrites it blocks publishing. **Open PR** opens a pull request against the
+board's base branch, and a later stage's Push branch or Open PR updates the same pull request. Add
+a Push after the latest Agent step and a Review before publishing when you want human approval.
+The GitHub App needs Contents write for Push and Pull requests write for Open PR. Launchpad checks
+these permissions before the VM starts. If publishing fails, **Retry publishing** continues from
+the saved result. Cancelled jobs show any confirmed GitHub links and warn when the outcome could
+not be verified.
+
+### Stage jobs
+
+A card entering a stage with steps starts one job, which waits for an organization VM slot. The
+job reads the issue's current title, description, status and labels when it starts; comments and
+images are excluded, and later issue edits do not change what it was told. Open the job and
+expand its saved issue details to see what it used. If issue context exceeds 32,000 characters
+including its metadata, shorten the description and refresh the job. Launchpad does not start with
+truncated requirements. Source or issue access problems hold the job and show recovery guidance.
+
+While an Agent is running, the job shows its current tool and last activity. On web and desktop,
+**Conversation** shows the Agent's messages in order, and **Changes** the diff of each saved
+result. Choose **Open conversation** for the full read-only thread.
+
+If Codex reports that the model is at capacity, the VM keeps the Agent's work and retries the
+same step after 30 seconds, one minute, and two minutes. The job shows the pending retry. If the
+third retry also hits capacity, the job pauses.
+
+Inspect the saved result and diff before approving a Review. At Review, choose **Request changes**
+to write feedback. At Input, answer the question directly. When a Conversation step asks a
+question, pick an answer or write your own. Reply fields appear only for people allowed to respond
+to the current step. Responses are retained as history.
+
+You can read earlier results and their captured attachments without connecting to the VM, even
+after its disk expires. Select the current result again to respond. Saved results remain with the
+thread until it is permanently deleted.
+
+A job waits for **Saving result** before advancing. If saving fails, maintainers and admins can
+use **Retry saving** without rerunning the Agent. Cancel remains available. Patches larger than
+10 MB or containing restricted/binary output cannot count as a complete saved review; the error
+explains when the stage must run again. Safely captured failed or cancelled Agent results are
+labelled with their outcome.
+
+Request changes sends feedback to the Review's chosen earlier Agent step in the same workspace.
+Earlier inputs and results remain valid; later steps run again and need fresh human responses.
+Rework retains the files already prepared rather than restoring an older copy. Setup and background
+previews remain available through checkpoints and rework, without running setup again. If cleanup
+or completion fails, use **Retry approval** or **Retry completion** when offered. Rework keeps
+using the card's branch and PR. A closed or merged PR needs attention; Launchpad will not open a
+replacement.
+
+If publishing loses a reply, use **Retry publishing action** when offered. The job checks the saved
+commit, remote branch, and PR before attempting more work. An uncertain PR creation may remain
+paused if its identity cannot be confirmed. Cancellation cannot undo an existing push or PR.
+
+Maintainers can pause a job from its job view. The current automatic step, including Agent
+preparation or publishing, finishes before the pause takes effect; later steps wait. Setup and
+previews stay running. Resume before answering checkpoints or retrying work. Resume preserves
+unanswered checkpoints and any failure requiring recovery. Queued jobs do not offer Pause.
+
+Maintainers can cancel jobs or explicitly retry failed preparation. Cancellation stays pending
+until Launchpad confirms that work stopped; prepared files and history are retained, and the card
+stops where it is. Review protects the saved result from ordinary chat and git changes until
+approval or cancellation. If stopping fails or is interrupted by a restart, use **Retry
+cancellation** to finish stopping the job. Uncertain prompt delivery pauses the job; cancel it
+before starting again. Cancellation also dismisses that uncertain delivery.
+
+### Env files
+
+Env files are the `.env` files a repository needs while it runs, such as one per app in a
+monorepo. On web or desktop, repository maintainers and organization admins manage them under
+**Settings → Organization → Repositories → Env files**. Add a file by its path from the repository
+root, such as `apps/web/.env`, then add its keys one by one or paste several lines at once.
+
+When this machine has a checkout of the repository, **Import** finds its `.env` files that git
+doesn't track, skipping templates such as `.env.example`, and shows what each one would add or
+update. Chosen files merge into the saved env files: keys from the checkout update or add, and saved
+keys the checkout doesn't have stay. An empty value in the checkout never replaces a saved one. After you register a repository from a checkout on this machine,
+**Import env files** offers the same.
+
+Mark credentials as secret. A saved secret can be replaced but never viewed, and run output hides
+it. Secrets shorter than 8 characters are saved but not hidden from run output, because such short
+text also appears in ordinary output. Pasted keys with names such as `DEPLOY_TOKEN`, or URLs that
+contain a password, are suggested as secrets. All of a repository's env files together can hold
+up to 256 KiB of paths, keys and values.
+
+Every workflow run writes all of the repository's env files into its checkout before setup and
+keeps the files it started with. They never appear in the run's changes or pushes. If the
+repository already has something at an env file's path or where one of its folders would go,
+such as a committed `.env` or a symlink, the run keeps the repository's version, skips that env
+file and shows a warning. Values are not added to the environment of the setup script or the agent's
+commands, so a setup script that needs one should read the file. To rotate a credential, update
+the env file. Cards that reach their first stage with steps afterwards use the new value; cards
+already under way keep the files they started with.
+
+Anyone who can move the repository's cards or continue their conversations can have the agent
+read these files, including their secrets.
+
 ## Machines
 
-Machines are computers the organization buys through Launchpad Connect. An **agent executor** runs work
-for the organization; a **review host** is reserved for running review builds of your application
-in a later release. Only admins provision and remove them; every member can see the list.
+Machines are existing computers an admin connects to the organization. Every member can see
+the list. In **Settings → Organization → Machines**, choose **Connect your own machine**.
+On the target computer, [install the dependencies for your Launchpad checkout](../operations/development.md).
+Run the copied setup command from that checkout's root in a shell such as Bash or Zsh.
+Leave the server running while the machine is in use. To restart it, rerun the same command
+from the checkout. It reuses the machine's saved enrollment. An unused invitation expires
+after one day. If it expires, disconnect the unused entry and create another.
 
-Provisioning takes a name and a role. The machine sets itself up and reports in on its own —
-nobody signs in on it, and it can never be linked as somebody's personal environment. Until it
-does, it shows as **Setting up** and the list refreshes itself; if it never manages to report in
-within a day, it shows as **Enrollment expired** and the only fix is to destroy it and provision a
-fresh one.
+Once enrolled, the machine appears alongside your environments on every signed-in client.
+An admin can disconnect it from Organization settings. Disconnecting removes organization
+access and its managed connection; it keeps the computer's files and running server.
 
-Once a machine is **Ready**, it appears to every member of the organization alongside their own
-environments, so you can open projects and threads on it from any client, exactly as you would on
-a machine of your own. Nobody presses Connect for it: each device you sign in on picks the
-organization's machines up on its own, including a device you sign in on for the first time, and
-drops a machine once an admin destroys it. In **Settings → Connections** such a machine is
-labelled **Organization machine** and has no Disconnect or Remove; it comes and goes with the
-organization, not with your device.
+Managed Docker and Hetzner machine creation has been retired in favor of thread VMs. Existing
+managed compute needs cleanup by its host operator.
 
 Its projects remain listed on Start when the machine is offline. They are labelled **Offline** and
 cannot be opened until that machine reconnects. This retained catalog contains only project and
@@ -188,6 +445,62 @@ themselves within half an hour, with no one logging in. Signing in to a
 provider on a machine directly (**Settings → Providers**, with the machine selected) still works
 and stays on that machine until the organization shares a new account for that provider.
 
-Destroying a machine destroys everything on it, including any projects and thread history it
-holds — which is why the trash can asks for a second, labelled click. The organization has a limit
-on how many machines it can hold at once; ask us to raise it when you hit it.
+The organization has a limit on how many connected machines it can hold at once;
+ask us to raise it when you hit it.
+
+## Thread VM policy
+
+To start a new thread in a dedicated VM, choose **Run on → New private VM** before sending
+your first message, then choose what the VM starts from. **Your local checkout** copies your
+current checkout, including uncommitted changes. **A new branch** starts clean from a pushed
+branch such as `main`, under a name you choose. **An existing branch** continues work on a branch
+that is already pushed. With either branch, uncommitted changes stay on your machine. In all
+three cases, Launchpad also copies the ignored `.env` files you choose and sends the message when
+the VM is ready. Cancelling setup keeps your draft and your choices.
+
+Start a thread with the default Codex or Claude provider on your machine, then use **Run on → Private VM**
+to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
+cloning its remote repository, so this move does not require a GitHub App. The move waits for
+the current turn to finish, then runs before waiting prompts. It keeps those prompts with the
+conversation. To move later, reorder the move in the shared queue before it starts. A paused queue
+stays paused until you resume it. Use **Run on** again to move back to an eligible machine.
+Selecting the machine you started on automatically returns the thread to its original project.
+If that project is no longer available, Launchpad explains the problem rather than choosing another folder.
+The move also waits for active threads, checkpoints, setup tasks and open terminals sharing the
+same checkout. Worktrees outside the selected checkout can keep working. Pending prompts wait
+until the snapshot is ready. Manually paused queues stay paused. A move to a private VM includes
+tracked files and new files Git has not ignored, including staged and unstaged changes in that
+checkout. If the checkout has Git-ignored `.env` files, Launchpad lists them first: check the
+ones the VM needs. Launchpad remembers the choice for the project. Other Git-ignored data and
+generated dependencies stay on the machine. If the checkout changes after you choose, the move
+stops; use **Choose files again** to cancel it and pick again. With Git 2.36 or later, linked
+worktrees nested inside that checkout stay on the machine too. If Codex needs a file left on the
+machine to resume the conversation, Launchpad identifies the file and stops the move.
+When the thread moves back, Launchpad uses a separate worktree if the original checkout contains
+local files or changes that must be preserved.
+Close local terminals when their work is finished. Programs detached from those terminals are outside
+this guard; stop any that could change the checkout during the move. If Launchpad cannot confirm
+that managed work has stopped, the move stays queued with an explanation. Cancel it to continue locally.
+For a Codex thread, choose [the organization's Codex account or personal sign-in](#codex-for-vms)
+during preparation. Claude threads use [Claude for VMs](#claude-for-vms).
+For [Git access inside the VM](./source-control.md#git-inside-a-private-vm), connect the organization's
+GitHub App. New commits use its bot identity; moving the checkout itself still works without GitHub.
+Unsent drafts follow the thread on the device making the move. If both locations have a draft,
+choose which one to continue; Launchpad keeps the other copy. Reattach any files whose original
+machine is no longer reachable before sending them.
+After a saved workspace expires, **Reset VM** keeps the conversation and rebuilds the workspace
+from the Git commit the VM started from. Everything else in the VM is lost, including uncommitted
+changes and `.env` files, and queued prompts stay paused until you resume them.
+
+If a VM becomes unavailable, open its controls and choose **Recover from backup…**.
+Recovery restores the selected workspace backup and the independently saved conversation;
+workspace changes made after the backup may be lost. Queued prompts remain paused.
+When the conversation or attachments are not completely saved, recovery stays unavailable
+and keeps the existing data.
+Open **Settings → VM threads** to read saved conversations without starting a VM. Resume or restore
+the VM only when you want to work in it. Restoring a workspace keeps the prompt queue paused.
+
+Admins can configure the organization's VM limits and inactivity policy in
+**Settings → Organization → Thread VMs**. The timezone controls which days count toward
+idle deletion; Saturdays and Sundays are excluded. Saved workspace retention uses calendar days.
+Settings show which automatic actions Launchpad Connect has enabled. Other members can view the current policy.

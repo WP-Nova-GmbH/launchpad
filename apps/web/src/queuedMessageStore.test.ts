@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import {
+  restoreQueuedSkillSelections,
   isQueuedMessageDue,
   latestCompletedToolActivityId,
   useQueuedMessageStore,
@@ -25,6 +26,28 @@ function makeMessage(prompt: string): Omit<QueuedComposerMessage, "id"> {
 describe("queuedMessageStore", () => {
   beforeEach(() => {
     useQueuedMessageStore.setState({ queuesByThreadKey: {}, drainGeneration: 0 });
+  });
+
+  it("holds both original prompts intact if restoring would exceed the skill limit", () => {
+    const store = useQueuedMessageStore.getState();
+    const first = store.enqueue("thread", {
+      ...makeMessage("Run $org:first"),
+      organizationSkills: ["first"],
+    });
+    const second = store.enqueue("thread", {
+      ...makeMessage("Run $org:second"),
+      organizationSkills: ["second"],
+    });
+    const draftSkills = Array.from({ length: 15 }, (_, i) => "skill-" + i);
+    expect(restoreQueuedSkillSelections("thread", draftSkills, store.drain("thread"))).toBeNull();
+    expect(useQueuedMessageStore.getState().queuesByThreadKey.thread).toEqual([
+      { ...first, holdUntilUserAction: true },
+      { ...second, holdUntilUserAction: true },
+    ]);
+    expect(restoreQueuedSkillSelections("thread", [], store.drain("thread"))).toEqual([
+      "first",
+      "second",
+    ]);
   });
 
   it("retains prompt ownership through a failed replay and holds it for user action", () => {

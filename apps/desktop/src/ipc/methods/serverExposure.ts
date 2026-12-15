@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 
 import * as DesktopLifecycle from "../../app/DesktopLifecycle.ts";
 import * as DesktopServerExposure from "../../backend/DesktopServerExposure.ts";
+import * as DesktopWindow from "../../window/DesktopWindow.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 
@@ -33,7 +34,8 @@ export const setServerExposureMode = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.serverExposure.setMode")(function* (mode) {
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-    const change = yield* serverExposure.setMode(mode);
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    const change = yield* serverExposure.setMode(mode, desktopWindow.confirmRestart());
     if (change.requiresRelaunch) {
       yield* lifecycle.relaunch(`serverExposureMode=${mode}`);
     }
@@ -48,7 +50,11 @@ export const setTailscaleServeEnabled = DesktopIpc.makeIpcMethod({
   handler: Effect.fn("desktop.ipc.serverExposure.setTailscaleServeEnabled")(function* (input) {
     const lifecycle = yield* DesktopLifecycle.DesktopLifecycle;
     const serverExposure = yield* DesktopServerExposure.DesktopServerExposure;
-    const change = yield* serverExposure.setTailscaleServeEnabled(input);
+    const desktopWindow = yield* DesktopWindow.DesktopWindow;
+    const change = yield* serverExposure.setTailscaleServeEnabled(
+      input,
+      desktopWindow.confirmRestart(),
+    );
     if (change.requiresRelaunch) {
       yield* lifecycle.relaunch(
         change.state.tailscaleServeEnabled ? "tailscale-serve-enabled" : "tailscale-serve-disabled",

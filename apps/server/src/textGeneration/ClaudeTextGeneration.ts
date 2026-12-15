@@ -415,13 +415,7 @@ export const makeClaudeTextGeneration = Effect.fn("makeClaudeTextGeneration")(fu
 
   const generateApprovalVerdict: TextGeneration.TextGeneration["Service"]["generateApprovalVerdict"] =
     Effect.fn("ClaudeTextGeneration.generateApprovalVerdict")(function* (input) {
-      const { prompt, outputSchema } = buildApprovalVerdictPrompt({
-        toolKind: input.toolKind,
-        requestType: input.requestType,
-        requestDetail: input.requestDetail,
-        stepInstruction: input.stepInstruction,
-        policy: input.policy,
-      });
+      const { prompt, outputSchema } = buildApprovalVerdictPrompt(input);
 
       const generated = yield* runClaudeJson({
         operation: "generateApprovalVerdict",

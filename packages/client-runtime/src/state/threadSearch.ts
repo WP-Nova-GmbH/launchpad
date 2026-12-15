@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  isWorkflowThreadId,
   OrchestrationSearchThreadsInput,
   type OrchestrationSearchThreadsResult,
   type OrchestrationThreadSearchMatch,
@@ -69,13 +70,8 @@ export function createThreadSearchResultsAtomFamily<E>(options: {
         const result = get(options.getSearchAtom(environmentId, query));
         isLoading ||= result.waiting;
         const value = Option.getOrNull(AsyncResult.value(result));
-        if (value !== null) {
-          matches.push(
-            ...value.matches.map((match) => ({
-              ...match,
-              environmentId,
-            })),
-          );
+        for (const match of value?.matches ?? []) {
+          if (!isWorkflowThreadId(match.threadId)) matches.push({ ...match, environmentId });
         }
       }
 

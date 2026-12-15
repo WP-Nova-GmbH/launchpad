@@ -7,7 +7,10 @@ import { useCallback, useMemo } from "react";
 
 import { openCommandPalette } from "~/commandPaletteBus";
 import { useClientSettings } from "~/hooks/useSettings";
-import { hasExplicitComposerModelSelection } from "~/lib/chatThreadActions";
+import {
+  canCreateThreadForProject,
+  hasExplicitComposerModelSelection,
+} from "~/lib/chatThreadActions";
 import { selectProjectGroupingSettings } from "~/logicalProject";
 import {
   buildSidebarProjectPickerEntries,
@@ -57,28 +60,30 @@ export function DraftHeroHeadline({
   const setModelSelection = useComposerDraftStore((store) => store.setModelSelection);
   const openAddProject = useCallback(() => openCommandPalette({ open: "add-project" }), []);
 
-  const environmentLabelById = useMemo(
-    () =>
-      new Map(
-        environments.map((environment) => [environment.environmentId, environment.label] as const),
-      ),
+  const environmentById = useMemo(
+    () => new Map(environments.map((environment) => [environment.environmentId, environment])),
     [environments],
   );
   const projectGroups = useMemo(
     () =>
       sortLogicalProjectsForSidebar(
         buildSidebarProjectSnapshots({
-          projects,
+          projects: projects.filter((project) =>
+            canCreateThreadForProject(
+              project.id,
+              environmentById.get(project.environmentId)?.serverConfig,
+            ),
+          ),
           settings: projectGroupingSettings,
           primaryEnvironmentId,
           resolveEnvironmentLabel: (environmentId) =>
-            environmentLabelById.get(environmentId) ?? null,
+            environmentById.get(environmentId)?.label ?? null,
         }),
         threads,
         projectSortOrder,
       ),
     [
-      environmentLabelById,
+      environmentById,
       primaryEnvironmentId,
       projectGroupingSettings,
       projectSortOrder,
@@ -176,9 +181,8 @@ export function DraftHeroHeadline({
             );
             if (!hasExplicitComposerModelSelection(currentDraft)) {
               applyStickyState(draftId);
-              const environmentSettings = environments.find(
-                (environment) => environment.environmentId === project.environmentId,
-              )?.serverConfig?.settings;
+              const environmentSettings = environmentById.get(project.environmentId)?.serverConfig
+                ?.settings;
               const defaultModelSelection = environmentSettings
                 ? resolveProjectSettings(environmentSettings, project.id, project).settings
                     .defaultModelSelection
@@ -248,10 +252,8 @@ export function DraftHeroHeadline({
     >
       {hasResolvedProject ? (
         <>What should we build in {projectSelector}?</>
-      ) : canChooseProject ? (
-        <>{projectSelector} to start</>
       ) : (
-        <>Add a project to start</>
+        <>{projectSelector} to start</>
       )}
     </h1>
   );

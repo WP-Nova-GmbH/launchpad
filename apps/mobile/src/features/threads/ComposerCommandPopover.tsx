@@ -16,6 +16,7 @@ import { AppText as Text } from "../../components/AppText";
 import { GlassSurface } from "../../components/GlassSurface";
 import { PierreEntryIcon } from "../../components/PierreEntryIcon";
 export type ComposerCommandItem =
+  | { id: string; type: "organization-skill"; name: string; label: string; description: string }
   | {
       readonly id: string;
       readonly type: "pull-request";
@@ -95,6 +96,8 @@ function itemIcon(item: ComposerCommandItem): AppSymbolName | null {
     case "slash-command":
     case "provider-slash-command":
       return "terminal";
+    case "organization-skill":
+      return "cube";
     case "skill":
       return SKILL_SOURCE_SYMBOL_BY_KIND[resolveProviderSkillSourceKind(item.skill)];
     case "path":

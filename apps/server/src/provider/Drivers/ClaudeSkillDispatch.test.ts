@@ -7,6 +7,7 @@ const SKILLS = new Set(["2spec", "implement", "review", "re-release-version"]);
 describe("planClaudeSkillDispatch", () => {
   it("leaves a prompt without a known skill untouched", () => {
     expect(planClaudeSkillDispatch("fix the build", SKILLS)).toBeUndefined();
+    expect(planClaudeSkillDispatch("use $org:review", new Set(["org:review"]))).toBeUndefined();
     // Not a discovered skill, so it stays prose rather than becoming a command.
     expect(planClaudeSkillDispatch("echo $HOME then $unknown", SKILLS)).toBeUndefined();
   });

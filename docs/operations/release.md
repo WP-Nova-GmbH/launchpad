@@ -130,9 +130,8 @@ See [idle tunnel reclamation](../internals/t3-connect.md#idle-tunnels-are-reclai
   - `latest.yml` (Windows, both architectures merged by the release job), `latest-mac.yml`
     (macOS, both architectures merged), `latest-linux.yml` (one per Linux architecture)
   - `*.blockmap` files for differential downloads
-- **macOS requires signed and notarized builds for updates.** Squirrel.Mac refuses to install an
-  update over an unsigned or ad-hoc-signed app, so an unsigned release still installs by hand but
-  never auto-updates. The workflow prints a warning when it builds macOS unsigned.
+- **macOS requires Developer ID signing and notarization for updates.** Ad hoc builds are
+  installed by hand. The workflow prints a warning when it falls back to ad hoc signing.
 
 ## Server self-update invariant
 

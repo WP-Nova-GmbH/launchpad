@@ -2,6 +2,7 @@ import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
+import { isRegularThreadListEntry } from "@t3tools/client-runtime/state/thread-sort";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { Animated, FlatList, Modal, Pressable, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
@@ -13,7 +14,7 @@ import { AppText as Text } from "../../components/AppText";
 import { SymbolView } from "../../components/AppSymbol";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { environmentServerConfigsAtom } from "../../state/server";
-import { environmentThreadShells } from "../../state/threads";
+import { navigationThreadShellsAtom } from "../../state/threads";
 import {
   pendingThreadOrderAtom,
   threadDropBusyAtom,
@@ -26,7 +27,7 @@ import {
   threadDragAction,
   type ThreadMoveDestination,
 } from "./threadOrder";
-import { getThreadListV2OrderedSection } from "./threadListV2";
+import { getThreadListV2ArrangementThreads, getThreadListV2OrderedSection } from "./threadListV2";
 
 const ROW_HEIGHT = 56;
 const HEADER_HEIGHT = 48;
@@ -148,8 +149,12 @@ function DragHandle(props: {
 
 export function ThreadArrangementSheet(props: { onClose: () => void }) {
   const insets = useSafeAreaInsets();
-  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
+  const allThreads = useAtomValue(navigationThreadShellsAtom);
   const configs = useAtomValue(environmentServerConfigsAtom);
+  const threads = useMemo(
+    () => getThreadListV2ArrangementThreads(allThreads, configs),
+    [allThreads, configs],
+  );
   const queuedThreadKeys = useAtomValue(queuedThreadKeysAtom);
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const dropBusy = useAtomValue(threadDropBusyAtom);
@@ -160,7 +165,7 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
     const wakeAt = Math.min(
       ...threads.flatMap((thread) => {
         const at = Date.parse(thread.snoozedUntil ?? "");
-        return at > Date.parse(now) ? [at] : [];
+        return isRegularThreadListEntry(thread) && at > Date.parse(now) ? [at] : [];
       }),
     );
     if (!Number.isFinite(wakeAt)) return;
@@ -191,7 +196,7 @@ export function ThreadArrangementSheet(props: { onClose: () => void }) {
     const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
     const visible = new Set([...pinned, ...active].map(keyOf));
     const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
+      (thread) => isRegularThreadListEntry(thread) && !visible.has(keyOf(thread)),
     );
     return {
       pinned,

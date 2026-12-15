@@ -1,3 +1,4 @@
+import { supportsOrganizationSkillProvider } from "@t3tools/client-runtime/organizationSkillMentions";
 import type { ComposerTextPaste } from "../native/T3ComposerEditor.types";
 import { useAtomValue } from "@effect/atom-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -59,6 +60,7 @@ import {
   getComposerDraftSnapshot,
   mergeComposerDraftContent,
   removeComposerDraftAttachment,
+  sameComposerDraftState,
   scheduleUnusedComposerAttachmentCleanup,
   setComposerDraftText,
   updateComposerDraftSettings,
@@ -123,7 +125,7 @@ export function useThreadDraftForThread(input: {
   };
 }
 
-export function useThreadComposerState() {
+export function useThreadComposerState(readOnlyWorkflowVm = false) {
   const {
     selectedThread: selectedThreadShell,
     selectedThreadCreation,
@@ -335,8 +337,9 @@ export function useThreadComposerState() {
     );
   }, [selectedThreadDetail, selectedThreadSessionActivity, selectedThreadShell]);
 
+  const pendingSkillDrafts = useRef(new Set<string>());
   const onSendMessage = useCallback(async () => {
-    if (!selectedThreadShell) {
+    if (readOnlyWorkflowVm || !selectedThreadShell) {
       return null;
     }
     // The server has not created this thread yet. Queuing a follow-up against
@@ -348,6 +351,7 @@ export function useThreadComposerState() {
     }
 
     const threadKey = scopedThreadKey(selectedThreadShell.environmentId, selectedThreadShell.id);
+    if (pendingSkillDrafts.current.has(threadKey)) return null;
     const draft = getComposerDraftSnapshot(threadKey);
     if (appAtomRegistry.get(composerContextImportsAtom)[threadKey]) return null;
     const thread = selectedThreadDetail ?? selectedThreadShell;
@@ -387,6 +391,14 @@ export function useThreadComposerState() {
     const modelSelection = draft.modelSelection ?? thread.modelSelection;
     const serverConfig = selectedEnvironmentRuntime?.serverConfig;
     if (
+      draft.organizationSkills?.length &&
+      (serverConfig?.environment.threadVm?.threadId !== selectedThreadShell.id ||
+        !serverConfig.environment.capabilities.organizationSkillPrompts)
+    ) {
+      Alert.alert("Update the private VM runner before sending organization skills.");
+      return null;
+    }
+    if (
       selectedEnvironmentRuntime?.connectionState === "connected" &&
       isModelSelectionUnavailable(serverConfig, modelSelection)
     ) {
@@ -399,6 +411,10 @@ export function useThreadComposerState() {
     const provider = serverConfig?.providers.find(
       (entry) => entry.instanceId === modelSelection.instanceId,
     );
+    if (draft.organizationSkills?.length && !supportsOrganizationSkillProvider(provider?.driver)) {
+      Alert.alert("Choose a Codex or Claude model to use organization skills in this VM.");
+      return null;
+    }
     const feedbackCommand =
       attachments.length === 0 &&
       (provider?.driver === "codex" || thread.session?.providerName === "codex")
@@ -456,6 +472,7 @@ export function useThreadComposerState() {
       text,
       attachments,
       context: draft.context,
+      ...(draft.organizationSkills?.length ? { organizationSkills: draft.organizationSkills } : {}),
       modelSelection,
       runtimeMode: draft.runtimeMode ?? thread.runtimeMode,
       interactionMode: resolveProviderInteractionMode(
@@ -464,6 +481,25 @@ export function useThreadComposerState() {
       ),
       createdAt: metadata.createdAt,
     });
+    // Keep a skill-bearing draft until the outbox owns it. A failed write must
+    // never have to merge it into a second draft with a different skill selection.
+    if (draft.organizationSkills?.length) {
+      pendingSkillDrafts.current.add(threadKey);
+      try {
+        await enqueuePromise;
+        if (sameComposerDraftState(getComposerDraftSnapshot(threadKey), draft))
+          clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
+        scheduleUnusedComposerAttachmentCleanup(attachments);
+        return messageId;
+      } catch (error) {
+        setPendingConnectionError(
+          error instanceof Error ? error.message : "Failed to save the queued message.",
+        );
+        return null;
+      } finally {
+        pendingSkillDrafts.current.delete(threadKey);
+      }
+    }
     clearComposerDraftContent(threadKey, { deferAttachmentCleanup: true });
     enqueuePromise.then(
       () => {
@@ -490,6 +526,7 @@ export function useThreadComposerState() {
     );
     return messageId;
   }, [
+    readOnlyWorkflowVm,
     selectedEnvironmentRuntime?.connectionState,
     selectedEnvironmentRuntime?.serverConfig,
     selectedThreadCreation,

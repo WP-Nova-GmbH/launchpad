@@ -56,6 +56,7 @@ import {
   writeProviderStatusCache,
 } from "../providerStatusCache.ts";
 import { COMPACT_SLASH_COMMAND } from "../providerSnapshot.ts";
+import { VmWorkloadTracking } from "../../vmWorkloadCommand.ts";
 import type { ProviderInstance } from "../ProviderDriver.ts";
 import * as ProviderInstanceRegistry from "../Services/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../Services/ProviderRegistry.ts";
@@ -3008,6 +3009,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, ServerSettingsModule.layerTest(), Te
               if (joined === "auth status")
                 return {
                   stdout: '{"loggedIn":true,"authMethod":"api-key"}\n',
+                  stderr: "",
+                  code: 0,
+                };
+              throw new Error(`Unexpected args: ${joined}`);
+            }),
+          ),
+        ),
+      );
+
+      it.effect("labels Claude in a VM as the organization gateway", () =>
+        Effect.gen(function* () {
+          const status = yield* checkClaudeProviderStatus(
+            defaultClaudeSettings,
+            claudeCapabilities({ tokenSource: "apiKeyHelper" }),
+          ).pipe(Effect.provideService(VmWorkloadTracking, true));
+          assert.strictEqual(status.status, "ready");
+          assert.deepStrictEqual(status.auth, {
+            status: "authenticated",
+            type: "organization-managed",
+            label: "Organization gateway",
+          });
+        }).pipe(
+          Effect.provide(
+            mockSpawnerLayer((args) => {
+              const joined = args.join(" ");
+              if (joined === "--version") return { stdout: "1.0.0\n", stderr: "", code: 0 };
+              if (joined === "auth status")
+                return {
+                  stdout: '{"loggedIn":true,"authMethod":"api_key_helper"}\n',
                   stderr: "",
                   code: 0,
                 };

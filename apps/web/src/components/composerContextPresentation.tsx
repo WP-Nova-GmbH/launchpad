@@ -205,6 +205,7 @@ function FileContextChip(props: {
   const actions = use(ComposerContextActionsContext);
   const { resolvedTheme } = useTheme();
   const needsReattach = composerFileNeedsReattach(props.record);
+  const canOpen = props.record.file !== null || props.record.uploadedAttachmentId !== undefined;
   const suffix = needsReattach ? "attach again" : uploadStatusSuffix(props.upload);
   const size = formatAttachmentSize(props.record.sizeBytes);
   const isVideo = videoMimeType(props.record) !== null;
@@ -217,9 +218,9 @@ function FileContextChip(props: {
       error={props.upload?.status === "failed"}
       unresolved={needsReattach}
       suffix={suffix}
-      accessibleLabel={`${isVideo && !needsReattach ? "Preview video" : "File"} attachment, ${props.record.name}, ${size}`}
+      accessibleLabel={`${isVideo && canOpen ? "Preview video" : "File"} attachment, ${props.record.name}, ${size}`}
       onOpen={
-        !needsReattach
+        canOpen
           ? () =>
               isVideo ? actions.expandVideo(props.record.id) : actions.openFile(props.record.id)
           : undefined

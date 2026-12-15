@@ -629,6 +629,40 @@ describe("DesktopUpdates", () => {
     }),
   );
 
+  it.effect("keeps the downloaded update and backends when draft loss is declined", () => {
+    let confirmed = false;
+    const confirmations: Array<boolean> = [];
+    const harness = makeHarness({
+      confirmRestart: (options) =>
+        Effect.sync(() => {
+          confirmations.push(options?.unattended === true);
+          return confirmed;
+        }),
+    });
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-downloaded", { version: "1.2.4" });
+        yield* flushCallbacks;
+
+        const declined = yield* updates.install;
+        assert.isFalse(declined.accepted);
+        assert.equal(declined.state.downloadedVersion, "1.2.4");
+        const unattended = yield* updates.installPrepared("1.2.4");
+        assert.isFalse(unattended.accepted);
+        assert.match(unattended.refusalReason ?? "", /unsaved workflow work/u);
+        assert.deepEqual(confirmations, [false, true]);
+        assert.deepEqual(harness.installSteps, []);
+        assert.equal(harness.updateRestartMarkers.size, 0);
+
+        confirmed = true;
+        assert.isTrue((yield* updates.installPrepared("1.2.4")).accepted);
+        assert.equal(harness.quitAndInstalls(), 1);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("keeps windows and restarts backends when quitAndInstall fails", () => {
     const harness = makeHarness({
       quitAndInstall: Effect.fail(

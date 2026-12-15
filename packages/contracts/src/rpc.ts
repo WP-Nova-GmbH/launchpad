@@ -1,7 +1,7 @@
 import * as Schema from "effect/Schema";
 import * as Rpc from "effect/unstable/rpc/Rpc";
 import * as RpcGroup from "effect/unstable/rpc/RpcGroup";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { NonNegativeInt, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
@@ -37,6 +37,7 @@ import {
   AgentSessionImportProjectChangedError,
   AgentSessionImportProjectNotFoundError,
   AgentSessionImportResult,
+  AgentSessionImportProgressEvent,
   AgentSessionScanInput,
   AgentSessionScanResult,
   AgentSessionScanError,
@@ -106,6 +107,8 @@ import {
   OrchestrationGetWorkflowScriptError,
   ThreadPresenceReportInput,
   ThreadPresenceSnapshot,
+  ThreadVmMoveEnvironmentFilesInput,
+  ThreadVmMoveEnvironmentFilesResult,
 } from "./orchestration.ts";
 import {
   ProviderUploadFeedbackError,
@@ -118,6 +121,12 @@ import {
   ServerProviderAccountExportInput,
 } from "./providerAccount.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
+import {
+  CodexVmSignInBridge,
+  CodexVmSignInBridgeInput,
+  CodexVmSignInCallback,
+  CodexVmSignInError,
+} from "./codexVmSignIn.ts";
 import {
   PullRequestActionInput,
   PullRequestActivity,
@@ -161,6 +170,9 @@ import {
   RelayClientStatusSchema,
 } from "./relayClient.ts";
 import {
+  ProjectFindEnvFilesError,
+  ProjectFindEnvFilesInput,
+  ProjectFindEnvFilesResult,
   ProjectListEntriesError,
   ProjectListEntriesInput,
   ProjectListEntriesResult,
@@ -287,6 +299,11 @@ import {
   SourceControlRepositoryLookupInput,
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
+import {
+  WorkflowVmFollowUpPushError,
+  WorkflowVmFollowUpPushInput,
+  WorkflowVmFollowUpPushResult,
+} from "./workflows.ts";
 
 export const WS_METHODS = {
   // Project registry methods
@@ -294,6 +311,7 @@ export const WS_METHODS = {
   projectsAdd: "projects.add",
   projectsRemove: "projects.remove",
   projectsListEntries: "projects.listEntries",
+  projectsFindEnvFiles: "projects.findEnvFiles",
   projectsReadFile: "projects.readFile",
   projectsSearchContents: "projects.searchContents",
   projectsSearchEntries: "projects.searchEntries",
@@ -306,6 +324,7 @@ export const WS_METHODS = {
   filesystemBrowse: "filesystem.browse",
   agentSessionsScan: "agentSessions.scan",
   agentSessionsImport: "agentSessions.import",
+  agentSessionsImportWithProgress: "agentSessions.importWithProgress",
   assetsCreateUrl: "assets.createUrl",
   attachmentsCreateUploadUrl: "attachments.createUploadUrl",
   attachmentsDelete: "attachments.delete",
@@ -319,6 +338,10 @@ export const WS_METHODS = {
   providerAuthCancel: "provider.auth.cancel",
   providerAuthLogout: "provider.auth.logout",
   providerAuthSubscribe: "provider.auth.subscribe",
+  codexVmSignInCapability: "codexVm.signIn.capability",
+  codexVmSignInStart: "codexVm.signIn.start",
+  codexVmSignInWait: "codexVm.signIn.wait",
+  codexVmSignInCancel: "codexVm.signIn.cancel",
   providerInstallStart: "provider.install.start",
   providerInstallCancel: "provider.install.cancel",
   providerInstallSubscribe: "provider.install.subscribe",
@@ -336,6 +359,7 @@ export const WS_METHODS = {
 
   // Git workflow methods
   gitRunStackedAction: "git.runStackedAction",
+  workflowVmFollowUpPush: "workflowVm.followUpPush",
   gitResolvePullRequest: "git.resolvePullRequest",
   gitPreparePullRequestThread: "git.preparePullRequestThread",
 
@@ -531,6 +555,27 @@ const WsServerUpdateProviderRpc = Rpc.make(WS_METHODS.serverUpdateProvider, {
 });
 
 const ProviderSetupRpcError = Schema.Union([ProviderSetupError, EnvironmentAuthorizationError]);
+const CodexVmSignInRpcError = Schema.Union([CodexVmSignInError, EnvironmentAuthorizationError]);
+const WsCodexVmSignInCapabilityRpc = Rpc.make(WS_METHODS.codexVmSignInCapability, {
+  payload: Schema.Struct({}),
+  success: Schema.Struct({ supported: Schema.Boolean }),
+  error: EnvironmentAuthorizationError,
+});
+const WsCodexVmSignInStartRpc = Rpc.make(WS_METHODS.codexVmSignInStart, {
+  payload: Schema.Struct({}),
+  success: CodexVmSignInBridge,
+  error: CodexVmSignInRpcError,
+});
+const WsCodexVmSignInWaitRpc = Rpc.make(WS_METHODS.codexVmSignInWait, {
+  payload: CodexVmSignInBridgeInput,
+  success: CodexVmSignInCallback,
+  error: CodexVmSignInRpcError,
+});
+const WsCodexVmSignInCancelRpc = Rpc.make(WS_METHODS.codexVmSignInCancel, {
+  payload: CodexVmSignInBridgeInput,
+  success: Schema.Void,
+  error: CodexVmSignInRpcError,
+});
 
 const WsProviderConsumeResetCreditRpc = Rpc.make(WS_METHODS.providerConsumeResetCredit, {
   payload: ProviderConsumeResetCreditInput,
@@ -980,6 +1025,12 @@ const WsProjectsListEntriesRpc = Rpc.make(WS_METHODS.projectsListEntries, {
   error: Schema.Union([ProjectListEntriesError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectsFindEnvFilesRpc = Rpc.make(WS_METHODS.projectsFindEnvFiles, {
+  payload: ProjectFindEnvFilesInput,
+  success: ProjectFindEnvFilesResult,
+  error: Schema.Union([ProjectFindEnvFilesError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectsReadFileRpc = Rpc.make(WS_METHODS.projectsReadFile, {
   payload: ProjectReadFileInput,
   success: ProjectReadFileResult,
@@ -1018,6 +1069,18 @@ const WsAgentSessionsImportRpc = Rpc.make(WS_METHODS.agentSessionsImport, {
     AgentSessionScanError,
     EnvironmentAuthorizationError,
   ]),
+});
+
+const WsAgentSessionsImportWithProgressRpc = Rpc.make(WS_METHODS.agentSessionsImportWithProgress, {
+  payload: AgentSessionImportInput,
+  success: AgentSessionImportProgressEvent,
+  error: Schema.Union([
+    AgentSessionImportProjectChangedError,
+    AgentSessionImportProjectNotFoundError,
+    AgentSessionScanError,
+    EnvironmentAuthorizationError,
+  ]),
+  stream: true,
 });
 
 const WsAssetsCreateUrlRpc = Rpc.make(WS_METHODS.assetsCreateUrl, {
@@ -1080,6 +1143,11 @@ const WsGitRunStackedActionRpc = Rpc.make(WS_METHODS.gitRunStackedAction, {
   success: GitActionProgressEvent,
   error: Schema.Union([GitManagerServiceError, EnvironmentAuthorizationError]),
   stream: true,
+});
+const WsWorkflowVmFollowUpPushRpc = Rpc.make(WS_METHODS.workflowVmFollowUpPush, {
+  payload: WorkflowVmFollowUpPushInput,
+  success: WorkflowVmFollowUpPushResult,
+  error: Schema.Union([WorkflowVmFollowUpPushError, EnvironmentAuthorizationError]),
 });
 
 const WsGitResolvePullRequestRpc = Rpc.make(WS_METHODS.gitResolvePullRequest, {
@@ -1337,6 +1405,24 @@ const WsOrchestrationGetCommandReceiptRpc = Rpc.make(ORCHESTRATION_WS_METHODS.ge
   error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
 });
 
+const WsOrchestrationGetThreadRepositoryKeyRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.getThreadRepositoryKey,
+  {
+    payload: Schema.Struct({ threadId: ThreadId }),
+    success: Schema.NullOr(TrimmedNonEmptyString),
+    error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
+const WsOrchestrationGetThreadVmMoveEnvironmentFilesRpc = Rpc.make(
+  ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles,
+  {
+    payload: ThreadVmMoveEnvironmentFilesInput,
+    success: ThreadVmMoveEnvironmentFilesResult,
+    error: Schema.Union([OrchestrationGetSnapshotError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsOrchestrationDispatchCommandRpc = Rpc.make(ORCHESTRATION_WS_METHODS.dispatchCommand, {
   payload: ClientOrchestrationCommand,
   success: OrchestrationRpcSchemas.dispatchCommand.output,
@@ -1473,6 +1559,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerUpdateProviderRpc,
   WsProviderConsumeResetCreditRpc,
   WsProviderAuthStartRpc,
+  WsCodexVmSignInCapabilityRpc,
+  WsCodexVmSignInStartRpc,
+  WsCodexVmSignInWaitRpc,
+  WsCodexVmSignInCancelRpc,
   WsProviderAuthCompleteRpc,
   WsProviderAuthRespondRpc,
   WsProviderAuthCancelRpc,
@@ -1540,6 +1630,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectCloneRetryRpc,
   WsSubscribeProjectClonesRpc,
   WsProjectsListEntriesRpc,
+  WsProjectsFindEnvFilesRpc,
   WsProjectsReadFileRpc,
   WsProjectsSearchContentsRpc,
   WsProjectsSearchEntriesRpc,
@@ -1548,6 +1639,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsFilesystemBrowseRpc,
   WsAgentSessionsScanRpc,
   WsAgentSessionsImportRpc,
+  WsAgentSessionsImportWithProgressRpc,
   WsAssetsCreateUrlRpc,
   WsAttachmentsCreateUploadUrlRpc,
   WsAttachmentsDeleteRpc,
@@ -1558,6 +1650,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsVcsPullRpc,
   WsVcsRefreshStatusRpc,
   WsGitRunStackedActionRpc,
+  WsWorkflowVmFollowUpPushRpc,
   WsGitResolvePullRequestRpc,
   WsGitPreparePullRequestThreadRpc,
   WsVcsListRefsRpc,
@@ -1607,6 +1700,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationSubscribeThreadPresenceRpc,
   WsSubscribeResourceTelemetryRpc,
   WsOrchestrationGetCommandReceiptRpc,
+  WsOrchestrationGetThreadRepositoryKeyRpc,
+  WsOrchestrationGetThreadVmMoveEnvironmentFilesRpc,
   WsOrchestrationDispatchCommandRpc,
   WsOrchestrationGetWorkflowScriptRpc,
   WsOrchestrationGetTurnDiffRpc,

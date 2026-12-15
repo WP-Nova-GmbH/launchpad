@@ -1,13 +1,14 @@
 name: Triage report
-description: Filed with `npx t3 triage`, where a coding agent investigated the machine. For hand-written reports use the bug report template instead.
+description: Report a Launchpad bug investigated with the installed CLI's triage command.
 labels:
   - via-triage
 body:
   - type: markdown
     attributes:
       value: |
-        This structure is what `t3 triage` agents follow. Keep one problem per issue
-        and redact secrets and home directory paths from anything you paste.
+        Use this form after running `t3 triage` on your Launchpad install. Keep one problem per issue.
+        Remove credentials, home directory paths, customer data, and other confidential material.
+        For suspected vulnerabilities, [contact a WP Nova maintainer privately](https://github.com/WP-Nova-GmbH/launchpad/security/policy).
 
   - type: textarea
     id: what-happened

@@ -1,6 +1,9 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  type ClaudeVmGatewaySnapshot,
+  createClaudeVmGatewayQuery,
   createManagedRelayQueryManager,
+  createThreadVmRepositoryEligibility,
   deregisterManagedRelayEnvironment,
   managedRelaySessionAtom,
   readManagedRelaySnapshotState,
@@ -15,15 +18,20 @@ import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { useCallback, useEffect } from "react";
 
 import { runtimeContextLayer } from "../../lib/runtime";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { cloudDebugLog } from "./cloudDebugLog";
 
 const managedRelayAtomRuntime = Atom.runtime(runtimeContextLayer);
+export const threadVmRepositoryEligibilityAtom =
+  createThreadVmRepositoryEligibility(connectionAtomRuntime);
 
 export const managedRelayQueryManager = createManagedRelayQueryManager(managedRelayAtomRuntime, {
   onQueryEvent: (event) =>
     cloudDebugLog(`query:${event.operation}:${event.stage}:${event.phase}`, { ...event }),
 });
+
+const claudeVmGatewayQuery = createClaudeVmGatewayQuery(managedRelayAtomRuntime);
 
 const managedRelayMutationScheduler = createAtomCommandScheduler();
 
@@ -44,6 +52,20 @@ export const deregisterManagedRelayEnvironmentCommand = createRuntimeCommand(
 const EMPTY_ENVIRONMENTS_ATOM = Atom.make(
   AsyncResult.success<ReadonlyArray<RelayClientEnvironmentRecord>>([]),
 ).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:mobile:environments:null"));
+
+const EMPTY_CLAUDE_VM_GATEWAY_ATOM = Atom.make(
+  AsyncResult.initial<ClaudeVmGatewaySnapshot, never>(false),
+).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:mobile:claude-vm-gateway:null"));
+
+export function useClaudeVmGatewayStatus(enabled = true) {
+  const session = useAtomValue(managedRelaySessionAtom);
+  const accountId = enabled ? (session?.accountId ?? null) : null;
+  return readManagedRelaySnapshotState(
+    useAtomValue(
+      accountId ? claudeVmGatewayQuery.gatewayAtom(accountId) : EMPTY_CLAUDE_VM_GATEWAY_ATOM,
+    ),
+  );
+}
 
 export function useManagedRelayEnvironments() {
   const session = useAtomValue(managedRelaySessionAtom);

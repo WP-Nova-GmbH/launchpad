@@ -58,8 +58,9 @@ export async function applyWslEnableSelection(input: {
   readonly mode: "both" | "wsl-only";
   readonly nextDistro: string | null;
   readonly persistedDistro: string | null;
+  readonly persistedWslOnly: boolean;
 }): Promise<DesktopWslState> {
-  const { bridge, mode, nextDistro, persistedDistro } = input;
+  const { bridge, mode, nextDistro, persistedDistro, persistedWslOnly } = input;
 
   // Stage every preference before enabling. The desktop only relaunches for
   // mode/distro changes while WSL is active, so the final enable observes the
@@ -68,5 +69,11 @@ export async function applyWslEnableSelection(input: {
   if (persistedDistro !== nextDistro) {
     await bridge.setWslDistro(nextDistro);
   }
-  return await bridge.setWslBackendEnabled(true);
+  let state = await bridge.setWslBackendEnabled(true);
+  if (state.enabled) return state;
+
+  // A declined restart leaves WSL off. Restore the preferences staged for this enable.
+  if (state.distro !== persistedDistro) state = await bridge.setWslDistro(persistedDistro);
+  if (state.wslOnly !== persistedWslOnly) state = await bridge.setWslOnly(persistedWslOnly);
+  return state;
 }

@@ -1,4 +1,11 @@
+import {
+  awaitingOrganizationSkillReceipt,
+  mergeOrganizationSkillSelections,
+  sameOrganizationSkills,
+  skillDraftOverflowMessage,
+} from "@t3tools/client-runtime/organizationSkillMentions";
 import { useAtomValue } from "@effect/atom-react";
+import { threadCommandAcceptance } from "@t3tools/client-runtime/operations";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import type {
   EnvironmentProject,
@@ -31,7 +38,7 @@ import {
 } from "./acknowledged-thread-messages";
 import { appAtomRegistry } from "./atom-registry";
 import { restoredNewTaskDraftKey } from "./new-task-draft-key";
-import { useProjects, useServerConfigs, useThreadShells } from "./entities";
+import { useProjects, useServerConfigs } from "./entities";
 import {
   clearPendingThreadCreationOutcome,
   pendingThreadCreationOutcomesAtom,
@@ -419,6 +426,7 @@ export async function recoverEditedCreationAfterDelivery(
     await mergeComposerDraftContent(draftKey, {
       text: editorDraft?.text ?? kept.text,
       context: editorDraft ? editorDraft.context : kept.context,
+      organizationSkills: editorDraft ? editorDraft.organizationSkills : kept.organizationSkills,
       attachments: [],
     });
     if (appAtomRegistry.get(editingQueuedMessageIdsAtom)[kept.messageId]) {
@@ -496,6 +504,15 @@ export async function restoreRejectedQueuedMessage(
       return "deferred";
     }
     const originalDraft = getComposerDraftSnapshot(draftKey);
+    if (
+      !mergeOrganizationSkillSelections(
+        originalDraft.organizationSkills,
+        queuedMessage.organizationSkills,
+      )
+    ) {
+      setPendingConnectionError(skillDraftOverflowMessage);
+      return "blocked";
+    }
     const existingAttachmentIds = new Set(
       originalDraft.attachments.map((attachment) => attachment.id),
     );
@@ -514,6 +531,7 @@ export async function restoreRejectedQueuedMessage(
       stampRecoveryDraftProject(queuedMessage, draftKey);
       await mergeComposerDraftContent(draftKey, {
         text: queuedMessage.text,
+        organizationSkills: queuedMessage.organizationSkills,
         context: queuedMessage.context,
         attachments: queuedMessage.attachments,
       });
@@ -685,7 +703,7 @@ export function useThreadOutboxDrain(): void {
   const editingQueuedMessageIds = useAtomValue(editingQueuedMessageIdsAtom);
   const queuedMessagesByThreadKey = useThreadOutboxMessages();
   const shellStatuses = useThreadOutboxShellStatuses();
-  const threads = useThreadShells();
+  const threads = useAtomValue(environmentThreadShells.threadShellsAtom);
   const creationOutcomes = useAtomValue(pendingThreadCreationOutcomesAtom);
   const projects = useProjects();
   const serverConfigs = useServerConfigs();
@@ -736,6 +754,10 @@ export function useThreadOutboxDrain(): void {
           editorDraftKey === null ? undefined : currentDrafts[editorDraftKey]?.attachments;
         const unsubscribe = appAtomRegistry.subscribe(composerDraftsAtom, (drafts) => {
           if (
+            sameOrganizationSkills(
+              drafts[draftKey]?.organizationSkills,
+              currentDrafts[draftKey]?.organizationSkills,
+            ) &&
             drafts[draftKey]?.attachments === blockedAttachments &&
             (editorDraftKey === null || drafts[editorDraftKey]?.attachments === editorAttachments)
           ) {
@@ -831,7 +853,9 @@ export function useThreadOutboxDrain(): void {
       }
       const { reportFailure } = makeDeliveryHelpers(queuedMessage);
 
-      const sharedQueue = serverConfig.environment.capabilities.sharedPromptQueue === true;
+      const sharedQueue =
+        serverConfig.environment.capabilities.sharedPromptQueue === true ||
+        thread.promptQueueSummary !== undefined;
       if (!sharedQueue && !modelSelectionsEqual(settings.modelSelection, thread.modelSelection)) {
         const updateResult = await updateThreadMetadata({
           environmentId: queuedMessage.environmentId,
@@ -919,6 +943,16 @@ export function useThreadOutboxDrain(): void {
         serverEnvironment.configValueAtom(queuedMessage.environmentId),
       );
       if (!currentConfig) return false;
+      if (
+        queuedMessage.organizationSkills?.length &&
+        (currentConfig.environment.threadVm?.threadId !== queuedMessage.threadId ||
+          !currentConfig.environment.capabilities.organizationSkillPrompts)
+      ) {
+        return restoreQueuedMessage(
+          persistedMessage,
+          "Update the private VM runner before sending organization skills.",
+        );
+      }
       if (isModelSelectionUnavailable(currentConfig, settings.modelSelection)) {
         if (queuedMessage.submissionProtocol === "shared" && queuedMessage.transportAttempted)
           return false;
@@ -947,6 +981,9 @@ export function useThreadOutboxDrain(): void {
           threadId: queuedMessage.threadId,
           message: {
             messageId: queuedMessage.messageId,
+            ...(queuedMessage.organizationSkills?.length
+              ? { organizationSkills: queuedMessage.organizationSkills }
+              : {}),
             role: "user",
             ...serializeComposerMessageForServer(
               queuedMessage.text,
@@ -972,6 +1009,11 @@ export function useThreadOutboxDrain(): void {
       if (failure?.action === "restore") {
         return restoreQueuedMessage(persistedMessage, failure.message);
       }
+      if (
+        deliveryResult._tag === "Success" &&
+        awaitingOrganizationSkillReceipt(deliveryResult.value, queuedMessage.organizationSkills)
+      )
+        return false;
       acknowledgedExistingThreadMessageIdsRef.current.add(persistedMessage.messageId);
       const delivered =
         (await completeQueuedMessageDelivery(persistedMessage, deliveryRevision)) === "removed";
@@ -1277,7 +1319,8 @@ export function useThreadOutboxDrain(): void {
       // instead of removing it.
       const serverConfig = serverConfigs.get(nextQueuedMessage.environmentId);
       const needsAcceptanceCheck =
-        serverConfig?.environment.capabilities.sharedPromptQueue === true &&
+        (serverConfig?.environment.capabilities.sharedPromptQueue === true ||
+          thread?.promptQueueSummary !== undefined) &&
         nextQueuedMessage.submissionProtocol !== "unattempted" &&
         (nextQueuedMessage.submissionProtocol !== "shared" ||
           nextQueuedMessage.transportAttempted === true);
@@ -1372,7 +1415,9 @@ export function useThreadOutboxDrain(): void {
         if (appAtomRegistry.get(editingQueuedMessageIdsAtom)[nextQueuedMessage.messageId]) {
           return true;
         }
-        const sharedQueue = serverConfig?.environment.capabilities.sharedPromptQueue === true;
+        const sharedQueue =
+          serverConfig?.environment.capabilities.sharedPromptQueue === true ||
+          thread?.promptQueueSummary !== undefined;
         const protocol = nextQueuedMessage.submissionProtocol;
         if (needsAcceptanceCheck || (protocol === "shared" && deliveryAction === "remove")) {
           const receiptRevision = threadOutboxRevision(nextQueuedMessage.messageId);
@@ -1394,13 +1439,16 @@ export function useThreadOutboxDrain(): void {
               );
             return false;
           }
-          if (receipt.value.status === "accepted") {
+          if (awaitingOrganizationSkillReceipt(receipt.value, nextQueuedMessage.organizationSkills))
+            return false;
+          const acceptance = threadCommandAcceptance(receipt.value, nextQueuedMessage.commandId);
+          if (acceptance.status === "accepted") {
             return completeQueuedMessageReceipt(nextQueuedMessage, receiptRevision);
           }
-          if (receipt.value.status === "rejected") {
+          if (acceptance.status === "rejected") {
             return restoreQueuedMessage(
               nextQueuedMessage,
-              receipt.value.detail ?? "The server rejected this prompt. Your draft is preserved.",
+              acceptance.detail ?? "The server rejected this prompt. Your draft is preserved.",
             );
           }
           // A missing receipt is not proof of nonacceptance: history may have

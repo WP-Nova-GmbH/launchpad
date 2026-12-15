@@ -8,6 +8,7 @@ import {
   archiveSelectedThreadEntries,
   buildBulkTitleRegenerationContextMenuItem,
   buildBulkUnpinContextMenuItem,
+  buildLegacyThreadContextMenuItems,
   buildMultiSelectThreadContextMenuItems,
   createThreadJumpHintVisibilityController,
   deleteSelectedThreadEntries,
@@ -294,6 +295,12 @@ describe("buildBulkTitleRegenerationContextMenuItem", () => {
 });
 
 describe("buildMultiSelectThreadContextMenuItems", () => {
+  it("keeps only Mark unread when the selection includes a read-only workflow result", () => {
+    expect(
+      buildMultiSelectThreadContextMenuItems({ count: 2, hasRunningThread: false, readOnly: true }),
+    ).toEqual([{ id: "mark-unread", label: "Mark unread (2)" }]);
+  });
+
   it("offers bulk archive with the selected count", () => {
     expect(
       buildMultiSelectThreadContextMenuItems({ count: 3, hasRunningThread: false }),
@@ -304,6 +311,32 @@ describe("buildMultiSelectThreadContextMenuItems", () => {
     expect(
       buildMultiSelectThreadContextMenuItems({ count: 2, hasRunningThread: true }),
     ).toContainEqual({ id: "archive", label: "Archive (2)", disabled: true });
+  });
+});
+
+describe("buildLegacyThreadContextMenuItems", () => {
+  it("keeps read-only actions on a saved result with a branch", () => {
+    expect(
+      buildLegacyThreadContextMenuItems({ readOnly: true, newThreadBranch: "run/result" }).map(
+        ({ id }) => id,
+      ),
+    ).toEqual(["mark-unread", "copy-path", "copy-thread-id"]);
+  });
+
+  it("retains regular thread actions for writable environments", () => {
+    expect(
+      buildLegacyThreadContextMenuItems({ readOnly: false, newThreadBranch: "feature" }).map(
+        ({ id }) => id,
+      ),
+    ).toEqual([
+      "new-thread-on-branch",
+      "rename",
+      "mark-unread",
+      "copy-path",
+      "copy-thread-id",
+      "project-settings",
+      "delete",
+    ]);
   });
 });
 
@@ -2224,6 +2257,27 @@ describe("getFallbackThreadIdAfterDelete", () => {
     });
 
     expect(fallbackThreadId).toBe(ThreadId.make("thread-next"));
+  });
+
+  it("skips workflow chats and falls back home when no regular chat remains", () => {
+    const projectId = ProjectId.make("project-1");
+    const deleted = makeThread({ id: ThreadId.make("thread-deleted"), projectId });
+    const ordinary = makeThread({
+      id: ThreadId.make("thread-ordinary"),
+      projectId,
+      createdAt: "2026-03-09T10:00:00.000Z",
+    });
+    const workflow = ["workflow:vm-job", "workflow:machine-job:agent"].map((id) =>
+      makeThread({ id: ThreadId.make(id), projectId, createdAt: "2026-03-09T11:00:00.000Z" }),
+    );
+    const options = { deletedThreadId: deleted.id, sortOrder: "created_at" } as const;
+
+    expect(
+      getFallbackThreadIdAfterDelete({ ...options, threads: [deleted, ordinary, ...workflow] }),
+    ).toBe(ordinary.id);
+    expect(
+      getFallbackThreadIdAfterDelete({ ...options, threads: [deleted, ...workflow] }),
+    ).toBeNull();
   });
 });
 describe("sortProjectsForSidebar", () => {

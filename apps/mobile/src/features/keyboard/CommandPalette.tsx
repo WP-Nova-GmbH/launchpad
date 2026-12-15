@@ -1,5 +1,6 @@
 import { useNavigation } from "@react-navigation/native";
 import type { EnvironmentThreadSearchMatch } from "@t3tools/client-runtime/state/thread-search";
+import { isRegularThreadListEntry } from "@t3tools/client-runtime/state/thread-sort";
 import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,7 +24,12 @@ import { SymbolView, type AppSymbolName } from "../../components/AppSymbol";
 import { cn } from "../../lib/cn";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { T3KeyboardCommands } from "../../native/T3KeyboardCommands";
-import { useProjects, useThreadShell, useThreadShells } from "../../state/entities";
+import {
+  useProjects,
+  useServerConfigs,
+  useThreadShell,
+  useThreadShells,
+} from "../../state/entities";
 import { useThreadSearch } from "../../state/queries";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -133,6 +139,7 @@ function PaletteRow(props: {
 /** Mounted only while open, so the app root does not subscribe to the full thread catalog. */
 export function CommandPalette(props: {
   readonly pathname: string;
+  readonly workspaceEnabled: boolean;
   readonly onClose: () => void;
   readonly onCommand: (command: HardwareKeyboardCommand) => void;
 }) {
@@ -141,6 +148,7 @@ export function CommandPalette(props: {
   const { selectThread } = useAdaptiveWorkspaceLayout();
   const runCommand = props.onCommand;
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
   const threads = useThreadShells();
   const activeThreadRef = useMemo(() => parseActiveThreadPath(props.pathname), [props.pathname]);
   const activeThread = useThreadShell(activeThreadRef);
@@ -157,9 +165,14 @@ export function CommandPalette(props: {
   const searchEnvironmentIds = useMemo(
     () =>
       environments
-        .filter((environment) => environment.connectionState === "connected")
+        .filter(
+          (environment) =>
+            environment.connectionState === "connected" &&
+            serverConfigs.get(environment.environmentId)?.environment.capabilities
+              .workflowVmResultReader !== true,
+        )
         .map((environment) => environment.environmentId),
-    [environments],
+    [environments, serverConfigs],
   );
   const search = useThreadSearch(searchEnvironmentIds, query.startsWith(">") ? "" : query);
   const matchedThreadKeys = useMemo(
@@ -248,13 +261,24 @@ export function CommandPalette(props: {
           }),
       },
     ];
+    actions.push({
+      key: "threadVms",
+      kind: "action",
+      title: "VM threads",
+      searchTerms: ["VM", "sandbox", "private", "saved", "restore", "reset", "create"],
+      run: () =>
+        navigation.navigate("SettingsSheet", {
+          screen: "SettingsContent",
+          params: { screen: "SettingsVmThreads" },
+        }),
+    });
     const projectByKey = new Map(
       projects.map((project) => [scopedProjectKey(project.environmentId, project.id), project]),
     );
     const activeProject = activeThread
       ? projectByKey.get(scopedProjectKey(activeThread.environmentId, activeThread.projectId))
       : null;
-    if (activeProject) {
+    if (activeProject && props.workspaceEnabled) {
       actions.unshift({
         key: "newThread",
         kind: "action",
@@ -279,33 +303,44 @@ export function CommandPalette(props: {
         ["copyThreadReference", "Copy PR link or thread ID", ["reference", "clipboard"]],
       ] as const;
       actions.push(
-        ...threadActions.map(([command, title, searchTerms]) => ({
-          key: command,
-          kind: "action" as const,
-          title,
-          searchTerms,
-          run: () => runCommand(command),
-        })),
+        ...threadActions
+          .filter(
+            ([command]) =>
+              props.workspaceEnabled || (command !== "files" && command !== "terminal"),
+          )
+          .map(([command, title, searchTerms]) => ({
+            key: command,
+            kind: "action" as const,
+            title,
+            searchTerms,
+            run: () => runCommand(command),
+          })),
       );
     }
-    const projectItems: CommandPaletteItem[] = projects.map((project) => ({
-      key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
-      kind: "project",
-      title: project.title,
-      detail: `New thread · ${savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId}`,
-      searchTerms: [project.workspaceRoot, "new thread", "project"],
-      run: () =>
-        navigation.navigate("NewTaskSheet", {
-          screen: "NewTaskDraft",
-          params: {
-            environmentId: project.environmentId,
-            projectId: project.id,
-            title: project.title,
-          },
-        }),
-    }));
+    const projectItems: CommandPaletteItem[] = projects
+      .filter(
+        (project) =>
+          serverConfigs.get(project.environmentId)?.environment.capabilities
+            .workflowVmResultReader !== true,
+      )
+      .map((project) => ({
+        key: `project:${scopedProjectKey(project.environmentId, project.id)}`,
+        kind: "project",
+        title: project.title,
+        detail: `New thread · ${savedConnectionsById[project.environmentId]?.environmentLabel ?? project.environmentId}`,
+        searchTerms: [project.workspaceRoot, "new thread", "project"],
+        run: () =>
+          navigation.navigate("NewTaskSheet", {
+            screen: "NewTaskDraft",
+            params: {
+              environmentId: project.environmentId,
+              projectId: project.id,
+              title: project.title,
+            },
+          }),
+      }));
     const threadItems: CommandPaletteItem[] = threads
-      .filter((thread) => thread.archivedAt === null)
+      .filter(isRegularThreadListEntry)
       .sort((left, right) =>
         (right.latestUserMessageAt ?? right.updatedAt).localeCompare(
           left.latestUserMessageAt ?? left.updatedAt,
@@ -331,6 +366,8 @@ export function CommandPalette(props: {
       });
     return [...actions, ...projectItems, ...threadItems];
   }, [
+    props.workspaceEnabled,
+    serverConfigs,
     activeThread,
     activeThreadRef,
     navigation,

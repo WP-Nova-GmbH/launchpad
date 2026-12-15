@@ -60,6 +60,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
     Schema.Literals(["unattempted", "legacy", "shared", "review-required"]),
   ),
   text: Schema.String,
+  organizationSkills: Schema.optional(Schema.Array(Schema.String)),
   context: Schema.optional(OrchestrationMessageContext),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
   modelSelection: Schema.optional(ModelSelection),
@@ -99,6 +100,7 @@ export interface QueuedThreadMessage {
   readonly sharedPreparation?: boolean;
   readonly submissionProtocol?: "unattempted" | "legacy" | "shared" | "review-required";
   readonly text: string;
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
   readonly modelSelection?: ModelSelectionType;

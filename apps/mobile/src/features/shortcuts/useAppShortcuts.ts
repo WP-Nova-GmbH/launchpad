@@ -12,6 +12,7 @@ import { useThreadShell } from "../../state/entities";
 import {
   activeThreadRef,
   buildShortcutActions,
+  filterRecentThreadShortcuts,
   shortcutHref,
   withRecentThreadShortcut,
 } from "./appShortcuts";
@@ -85,7 +86,7 @@ function useRecentThreadShortcutSync(state: NavigationState): void {
       .then((threads) => {
         if (!cancelled) {
           persistableRef.current = true;
-          setRecents(threads);
+          setRecents(filterRecentThreadShortcuts(threads));
         }
       })
       .catch((error) => {

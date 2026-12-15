@@ -3,8 +3,8 @@
 import type { QuitConfirmationMode, QuitShortcutHintEvent } from "@t3tools/contracts";
 
 // The quit accelerator is intercepted in before-input-event, which runs
-// before the native menu accelerator. Quitting from the application menu is
-// untouched and always quits immediately.
+// before the native menu accelerator. Quitting from the application menu
+// skips the keyboard confirmation gesture.
 export const QUIT_HOLD_DURATION_MS = 1200;
 export const QUIT_DOUBLE_PRESS_MS = 500;
 // "Still held" is proven by auto-repeat keydowns, not by the absence of a

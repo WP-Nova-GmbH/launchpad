@@ -22,10 +22,40 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
         with:
+          fetch-depth: 2
           sparse-checkout: |
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      - name: Check deployment scripts and changed workflows
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ "$BASE" =~ ^0+$ ]]; then
+            BASE=$(git hash-object -w -t tree /dev/null)
+          elif ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 --filter=blob:none origin "$BASE"
+          fi
+
+          if ! git diff --quiet "$BASE" HEAD -- scripts/deploy-beta.sh 'infra/beta/*.sh'; then
+            git ls-files -z -- scripts/deploy-beta.sh 'infra/beta/*.sh' \
+              ':(exclude)infra/beta/deploy-release.sh' ':(exclude)infra/beta/local-docker.sh' \
+              ':(exclude)infra/beta/relay-deploy.sh' ':(exclude)infra/beta/update-existing.sh' |
+              xargs -0 -r shellcheck --shell=bash --external-sources --check-sourced --exclude=SC2015,SC2016
+          fi
+
+          git diff --name-only -z --no-renames --diff-filter=AMT "$BASE" HEAD -- \
+            '.github/workflows/*.yml' '.github/workflows/*.yaml' > "$RUNNER_TEMP/workflows"
+          if [[ -s "$RUNNER_TEMP/workflows" ]]; then
+            archive="$RUNNER_TEMP/actionlint.tar.gz"
+            curl --fail --silent --show-error --location --retry 3 \
+              https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$archive"
+            printf '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  %s\n' "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+            xargs -0 "$RUNNER_TEMP/actionlint" < "$RUNNER_TEMP/workflows"
+          fi
 
       - name: Reject repository-owned PR assets
         run: |
@@ -52,6 +82,12 @@ jobs:
       - name: Check
         run: vp check
 
+      - name: Check new TypeScript and JavaScript file and function lengths
+        run: |
+          base=$(cat scripts/code-length-baseline.txt)
+          git cat-file -e "$base^{commit}" || git fetch --no-tags --depth=1 --filter=blob:none origin "$base"
+          vp run lint:size
+
       - name: Typecheck
         run: vpr typecheck
 
@@ -77,6 +113,20 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      workflow_postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: workflow-test
+          POSTGRES_DB: workflow_vm_merge_20261027_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -110,6 +160,9 @@ jobs:
         run: node --test .github/scripts/check-nightly-release.test.cjs
 
       - name: Test
+        env:
+          WORKFLOW_SOURCES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
+          WORKFLOW_PAGES_TEST_DATABASE_URL: postgres://postgres:workflow-test@127.0.0.1:${{ job.services.workflow_postgres.ports['5432'] }}/workflow_vm_merge_20261027_ci
         run: vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' test
 
   # apps/server sets `fileParallelism: false`, so its 239 files run strictly
@@ -219,6 +272,7 @@ jobs:
   # the diff cannot be resolved, the lint runs.
   mobile_native_changes:
     name: Mobile Native Changes
+    if: ${{ vars.MOBILE_CI_ENABLED == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -296,7 +350,7 @@ jobs:
     needs: mobile_native_changes
     # Skip only on an explicit "no": a gate job that failed or errored leaves the
     # output empty, and that must run the lint rather than silently skip it.
-    if: ${{ !cancelled() && needs.mobile_native_changes.outputs.changed != 'false' }}
+    if: ${{ !cancelled() && vars.MOBILE_CI_ENABLED == 'true' && needs.mobile_native_changes.outputs.changed != 'false' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:

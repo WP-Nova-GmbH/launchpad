@@ -31,8 +31,10 @@ export function LocalEnvironmentSetting() {
     setError(null);
     try {
       await setEnabled(!enabled);
+      setConfirmOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn't change this setting.");
+    } finally {
       setIsUpdating(false);
     }
   };

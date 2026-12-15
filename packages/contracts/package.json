@@ -7,6 +7,14 @@
   ],
   "type": "module",
   "exports": {
+    "./workflows": {
+      "types": "./src/workflows.ts",
+      "import": "./src/workflows.ts"
+    },
+    "./boards": {
+      "types": "./src/boards.ts",
+      "import": "./src/boards.ts"
+    },
     ".": {
       "types": "./src/index.ts",
       "import": "./src/index.ts"
@@ -18,6 +26,14 @@
     "./relay": {
       "types": "./src/relay.ts",
       "import": "./src/relay.ts"
+    },
+    "./threadTransfer": {
+      "types": "./src/threadTransfer.ts",
+      "import": "./src/threadTransfer.ts"
+    },
+    "./threadTransferFormat": {
+      "types": "./src/threadTransferFormat.ts",
+      "import": "./src/threadTransferFormat.ts"
     }
   },
   "scripts": {

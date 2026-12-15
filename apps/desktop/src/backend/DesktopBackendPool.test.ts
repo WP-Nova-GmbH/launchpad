@@ -95,6 +95,8 @@ function makePoolLayer(
           handleBackendReady: () => Effect.void,
           handleBackendNotReady: Effect.void,
           flushMainWindowBounds: Effect.void,
+          confirmQuit: Effect.die("unexpected quit confirmation"),
+          confirmRestart: () => Effect.die("unexpected restart confirmation"),
           prepareCaptureReveal: Effect.void,
           dispatchMenuAction: () => Effect.die("unexpected menu action"),
           dispatchSnapShotEvent: () => Effect.void,

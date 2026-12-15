@@ -3,6 +3,7 @@ import {
   AuthOrchestrationReadScope,
   AuthRelayReadScope,
   AuthRelayWriteScope,
+  ORCHESTRATION_WS_METHODS,
   WS_METHODS,
   WsRpcGroup,
 } from "@t3tools/contracts";
@@ -47,6 +48,12 @@ describe("RPC authorization scopes", () => {
     );
   });
 
+  it("requires operate permission to discover ignored environment file paths", () => {
+    expect(
+      requiredScopeForRpcMethod(ORCHESTRATION_WS_METHODS.getThreadVmMoveEnvironmentFiles),
+    ).toBe(AuthOrchestrationOperateScope);
+  });
+
   it("treats provider account login and logout as environment operations", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.serverAuthenticateProvider)).toBe(
       AuthOrchestrationOperateScope,
@@ -59,6 +66,9 @@ describe("RPC authorization scopes", () => {
   it("requires write access to import agent session history", () => {
     expect(requiredScopeForRpcMethod(WS_METHODS.agentSessionsScan)).toBe(
       AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.agentSessionsImportWithProgress)).toBe(
+      AuthOrchestrationOperateScope,
     );
     expect(requiredScopeForRpcMethod(WS_METHODS.agentSessionsImport)).toBe(
       AuthOrchestrationOperateScope,

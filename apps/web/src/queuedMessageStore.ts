@@ -1,3 +1,4 @@
+import { mergeOrganizationSkillSelections } from "@t3tools/client-runtime/organizationSkillMentions";
 import type { PreviewAnnotationPayload } from "@t3tools/contracts";
 import { create } from "zustand";
 
@@ -17,6 +18,7 @@ export interface QueuedComposerMessage {
   /** A queued prompt must never acquire a different account's personal connections. */
   ownerAccountId: string | null;
   prompt: string;
+  organizationSkills?: readonly string[] | undefined;
   images: ComposerImageAttachment[];
   files: ComposerFileAttachment[];
   terminalContexts: TerminalContextDraft[];
@@ -35,6 +37,23 @@ export interface QueuedComposerMessage {
    */
   holdUntilUserAction?: boolean;
   createdAt: string;
+}
+
+/** A restore is an edit. Keep whole messages available for manual send if they cannot fit together. */
+export function restoreQueuedSkillSelections(
+  threadKey: string,
+  current: readonly string[] | undefined,
+  messages: readonly QueuedComposerMessage[],
+) {
+  const combined = mergeOrganizationSkillSelections(
+    current,
+    ...messages.map((message) => message.organizationSkills),
+  );
+  if (!combined) {
+    const queue = useQueuedMessageStore.getState();
+    for (const message of [...messages].reverse()) queue.holdAtFront(threadKey, message);
+  }
+  return combined;
 }
 
 interface QueuedMessageStoreState {

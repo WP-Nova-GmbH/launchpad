@@ -1,3 +1,4 @@
+import { privateVmOptionDetail } from "@t3tools/client-runtime/relay/threadRunOn";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { ScaleIcon } from "lucide-react";
 import { memo, useMemo } from "react";
@@ -16,12 +17,47 @@ import {
 } from "./ui/select";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "./ui/tooltip";
 
+export const PRIVATE_VM_DRAFT_TARGET = "new-private-vm";
+const PRIVATE_VM_DRAFT_LABEL = "New private VM";
+
+export interface PrivateVmDraftOption {
+  readonly selected: boolean;
+  readonly sourceLabel: string;
+  readonly disabledReason: string | null;
+  readonly driver?: string | undefined;
+  readonly startBranch?: string | undefined;
+  readonly onSelect: () => void;
+  readonly onOpenChange?: ((open: boolean) => void) | undefined;
+}
+
+export const privateVmDraftLabel = (option: PrivateVmDraftOption) =>
+  option.startBranch ? `${PRIVATE_VM_DRAFT_LABEL} · ${option.startBranch}` : PRIVATE_VM_DRAFT_LABEL;
+
+export function PrivateVmDraftOptionContent({
+  sourceLabel,
+  disabledReason,
+  driver,
+}: Pick<PrivateVmDraftOption, "sourceLabel" | "disabledReason" | "driver">) {
+  return (
+    <span className="flex min-w-0 items-start gap-1.5">
+      <EnvironmentMachineIcon kind="cloud" className="mt-0.5 size-3" aria-hidden="true" />
+      <span className="min-w-0">
+        <span className="block">{PRIVATE_VM_DRAFT_LABEL}</span>
+        <span className="block max-w-56 whitespace-normal text-xs text-muted-foreground">
+          {disabledReason ?? privateVmOptionDetail(sourceLabel, driver)}
+        </span>
+      </span>
+    </span>
+  );
+}
+
 interface BranchToolbarEnvironmentSelectorProps {
   autoEnvironmentLabel?: string | undefined;
   onAutoEnvironment?: (() => void) | undefined;
   envLocked: boolean;
   environmentId: EnvironmentId;
   availableEnvironments: readonly EnvironmentOption[];
+  privateVmOption?: PrivateVmDraftOption | undefined;
   // Absent when there is only one environment to show: the indicator still
   // renders (as a static label) so remote projects are always identifiable.
   onEnvironmentChange?: (environmentId: EnvironmentId) => void;
@@ -34,11 +70,16 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   environmentId,
   availableEnvironments,
   onEnvironmentChange,
+  privateVmOption,
 }: BranchToolbarEnvironmentSelectorProps) {
   const composerFloatingLayerProps = useComposerMenuProps();
   const activeEnvironment = useMemo(() => {
     return availableEnvironments.find((env) => env.environmentId === environmentId) ?? null;
   }, [availableEnvironments, environmentId]);
+  const privateVmSelected = privateVmOption?.selected === true;
+  const currentLabel = privateVmSelected
+    ? privateVmDraftLabel(privateVmOption)
+    : (autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on");
 
   const environmentItems = useMemo(
     () => [
@@ -49,8 +90,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
         value: env.environmentId,
         label: env.label,
       })),
+      ...(privateVmOption
+        ? [{ value: PRIVATE_VM_DRAFT_TARGET, label: PRIVATE_VM_DRAFT_LABEL }]
+        : []),
     ],
-    [availableEnvironments, autoEnvironmentLabel, onAutoEnvironment],
+    [availableEnvironments, autoEnvironmentLabel, onAutoEnvironment, privateVmOption],
   );
 
   // The static label carries the xs control's height (h-7 sm:h-6) as well as
@@ -58,7 +102,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   // the glass seam joining it to the composer assumes a fixed strip height, so
   // a shorter label would drag the seam out of line whenever this label is the
   // only thing in the strip.
-  if (envLocked || onEnvironmentChange === undefined) {
+  if (envLocked || (!onEnvironmentChange && !privateVmOption)) {
     return (
       <Tooltip>
         <TooltipTrigger
@@ -67,7 +111,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
           data-composer-context-control
         >
           <EnvironmentMachineIcon
-            kind={activeEnvironment?.machine ?? "server"}
+            kind={privateVmSelected ? "cloud" : (activeEnvironment?.machine ?? "server")}
             className="size-3 shrink-0"
           />
           <span
@@ -78,11 +122,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
               data-composer-label-motion
               className="block w-full min-w-0 max-w-[240px] truncate transition-opacity duration-180 ease-drawer group-data-[compact]/composer-context:opacity-0 motion-reduce:transition-none"
             >
-              {activeEnvironment?.label ?? "Run on"}
+              {currentLabel}
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipPopup>{activeEnvironment?.label ?? "Run on"}</TooltipPopup>
+        <TooltipPopup>{currentLabel}</TooltipPopup>
       </Tooltip>
     );
   }
@@ -90,10 +134,19 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
   return (
     <Select
       modal={false}
-      value={autoEnvironmentLabel ? "auto" : environmentId}
-      onValueChange={(value) =>
-        value === "auto" ? onAutoEnvironment?.() : onEnvironmentChange(value as EnvironmentId)
+      onOpenChange={privateVmOption?.onOpenChange}
+      value={
+        privateVmSelected ? PRIVATE_VM_DRAFT_TARGET : autoEnvironmentLabel ? "auto" : environmentId
       }
+      onValueChange={(value) => {
+        if (value === PRIVATE_VM_DRAFT_TARGET) {
+          if (privateVmOption?.disabledReason === null) privateVmOption.onSelect();
+        } else if (value === "auto") {
+          onAutoEnvironment?.();
+        } else {
+          onEnvironmentChange?.(value as EnvironmentId);
+        }
+      }}
       items={environmentItems}
     >
       <Tooltip>
@@ -109,11 +162,11 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
             />
           }
         >
-          {autoEnvironmentLabel ? (
+          {!privateVmSelected && autoEnvironmentLabel ? (
             <ScaleIcon className="size-3 shrink-0" aria-hidden="true" />
           ) : (
             <EnvironmentMachineIcon
-              kind={activeEnvironment?.machine ?? "server"}
+              kind={privateVmSelected ? "cloud" : (activeEnvironment?.machine ?? "server")}
               className="size-3 shrink-0"
             />
           )}
@@ -129,7 +182,7 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
             </span>
           </span>
         </TooltipTrigger>
-        <TooltipPopup>{autoEnvironmentLabel ?? activeEnvironment?.label ?? "Run on"}</TooltipPopup>
+        <TooltipPopup>{currentLabel}</TooltipPopup>
       </Tooltip>
       <SelectPopup alignItemWithTrigger={false} {...composerFloatingLayerProps}>
         <SelectGroup>
@@ -148,13 +201,30 @@ export const BranchToolbarEnvironmentSelector = memo(function BranchToolbarEnvir
             </SelectItem>
           )}
           {availableEnvironments.map((env) => (
-            <SelectItem key={env.environmentId} value={env.environmentId}>
+            <SelectItem
+              key={env.environmentId}
+              value={env.environmentId}
+              disabled={!onEnvironmentChange}
+            >
               <span className="inline-flex items-center gap-1.5">
                 <EnvironmentMachineIcon kind={env.machine} className="size-3" />
                 {env.label}
               </span>
             </SelectItem>
           ))}
+          {privateVmOption && (
+            <SelectItem
+              value={PRIVATE_VM_DRAFT_TARGET}
+              label={PRIVATE_VM_DRAFT_LABEL}
+              disabled={privateVmOption.disabledReason !== null}
+              onClick={() => {
+                if (privateVmSelected && privateVmOption.disabledReason === null)
+                  privateVmOption.onSelect();
+              }}
+            >
+              <PrivateVmDraftOptionContent {...privateVmOption} />
+            </SelectItem>
+          )}
         </SelectGroup>
       </SelectPopup>
     </Select>

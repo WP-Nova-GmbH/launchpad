@@ -60,10 +60,7 @@ const unusedLifecycleRuntimeLayer = Layer.mergeAll(
       {} as DesktopEnvironment.DesktopEnvironment["Service"],
     ),
   ),
-  Layer.succeed(
-    DesktopWindow.DesktopWindow,
-    DesktopWindow.DesktopWindow.of({} as DesktopWindow.DesktopWindow["Service"]),
-  ),
+  Layer.mock(DesktopWindow.DesktopWindow, { confirmRestart: () => Effect.succeed(true) }),
   Layer.succeed(
     ElectronApp.ElectronApp,
     ElectronApp.ElectronApp.of({} as ElectronApp.ElectronApp["Service"]),

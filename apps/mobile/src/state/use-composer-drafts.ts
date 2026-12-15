@@ -1,3 +1,9 @@
+import {
+  mergeOrganizationSkillSelections,
+  skillDraftOverflowMessage,
+  remainingOrganizationSkills,
+  sameOrganizationSkills,
+} from "@t3tools/client-runtime/organizationSkillMentions";
 import { useAtomValue } from "@effect/atom-react";
 import {
   EnvironmentId as EnvironmentIdSchema,
@@ -322,6 +328,7 @@ export class ComposerDraftPersistenceError extends Schema.TaggedError<ComposerDr
 }
 
 export interface ComposerDraft {
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -345,6 +352,7 @@ export interface ComposerDraftProject {
 }
 
 export interface ComposerDraftContent {
+  readonly organizationSkills?: readonly string[] | undefined;
   readonly text: string;
   readonly context?: OrchestrationMessageContext;
   readonly attachments: ReadonlyArray<DraftComposerAttachment>;
@@ -384,6 +392,7 @@ const PersistedComposerContextSchema = Schema.Struct({
 });
 
 const ComposerDraftSchema = Schema.Struct({
+  organizationSkills: Schema.optional(Schema.Array(Schema.String)),
   text: Schema.String,
   context: Schema.optional(PersistedComposerContextSchema),
   attachments: Schema.Array(DraftComposerAttachmentSchema),
@@ -1251,12 +1260,28 @@ export function setStickyComposerModelSelection(modelSelection: ModelSelection):
   schedulePersistComposerState();
 }
 
-export function setComposerDraftText(draftKey: string, value: string): void {
+export function setComposerDraftText(
+  draftKey: string,
+  value: string,
+  skills?: readonly string[],
+): void {
   let removed: ReadonlyArray<DraftComposerAttachment> = [];
   updateComposerDrafts((current) => {
     const existing = normalizeDraft(current[draftKey]);
     const context = referencedComposerContext(value, existing.context);
-    const draft = withReferencedContextFiles(existing, value, context);
+    const organizationSkills = remainingOrganizationSkills(
+      value,
+      skills ?? existing.organizationSkills,
+      skills ? undefined : existing.text,
+    );
+    const draft = withReferencedContextFiles(
+      {
+        ...existing,
+        organizationSkills: organizationSkills.length ? organizationSkills : undefined,
+      },
+      value,
+      context,
+    );
     removed = existing.attachments.filter((attachment) => !draft.attachments.includes(attachment));
     return withComposerDraft(current, draftKey, draft);
   });
@@ -1485,6 +1510,7 @@ export function clearComposerDraftContentState(
   // discarded), so the project stamp goes too and an otherwise-empty new-task
   // draft leaves the store rather than lingering as a blank row.
   const {
+    organizationSkills: _organizationSkills,
     importedShareIds: _importedShareIds,
     context: _context,
     modelSelection,
@@ -1581,12 +1607,19 @@ export function mergeComposerDraftContentState(
     PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   );
   const text = mergeComposerDraftText(existing.text, content.text);
+  const selected = mergeOrganizationSkillSelections(
+    existing.organizationSkills,
+    content.organizationSkills,
+  );
+  if (!selected) throw new Error(skillDraftOverflowMessage);
+  const organizationSkills = remainingOrganizationSkills(text, selected);
   const context = mergeReferencedComposerContext(text, existing.context, content.context);
   const importedShareIds = content.sourceShareId
     ? [...(existing.importedShareIds ?? []), content.sourceShareId]
     : existing.importedShareIds;
   if (
     text === existing.text &&
+    sameOrganizationSkills(organizationSkills, existing.organizationSkills) &&
     attachments.length === existing.attachments.length &&
     content.context === undefined &&
     importedShareIds === existing.importedShareIds
@@ -1597,6 +1630,7 @@ export function mergeComposerDraftContentState(
     ...current,
     [draftKey]: {
       ...existing,
+      organizationSkills: organizationSkills.length ? organizationSkills : undefined,
       text,
       attachments,
       context,
@@ -1617,12 +1651,12 @@ export async function mergeComposerDraftContent(
   if (loadPromise !== null) {
     await loadPromise;
   }
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const next = mergeComposerDraftContentState(current, draftKey, content);
   if (persistTimer !== null) {
     clearTimeout(persistTimer);
     persistTimer = null;
   }
-  const current = appAtomRegistry.get(composerDraftsAtom);
-  const next = mergeComposerDraftContentState(current, draftKey, content);
   const currentAttachmentIds = new Set(
     normalizeDraft(current[draftKey]).attachments.map((attachment) => attachment.id),
   );
@@ -1672,6 +1706,7 @@ export async function restoreComposerDraftSnapshot(
 export function sameComposerDraftState(a: ComposerDraft, b: ComposerDraft): boolean {
   return (
     a.text === b.text &&
+    sameOrganizationSkills(a.organizationSkills, b.organizationSkills) &&
     a.attachments === b.attachments &&
     a.context === b.context &&
     a.importedShareIds === b.importedShareIds &&
@@ -1724,6 +1759,15 @@ export function undoComposerDraftMergeState(
   const draft = {
     ...existing,
     text,
+    ...(existing.organizationSkills?.length
+      ? {
+          organizationSkills: remainingOrganizationSkills(
+            text,
+            existing.organizationSkills,
+            existing.text,
+          ),
+        }
+      : {}),
     context: referencedComposerContext(text, existing.context),
     attachments: existing.attachments.filter(
       (attachment) => !insertedAttachmentIds.has(attachment.id),
@@ -1936,4 +1980,105 @@ export function useStickyComposerModelSelection(): ModelSelection | null {
     ensureComposerDraftsLoaded();
   }, []);
   return selection;
+}
+
+export interface MovedThreadDraftConflict {
+  readonly source: ComposerDraft;
+  readonly destination: ComposerDraft;
+}
+
+/** Transfer device-local composer ownership after a verified committed placement. */
+export async function handoffMovedThreadDraft(input: {
+  readonly sourceKey: string;
+  readonly destinationKey: string;
+  readonly stillCurrent: () => boolean;
+  readonly choice?: {
+    readonly use: "source" | "destination";
+    readonly conflict: MovedThreadDraftConflict;
+  };
+}): Promise<{ readonly conflict?: MovedThreadDraftConflict }> {
+  await waitForComposerDraftsLoaded();
+  if (!input.stillCurrent()) throw new Error("Your account or this thread’s location changed.");
+  const current = appAtomRegistry.get(composerDraftsAtom);
+  const source = current[input.sourceKey];
+  const destination = current[input.destinationKey];
+  if (!source || isEmptyDraft(source) || input.sourceKey === input.destinationKey) return {};
+  if (
+    input.choice &&
+    (input.choice.conflict.source !== source || input.choice.conflict.destination !== destination)
+  ) {
+    throw new Error("A draft changed while you were choosing. Check both drafts again.");
+  }
+  if (destination && !isEmptyDraft(destination) && !input.choice)
+    return { conflict: { source, destination } };
+  if (input.choice?.use === "destination") return {};
+  const moved: ComposerDraft = {
+    ...source,
+    attachments: source.attachments.map(stripAttachmentUploadReference),
+    ...(source.context
+      ? {
+          context: {
+            ...source.context,
+            records: source.context.records.map((record) =>
+              record.kind === "terminal" && "terminalId" in record && "terminalLabel" in record
+                ? {
+                    ...record,
+                    terminalId: `snapshot:${record.contextId}`,
+                    terminalLabel: `${record.terminalLabel.replace(/ \(snapshot\)$/, "")} (snapshot)`,
+                  }
+                : record,
+            ),
+          },
+        }
+      : {}),
+  };
+  const next = { ...current, [input.destinationKey]: moved };
+  // Keep both drafts in the first atomic snapshot. A chosen draft and its
+  // unselected counterpart must never rely on separate successful writes.
+  if (destination && !isEmptyDraft(destination)) next[input.sourceKey] = destination;
+  else delete next[input.sourceKey];
+  const sticky = appAtomRegistry.get(stickyComposerModelSelectionAtom);
+  const cloud = appAtomRegistry.get(composerCloudDraftsAtom);
+  await persistenceQueue.run(async () => {
+    const unchanged = () =>
+      input.stillCurrent() &&
+      appAtomRegistry.get(composerDraftsAtom) === current &&
+      appAtomRegistry.get(stickyComposerModelSelectionAtom) === sticky &&
+      appAtomRegistry.get(composerCloudDraftsAtom) === cloud;
+    let writeFailure: { readonly cause: unknown } | undefined;
+    try {
+      if (unchanged()) await writePersistedComposerState(next, sticky, cloud);
+    } catch (cause) {
+      writeFailure = { cause };
+    }
+    if (!unchanged()) {
+      // The file contains the whole document, so an edit in ANY composer,
+      // model selection or account archive must win over this snapshot.
+      try {
+        let saved = false;
+        while (!saved) {
+          const latest = appAtomRegistry.get(composerDraftsAtom);
+          const latestSticky = appAtomRegistry.get(stickyComposerModelSelectionAtom);
+          const latestCloud = appAtomRegistry.get(composerCloudDraftsAtom);
+          await writePersistedComposerState(latest, latestSticky, latestCloud);
+          saved =
+            appAtomRegistry.get(composerDraftsAtom) === latest &&
+            appAtomRegistry.get(stickyComposerModelSelectionAtom) === latestSticky &&
+            appAtomRegistry.get(composerCloudDraftsAtom) === latestCloud;
+        }
+      } catch (cause) {
+        persistRetryNeeded = true;
+        throw new Error(
+          "Your drafts changed during the move and could not be saved. They remain on this device; try again.",
+          { cause },
+        );
+      }
+      throw new Error(
+        "Your drafts, account or this thread’s location changed during the move. Your drafts are saved; try again.",
+      );
+    }
+    if (writeFailure) throw writeFailure.cause;
+    appAtomRegistry.set(composerDraftsAtom, next);
+  });
+  return {};
 }

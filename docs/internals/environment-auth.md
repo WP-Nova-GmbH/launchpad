@@ -60,6 +60,23 @@ back to the reusable credential. OAuth exchanges create ordinary local bearer
 or DPoP children with normal expiry and revocation. The reusable cookie expires
 after 30 days.
 
+## Workflow execution identity
+
+A workflow's saved origin identifies the board card visit that started it, or for a classic job
+its human submitter or automation handoff; human checkpoint and control requesters remain
+separate. The server accepts a board-origin job only with the relay's signed card VM binding. The
+binding must match the dispatch's job, organization, repository and project, and the receiving
+VM's environment, thread, allocation, generation and operation. The VM's installed or restored
+workflow state must belong to the same card. One card VM runs every stage's job, so the binding is
+checked against the card rather than the job that created the VM, and the proof's subject is the
+card's thread instead of `workflow:<jobId>`. The relay issues a binding only for a running,
+enrolled VM whose card matches the job's origin. A board job never inherits the Linear connection
+owner's account or grants general session access. The workflow reader barrier protects saved
+origins and message attribution from older executors. See
+[dispatch verification](../../apps/server/src/cloud/http.ts),
+[card bindings](../../apps/server/src/jobs/workflowCard.ts) and the relay's
+[VM binding](../../infra/relay/src/jobs/WorkflowVmBinding.ts).
+
 ## The environment is the filesystem boundary
 
 Organization machines retain this shared filesystem boundary under

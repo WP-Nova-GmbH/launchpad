@@ -22,6 +22,7 @@ import {
   resolveAttachmentPath,
 } from "../attachmentStore.ts";
 import { ServerConfig } from "../config.ts";
+import { OrganizationSkillDelivery } from "../relay/OrganizationSkillDelivery.ts";
 import { parseBase64DataUrl } from "../imageMime.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 
@@ -360,22 +361,44 @@ export const normalizeDispatchCommand = (
                 : record,
             ),
           };
+    const selectedSkills = canonicalCommand.message.organizationSkills;
+    const organizationSkillPaths = selectedSkills?.length
+      ? yield* (yield* OrganizationSkillDelivery)
+          .stage({
+            threadId: canonicalCommand.threadId,
+            passId: canonicalCommand.commandId,
+            names: selectedSkills,
+          })
+          .pipe(
+            Effect.tapError(() => removeClaimedAttachmentPaths(claimedAttachmentPaths)),
+            Effect.mapError(
+              (error) => new OrchestrationDispatchCommandError({ message: error.message }),
+            ),
+          )
+      : undefined;
+    // Rebuild client messages from public fields. Absolute skill paths come only from the executor.
     const normalizedFields = {
+      text: canonicalCommand.message.text,
       attachments: normalizedAttachments,
+      ...(organizationSkillPaths ? { organizationSkillPaths } : {}),
       ...(normalizedContext !== undefined ? { context: normalizedContext } : {}),
     };
     switch (canonicalCommand.type) {
       case "thread.turn.start":
         return {
           ...canonicalCommand,
-          message: { ...canonicalCommand.message, ...normalizedFields },
+          message: {
+            messageId: canonicalCommand.message.messageId,
+            role: canonicalCommand.message.role,
+            ...normalizedFields,
+          },
           issueTrackerAuthorizationId,
         } satisfies OrchestrationCommand;
       case "thread.prompt.enqueue":
         return {
           ...canonicalCommand,
           message: {
-            ...canonicalCommand.message,
+            messageId: canonicalCommand.message.messageId,
             ...normalizedFields,
             issueTrackerAuthorizationId,
           },
@@ -384,7 +407,6 @@ export const normalizeDispatchCommand = (
         return {
           ...canonicalCommand,
           message: {
-            ...canonicalCommand.message,
             ...normalizedFields,
             issueTrackerAuthorizationId,
           },

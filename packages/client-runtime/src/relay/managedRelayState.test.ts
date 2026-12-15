@@ -1,4 +1,4 @@
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import {
   RelayAuthInvalidError,
   type RelayClientDeviceRecord,
@@ -10,14 +10,23 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/unstable/reactivity";
 import { afterEach, vi } from "vite-plus/test";
 
 import { DPOP_UNKNOWN_HINT } from "./errorPresentation.ts";
+import type { ConnectionCatalogEntry } from "../connection/catalog.ts";
+import type { NetworkStatus } from "../connection/model.ts";
+import { EnvironmentRegistry } from "../connection/registry.ts";
+import { remoteHttpClientLayer } from "../rpc/http.ts";
 import * as ManagedRelay from "./managedRelay.ts";
+import * as ManagedRelayTenancy from "./managedRelayTenancy.ts";
 import {
+  createManagedRelayOrganizationCatalogQueryManager,
   createManagedRelayQueryManager,
+  createOrganizationSkillSuggestions,
   createManagedRelaySession,
+  createThreadVmRepositoryEligibility,
   deregisterManagedRelayEnvironment,
   managedRelayAccountChanges,
   type ManagedRelayQueryEvent,
@@ -64,6 +73,7 @@ function resetRegistry() {
   registry.dispose();
   registry = AtomRegistry.make();
 }
+afterEach(resetRegistry);
 
 function createClient(overrides?: Partial<ManagedRelay.ManagedRelayClient["Service"]>) {
   return ManagedRelay.ManagedRelayClient.of({
@@ -109,6 +119,176 @@ function setSession() {
   });
 }
 
+it.effect("uses the exact authorized placement for an enrolled thread’s VM eligibility", () =>
+  Effect.gen(function* () {
+    const localRegistry = AtomRegistry.make();
+    yield* Effect.addFinalizer(() => Effect.sync(() => localRegistry.dispose()));
+    setManagedRelaySession(localRegistry, {
+      accountId: "account-1",
+      readClerkToken: () => Promise.resolve("clerk-token"),
+    });
+    const relayUrl = "https://relay.example.test";
+    const threadId = ThreadId.make("thread-1");
+    const environmentId = EnvironmentId.make("environment-1");
+    const projectId = ProjectId.make("project-1");
+    const runtime = Atom.runtime(
+      Layer.merge(
+        Layer.mock(EnvironmentRegistry)({
+          entries: yield* SubscriptionRef.make<ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>>(
+            new Map(),
+          ),
+          networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
+        }),
+        ManagedRelayTenancy.layer({ relayUrl }).pipe(
+          Layer.provide(
+            remoteHttpClientLayer(async (input, init) => {
+              const request = new Request(input, init);
+              expect(new URL(request.url).origin).toBe(relayUrl);
+              expect(new URL(request.url).pathname).toBe("/v1/threads/thread-1/placement");
+              return Response.json({
+                threadId,
+                environmentId,
+                projectId,
+                repositoryId: "worktree-repo",
+                organizationId: "organization-1",
+                ownerUserId: "account-1",
+                generation: 2,
+                operationId: null,
+              });
+            }),
+          ),
+        ),
+      ),
+    );
+    const eligibility = createThreadVmRepositoryEligibility(runtime);
+    const source = {
+      accountId: "account-1",
+      environmentId,
+      threadId,
+      projectId,
+      checkoutPath: "/project",
+      binding: { relayUrl: "https://source-transport.example.test", generation: 2 },
+    };
+    expect(yield* AtomRegistry.getResult(localRegistry, eligibility(source))).toBe(true);
+    expect(
+      yield* AtomRegistry.getResult(
+        localRegistry,
+        eligibility({
+          ...source,
+          binding: { relayUrl, generation: 1 },
+        }),
+      ),
+    ).toBe(false);
+  }),
+);
+
+it.effect("reads only skill metadata for the workflow's account and organization", () =>
+  Effect.gen(function* () {
+    setSession();
+    let skillReads = 0;
+    const runtime = Atom.runtime(
+      ManagedRelayTenancy.layer({ relayUrl: "https://relay.example.test" }).pipe(
+        Layer.provide(
+          remoteHttpClientLayer(async (input, init) => {
+            switch (new URL(new Request(input, init).url).pathname) {
+              case "/v1/organization":
+                return Response.json({
+                  organization: { organizationId: "alpha", name: "Alpha", createdAt: "2026-06-01" },
+                  userId: "account-1",
+                  role: "admin",
+                  joinedAt: "2026-06-01",
+                });
+              case "/v1/organization/skills":
+                skillReads += 1;
+                return Response.json({
+                  skills: [
+                    {
+                      name: "review",
+                      description: "Inspect changes",
+                      filePaths: ["SKILL.md"],
+                      version: "version",
+                      updatedByUserId: "admin",
+                      createdAt: "2026-06-01",
+                      updatedAt: "2026-06-01",
+                    },
+                  ],
+                });
+              default:
+                throw new Error("Unexpected relay request");
+            }
+          }),
+        ),
+      ),
+    );
+    const list = createOrganizationSkillSuggestions(runtime);
+    expect(yield* AtomRegistry.getResult(registry, list("account-1", "alpha"))).toEqual([
+      { name: "review", description: "Inspect changes" },
+    ]);
+    expect(
+      (yield* Effect.result(AtomRegistry.getResult(registry, list("account-1", "beta"))))._tag,
+    ).toBe("Failure");
+    expect(
+      (yield* Effect.result(AtomRegistry.getResult(registry, list("account-2", "alpha"))))._tag,
+    ).toBe("Failure");
+    expect(skillReads).toBe(1);
+  }),
+);
+it.effect("keeps workflow repositories usable when only the machine catalog fails", () =>
+  Effect.gen(function* () {
+    setSession();
+    const membership = {
+      organization: { organizationId: "org-1", name: "Example", createdAt: "2026-06-01" },
+      userId: "account-1",
+      role: "admin",
+      joinedAt: "2026-06-01",
+    };
+    let failRepositories = false;
+    const runtime = Atom.runtime(
+      ManagedRelayTenancy.layer({ relayUrl: "https://relay.example.test" }).pipe(
+        Layer.provide(
+          remoteHttpClientLayer(async (input, init) => {
+            switch (new URL(new Request(input, init).url).pathname) {
+              case "/v1/organization":
+                return Response.json(membership);
+              case "/v1/repositories":
+                return failRepositories
+                  ? new Response(null, { status: 403 })
+                  : Response.json({ repositories: [] });
+              case "/v1/organization/projects":
+                return new Response(null, { status: 503 });
+              default:
+                throw new Error("Unexpected relay request");
+            }
+          }),
+        ),
+      ),
+    );
+    const workflows = createManagedRelayOrganizationCatalogQueryManager(runtime, {
+      allowMissingProjects: true,
+    });
+    const strict = createManagedRelayOrganizationCatalogQueryManager(runtime);
+    expect(yield* AtomRegistry.getResult(registry, workflows.catalogAtom("account-1"))).toEqual({
+      membership,
+      repositories: [],
+      projects: [],
+      projectsUnavailable: true,
+    });
+    expect(
+      (yield* Effect.result(AtomRegistry.getResult(registry, strict.catalogAtom("account-1"))))
+        ._tag,
+    ).toBe("Failure");
+    failRepositories = true;
+    workflows.refresh(registry, "account-1");
+    expect(
+      (yield* Effect.result(
+        AtomRegistry.getResult(registry, workflows.catalogAtom("account-1"), {
+          suspendOnWaiting: true,
+        }),
+      ))._tag,
+    ).toBe("Failure");
+  }),
+);
+
 function clerkToken(expiresAtSeconds: number): string {
   const encode = (value: unknown) =>
     btoa(JSON.stringify(value)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/u, "");
@@ -116,8 +296,6 @@ function clerkToken(expiresAtSeconds: number): string {
 }
 
 describe("createManagedRelayQueryManager", () => {
-  afterEach(resetRegistry);
-
   it.effect("deregisters an environment through the current Clerk session", () =>
     Effect.gen(function* () {
       const unlinkEnvironment = vi.fn(() => Effect.succeed({ ok: true }));

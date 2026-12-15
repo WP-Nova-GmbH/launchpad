@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/state/attachments";
 
 import type { ComposerFileAttachment, ComposerImageAttachment } from "../../composerDraftStore";
+import type { AttachmentUploadState } from "../../lib/attachmentUploadState";
 import { isHeicImageFile } from "../../lib/imageCompression";
 import { isVideoAttachment } from "../../types";
 
@@ -88,15 +89,23 @@ export function isPreviewableComposerVideo(
   );
 }
 
-/** Non-media files without an inline reference still need the legacy attachment row. */
+/** Use the attachment tray for files without a chip and to offer a retry after recovery fails. */
 export function composerOtherFilesForPresentation(
   files: ReadonlyArray<ComposerFileAttachment>,
   environmentId: EnvironmentId,
   inlineFileIds: ReadonlySet<string>,
+  uploadsByImageId: Readonly<Record<string, AttachmentUploadState>> = {},
 ): ComposerFileAttachment[] {
-  return files.filter(
-    (file) => !isPreviewableComposerVideo(file, environmentId) && !inlineFileIds.has(file.id),
-  );
+  return files.filter((file) => {
+    const upload = uploadsByImageId[file.id];
+    return (
+      !isPreviewableComposerVideo(file, environmentId) &&
+      (!inlineFileIds.has(file.id) ||
+        (file.recoveryUpload &&
+          upload?.status === "failed" &&
+          upload.environmentId === environmentId))
+    );
+  });
 }
 
 /** Byte limit for adding a generic file to the local composer draft. */
@@ -145,7 +154,11 @@ export function attachmentsToReleaseOnUploadCapabilityLoss(
   attachments: ReadonlyArray<ComposerImageAttachment | ComposerFileAttachment>,
 ): Array<ComposerImageAttachment | ComposerFileAttachment> {
   return attachments.filter(
-    (attachment) => !(attachment.type === "file" && attachment.uploadedAttachmentId !== undefined),
+    (attachment) =>
+      !(
+        attachment.type === "file" &&
+        (attachment.uploadedAttachmentId || attachment.recoveryUpload)
+      ),
   );
 }
 

@@ -1,3 +1,11 @@
+import {
+  canSelectOrganizationSkill,
+  organizationSkillLimitMessage,
+  supportsOrganizationSkillProvider,
+  matchOrganizationSkills,
+  organizationSkillTrigger,
+} from "@t3tools/client-runtime/organizationSkillMentions";
+import { useOrganizationSkillSuggestions } from "../../state/use-organization-skill-suggestions";
 import type {
   EnvironmentId,
   ProjectId,
@@ -11,8 +19,10 @@ import { pullRequestComposerContext } from "../../lib/composerContext";
 import { uuidv4 } from "../../lib/uuid";
 import {
   getComposerDraftSnapshot,
+  useComposerDraft,
   readComposerDraftSelection,
   setComposerDraftContext,
+  setComposerDraftText,
 } from "../../state/use-composer-drafts";
 import { USAGE_LIMITS_COMMAND } from "@t3tools/shared/usageLimits";
 import {
@@ -56,6 +66,7 @@ export function buildComposerSlashCommandItems(input: {
   readonly hasCompactableConversation?: boolean;
   /** Whether T3 itself offers /usage-limits for the selected provider. */
   readonly offersUsageLimits?: boolean;
+
   readonly allowInteractionMode: boolean;
   readonly selectedProviderStatus: Pick<
     ServerProvider,
@@ -146,6 +157,8 @@ export function resolveComposerCommandSelection(input: {
   let replacement = "";
   if (item.type === "path") {
     replacement = `${serializeComposerFileLink(item.path)} `;
+  } else if (item.type === "organization-skill") {
+    replacement = `$org:${item.name} `;
   } else if (item.type === "skill") {
     replacement = `$${item.skill.name} `;
   } else if (item.type === "slash-command") {
@@ -171,6 +184,7 @@ export function useComposerCommandMenu({
   hasThread,
   hasCompactableConversation,
   offersUsageLimits = false,
+  privateVmSkills = false,
   enabled = true,
   onChangeDraftMessage,
   onUpdateInteractionMode,
@@ -187,6 +201,7 @@ export function useComposerCommandMenu({
   readonly hasCompactableConversation: boolean;
   /** Whether T3 itself offers /usage-limits for the selected provider. */
   readonly offersUsageLimits?: boolean;
+  readonly privateVmSkills?: boolean;
   readonly enabled?: boolean;
   readonly onChangeDraftMessage: (value: string) => void;
   readonly onUpdateInteractionMode?: (mode: ProviderInteractionMode) => void;
@@ -294,8 +309,11 @@ export function useComposerCommandMenu({
     if (!enabled || selection.start !== selection.end) {
       return null;
     }
-    return detectComposerTrigger(draftMessage, selection.end);
-  }, [draftMessage, enabled, selection]);
+    const found = detectComposerTrigger(draftMessage, selection.end);
+    const inline =
+      privateVmSkills && !found ? organizationSkillTrigger(draftMessage, selection.end) : null;
+    return inline ? { kind: "slash-command" as const, ...inline } : found;
+  }, [privateVmSkills, draftMessage, enabled, selection]);
   const pathSearch = useComposerPathSearch({
     environmentId,
     cwd: trigger?.kind === "path" ? projectCwd : null,
@@ -308,6 +326,14 @@ export function useComposerCommandMenu({
     query: trigger?.kind === "pull-request" ? trigger.query : null,
   });
 
+  const orgSkillPicker =
+    privateVmSkills && supportsOrganizationSkillProvider(selectedProviderStatus?.driver);
+  const selectedOrgSkills = useComposerDraft(
+    orgSkillPicker ? (ownerKey ?? null) : null,
+  ).organizationSkills;
+  const organizationSkillCatalog = useOrganizationSkillSuggestions(
+    orgSkillPicker && trigger?.kind === "slash-command",
+  );
   const items = useMemo<ComposerCommandItem[]>(() => {
     if (!trigger) return [];
 
@@ -360,7 +386,16 @@ export function useComposerCommandMenu({
           description: skill.shortDescription ?? skill.description ?? "",
         }));
 
-      return [...commandItems, ...skillItems];
+      const orgItems = orgSkillPicker
+        ? matchOrganizationSkills(organizationSkillCatalog.data ?? [], q).map((skill) => ({
+            id: `organization-skill:${skill.name}`,
+            type: "organization-skill" as const,
+            name: skill.name,
+            label: `/${skill.name}`,
+            description: `Organization · ${selectedOrgSkills?.includes(skill.name) ? "Already selected" : skill.description}`,
+          }))
+        : [];
+      return [...orgItems, ...commandItems, ...skillItems];
     }
 
     if (trigger.kind === "skill") {
@@ -462,6 +497,9 @@ export function useComposerCommandMenu({
 
     return [];
   }, [
+    orgSkillPicker,
+    selectedOrgSkills,
+    organizationSkillCatalog.data,
     hasThread,
     hasCompactableConversation,
     onUpdateInteractionMode,
@@ -523,6 +561,26 @@ export function useComposerCommandMenu({
         return;
       }
 
+      if (
+        item.type === "organization-skill" &&
+        (!privateVmSkills || !ownerKey || !items.some((entry) => entry.id === item.id))
+      )
+        return;
+      if (
+        item.type === "organization-skill" &&
+        ownerKey &&
+        !canSelectOrganizationSkill(
+          item.name,
+          getComposerDraftSnapshot(ownerKey).organizationSkills,
+        )
+      ) {
+        Alert.alert(
+          getComposerDraftSnapshot(ownerKey).organizationSkills?.includes(item.name)
+            ? "This skill is already selected."
+            : organizationSkillLimitMessage,
+        );
+        return;
+      }
       const result = resolveComposerCommandSelection({
         draftMessage,
         trigger,
@@ -533,11 +591,16 @@ export function useComposerCommandMenu({
       });
       setSelection({ start: result.cursor, end: result.cursor });
       onChangeDraftMessage(result.text);
+      if (item.type === "organization-skill" && ownerKey) {
+        const selected = getComposerDraftSnapshot(ownerKey).organizationSkills ?? [];
+        setComposerDraftText(ownerKey, result.text, [...new Set([...selected, item.name])].sort());
+      }
       if (result.interactionMode !== null) {
         onUpdateInteractionMode?.(result.interactionMode);
       }
     },
     [
+      privateVmSkills,
       draftMessage,
       ownerKey,
       items,

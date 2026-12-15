@@ -1,4 +1,5 @@
 import {
+  admittedMessageContext,
   EventId,
   MAX_SCRIPT_ID_LENGTH,
   SCRIPT_RUN_COMMAND_PATTERN,
@@ -213,10 +214,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
   command,
   readModel,
   userInputActivity,
+  allowFailedPreparationArchive = false,
 }: {
   readonly command: OrchestrationCommand;
   readonly readModel: OrchestrationReadModel;
   readonly userInputActivity?: OrchestrationThreadActivity;
+  readonly allowFailedPreparationArchive?: boolean;
 }): Effect.fn.Return<
   DecideOrchestrationCommandResult,
   OrchestrationCommandRejection | PlatformError.PlatformError,
@@ -321,7 +324,12 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         thread.promptQueue.handoff !== null ||
         thread.promptQueue.awaitingTurnId !== null ||
         (thread.promptQueue.preparation !== undefined &&
-          (thread.promptQueue.preparation.state !== "ready" ||
+          ((thread.promptQueue.preparation.state !== "ready" &&
+            !(
+              command.type === "thread.archive" &&
+              allowFailedPreparationArchive &&
+              thread.promptQueue.preparation.state === "failed"
+            )) ||
             !thread.promptQueue.preparation.settled)))
     ) {
       return yield* new OrchestrationCommandInvariantError({
@@ -331,13 +339,27 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
     }
   }
   switch (command.type) {
+    case "thread.move.withdraw":
+      yield* requireThread({ readModel, command, threadId: command.threadId });
+      return yield* new OrchestrationCommandInvariantError({
+        commandType: command.type,
+        detail: "The move was cancelled before it was queued.",
+      });
     case "thread.preparation.update":
     case "thread.preparation.retry":
+    case "thread.move.claim":
+    case "thread.move.progress":
+    case "thread.move.finish":
+    case "thread.move.enqueue":
+    case "thread.move.edit":
+    case "thread.move.cancel":
+    case "thread.queue.reorder":
     case "thread.prompt.enqueue":
     case "thread.prompt.edit":
     case "thread.prompt.remove":
     case "thread.prompt.steer":
     case "thread.prompt.claim":
+    case "thread.prompt.reject":
     case "thread.prompt.admit":
     case "thread.prompt.release":
     case "thread.prompt.unknown":
@@ -1618,6 +1640,10 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           message.role === "user" &&
           message.turnId === null,
       );
+      const context = admittedMessageContext(
+        command.message.context,
+        command.message.organizationSkillPaths,
+      );
       const userMessageEvent: Omit<OrchestrationEvent, "sequence"> | null = persistedUserMessage
         ? null
         : {
@@ -1634,12 +1660,13 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
               role: "user",
               text: command.message.text,
               attachments: command.message.attachments,
-              ...(command.message.context !== undefined
-                ? { context: command.message.context }
-                : {}),
+              ...(context ? { context } : {}),
               turnId: null,
               streaming: false,
               ...(command.author !== undefined ? { author: command.author } : {}),
+              ...(command.workflowOrigin !== undefined
+                ? { workflowOrigin: command.workflowOrigin }
+                : {}),
               createdAt: command.createdAt,
               updatedAt: command.createdAt,
             },
@@ -1655,6 +1682,9 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
         type: "thread.turn-start-requested",
         payload: {
           issueTrackerAuthorizationId: command.issueTrackerAuthorizationId,
+          ...(command.message.organizationSkillPaths !== undefined
+            ? { organizationSkillPaths: command.message.organizationSkillPaths }
+            : {}),
           threadId: command.threadId,
           messageId: command.message.messageId,
           ...(command.modelSelection !== undefined
@@ -1744,6 +1774,7 @@ export const decideOrchestrationCommand = Effect.fn("decideOrchestrationCommand"
           messageId: command.message.messageId,
           role: "user",
           ...(command.author ? { author: command.author } : {}),
+          ...(command.workflowOrigin ? { workflowOrigin: command.workflowOrigin } : {}),
           text: command.message.text,
           attachments: command.message.attachments,
           ...(command.message.context !== undefined ? { context: command.message.context } : {}),
