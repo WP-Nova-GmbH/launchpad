@@ -81,14 +81,14 @@ and keeps superseded findings out.
 A card's VM is created when its first stage with steps starts and runs every later stage's
 conversation in turn. It pauses whenever nothing runs on it, including while the card waits in a
 holding stage, waits for a person or is stopped, so it does not count against the allowance. It is
-deleted after confirmed cleanup when the card closes. The card's base commit is fixed when its VM
-is created.
+deleted after confirmed cleanup when the card closes or a person resets it. The card's base commit
+is fixed when its VM is created.
 
-A person can reset an open card to start it over, for example after its stages' workflows
-changed. The card returns to the landing stage, its old VM is deleted once its jobs have settled,
-and its next stage creates a VM from the current base branch without the earlier result. Notes and
-agent send-backs from before the reset no longer count. The card keeps its history, branch and
-pull request; the next push commits the new workspace on top of the branch.
+A reset starts an open card over, for example after its stages' workflows changed. The card
+returns to the landing stage, and its next stage creates a VM from the current base branch without
+the earlier result. Notes and agent send-backs from before the reset no longer count. The card
+keeps its history, branch and pull request; every card VM fetches the branch's pushed head, so the
+next push commits the new workspace on top of it.
 
 Setup, not the agent, dominates a stage's start: cloning, installing dependencies and building.
 A VM per stage would repeat that work and would need code handed over between stages, either by
@@ -104,8 +104,8 @@ conversations are shared threads of the repository
 ([ADR-0020](./0020-thread-visibility-is-independent-of-vm-placement.md)).
 
 The card's VM replaces the workflow VM follow-up window and Continue in VM: its conversations can
-be continued from the card until the card closes. In return, a paused card VM keeps its disk for
-as long as the card stays open, and a long-lived card drifts from the base branch like any branch.
+be continued from the card until the card closes or is reset. In return, a paused card VM keeps
+its disk until then, and a long-lived card drifts from the base branch like any branch.
 
 ## Migration
 

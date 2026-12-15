@@ -70,10 +70,10 @@ pays for a fresh clone and a cold re-reading of the codebase on every round of r
 discards reasoning the agent already did.
 
 **The card's VM, not an executor, holds the work item.** It pauses whenever nothing runs on it and
-keeps its disk while the card stays open. A lost VM is rebuilt from its latest
-[VM backup](./0018-thread-vm-restoration-preserves-the-disk.md) where one exists, and otherwise
-from the card's base commit with its latest saved result applied, so continuation no longer
-depends on one machine staying available.
+keeps its disk while the card stays open, until a person resets the card. A lost VM is rebuilt
+from its latest [VM backup](./0018-thread-vm-restoration-preserves-the-disk.md) where one exists,
+and otherwise from the card's base commit with its latest saved result applied, so continuation no
+longer depends on one machine staying available.
 
 Forking a work item's thread is wanted and deferred. A person can reset a board card to start it
 clean ([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)).
@@ -81,9 +81,9 @@ clean ([ADR-0024](./0024-boards-move-linear-issues-through-stages.md)).
 ## Consequences
 
 - **Continuation lasts while the card is open.** The card's VM is deleted after confirmed cleanup
-  when the card closes, and a long-lived card drifts from the base branch like any branch. Its
-  conversations and saved results stay readable after the VM is gone. A reopened card rebuilds its
-  VM and continues the same work item.
+  when the card closes or is reset, and a long-lived card drifts from the base branch like any
+  branch. Its conversations and saved results stay readable after the VM is gone. A reopened card
+  rebuilds its VM and continues the same work item.
 - **Automation connections are reusable, with explicit repository authorization.** Connect an
   external workspace or site once for automation, then allow selected repositories to use it.
   This avoids repeated setup for repositories sharing an issue tracker without silently sharing
