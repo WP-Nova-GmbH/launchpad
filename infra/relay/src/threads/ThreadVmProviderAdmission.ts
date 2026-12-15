@@ -4,7 +4,7 @@ import { ClaudeVmGatewayError } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { tenancyNotFound } from "../http/tenancyErrors.ts";
+import { tenancyConflict } from "../http/tenancyErrors.ts";
 import { claudeVmGatewayReady } from "../jobs/WorkflowVmClaude.ts";
 import {
   makeThreadVmCodexAuthStore,
@@ -41,7 +41,7 @@ export const requireVmProviderAdmission = Effect.fn("relay.thread_vm.provider_ad
     const instance = yield* threadVmProviderInstance(sql, identity.threadId);
     if (instance === "codex")
       return yield* makeThreadVmCodexAuthStore(sql).requireAcknowledged(identity);
-    if (instance !== "claudeAgent") return yield* tenancyNotFound("thread_not_found");
+    if (instance !== "claudeAgent") return yield* tenancyConflict("thread_vm_provider_unsupported");
     if (!(yield* claudeVmGatewayReady(sql, identity.organizationId, true)))
       return yield* new ClaudeVmGatewayError({ reason: "not_connected" });
   },

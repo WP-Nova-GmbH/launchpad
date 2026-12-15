@@ -1,0 +1,1 @@
+ALTER TABLE "relay_thread_vm_provisions" ADD COLUMN "ingress_recovery_dispatched_at" timestamp with time zone;

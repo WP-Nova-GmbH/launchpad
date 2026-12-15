@@ -264,6 +264,19 @@ describe.skipIf(!databaseUrl)("VM provider admission (PostgreSQL)", () => {
     );
 
   for (const [name, gate] of gates)
+    it.effect(`refuses a provider that cannot run in a VM at ${name} as unsupported`, () =>
+      withGuest((db) =>
+        Effect.gen(function* () {
+          const { pass } = yield* gate(db, { instanceId: "cursor", model: "composer-2" });
+          expect(yield* refusal(pass)).toMatchObject({
+            _tag: "RelayTenancyConflictError",
+            reason: "thread_vm_provider_unsupported",
+          });
+        }),
+      ),
+    );
+
+  for (const [name, gate] of gates)
     it.effect(`keeps Codex admission at ${name} independent of the Claude gateway`, () =>
       withGuest((db) =>
         Effect.gen(function* () {

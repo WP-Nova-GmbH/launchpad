@@ -1,5 +1,5 @@
 import { compareSemverVersions, parseSemver } from "@t3tools/shared/semver";
-import { Sandbox, SandboxNotFoundError, type SandboxInfo } from "e2b";
+import { Sandbox, SandboxError, SandboxNotFoundError, type SandboxInfo } from "e2b";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -92,8 +92,13 @@ export class ThreadVmComputeError extends Schema.TaggedError<ThreadVmComputeErro
     createRejectionReason: Schema.optionalKey(Schema.Literal("memory_unavailable")),
     connectUncertain: Schema.optional(Schema.Boolean),
     runnerBuildMismatch: Schema.optionalKey(Schema.Literal(true)),
+    status: Schema.optionalKey(Schema.Number),
   },
 ) {}
+const httpStatus = (error: unknown) =>
+  error instanceof SandboxError && error.statusCode !== undefined
+    ? { status: error.statusCode }
+    : {};
 
 export interface ThreadVmCreateInput {
   readonly allocationId: string;
@@ -152,6 +157,10 @@ const decodePauseDetails = Schema.decodeUnknownSync(
     }),
   ),
 );
+const supportedEnvd = (version: string) => {
+  const release = version.replace(/\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/u, "");
+  return parseSemver(release) !== null && compareSemverVersions(release, "0.1.0") >= 0;
+};
 const guestMemoryRefusal =
   /^Failed to place sandbox: this node cannot map [1-9][0-9]* MiB of guest memory: its memory pool is too small or in use by running sandboxes$/u;
 
@@ -202,10 +211,11 @@ export const makeE2BThreadVmCompute = (
         )
       : Effect.tryPromise({
           try: run,
-          catch: () =>
+          catch: (error) =>
             new ThreadVmComputeError({
               operation,
               message: `E2B ${operation} failed. Reconcile the operation before retrying.`,
+              ...httpStatus(error),
             }),
         });
 
@@ -234,6 +244,7 @@ export const makeE2BThreadVmCompute = (
     // Only this execution's original POST can prove rejection. SDK errors can
     // also come from response decoding or follow-up requests after allocation.
     let rejection: "rejected" | "memory_unavailable" | undefined;
+    let status: number | undefined;
     return yield* Effect.tryPromise({
       try: async (signal) => {
         const response = await transport(`${settings.apiUrl.replace(/\/$/u, "")}/v2/sandboxes`, {
@@ -261,6 +272,7 @@ export const makeE2BThreadVmCompute = (
           }),
         });
         if (!response.ok) {
+          status = response.status;
           if (response.status === 500) {
             // Pinned E2B reports this FailedPrecondition only after tearing down the failed boot.
             const body = await readBoundedResponse(response, 2048);
@@ -273,12 +285,7 @@ export const makeE2BThreadVmCompute = (
           throw new Error("Native create failed");
         }
         const sandbox = decodeCreated(await response.json());
-        const envdVersion = sandbox.envdVersion.replace(
-          /\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*$/u,
-          "",
-        );
-        if (parseSemver(envdVersion) === null || compareSemverVersions(envdVersion, "0.1.0") < 0)
-          throw new Error("Unsupported envd version");
+        if (!supportedEnvd(sandbox.envdVersion)) throw new Error("Unsupported envd version");
         return {
           sandboxId: sandbox.sandboxID,
           ...(sandbox.trafficAccessToken?.trim()
@@ -295,6 +302,7 @@ export const makeE2BThreadVmCompute = (
               : "E2B create failed. Reconcile the operation before retrying.",
           ...(rejection ? { createRejected: true } : {}),
           ...(rejection === "memory_unavailable" ? { createRejectionReason: rejection } : {}),
+          ...(status === undefined ? {} : { status }),
         }),
     });
   });
@@ -356,6 +364,7 @@ export const makeE2BThreadVmCompute = (
               info.lifecycle?.autoResume !== false
             )
               throw new Error("VM identity or private ingress differs");
+            if (!supportedEnvd(info.envdVersion)) throw new Error("Unsupported envd version");
             return info;
           };
           await verify();
@@ -375,11 +384,12 @@ export const makeE2BThreadVmCompute = (
           if (info.state !== "running") throw new Error("VM ingress is not running");
           return { sandboxId, trafficAccessToken: Redacted.make(sandbox.trafficAccessToken) };
         },
-        catch: () =>
+        catch: (error) =>
           new ThreadVmComputeError({
             operation: "recover ingress",
             message: "E2B recover ingress failed. Reconcile the operation before retrying.",
             connectUncertain,
+            ...httpStatus(error),
           }),
       });
     }),

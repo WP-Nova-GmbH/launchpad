@@ -178,7 +178,7 @@ it.effect("reports pending cleanup of a previous VM when a new move is blocked",
   }),
 );
 
-it.effect("explains a Claude gateway refusal when the destination reports ready", () =>
+it.effect("explains a refused VM provider when the destination reports ready", () =>
   Effect.gen(function* () {
     const transport = makeThreadMoveTransport(
       () =>
@@ -203,6 +203,17 @@ it.effect("explains a Claude gateway refusal when the destination reports ready"
       );
     expect((yield* respond(new ClaudeVmGatewayError({ reason: "not_connected" }))).detail).toBe(
       "Claude for VMs is not connected. Ask an admin to connect it.",
+    );
+    expect(
+      (yield* respond(
+        new RelayTenancyConflictError({
+          code: "tenancy_conflict",
+          reason: "thread_vm_provider_unsupported",
+          traceId: "move-test",
+        }),
+      )).detail,
+    ).toBe(
+      "Private VMs run only the default Codex or Claude provider. Cancel this move to keep using this thread here.",
     );
     expect(
       (yield* respond(

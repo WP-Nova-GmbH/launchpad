@@ -45,6 +45,10 @@ export const staleWaitingWorkflowVm = (
         OR p.workflow_snapshot->>'templateBuildId' IS DISTINCT FROM ${verifiedBuild.buildId})`
     : sql`FALSE`;
 
+export const provisionIngressRecoveryClaimable = (sql: PgClient) =>
+  sql`(p.ingress_recovery_claim_id IS NULL OR p.ingress_recovery_dispatched_at IS NULL
+    OR p.ingress_recovery_dispatched_at <= clock_timestamp() - interval '15 minutes')`;
+
 /** Internal API: reserve quota and authorize intent before enqueuing. Claims never transfer thread ownership. */
 export function makeThreadVmProvisionStore(sql: PgClient) {
   const allocations = makeThreadVmAllocationStore(sql);
@@ -112,7 +116,7 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           AND a.resource_kind='organization_workflow' AND p.workflow_snapshot IS NOT NULL))
         AND c.host_id = ${hostId} AND p.phase IN ('pending', 'creating') AND p.retry_at <= clock_timestamp()
         AND (p.claim_until IS NULL OR p.claim_until <= clock_timestamp())
-        AND p.ingress_recovery_claim_id IS NULL
+        AND ${provisionIngressRecoveryClaimable(sql)}
         AND (c.state IN ('reserved', 'started') OR a.state = 'deleting'
           OR (${staleWaitingWorkflowVm(sql, verifiedWorkflowBuild)}))
         ORDER BY p.position FOR UPDATE OF p SKIP LOCKED LIMIT 1`;
@@ -257,8 +261,8 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
       return yield* sql.withTransaction(
         Effect.gen(function* () {
           const row = yield* admitIngressRecovery(input);
-          yield* sql`UPDATE relay_thread_vm_provisions SET ingress_recovery_claim_id=${input.claimId}
-          WHERE allocation_id=${input.allocationId}`;
+          yield* sql`UPDATE relay_thread_vm_provisions SET ingress_recovery_claim_id=${input.claimId},
+            ingress_recovery_dispatched_at=clock_timestamp() WHERE allocation_id=${input.allocationId}`;
           return row;
         }),
       );
@@ -275,8 +279,8 @@ export function makeThreadVmProvisionStore(sql: PgClient) {
           if (!allocation.length)
             return yield* conflict("Ingress recovery compute identity changed");
           const rows =
-            yield* sql`UPDATE relay_thread_vm_provisions SET ingress_recovery_claim_id=NULL
-          WHERE allocation_id=${input.allocationId} AND phase='creating'
+            yield* sql`UPDATE relay_thread_vm_provisions SET ingress_recovery_claim_id=NULL,
+            ingress_recovery_dispatched_at=NULL WHERE allocation_id=${input.allocationId} AND phase='creating'
             AND ingress_recovery_claim_id=${input.claimId} RETURNING allocation_id`;
           if (!rows.length) return yield* conflict("Ingress recovery belongs to another attempt");
         }),

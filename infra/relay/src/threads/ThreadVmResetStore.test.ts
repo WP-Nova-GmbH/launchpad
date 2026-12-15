@@ -434,6 +434,34 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
       );
+      it.effect("a reset shows why its new VM could not be created", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* f.resets.begin(f.input);
+            const provisions = makeThreadVmProvisionStore(f.sql),
+              claimId = NodeCrypto.randomUUID(),
+              status = makeThreadVmStatusStore(f.sql);
+            yield* makeThreadVmCapacityStore(f.sql).admitNext(f.hostId);
+            yield* provisions.claim(claimId, f.hostId);
+            yield* provisions.beginCreate({
+              allocationId: f.input.allocationId,
+              claimId,
+              templateId: f.input.templateId,
+            });
+            expect((yield* status.read(f.threadId, 1)).reset?.errorCode).toBeNull();
+            yield* provisions.defer({
+              allocationId: f.input.allocationId,
+              claimId,
+              errorCode: "create_uncertain",
+            });
+            expect((yield* status.read(f.threadId, 1)).reset).toMatchObject({
+              operationId: f.input.operationId,
+              errorCode: "create_uncertain",
+            });
+          }),
+        ),
+      );
       it.effect("revoked repository access cannot reserve an allocation", () =>
         Effect.scoped(
           Effect.gen(function* () {

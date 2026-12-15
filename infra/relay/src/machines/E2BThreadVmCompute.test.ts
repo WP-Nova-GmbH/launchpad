@@ -2,7 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Native and SDK requests use an owned test socket.
 import * as NodeHttp from "node:http";
 import { vi } from "vite-plus/test";
-import { Sandbox, SandboxNotFoundError, type SandboxInfo } from "e2b";
+import { Sandbox, SandboxError, SandboxNotFoundError, type SandboxInfo } from "e2b";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -42,7 +42,7 @@ const info: SandboxInfo = {
   state: "paused",
   cpuCount: 2,
   memoryMB: 4096,
-  envdVersion: "test",
+  envdVersion: "0.5.0",
 };
 
 function fixture(overrides: Partial<E2BThreadVmSettings> = {}) {
@@ -507,6 +507,20 @@ describe("E2B thread VM compute", () => {
     }),
   );
 
+  it.effect("keeps E2B's HTTP status on a failed request", () =>
+    Effect.gen(function* () {
+      const { client, compute, transport } = fixture();
+      transport.mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+      expect(yield* compute.create(input).pipe(Effect.flip)).toMatchObject({ status: 503 });
+      const unavailable = new SandboxError("upstream failed");
+      unavailable.statusCode = 502;
+      client.getInfo.mockRejectedValueOnce(unavailable);
+      expect(yield* compute.inspect("sandbox-1").pipe(Effect.flip)).toMatchObject({ status: 502 });
+      transport.mockRejectedValueOnce(new Error("reply lost"));
+      expect((yield* compute.create(input).pipe(Effect.flip)).status).toBeUndefined();
+    }),
+  );
+
   it.effect("inspects paused VMs without waking or renewing them", () =>
     Effect.gen(function* () {
       const { client, compute } = fixture();
@@ -888,6 +902,32 @@ describe("E2B thread VM compute", () => {
         expect(error.connectUncertain).toBe(stage === "reply");
         expect(client.connect).toHaveBeenCalledTimes(1);
         expect(client.create).not.toHaveBeenCalled();
+      }
+    }),
+  );
+
+  it.effect("adopts an existing VM only when its envd version is supported", () =>
+    Effect.gen(function* () {
+      for (const envdVersion of ["0.0.9", "invalid"]) {
+        const { compute, client } = fixture();
+        client.getInfo.mockResolvedValueOnce({
+          ...info,
+          envdVersion,
+          metadata: {
+            "launchpad.managed": "thread-vm-v1",
+            "launchpad.allocation_id": input.allocationId,
+            "launchpad.operation_id": input.operationId,
+            "launchpad.thread_id": input.threadId,
+            "launchpad.generation": String(input.generation),
+          },
+          network: { allowPublicTraffic: false },
+          lifecycle: { onTimeout: "pause", autoResume: false },
+        });
+        const error = yield* compute
+          .recoverIngress("sandbox-1", { ...input, templateId: settings.templateId })
+          .pipe(Effect.flip);
+        expect(error.connectUncertain).toBe(false);
+        expect(client.connect).not.toHaveBeenCalled();
       }
     }),
   );

@@ -23,6 +23,7 @@ import { makeThreadVmServerWorker } from "./ThreadVmServerWorker.ts";
 import { makeThreadVmMoveCleanupWorker } from "./ThreadVmMoveCleanupWorker.ts";
 import { Template, TemplateError } from "e2b";
 import { parse as parseDomain } from "tldts";
+import * as Cause from "effect/Cause";
 import * as Config from "effect/Config";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
@@ -37,7 +38,10 @@ import { makeThreadVmCapacityStore } from "./ThreadVmCapacityStore.ts";
 import { makeThreadVmRestoreWorker } from "./ThreadVmRestoreWorker.ts";
 import { makeThreadVmBackupRecoveryWorker } from "./ThreadVmBackupRecoveryWorker.ts";
 import { makeThreadVmProvisionWorker } from "./ThreadVmProvisionWorker.ts";
-import { staleWaitingWorkflowVm } from "./ThreadVmProvisionStore.ts";
+import {
+  provisionIngressRecoveryClaimable,
+  staleWaitingWorkflowVm,
+} from "./ThreadVmProvisionStore.ts";
 import { makeThreadVmEnrollmentWorker } from "./ThreadVmEnrollmentWorker.ts";
 import { makeE2BThreadVmActivity } from "../machines/E2BThreadVmActivity.ts";
 import { makeThreadVmActivityWorker } from "./ThreadVmActivityWorker.ts";
@@ -243,6 +247,20 @@ export const loadThreadVmRuntimeSettings = Effect.gen(function* () {
   ),
 );
 
+const continueHostSweep =
+  (worker: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterrupts(cause)
+          ? Effect.failCause(cause)
+          : Effect.logWarning("A thread VM worker failed; the host sweep continues.", cause).pipe(
+              Effect.annotateLogs({ worker }),
+              Effect.as(true),
+            ),
+      ),
+    );
+
 /** A bounded sweep over durable claims; interruption never releases uncertain allocations. */
 export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcile")(function* (
   settings: ThreadVmRuntimeSettings | undefined,
@@ -251,8 +269,12 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
   const sql = (yield* RelayDb).$client;
   yield* makeThreadVmCapacityStore(sql).configure(settings.hostId, settings.maxRunningVms);
   const compute = makeE2BThreadVmCompute(settings.compute);
-  yield* makeThreadDeletionStore(sql).admitMirrored(settings.hostId);
-  yield* admitRetiredCardDeletions(sql, settings.hostId);
+  yield* makeThreadDeletionStore(sql)
+    .admitMirrored(settings.hostId)
+    .pipe(continueHostSweep("deletion admission"));
+  yield* admitRetiredCardDeletions(sql, settings.hostId).pipe(
+    continueHostSweep("retired card deletion admission"),
+  );
   const deleting =
     yield* sql`SELECT 1 FROM relay_thread_deletions WHERE host_id=${settings.hostId} AND phase!='completed' AND retry_at<=clock_timestamp() LIMIT 1`;
   if (deleting.length)
@@ -272,9 +294,13 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
               : Effect.succeed(false),
           ),
         ),
-    ).runOne();
+    )
+      .runOne()
+      .pipe(continueHostSweep("deletion"));
 
-  yield* makeThreadVmCancelledSetupCleanupWorker(sql, compute, settings.hostId).runOne();
+  yield* makeThreadVmCancelledSetupCleanupWorker(sql, compute, settings.hostId)
+    .runOne()
+    .pipe(continueHostSweep("cancelled setup cleanup"));
   const cancelledReset =
     yield* sql`SELECT 1 FROM relay_thread_vm_resets WHERE host_id=${settings.hostId} AND phase='cancelling' AND retry_at<=clock_timestamp() LIMIT 1`;
   if (cancelledReset.length)
@@ -283,8 +309,12 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
       yield* ThreadArtifactObjectStorage,
       compute,
       settings.hostId,
-    ).runOne();
-  yield* makeThreadVmMoveCleanupWorker(sql, compute, settings.hostId).runOne();
+    )
+      .runOne()
+      .pipe(continueHostSweep("reset cancellation"));
+  yield* makeThreadVmMoveCleanupWorker(sql, compute, settings.hostId)
+    .runOne()
+    .pipe(continueHostSweep("move cleanup"));
   const recovery =
     yield* sql`SELECT 1 FROM relay_thread_vm_backup_recoveries WHERE host_id=${settings.hostId} AND phase IN ('pending','retaining','retained','stopped') AND retry_at<=clock_timestamp() LIMIT 1`;
   if (recovery.length)
@@ -293,7 +323,9 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
       yield* ThreadArtifactObjectStorage,
       compute,
       settings.hostId,
-    ).runOne();
+    )
+      .runOne()
+      .pipe(continueHostSweep("backup recovery"));
   const restoring = yield* sql`SELECT 1 FROM relay_thread_vm_restores r
     WHERE r.host_id=${settings.hostId} AND r.retry_at<=clock_timestamp()
       AND (r.phase IN ('pending','preparing','prepared','aborting')
@@ -314,7 +346,9 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
       settings.hostId,
       settings.workflowExecutionEnabled === true,
       relay.linearWorkflow,
-    ).runOne();
+    )
+      .runOne()
+      .pipe(continueHostSweep("restore"));
   }
   yield* makeThreadVmRestoreServingWorker(
     sql,
@@ -322,7 +356,9 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     compute,
     settings.hostId,
     makeE2BThreadVmWarmRestoreBootstrap(settings.compute),
-  ).runOne();
+  )
+    .runOne()
+    .pipe(continueHostSweep("restore serving"));
   yield* makeThreadVmRestoreImportWorker(
     sql,
     yield* ThreadArtifactObjectStorage,
@@ -330,14 +366,18 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
     settings.hostId,
     makeE2BThreadVmRestoreCleanup(settings.compute),
-  ).runOne();
+  )
+    .runOne()
+    .pipe(continueHostSweep("restore import"));
   yield* makeThreadVmResetImportWorker(
     sql,
     yield* ThreadArtifactObjectStorage,
     makeE2BThreadVmRestoreImport(settings.compute),
     makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
     settings.hostId,
-  ).runOne();
+  )
+    .runOne()
+    .pipe(continueHostSweep("reset import"));
   const workflowEnabled = settings.workflowExecutionEnabled === true;
   const verifiedWorkflowBuild = workflowEnabled
     ? { templateRef: settings.compute.templateId, buildId: settings.templateBuildId }
@@ -351,7 +391,7 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     LEFT JOIN relay_thread_vm_move_destinations d ON d.allocation_id=p.allocation_id
     LEFT JOIN relay_thread_moves m ON m.operation_id=d.operation_id
     WHERE c.host_id = ${settings.hostId} AND p.retry_at <= clock_timestamp()
-      AND p.ingress_recovery_claim_id IS NULL
+      AND ${provisionIngressRecoveryClaimable(sql)}
       AND (p.claim_until IS NULL OR p.claim_until <= clock_timestamp())
       AND (p.phase = 'creating' OR (p.phase = 'created' AND a.state = 'running' AND (e.installed_at IS NULL OR (d.operation_id IS NOT NULL AND m.phase IN ('frozen','ready','committed','completed') AND t.generation IN (p.generation-1,p.generation)) OR s.phase IN ('pending','running') OR (s.phase = 'ready' AND t.environment_id = s.environment_id AND t.generation = p.generation
         AND (t.operation_id IS NULL OR (p.workflow_snapshot IS NOT NULL AND t.operation_id=p.operation_id)))))
@@ -428,15 +468,17 @@ export const reconcileThreadVmProvisioning = Effect.fn("relay.thread_vm.reconcil
     "organization_workflow",
   );
   for (let index = 0; index < 8; index++) {
-    const provisioned = yield* provision.runOne();
-    const enrolled = yield* enrollment.runOne();
-    const prepared = yield* setup.runOne();
-    const started = yield* startup.runOne();
+    const provisioned = yield* provision.runOne().pipe(continueHostSweep("provision"));
+    const enrolled = yield* enrollment.runOne().pipe(continueHostSweep("enrollment"));
+    const prepared = yield* setup.runOne().pipe(continueHostSweep("setup"));
+    const started = yield* startup.runOne().pipe(continueHostSweep("startup"));
     const moveStarted = yield* makeThreadVmMoveServerWorker(
       sql,
       makeE2BThreadVmServer(settings.compute, new URL(settings.publicRelayUrl).origin),
       settings.hostId,
-    ).runOne();
+    )
+      .runOne()
+      .pipe(continueHostSweep("move startup"));
     if (!provisioned && !enrolled && !prepared && !started && !moveStarted) return;
   }
 });

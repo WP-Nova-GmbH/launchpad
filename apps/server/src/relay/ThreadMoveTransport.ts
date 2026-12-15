@@ -31,7 +31,9 @@ const isClaudeGatewayRefusal = Schema.is(ClaudeVmGatewayError);
 const describeReadyRejection = (error: unknown) =>
   isClaudeGatewayRefusal(error)
     ? "Claude for VMs is not connected. Ask an admin to connect it."
-    : undefined;
+    : isConflict(error) && error.reason === "thread_vm_provider_unsupported"
+      ? "Private VMs run only the default Codex or Claude provider. Cancel this move to keep using this thread here."
+      : undefined;
 
 export function describeThreadMoveAdmissionRejection(error: unknown): string | undefined {
   if (isNotFound(error)) {

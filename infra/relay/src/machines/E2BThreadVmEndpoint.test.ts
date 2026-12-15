@@ -351,6 +351,21 @@ layer(ingressTestLayer)("private VM endpoint transport", (it) => {
     }),
   );
 
+  it.effect("keeps the VM's HTTP status on a failed private request", () =>
+    Effect.gen(function* () {
+      const transport = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(info))
+        .mockResolvedValueOnce(new Response("unavailable", { status: 503 }));
+      const error = yield* makeE2BThreadVmHealth(settings, transport)(
+        "sandbox",
+        identity,
+        "proof",
+      ).pipe(Effect.flip);
+      expect(error).toMatchObject({ _tag: "ThreadVmEndpointError", status: 503 });
+    }),
+  );
+
   it("retains the traffic token as redacted data and never returns the envd or API key", async () => {
     const transport = vi.fn<typeof fetch>().mockResolvedValue(Response.json(info));
     const ingress = await inspectE2BThreadVmIngress(
@@ -408,6 +423,7 @@ describe("managed private VM transport", () => {
         .pipe(Effect.flip);
       expect(error.message).not.toContain("sensitive");
       expect("cause" in error).toBe(false);
+      expect(error.status).toBe(502);
     }),
   );
 });

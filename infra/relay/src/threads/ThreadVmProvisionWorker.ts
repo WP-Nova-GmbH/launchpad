@@ -36,10 +36,11 @@ interface ProvisionCompute {
   ) => Effect.Effect<ThreadVmCreated, ThreadVmComputeError>;
   readonly findOperation: (
     operationId: string,
-  ) => Effect.Effect<
-    ReadonlyArray<{ sandboxId: string; metadata: Record<string, string> }>,
-    ThreadVmComputeError
-  >;
+  ) => Effect.Effect<ReadonlyArray<ObservedVm>, ThreadVmComputeError>;
+}
+interface ObservedVm {
+  readonly sandboxId: string;
+  readonly metadata: Record<string, string>;
 }
 
 /** Creates an inert runner only. Enrollment and execution wait for a durable private connection. */
@@ -348,27 +349,39 @@ export function makeThreadVmProvisionWorker(
           );
         return;
       }
+      const isThisVm = (vm: ObservedVm) =>
+        vm.metadata["launchpad.managed"] === "thread-vm-v1" &&
+        vm.metadata["launchpad.allocation_id"] === row.allocationId &&
+        vm.metadata["launchpad.thread_id"] === row.threadId &&
+        vm.metadata["launchpad.generation"] === String(row.generation) &&
+        vm.metadata["launchpad.operation_id"] === row.operationId;
       if (row.computeRef) {
+        if (row.ingressRecoveryClaimId !== null) {
+          const observed = yield* compute.findOperation(row.operationId);
+          if (observed.some((vm) => vm.sandboxId !== row.computeRef || !isThisVm(vm))) {
+            yield* store.defer({ ...claim, errorCode: "identity_conflict" });
+            return;
+          }
+          yield* store.settleIngressRecovery({
+            allocationId: row.allocationId,
+            claimId: row.ingressRecoveryClaimId,
+            computeRef: row.computeRef,
+          });
+        }
         yield* finish({ sandboxId: row.computeRef });
         return;
       }
-      const absenceIsFinal =
-        row.allocationState === "deleting" && (yield* store.createWindowClosed(row.allocationId));
+      const absenceIsFinal = yield* store.createWindowClosed(row.allocationId);
       const matches = yield* compute.findOperation(row.operationId);
       if (matches.length === 0 && absenceIsFinal) {
-        yield* store.cancelAbsentCreate(claim);
-        return;
+        if (row.allocationState === "deleting") {
+          yield* store.cancelAbsentCreate(claim);
+          return;
+        }
+        if (yield* store.rejectCreate(row)) return;
       }
       const found = matches[0];
-      if (
-        matches.length !== 1 ||
-        !found ||
-        found.metadata["launchpad.managed"] !== "thread-vm-v1" ||
-        found.metadata["launchpad.allocation_id"] !== row.allocationId ||
-        found.metadata["launchpad.thread_id"] !== row.threadId ||
-        found.metadata["launchpad.generation"] !== String(row.generation) ||
-        found.metadata["launchpad.operation_id"] !== row.operationId
-      ) {
+      if (matches.length !== 1 || !found || !isThisVm(found)) {
         yield* store.defer({
           ...claim,
           errorCode: matches.length === 0 ? "create_uncertain" : "identity_conflict",

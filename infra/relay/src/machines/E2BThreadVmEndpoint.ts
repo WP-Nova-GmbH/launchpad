@@ -37,12 +37,17 @@ const workflowDispatchPath = EnvironmentHttpApi.groups.connect.endpoints.t3Workf
 
 export class ThreadVmEndpointError extends Schema.TaggedError<ThreadVmEndpointError>()(
   "ThreadVmEndpointError",
-  {},
+  { status: Schema.optionalKey(Schema.Number) },
 ) {
   override get message() {
     return "The private VM connection is unavailable.";
   }
 }
+
+const isEndpointFailure = Schema.is(ThreadVmEndpointError);
+
+const endpointFailure = (error: unknown) =>
+  isEndpointFailure(error) ? error : new ThreadVmEndpointError();
 
 async function postProof(
   url: URL,
@@ -62,7 +67,7 @@ async function postProof(
   });
   if (!response.ok) {
     await response.body?.cancel();
-    throw new ThreadVmEndpointError();
+    throw new ThreadVmEndpointError({ status: response.status });
   }
   return readBoundedResponse(
     response,
@@ -96,7 +101,7 @@ export const makeManagedThreadVmEndpoint = (origin: string, transport: typeof fe
         const url = managedOrigin(origin);
         return postProof(url, proof, {}, transport, signal).then(decodeResponse);
       },
-      catch: () => new ThreadVmEndpointError(),
+      catch: endpointFailure,
     }),
   health: (proof: string) =>
     Effect.tryPromise({
@@ -109,7 +114,7 @@ export const makeManagedThreadVmEndpoint = (origin: string, transport: typeof fe
           signal,
           EnvironmentHttpApi.groups.connect.endpoints.health.path,
         ).then(decodeHealthResponse),
-      catch: () => new ThreadVmEndpointError(),
+      catch: endpointFailure,
     }),
 });
 
@@ -157,10 +162,10 @@ const privateProof = Effect.fnUntraced(
         );
       },
       // Transport exceptions and response bodies can contain credentials. Never retain them in errors.
-      catch: () => new ThreadVmEndpointError(),
+      catch: endpointFailure,
     });
   },
-  Effect.mapError(() => new ThreadVmEndpointError()),
+  Effect.mapError((error) => endpointFailure(error)),
 );
 
 /** Relay control request, never a user-selected port or URL. The guest verifies the signed proof. */

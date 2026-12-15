@@ -2515,16 +2515,16 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
       }),
     );
 
-    it.effect("keeps an uncertain create that is still wanted, listed, or could still land", () =>
+    it.effect("fails an unlisted create past its window and keeps a listed or landing one", () =>
       Effect.gen(function* () {
         const wanted = yield* uncertainCreate;
         yield* wanted.closeCreateWindow;
         yield* wanted.eligible;
         yield* wanted.worker().runOne();
         expect(yield* wanted.provisions.get(wanted.allocationId)).toMatchObject({
-          phase: "creating",
-          allocationState: "creating",
-          errorCode: "create_uncertain",
+          phase: "cancelled",
+          allocationState: "deleted",
+          errorCode: "create_rejected",
         });
 
         const landing = yield* uncertainCreate;
@@ -2559,7 +2559,6 @@ describe.skipIf(!databaseUrl)("portable thread ownership (Postgres)", () => {
           allocationState: "deleting",
           computeRef: `vm-${listed.allocationId}`,
         });
-        yield* wanted.park;
         yield* landing.park;
       }),
     );

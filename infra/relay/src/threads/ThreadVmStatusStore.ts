@@ -133,7 +133,8 @@ export function makeThreadVmStatusStore(sql: PgClient) {
     const disk = saved ? yield* makeThreadVmSavedDiskStore(sql).get(saved.operationId) : null;
     const [reset] = yield* sql<
       Pick<RelayThreadVmReset, "operationId" | "phase" | "errorCode">
-    >`SELECT r.operation_id AS "operationId",r.phase,r.error_code AS "errorCode" FROM relay_thread_vm_resets r JOIN relay_thread_placements t USING(thread_id) WHERE r.thread_id=${threadId} AND t.generation=${generation} AND r.operation_id=t.operation_id AND (r.expected_generation=t.generation OR r.expected_generation+1=t.generation) AND r.phase NOT IN('cancelled','completed')`;
+    >`SELECT r.operation_id AS "operationId",r.phase,coalesce(r.error_code,p.error_code) AS "errorCode" FROM relay_thread_vm_resets r JOIN relay_thread_placements t USING(thread_id)
+      LEFT JOIN relay_thread_vm_provisions p ON p.allocation_id=r.allocation_id AND p.operation_id=r.operation_id AND p.phase IN('pending','creating') WHERE r.thread_id=${threadId} AND t.generation=${generation} AND r.operation_id=t.operation_id AND (r.expected_generation=t.generation OR r.expected_generation+1=t.generation) AND r.phase NOT IN('cancelled','completed')`;
     const [replacement] = yield* sql<
       Omit<RelayThreadVmReplacement, "threadId">
     >`SELECT request_id AS "requestId",phase,victim_allocation_id AS "victimAllocationId",error_code AS "errorCode" FROM relay_thread_vm_replacements WHERE thread_id=${threadId} AND phase IN('awaiting_choice','waiting') ORDER BY position DESC LIMIT 1`;

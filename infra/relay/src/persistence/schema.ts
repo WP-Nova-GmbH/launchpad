@@ -2025,6 +2025,9 @@ export const relayThreadVmProvisions = pgTable(
     }>(),
     creationIdentityFenced: boolean("creation_identity_fenced").notNull().default(false),
     ingressRecoveryClaimId: varchar("ingress_recovery_claim_id", { length: 64 }),
+    ingressRecoveryDispatchedAt: timestamp("ingress_recovery_dispatched_at", {
+      withTimezone: true,
+    }),
     position: bigserial("position", { mode: "number" }).notNull(),
     phase: varchar("phase", { length: 16 })
       .notNull()
