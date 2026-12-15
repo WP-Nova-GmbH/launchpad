@@ -212,7 +212,7 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                     authorization: "Bearer test-token",
                     "content-type": "application/json",
                   },
-                  body: JSON.stringify({ port: 4080 }),
+                  body: `{"port":4080}`,
                 }),
               ),
             );
