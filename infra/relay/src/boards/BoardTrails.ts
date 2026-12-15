@@ -6,7 +6,11 @@ import {
 } from "@t3tools/contracts/boards";
 import * as Effect from "effect/Effect";
 
-type TrailRow = BoardTrailVisit & { readonly cardId: string; readonly visitCount: number };
+type TrailRow = Omit<BoardTrailVisit, "reset"> & {
+  readonly cardId: string;
+  readonly visitCount: number;
+  readonly reset: boolean;
+};
 
 export const cardTrails = Effect.fnUntraced(function* (
   sql: PgClient,
@@ -15,9 +19,9 @@ export const cardTrails = Effect.fnUntraced(function* (
   const trails: Record<string, { visitCount: number; visits: Array<BoardTrailVisit> }> = {};
   if (cardIds.length === 0) return trails as Record<string, BoardCardTrail>;
   const rows = yield* sql<TrailRow>`
-    SELECT "cardId", "stageId", "stageName", by, stopped, "visitCount" FROM (
+    SELECT "cardId", "stageId", "stageName", by, reset, stopped, "visitCount" FROM (
       SELECT v.card_id AS "cardId", v.stage_id AS "stageId", v.stage_name AS "stageName",
-        v.entry->>'by' AS by, v.sequence,
+        v.entry->>'by' AS by, COALESCE(v.entry->>'reset' = 'true', false) AS reset, v.sequence,
         CASE WHEN v.left_at IS NULL THEN c.record->>'stop' IS NOT NULL
           ELSE v.settled_job_id IS NOT NULL AND v.settled_job_id = v.job_ids ->> -1
             AND (lead(v.entry->>'by') OVER visits) IS DISTINCT FROM 'agent'
@@ -31,9 +35,9 @@ export const cardTrails = Effect.fnUntraced(function* (
     ) recent
     WHERE recency <= ${BOARD_TRAIL_VISIT_LIMIT}
     ORDER BY "cardId", sequence`;
-  for (const { cardId, visitCount, ...visit } of rows) {
+  for (const { cardId, visitCount, reset, ...visit } of rows) {
     const trail = (trails[cardId] ??= { visitCount, visits: [] });
-    trail.visits.push(visit);
+    trail.visits.push(reset ? { ...visit, reset } : visit);
   }
   return trails as Record<string, BoardCardTrail>;
 });

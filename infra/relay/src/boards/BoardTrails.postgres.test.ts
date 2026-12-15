@@ -68,6 +68,23 @@ describe.skipIf(!databaseUrl)("board card trails (PostgreSQL)", () => {
     ),
   );
 
+  it.effect("marks the visit a person's reset started", () =>
+    withDatabase(
+      Effect.gen(function* () {
+        const { todo, implement } = yield* setupBoard;
+        const card = yield* openCard("1");
+        const working = yield* move(card, implement.stageId);
+        yield* move(working, todo.stageId, { ...person, reset: true });
+
+        expect((yield* trailsOf([card.cardId]))[card.cardId]?.visits).toEqual([
+          { stageId: todo.stageId, stageName: "Todo", by: "linear", stopped: false },
+          { stageId: implement.stageId, stageName: "Implement", by: "person", stopped: false },
+          { stageId: todo.stageId, stageName: "Todo", by: "person", reset: true, stopped: false },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("returns the trails of the board's open cards with the board read", () =>
     withDatabase(
       Effect.gen(function* () {

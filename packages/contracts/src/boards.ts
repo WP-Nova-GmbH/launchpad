@@ -250,6 +250,7 @@ export const BoardTrailVisit = Schema.Struct({
   stageId: BoardStageId,
   stageName: Label,
   by: Schema.Literals(["linear", "person", "agent"]),
+  reset: Schema.optionalKey(Schema.Literal(true)),
   stopped: Schema.Boolean,
 });
 export type BoardTrailVisit = typeof BoardTrailVisit.Type;

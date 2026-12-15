@@ -54,6 +54,7 @@ function BoardJobBadge({ card }: { card: Pick<BoardCardSummary, "job" | "stop"> 
 const toneClass: Record<TrailTone, string> = {
   neutral: "bg-muted-foreground/40",
   person: "bg-warning",
+  reset: "bg-warning",
   agent: "bg-primary",
   stop: "bg-destructive",
 };
@@ -61,6 +62,7 @@ const toneClass: Record<TrailTone, string> = {
 const toneWords: Record<TrailTone, string> = {
   neutral: "arrived",
   person: "moved by a person",
+  reset: "reset by a person",
   agent: "moved by an agent",
   stop: "stopped",
 };

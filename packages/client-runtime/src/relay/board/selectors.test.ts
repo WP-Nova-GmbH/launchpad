@@ -114,6 +114,18 @@ describe("route trail", () => {
     });
   });
 
+  it("tells a person's reset apart from a move, unless the reset visit stopped", () => {
+    const trail = cardRouteTrail(card("1", "todo"), "Todo", {
+      visitCount: 3,
+      visits: [
+        { stageId: "todo", stageName: "Todo", by: "person", reset: true, stopped: true },
+        { stageId: "implement", stageName: "Build", by: "person", stopped: false },
+        { stageId: "todo", stageName: "Todo", by: "person", reset: true, stopped: false },
+      ],
+    });
+    expect(trail.steps.map(({ tone }) => tone)).toEqual(["stop", "person", "reset"]);
+  });
+
   it("falls back to the current stage when the snapshot carries no trail", () => {
     expect(cardRouteTrail(card("1", "review", { stop: failed }), "Review", undefined)).toEqual({
       earlier: 0,

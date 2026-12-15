@@ -5,6 +5,7 @@ import type {
   BoardIntake,
   BoardSnapshot,
   BoardStage,
+  BoardTrailVisit,
   CardStop,
   VisitEntry,
 } from "@t3tools/contracts/boards";
@@ -100,7 +101,7 @@ export const cardStopLabels: Record<CardStop["reason"], string> = {
   needs_attention: "Sent back too many times",
 };
 
-export type TrailTone = "neutral" | "person" | "agent" | "stop";
+export type TrailTone = "neutral" | "person" | "reset" | "agent" | "stop";
 
 export interface TrailStep {
   readonly position: number;
@@ -114,8 +115,8 @@ export interface RouteTrail {
   readonly earlier: number;
 }
 
-const trailTone = (by: VisitEntry["by"], stopped: boolean): TrailTone =>
-  stopped ? "stop" : by === "linear" ? "neutral" : by;
+const trailTone = ({ by, reset, stopped }: BoardTrailVisit): TrailTone =>
+  stopped ? "stop" : reset ? "reset" : by === "linear" ? "neutral" : by;
 
 export function cardRouteTrail(
   card: Pick<BoardCardSummary, "stageId" | "stop">,
@@ -140,7 +141,7 @@ export function cardRouteTrail(
       position: earlier + index + 1,
       stageId: visit.stageId,
       stageName: visit.stageName,
-      tone: trailTone(visit.by, visit.stopped),
+      tone: trailTone(visit),
     })),
     earlier,
   };
