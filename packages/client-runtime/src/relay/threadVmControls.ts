@@ -47,6 +47,12 @@ import {
   type AtomCommand,
 } from "../state/runtime.ts";
 import { ManagedRelayTenancyClient } from "./managedRelayTenancy.ts";
+import {
+  matchesVmRequest,
+  matchesVmRequestStatus,
+  type ThreadVmActionSubmission,
+} from "./threadVmActionSubmission.ts";
+import type { ThreadVmSubmissionGate } from "./threadVmActionController.ts";
 import { createThreadVmCodexPreferenceAtoms } from "./threadVmCodexPreference.ts";
 import {
   deriveThreadVmProviderAuthDialog,
@@ -444,6 +450,7 @@ export function threadVmStatusLabel(status: RelayThreadVmStatus) {
         return "Restoring saved VM";
     }
   }
+  if (status.sourceMissing) return "VM no longer available";
   if (status.resumePhase && status.resumePhase !== "completed") return "Resume requested";
   if (status.pausePhase === "pending" || status.pausePhase === "sealed") return "Pausing VM";
   if (status.allocation?.state === "running" && status.sourceActivationPending)
@@ -588,6 +595,7 @@ export function threadVmPresentation(input: {
     (status?.resumePhase && status.resumePhase !== "completed")
   );
   const activePause = status?.pausePhase === "pending" || status?.pausePhase === "sealed";
+  const missingSource = status?.sourceMissing && !status.restore;
   const ready =
     !input.error &&
     status?.allocation?.state === "running" &&
@@ -596,6 +604,7 @@ export function threadVmPresentation(input: {
     !activePause;
   const failed = !!(
     input.error ||
+    missingSource ||
     verificationError ||
     (status?.pendingProviderAuth &&
       !workerWait &&
@@ -648,16 +657,22 @@ export function threadVmPresentation(input: {
     primary = { type: "cancel_reset", label: "Cancel reset" };
   else if (!held && status.setupPhase === "failed")
     primary = { type: "cancel_setup", label: "Cancel VM setup" };
-  else if (!held && !activePause && status.allocation?.state === "paused")
+  else if (!held && !activePause && !missingSource && status.allocation?.state === "paused")
     primary = { type: "resume", label: "Resume VM" };
   else if (!held && status.savedDisk?.phase === "available" && status.savedDisk.operationId)
     primary = { type: "restore", label: "Restore VM" };
   else if (!held && status.savedDisk?.phase === "expired" && status.repository)
     primary = { type: "reset", label: "Reset VM…" };
   else if (label === "VM status unavailable") primary = { type: "check", label: "Check status" };
+  const missingSourceDetail = missingSource
+    ? status.lastVerifiedBackupAt
+      ? "The VM is gone. Recover from a verified backup to continue working. Your conversation is kept."
+      : "The VM is gone and there’s no verified backup. You can still read this conversation or delete it."
+    : null;
   const detail =
     input.error ??
     verificationError ??
+    missingSourceDetail ??
     (status?.pendingProviderAuth
       ? !authReady
         ? "VM preparation continues automatically."
@@ -673,7 +688,7 @@ export function threadVmPresentation(input: {
         ? "Preparation stopped. Cancel this setup before trying another move. Your conversation is kept."
         : status?.restore?.errorCode || status?.reset?.errorCode || status?.finalSave?.errorCode
           ? `Couldn’t confirm the last step. Your data is kept. Check status${status?.restore?.canCancel === true || ["pending", "creating"].includes(status?.reset?.phase ?? "") ? ", or cancel the step" : ""}.`
-          : status?.allocation?.state === "paused"
+          : status?.allocation?.state === "paused" && !status.restore
             ? "The conversation is available. Resume the VM when you need to continue working."
             : awaitingSourceActivation
               ? "The VM is running. Waiting for this conversation to reopen."
@@ -728,6 +743,7 @@ export function threadVmPresentation(input: {
       (input.capabilities === undefined || input.capabilities?.restore === true) &&
       !held &&
       !!status?.lastVerifiedBackupAt &&
+      !["creating", "captured", "verifying", "cleanup"].includes(status.backupPhase ?? "") &&
       (status.allocation?.state === "running" || status.allocation?.state === "paused"),
     canDelete:
       !!status &&
@@ -841,21 +857,33 @@ export function threadVmActionUnavailableReason(
   )
     return "This thread’s VM changed. Check its current status before trying again.";
   const presentation = threadVmPresentation({ status });
+  if (action.type === "resume" && status.sourceMissing)
+    return "This VM is no longer available. Check recovery options.";
   if (action.type === "resume" && status.allocation?.state !== "paused" && !status.resumePhase)
     return "This VM is no longer paused. Check its current status.";
   if (
     action.type === "reset" &&
     status.reset?.operationId !== action.payload.operationId &&
-    presentation.primary?.type !== "reset"
+    (presentation.primary?.type !== "reset" ||
+      status.repository?.canonicalKey !== action.payload.canonicalKey ||
+      status.repository.branch !== action.payload.branch ||
+      status.repository.revision !== action.payload.revision)
   )
     return "Reset is available only after the saved workspace expires.";
   if (
     action.type === "restore" &&
     status.restore?.operationId !== action.payload.operationId &&
     status.replacement?.requestId !== action.payload.operationId &&
-    presentation.primary?.type !== "restore"
+    (presentation.primary?.type !== "restore" ||
+      status.savedDisk?.operationId !== action.payload.savedDiskOperationId)
   )
     return "This saved workspace is no longer available to restore.";
+  if (
+    action.type === "restore_backup" &&
+    (!presentation.canRecoverBackup ||
+      status.allocation?.allocationId !== action.payload.backup.sourceAllocationId)
+  )
+    return "This VM changed. Check its backup again.";
   if (action.type === "cancel_restore" && status.restore?.operationId !== action.operationId)
     return "This restore request changed. Check its current status.";
   if (action.type === "cancel_restore" && !presentation.canCancelRestore)
@@ -864,6 +892,57 @@ export function threadVmActionUnavailableReason(
     return "This reset request changed. Check its current status.";
   return null;
 }
+
+const isMissingVmRequest = Schema.is(RelayTenancyNotFoundError);
+const unconfirmedVmRequest = () =>
+  new OrchestrationDispatchCommandError({
+    message: "Could not confirm the original VM request. Check its status before trying again.",
+  });
+const reconcileVmAction = Effect.fnUntraced(function* (
+  relay: ManagedRelayTenancyClient["Service"],
+  auth: { clerkToken: string; threadId: ThreadId },
+  action: ThreadVmActionSubmission["action"],
+  retry: boolean,
+) {
+  const request = { ...auth, operationId: action.payload.operationId };
+  const reply =
+    action.type === "reset"
+      ? yield* relay.getThreadVmReset(request).pipe(
+          Effect.map((reset) => ({ status: "accepted" as const, reset })),
+          Effect.result,
+        )
+      : yield* relay.getThreadVmRestore(request).pipe(
+          Effect.map((restore) => ({ status: "accepted" as const, restore })),
+          Effect.result,
+        );
+  if (reply._tag === "Failure") {
+    const error = reply.failure;
+    if (
+      !retry ||
+      error._tag !== "ManagedRelayRequestFailedError" ||
+      !isMissingVmRequest(error.cause) ||
+      error.cause.reason !== "thread_not_found"
+    )
+      return yield* error;
+    const status = yield* relay.getThreadVmRequestStatus({
+      ...request,
+      type: action.type,
+      allocationId: action.payload.allocationId,
+      expectedGeneration: action.payload.expectedGeneration,
+    });
+    if (!matchesVmRequestStatus(auth.threadId, action, status))
+      return yield* unconfirmedVmRequest();
+    return status.status === "absent" ? null : status;
+  }
+  const receipt = "reset" in reply.success ? reply.success.reset : reply.success.restore;
+  if (
+    !matchesVmRequest(auth.threadId, action.payload, receipt) ||
+    (!(retry && (receipt.phase === "aborted" || receipt.phase === "cancelled")) &&
+      (receipt.phase !== "completed" || receipt.errorCode !== null))
+  )
+    return yield* unconfirmedVmRequest();
+  return reply.success;
+});
 
 /** Only mounted thread views refresh. All reads are relay-only and never wake compute. */
 export function createThreadVmControlAtoms<R, E, AE = never>(
@@ -903,6 +982,7 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
       unavailableReason,
       isPending: state.isPending,
       moveEnvironmentFiles: state.data?.moveEnvironmentFiles === true,
+      startFromBranch: state.data?.startFromBranch === true,
     };
   }).pipe(Atom.setIdleTTL(0));
   const hostConfigurationQueryAtom = runtime
@@ -961,6 +1041,8 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
     if (
       !route ||
       !normalizeSecureRelayUrl(relay.relayUrl) ||
+      (recoveryRelay !== undefined &&
+        normalizeSecureRelayUrl(recoveryRelay) !== normalizeSecureRelayUrl(relay.relayUrl)) ||
       normalizeSecureRelayUrl(route.relayUrl) !== normalizeSecureRelayUrl(relay.relayUrl)
     )
       return yield* new OrchestrationDispatchCommandError({
@@ -2080,6 +2162,7 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
         action: ThreadVmControlAction;
         accountId?: string;
         relayUrl?: string;
+        submission?: ThreadVmSubmissionGate;
       }) => keyFor(input.environmentId, input.threadId),
     },
     execute: Effect.fnUntraced(function* (input, registry) {
@@ -2102,6 +2185,7 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
           : yield* relay
               .getThreadVmStatus(auth)
               .pipe(invalidateMissingThreadDownloads(registry, session, input.threadId));
+      if (fresh && fresh.threadId !== input.threadId) return yield* unconfirmedVmRequest();
       if (
         fresh &&
         previouslyRead &&
@@ -2111,12 +2195,53 @@ export function createThreadVmControlAtoms<R, E, AE = never>(
         return yield* new OrchestrationDispatchCommandError({
           message: "This thread’s VM changed. Check its current status before trying again.",
         });
-      const unavailable = fresh ? threadVmActionUnavailableReason(value, fresh) : null;
-      if (unavailable || registry.get(managedRelaySessionAtom) !== session)
+      if (registry.get(managedRelaySessionAtom) !== session)
         return yield* new OrchestrationDispatchCommandError({
-          message: unavailable ?? "Your account changed. Check this thread again.",
+          message: "Your account changed. Check this thread again.",
         });
       const result = yield* Effect.gen(function* () {
+        if (
+          fresh &&
+          (value.type === "restore" || value.type === "restore_backup" || value.type === "reset")
+        ) {
+          if (
+            input.submission?.retry ||
+            (!input.submission && fresh.generation > value.payload.expectedGeneration)
+          ) {
+            const resolved = yield* reconcileVmAction(
+              relay,
+              auth,
+              value,
+              !!input.submission?.retry,
+            );
+            if (resolved) return resolved;
+          }
+          if (fresh.generation !== value.payload.expectedGeneration)
+            return yield* new OrchestrationDispatchCommandError({
+              message: "This thread’s VM changed. Check its current status before trying again.",
+            });
+        }
+        const unavailable = fresh ? threadVmActionUnavailableReason(value, fresh) : null;
+        if (unavailable)
+          return yield* new OrchestrationDispatchCommandError({ message: unavailable });
+        if (input.submission) {
+          if (registry.get(managedRelaySessionAtom) !== session)
+            return yield* new OrchestrationDispatchCommandError({
+              message: "Your account changed. Check this thread again.",
+            });
+          const begin = yield* Effect.tryPromise({
+            try: input.submission.prepare,
+            catch: () =>
+              new OrchestrationDispatchCommandError({
+                message:
+                  "Could not save this VM request. Check this device’s storage and try again.",
+              }),
+          });
+          if (registry.get(managedRelaySessionAtom) !== session || !begin())
+            return yield* new OrchestrationDispatchCommandError({
+              message: "Your account changed. Check this thread again.",
+            });
+        }
         switch (value.type) {
           case "resume":
             return yield* relay.resumeThreadVm(auth);

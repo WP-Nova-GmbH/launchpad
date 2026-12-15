@@ -17,6 +17,7 @@ import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntime.ts";
 import { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
 import { finalSaveCatalogFixture } from "./testUtils/finalSaveCatalog.ts";
+import { loseVmAfterTimeout } from "./testUtils/nativeVmCatalog.ts";
 import { repositoryUploadCatalogFixture } from "./testUtils/repositoryUploadCatalog.ts";
 import { makeThreadDeletionStore } from "./ThreadDeletionStore.ts";
 import { makeThreadVmBackupSourceStore } from "./ThreadVmBackupSourceStore.ts";
@@ -144,6 +145,27 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "native permanent thread deletion (Postgres)",
   () => {
     layer(nativeCheckpointCatalogTestLayer)((it) => {
+      it.effect("deletes a thread whose personal VM disappeared without a backup", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* loseVmAfterTimeout(f);
+            yield* f.deletions.begin(f.deletionInput);
+            const worker = makeThreadDeletionWorker(
+              f.sql,
+              f.objects,
+              {
+                ...nativeCompute(f),
+                inspect: () => Effect.succeed(null),
+              },
+              f.hostId,
+              () => Effect.succeed(true),
+            );
+            yield* drain(f, worker);
+            expect((yield* f.deletions.get(f.threadId))?.phase).toBe("completed");
+          }),
+        ),
+      );
       it.effect("quarantines legacy allocations before deletion admission or worker cleanup", () =>
         Effect.scoped(
           Effect.gen(function* () {

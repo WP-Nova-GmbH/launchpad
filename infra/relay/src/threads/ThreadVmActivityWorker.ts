@@ -4,6 +4,7 @@ import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import type { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
 import { makeThreadVmActivityStore } from "./ThreadVmActivityStore.ts";
+import { personalVmSourceMissing } from "./ThreadVmSourceActivation.ts";
 
 type Inspect = (
   sandboxId: string,
@@ -63,6 +64,7 @@ export function makeThreadVmActivityWorker(sql: PgClient, inspect: Inspect, host
         JOIN relay_thread_placements t ON t.thread_id=a.thread_id
         JOIN relay_thread_vm_bindings b USING(allocation_id)
         WHERE a.runtime_protocol='native-v1' AND (a.resource_kind='personal' OR (a.resource_kind='organization_workflow' AND x.workflow_checkpoint IS NOT NULL)) AND a.state='paused' AND a.deleted_at IS NULL AND v.idle_since IS NULL
+          AND NOT ${personalVmSourceMissing(sql)}
           AND x.phase='completed' AND x.generation=t.generation AND b.generation=t.generation
           AND b.environment_id=t.environment_id AND b.revoked_at IS NULL AND t.operation_id IS NULL
           AND x.source_frozen_at IS NOT NULL

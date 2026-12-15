@@ -28,6 +28,17 @@ type GuestSetup = (
   payload: Redacted.Redacted<string>,
   probe?: { readonly signal: AbortSignal },
 ) => Promise<string>;
+export async function sendSetupInput(
+  payload: Redacted.Redacted<string>,
+  send: (bytes: Uint8Array) => Promise<void>,
+) {
+  const bytes = new TextEncoder().encode(Redacted.value(payload) + "\n");
+  const chunkSize = 512 * 1024;
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    await send(bytes.subarray(offset, offset + chunkSize));
+  }
+}
+
 const runGuest: GuestSetup = async (connection, payload, probe) => {
   const vm = new Sandbox(connection);
   const command = await vm.commands.run(
@@ -41,7 +52,7 @@ const runGuest: GuestSetup = async (connection, payload, probe) => {
       ...(probe ? { signal: probe.signal } : {}),
     },
   );
-  await command.sendStdin(Redacted.value(payload) + "\n", probe);
+  await sendSetupInput(payload, (bytes) => command.sendStdin(bytes, probe));
   const result = await command.wait();
   if (result.exitCode !== 0) throw new Error("VM preparation did not return a receipt");
   return result.stdout;

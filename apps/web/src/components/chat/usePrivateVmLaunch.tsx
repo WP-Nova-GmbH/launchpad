@@ -62,7 +62,11 @@ import { ThreadMoveQueueItem } from "./ThreadMoveQueueItem";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { CloudIcon, GitBranchIcon } from "lucide-react";
-import { privateVmStartLabel } from "./PrivateVmStartFrom.logic";
+import {
+  matchesPrivateVmRepository,
+  privateVmStartLabel,
+  type PrivateVmRepository,
+} from "./PrivateVmStartFrom.logic";
 
 const PRIVATE_VM_CONNECTION_GRACE_MS = 120_000;
 
@@ -75,6 +79,7 @@ const inactiveLaunchConfiguration = Atom.make({
   isPending: true,
   unavailableReason: null as string | null,
   moveEnvironmentFiles: false,
+  startFromBranch: false,
 });
 
 function errorText(cause: unknown) {
@@ -110,11 +115,13 @@ export function usePrivateVmStartup({
   environmentId,
   threadId,
   checkoutPath,
+  repository,
   queue,
 }: {
   environmentId: EnvironmentIdType;
   threadId: ThreadId;
   checkoutPath: string | null;
+  repository: PrivateVmRepository | null;
   queue: ThreadPromptQueue | undefined;
 }) {
   const launch = usePrivateVmLaunch(threadId);
@@ -125,6 +132,9 @@ export function usePrivateVmStartup({
   const sourceSharesMoveIdentity = sourceCapabilities
     ? sourceCapabilities.threadMoveSourceMessageId === true
     : null;
+  const sourceSupportsBranchStart = sourceCapabilities?.threadVmBranchStart === true;
+  const canonicalKey = repository?.canonicalKey;
+  const remoteName = repository?.remoteName;
   const relayLaunchConfiguration = useAtomValue(
     mayEnqueueMove ? threadVmControls.draftLaunchConfigurationAtom : inactiveLaunchConfiguration,
   );
@@ -548,8 +558,32 @@ export function usePrivateVmStartup({
                 throw new Error(
                   "Update the source machine’s server before starting a new private VM.",
                 );
+              const { destination } = current.move;
+              if (destination.kind === "vm" && destination.startFrom) {
+                if (disposed) break;
+                if (!sourceSupportsBranchStart)
+                  throw new Error(
+                    "Update the source machine’s server to start from a branch, or cancel setup and use your local checkout.",
+                  );
+                if (
+                  !canonicalKey ||
+                  !remoteName ||
+                  !matchesPrivateVmRepository(destination.startFrom, { canonicalKey, remoteName })
+                )
+                  throw new Error(
+                    "The project’s Git remote changed. Cancel setup and choose a branch again.",
+                  );
+              }
               if (relayLaunchConfiguration.unavailableReason)
                 throw new Error(relayLaunchConfiguration.unavailableReason);
+              if (
+                destination.kind === "vm" &&
+                destination.startFrom &&
+                !relayLaunchConfiguration.startFromBranch
+              )
+                throw new Error(
+                  "Update Launchpad Connect to start from a branch, or cancel setup and use your local checkout.",
+                );
               if (
                 current.move.destination.kind === "vm" &&
                 current.move.destination.environmentFileSource !== undefined &&
@@ -807,9 +841,13 @@ export function usePrivateVmStartup({
     openVm,
     refreshPlacement,
     sourceSharesMoveIdentity,
+    sourceSupportsBranchStart,
+    canonicalKey,
+    remoteName,
     relayLaunchConfiguration.isPending,
     relayLaunchConfiguration.unavailableReason,
     relayLaunchConfiguration.moveEnvironmentFiles,
+    relayLaunchConfiguration.startFromBranch,
     start,
     navigate,
     session,

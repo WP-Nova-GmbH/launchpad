@@ -6,7 +6,7 @@ import * as Semaphore from "effect/Semaphore";
 import { RelayDb } from "../db.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
 import * as BoardCards from "./BoardCards.ts";
-import { readStageInstruction } from "./StageContext.ts";
+import { cardIssueContext } from "./StageContext.ts";
 import { markAgentStarts, settleEndedJobs } from "./StageSettle.ts";
 import {
   cancelBoardJob,
@@ -64,7 +64,7 @@ const startRun = Effect.fnUntraced(function* (run: OwedRun) {
   const request: StageJobRequest = {
     ...run,
     routes: yield* stageRoutes(sql, run.boardId, run.stageId),
-    instruction: yield* readStageInstruction(sql, run),
+    instruction: cardIssueContext(run.issue),
   };
   const prepared = yield* prepare(request);
   return yield* BoardCards.startOwedRun(run.visitId, (locked) =>

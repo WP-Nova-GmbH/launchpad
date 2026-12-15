@@ -116,6 +116,22 @@ const stageJobRow = Effect.fnUntraced(function* (
   const timestamp = yield* now;
   const { organizationId, repositoryId, boardId, cardId, visitId } = request;
   const workflowId = prepared.workflow.workflowId;
+  const sql = (yield* RelayDb).$client;
+  const [source] = yield* sql<{
+    connectionId: string;
+    applicationId: string;
+    workspaceId: string;
+    grantId: string;
+    grantGeneration: number;
+  }>`SELECT c.connection_id AS "connectionId", c.application_id AS "applicationId",
+      c.workspace_id AS "workspaceId", g.grant_id AS "grantId", g.generation AS "grantGeneration"
+    FROM relay_boards b
+    JOIN relay_workflow_repository_grants g ON g.grant_id=b.intake->>'grantId'
+      AND g.repository_id=b.repository_id AND g.organization_id=b.organization_id
+    JOIN relay_workflow_connections c ON c.connection_id=g.connection_id
+      AND c.organization_id=g.organization_id AND c.workspace_id=b.intake->>'workspaceId'
+    WHERE b.board_id=${boardId} AND b.repository_id=${repositoryId}
+      AND b.organization_id=${organizationId} AND c.workspace_id=${request.issue.workspaceId}`;
   return {
     jobId,
     repositoryId,
@@ -140,7 +156,11 @@ const stageJobRow = Effect.fnUntraced(function* (
       workflow: null,
       progress: null,
       origin: { kind: "board", organizationId, repositoryId, workflowId, boardId, cardId, visitId },
-      board: { issueKey: request.issue.identifier, routes: request.routes },
+      board: {
+        issueKey: request.issue.identifier,
+        routes: request.routes,
+        ...(source ? { source: { ...source, issueId: request.issue.issueId } } : {}),
+      },
       requiredProtocol: BOARD_JOB_PROTOCOL,
       vmAdmission: {
         codexConnectionId: prepared.codexConnectionId,

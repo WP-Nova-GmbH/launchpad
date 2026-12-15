@@ -178,6 +178,7 @@ it.layer(NodeServices.layer)("ServerEnvironmentLive", (it) => {
         "launchpad-thread-chunks-v2",
       ]);
       expect(second.capabilities.threadMoveSourceMessageId).toBe(true);
+      expect(second.capabilities.threadVmBranchStart).toBe(true);
       expect(second.capabilities.repositoryIdentity).toBe(true);
       expect(second.capabilities.connectionProbe).toBe(true);
       expect(second.capabilities.attachmentUploads).toBe(true);

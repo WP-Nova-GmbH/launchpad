@@ -1,3 +1,5 @@
+import { physicalFs } from "./ThreadWorkspaceFileSystem.ts";
+import { vi } from "vite-plus/test";
 import { make as makeCheckoutAccess } from "../workspace/CheckoutAccess.ts";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -10,7 +12,7 @@ import * as SqlClient from "effect/unstable/sql/SqlClient";
 import { SqlitePersistenceMemory } from "../persistence/Layers/Sqlite.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts";
-import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
+import { makeThreadCheckoutInstaller, verifyCheckoutEnvironment } from "./ThreadCheckoutInstall.ts";
 import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
 import { exportThreadWorkspace, importThreadWorkspace } from "./ThreadWorkspaceTransfer.ts";
 import { makeThreadExecutionRelay } from "./ThreadExecutionRelay.ts";
@@ -123,11 +125,183 @@ const fixture = Effect.gen(function* () {
     addThread,
   };
 });
+const returnFromVm = Effect.fnUntraced(function* (
+  f: Effect.Success<typeof fixture>,
+  workspaceRoot: string,
+  storage: "raw" | "git",
+) {
+  const archive = yield* exportThreadWorkspace({
+    threadId: "thread",
+    artifactRoot: f.path.join(f.root, "artifacts"),
+    workspaceRoot,
+    returningFromVm: true,
+    ...(storage === "git" ? { gitBackedFiles: true } : {}),
+  });
+  const staged = yield* importThreadWorkspace({
+    threadId: "thread",
+    manifest: archive.manifest,
+    artifactDirectory: archive.directory,
+    destinationRoot: f.path.join(f.root, "returning"),
+  });
+  return {
+    ...f.input,
+    workspace: archive.manifest,
+    stagedWorkspaceRoot: staged.workspaceRoot,
+    artifactDirectory: archive.directory,
+    recoveryRoot: f.path.join(f.root, "recovery"),
+  };
+});
 const layer = Layer.mergeAll(
   SqlitePersistenceMemory,
   ProcessRunnerLayer.pipe(Layer.provideMerge(NodeServices.layer)),
 );
 it.layer(layer)("destination checkout claims", (it) => {
+  for (const mode of ["main", "worktree"] as const)
+    for (const storage of ["raw", "git"] as const)
+      it.effect(
+        `keeps private files safe if the ${storage} .gitignore cannot be written in ${mode}`,
+        () =>
+          Effect.gen(function* () {
+            const f = yield* fixture;
+            if (mode === "worktree") yield* f.addThread("occupied", "project");
+            const ignore = storage === "raw" ? ".gitignore" : "nested/.gitignore";
+            const file = storage === "raw" ? ".env.local" : "nested/.env.local";
+            yield* f.fs.writeFileString(f.path.join(f.source, ignore), "/.env.local\n");
+            yield* f.git(f.source, ["add", ignore]);
+            yield* f.git(f.source, ["commit", "-m", "ignore"]);
+            yield* f.fs.writeFileString(f.path.join(f.source, file), "TOKEN=fixture\n");
+            const input = yield* returnFromVm(f, f.source, storage);
+            const claim = yield* f.claims.reserve(input);
+            expect(claim.mode).toBe(mode);
+            expect(input.workspace.environmentFiles).toEqual([file]);
+            expect(input.workspace.gitBackedPaths?.includes(ignore) ?? false).toBe(
+              storage === "git",
+            );
+            const target = f.path.join(claim.checkoutPath, ignore);
+            const original = physicalFs.promises.copyFile;
+            let hit = false;
+            const spy = vi
+              .spyOn(physicalFs.promises, "copyFile")
+              .mockImplementation(async (src, dest, flags) => {
+                if (dest !== target) return original(src, dest, flags);
+                hit = true;
+                throw new Error("failed");
+              });
+            const installer = makeThreadCheckoutInstaller(f.sql);
+            try {
+              yield* Effect.flip(installer.install(input)).pipe(
+                Effect.provideService(FileSystem.FileSystem, {
+                  ...f.fs,
+                  open: (path, options) => {
+                    if (path !== target || options?.flag !== "wx") return f.fs.open(path, options);
+                    hit = true;
+                    return f.fs.open(f.destination, options);
+                  },
+                }),
+              );
+            } finally {
+              spy.mockRestore();
+            }
+            expect(hit).toBe(true);
+            expect(yield* f.fs.exists(f.path.join(claim.checkoutPath, file))).toBe(false);
+            yield* f.git(claim.checkoutPath, ["add", "-A"]);
+            expect(yield* f.git(claim.checkoutPath, ["ls-files", "--", file])).toBe("");
+            expect((yield* f.claims.get(input.operationId))?.phase).toBe("installing");
+            yield* installer.rollback(input);
+            expect(yield* f.git(f.destination, ["rev-parse", "HEAD"])).toBe(f.oldHead);
+            expect(yield* f.git(f.destination, ["status", "--porcelain=v1"])).toBe("");
+            if (mode === "worktree") expect(yield* f.fs.exists(claim.checkoutPath)).toBe(false);
+          }),
+      );
+  it.effect(
+    "stops before copying private bytes if destination ignore rules change after preflight",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const excludes = f.path.join(f.destination, ".git/info/exclude");
+        for (const root of [f.source, f.destination])
+          yield* f.fs.writeFileString(f.path.join(root, ".git/info/exclude"), "/.env.local\n");
+        yield* f.fs.writeFileString(f.path.join(f.source, ".env.local"), "TOKEN=fixture\n");
+        const input = yield* returnFromVm(f, f.source, "raw");
+        const original = physicalFs.promises.copyFile;
+        const spy = vi
+          .spyOn(physicalFs.promises, "copyFile")
+          .mockImplementation(async (src, dest, flags) => {
+            await original(src, dest, flags);
+            if (dest === f.path.join(f.destination, "README.md"))
+              await physicalFs.promises.writeFile(excludes, "");
+          });
+        const installer = makeThreadCheckoutInstaller(f.sql);
+        try {
+          expect((yield* Effect.flip(installer.install(input))).message).toContain(".env.local");
+        } finally {
+          spy.mockRestore();
+        }
+        expect(yield* f.fs.exists(f.path.join(f.destination, ".env.local"))).toBe(false);
+        const claim = (yield* f.claims.get(input.operationId))!;
+        expect(claim.phase).toBe("installing");
+        expect(yield* f.fs.exists(claim.backupDirectory!)).toBe(true);
+        yield* f.fs.writeFileString(excludes, "/.env.local\n");
+        yield* f.fs.writeFileString(f.path.join(f.destination, "README.md"), "changed");
+        yield* Effect.flip(installer.reconcile(input));
+        yield* Effect.flip(installer.install(input));
+        yield* Effect.flip(installer.rollback(input));
+        expect(yield* f.fs.readFileString(f.path.join(f.destination, "README.md"))).toBe("changed");
+        expect(yield* f.fs.exists(f.path.join(f.destination, ".env.local"))).toBe(false);
+      }),
+  );
+  for (const occupied of [false, true])
+    it.effect(`protects private files before and after VM return when occupied=${occupied}`, () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        if (occupied) yield* f.addThread("existing-thread", "project");
+        const rules = "/.env.local\n";
+        const excludes = f.path.join(f.destination, ".git/info/exclude");
+        yield* f.fs.writeFileString(f.path.join(f.source, ".git/info/exclude"), rules);
+        yield* f.fs.writeFileString(f.path.join(f.source, ".env.local"), "TOKEN=fixture\n");
+        const transfer = { threadId: "thread", artifactRoot: f.path.join(f.root, "artifacts") };
+        const outbound = yield* exportThreadWorkspace({
+          ...transfer,
+          workspaceRoot: f.source,
+          environmentFiles: [".env.local"],
+        });
+        const vm = yield* importThreadWorkspace({
+          threadId: "thread",
+          manifest: outbound.manifest,
+          artifactDirectory: outbound.directory,
+          destinationRoot: f.path.join(f.root, "vm"),
+        });
+        const input = yield* returnFromVm(f, vm.workspaceRoot, "git");
+        const installer = makeThreadCheckoutInstaller(f.sql);
+        const error = yield* Effect.flip(installer.install(input));
+        expect(error.message).toContain(".env.local");
+        expect(yield* f.git(f.destination, ["rev-parse", "HEAD"])).toBe(f.oldHead);
+        expect(yield* f.fs.exists(f.path.join(f.destination, ".env.local"))).toBe(false);
+        const reserved = (yield* f.claims.get(input.operationId))!;
+        if (occupied) expect(yield* f.fs.exists(reserved.checkoutPath)).toBe(false);
+        yield* f.fs.writeFileString(excludes, rules);
+        const claim = yield* installer.install(input);
+        expect(claim.mode).toBe(occupied ? "worktree" : "main");
+        expect(yield* f.fs.readFileString(f.path.join(claim.checkoutPath, ".env.local"))).toBe(
+          "TOKEN=fixture\n",
+        );
+        yield* f.git(claim.checkoutPath, ["add", "-A"]);
+        expect(yield* f.git(claim.checkoutPath, ["ls-files", "--", ".env.local"])).toBe("");
+        expect(yield* f.fs.readFileString(excludes)).toBe(rules);
+        yield* f.fs.writeFileString(excludes, "");
+        const installed = (yield* f.claims.get(input.operationId))!;
+        expect((yield* Effect.flip(verifyCheckoutEnvironment(installed))).message).toContain(
+          ".env.local",
+        );
+        expect((yield* Effect.flip(installer.reconcile(input))).message).toContain(".env.local");
+        expect((yield* Effect.flip(installer.install(input))).message).toContain(".env.local");
+        yield* f.fs.writeFileString(excludes, rules);
+        yield* f.git(claim.checkoutPath, ["add", "-f", "--", ".env.local"]);
+        expect((yield* Effect.flip(verifyCheckoutEnvironment(installed))).message).toContain(
+          ".env.local",
+        );
+      }),
+    );
   for (const occupied of [false, true])
     it.effect(`rejects a nested project before checkout mutation when occupied=${occupied}`, () =>
       Effect.gen(function* () {
@@ -531,7 +705,12 @@ it.layer(layer)("destination checkout claims", (it) => {
         "incoming\n",
       );
       yield* f.sql`DROP TRIGGER lose_checkout_receipt`;
-      expect((yield* makeThreadCheckoutInstaller(f.sql).reconcile(input)).phase).toBe("installed");
+      const installed = yield* makeThreadCheckoutInstaller(f.sql).reconcile(input);
+      expect(installed.phase).toBe("installed");
+      expect(yield* verifyCheckoutEnvironment(installed)).toBe(true);
+      expect(yield* verifyCheckoutEnvironment({ ...installed, inspectionJson: "null" })).toBe(
+        false,
+      );
       expect((yield* f.fence.get("thread"))?.phase).toBe("frozen");
     }),
   );

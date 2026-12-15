@@ -27,7 +27,6 @@ import { threadVmPolicyApi } from "./http/ThreadVmPolicyApi.ts";
 
 import * as AutomaticVmStarts from "./workflowEvents/AutomaticVmStart.ts";
 import * as WorkflowWake from "./jobs/WorkflowWake.ts";
-import * as LinearIssues from "./boards/LinearIssues.ts";
 import { deliverCardStatusWrites } from "./boards/CardStatusWrites.ts";
 import { generateBoards } from "./boards/GenerateBoards.ts";
 import { workflowVmPreparationLayer } from "./jobs/WorkflowVmPreparation.ts";
@@ -387,7 +386,6 @@ export const ApiLive = Api.make(
     const runtimeLayer = WorkflowWake.layer
       .pipe(
         Layer.provideMerge(AutomaticVmStarts.layer),
-        Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
         Layer.provideMerge(workflowVmPreparationLayer),
         Layer.provideMerge(
           Layer.succeed(ThreadVmRuntimeConfiguration, { settings: threadVmSettings }),

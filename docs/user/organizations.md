@@ -327,6 +327,11 @@ You can read earlier results and their captured attachments without connecting t
 after its disk expires. Select the current result again to respond. Saved results remain with the
 thread until it is permanently deleted.
 
+If the card loses its VM, Launchpad restores a backup when available. Otherwise it rebuilds
+the workspace from the original base commit and the latest saved result. If that result cannot
+be verified, the job waits for recovery. Reset the card only if you want to start over without
+the earlier work.
+
 A job waits for **Saving result** before advancing. If saving fails, maintainers and admins can
 use **Retry saving** without rerunning the Agent. Cancel remains available. Patches larger than
 10 MB or containing restricted/binary output cannot count as a complete saved review; the error
@@ -369,6 +374,10 @@ doesn't track, skipping templates such as `.env.example`, and shows what each on
 update. Chosen files merge into the saved env files: keys from the checkout update or add, and saved
 keys the checkout doesn't have stay. An empty value in the checkout never replaces a saved one. After you register a repository from a checkout on this machine,
 **Import env files** offers the same.
+
+If someone edits the file while you work, reload to keep independent changes. For conflicting
+keys, choose which edits to keep before saving. A saved secret may have changed even when its
+name looks the same.
 
 Mark credentials as secret. A saved secret can be replaced but never viewed, and run output hides
 it. Secrets shorter than 8 characters are saved but not hidden from run output, because such short
@@ -455,9 +464,13 @@ To start a new thread in a dedicated VM, choose **Run on → New private VM** be
 your first message, then choose what the VM starts from. **Your local checkout** copies your
 current checkout, including uncommitted changes. **A new branch** starts clean from a pushed
 branch such as `main`, under a name you choose. **An existing branch** continues work on a branch
-that is already pushed. With either branch, uncommitted changes stay on your machine. In all
-three cases, Launchpad also copies the ignored `.env` files you choose and sends the message when
-the VM is ready. Cancelling setup keeps your draft and your choices.
+that is already pushed. Both branch options use the project's Git remote and leave uncommitted
+changes on your machine. If a branch name looks taken but you recently deleted it, choose
+**Check on remote at launch**. Launchpad checks new names on the remote before copying the
+workspace. If you only see the local checkout option, check the project's remote and update
+the source machine and Launchpad Connect. In all three cases, Launchpad copies the ignored
+`.env` files you choose and sends the message when the VM is ready. Cancelling setup keeps your
+draft and your choices.
 
 Start a thread with the default Codex or Claude provider on your machine, then use **Run on → Private VM**
 to transfer its workspace and conversation to a dedicated VM. The first version uploads your local checkout rather than
@@ -478,7 +491,11 @@ stops; use **Choose files again** to cancel it and pick again. With Git 2.36 or 
 worktrees nested inside that checkout stay on the machine too. If Codex needs a file left on the
 machine to resume the conversation, Launchpad identifies the file and stops the move.
 When the thread moves back, Launchpad uses a separate worktree if the original checkout contains
-local files or changes that must be preserved.
+local files or changes that must be preserved. Git on the destination machine must ignore the
+private `.env` files coming back from the VM. If the destination needs an ignore rule, add each
+listed file to the destination repository’s `.git/info/exclude`, then retry. If Launchpad cannot
+protect a path or finds more than 256 ignored env files, back up the affected files securely
+outside the VM before removing them from the checkout and retrying.
 Close local terminals when their work is finished. Programs detached from those terminals are outside
 this guard; stop any that could change the checkout during the move. If Launchpad cannot confirm
 that managed work has stopped, the move stays queued with an explanation. Cancel it to continue locally.

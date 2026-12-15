@@ -91,6 +91,8 @@ export function relayProtectedErrorMessage(error: RelayProtectedError): string {
         return "The thread location changed or is moving. Refresh its location before retrying.";
       if (error.reason === "thread_vm_move_required")
         return "Start a thread locally, then move it to a private VM to upload its workspace.";
+      if (error.reason === "thread_vm_source_missing")
+        return "This thread's VM is missing. Check the VM controls for recovery options before sending more work.";
       if (error.reason === "thread_command_conflict")
         return "This request conflicts with an existing thread command. Refresh the thread before retrying.";
       if (error.reason === "vm_policy_changed")

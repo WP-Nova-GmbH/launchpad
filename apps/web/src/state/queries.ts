@@ -102,11 +102,11 @@ export function useThreadSearch(
   };
 }
 
-export function usePaginatedBranches(target: VcsRefTarget) {
+export function usePaginatedBranches(target: VcsRefTarget & { readonly pushedOnly?: boolean }) {
   const query = target.query?.trim() ?? "";
   const targetKey =
     target.environmentId !== null && target.cwd !== null
-      ? JSON.stringify([target.environmentId, target.cwd, query])
+      ? JSON.stringify([target.environmentId, target.cwd, query, target.pushedOnly])
       : null;
   const [pagination, setPagination] = useState<{
     readonly targetKey: string | null;
@@ -126,12 +126,19 @@ export function usePaginatedBranches(target: VcsRefTarget) {
                 cwd: target.cwd!,
                 ...(query.length > 0 ? { query } : {}),
                 ...(cursor === undefined ? {} : { cursor }),
+                ...(target.pushedOnly
+                  ? {
+                      refKind: "remote" as const,
+                      includeMatchingRemoteRefs: true,
+                      refresh: cursor === undefined,
+                    }
+                  : {}),
                 limit: VCS_REF_LIST_LIMIT,
               },
             }),
           )
         : [],
-    [cursors, query, target.cwd, target.environmentId],
+    [cursors, query, target.cwd, target.environmentId, target.pushedOnly],
   );
   const pagesAtom = useMemo(
     () =>
@@ -181,18 +188,19 @@ export function usePaginatedBranches(target: VcsRefTarget) {
       appAtomRegistry.refresh(firstPage);
     }
   }, [pageAtoms, targetKey]);
+  const nextCursor = data?.nextCursor;
   const loadNext = useCallback(() => {
-    if (targetKey === null || data?.nextCursor === null || data?.nextCursor === undefined) {
+    if (targetKey === null || nextCursor === null || nextCursor === undefined) {
       return;
     }
     setPagination((current) => {
       const currentCursors =
         current.targetKey === targetKey ? current.cursors : INITIAL_BRANCH_CURSORS;
-      return currentCursors.includes(data.nextCursor!)
+      return currentCursors.includes(nextCursor)
         ? { targetKey, cursors: currentCursors }
-        : { targetKey, cursors: [...currentCursors, data.nextCursor!] };
+        : { targetKey, cursors: [...currentCursors, nextCursor] };
     });
-  }, [data?.nextCursor, targetKey]);
+  }, [nextCursor, targetKey]);
 
   return {
     data,

@@ -132,7 +132,13 @@ export function workflowVmPublishingIO(
       call(id, { kind: "credential", access }).pipe(
         Effect.flatMap((response) =>
           response.kind === "credential"
-            ? Effect.succeed({ token: Redacted.make(response.token), bot: response.bot })
+            ? Effect.succeed({
+                token: Redacted.make(response.token),
+                bot: response.bot,
+                ...(response.pullRequestUrl !== undefined && {
+                  pullRequestUrl: response.pullRequestUrl,
+                }),
+              })
             : Effect.fail(unavailable()),
         ),
       ),

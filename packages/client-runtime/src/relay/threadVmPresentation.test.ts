@@ -217,6 +217,43 @@ describe("VM presentation uses confirmed runtime state", () => {
     }
   });
 
+  it("offers recovery or deletion instead of waking a missing VM", () => {
+    const missing: RelayThreadVmStatus = {
+      ...status,
+      allocation: { ...status.allocation!, state: "paused" },
+      sourceMissing: true,
+      capacityState: "released",
+      sourceActivationPending: true,
+    };
+    expect(threadVmPresentation({ status: missing })).toMatchObject({
+      label: "VM no longer available",
+      detail: expect.stringContaining("no verified backup"),
+      tone: "danger",
+      held: false,
+      primary: null,
+      canRecoverBackup: false,
+      canDelete: true,
+    });
+    expect(threadVmActionUnavailableReason({ type: "resume" }, missing)).toContain(
+      "no longer available",
+    );
+    const recoverable = { ...missing, lastVerifiedBackupAt: savedDisk.savedAt };
+    expect(threadVmPresentation({ status: recoverable })).toMatchObject({
+      detail: expect.stringContaining("Recover from a verified backup"),
+      primary: null,
+      canRecoverBackup: true,
+      canDelete: true,
+    });
+    expect(
+      threadVmPresentation({
+        status: {
+          ...recoverable,
+          restore: { operationId: "restore", phase: "pending", errorCode: null },
+        },
+      }),
+    ).toMatchObject({ label: "Waiting to restore VM", held: true, detail: null });
+  });
+
   it("keeps Resume available for a paused source awaiting activation", () => {
     for (const pausePhase of ["completed", "cancelled"] as const) {
       expect(

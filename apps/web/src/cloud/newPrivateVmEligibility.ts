@@ -8,8 +8,10 @@ import {
 } from "@t3tools/client-runtime/relay";
 import { threadMoveProviderSupported } from "@t3tools/client-runtime/relay/threadMoveSubmission";
 import { threadRunOnText } from "@t3tools/client-runtime/relay/threadRunOn";
-import type { ServerConfig } from "@t3tools/contracts";
+import type { RepositoryIdentity, ServerConfig } from "@t3tools/contracts";
+import { RelayRepositoryCanonicalKey } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/unstable/reactivity";
 import { useMemo } from "react";
 
@@ -21,6 +23,20 @@ import { hasCloudPublicConfig } from "./publicConfig";
 
 const inactiveHost = Atom.make({ unavailableReason: "Checking VM host…" });
 const inactiveRepository = Atom.make(AsyncResult.initial<boolean>());
+const isRepositoryKey = Schema.is(RelayRepositoryCanonicalKey);
+
+export function privateVmBranchRepository(
+  identity: RepositoryIdentity | null | undefined,
+  serverConfig: ServerConfig | null | undefined,
+) {
+  if (
+    !identity ||
+    serverConfig?.environment.capabilities.threadVmBranchStart !== true ||
+    !isRepositoryKey(identity.canonicalKey)
+  )
+    return null;
+  return { canonicalKey: identity.canonicalKey, remoteName: identity.locator.remoteName };
+}
 
 interface NewPrivateVmSource {
   readonly enabled: boolean;

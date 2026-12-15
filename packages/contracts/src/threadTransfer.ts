@@ -49,6 +49,7 @@ export const ThreadWorkspaceManifest = Schema.Struct({
   index: ObjectDigest,
   files: Schema.Array(WorkspaceFile),
   environmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+  environmentFilesChecked: Schema.optionalKey(Schema.Literal(true)),
   gitBackedPaths: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
   baseCommit: Schema.optionalKey(ObjectId),
 }).check(

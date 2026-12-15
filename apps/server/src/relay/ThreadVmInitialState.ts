@@ -21,7 +21,7 @@ import { OrchestrationEngineService } from "../orchestration/Services/Orchestrat
 import { ProjectionSnapshotQuery } from "../orchestration/Services/ProjectionSnapshotQuery.ts";
 import { makeThreadExecutionFence } from "../persistence/ThreadExecutionFence.ts";
 import { cardThreadId } from "../jobs/workflowCard.ts";
-import { cardRebuildNotice } from "./ThreadVmCardRebuild.ts";
+import { cardRebuildNotice, validCardRebuild } from "./ThreadVmCardRebuild.ts";
 import { readInstalledThreadVm } from "./ThreadVmEnrollment.ts";
 import { prepareThreadVmWorkspace, ThreadVmWorkspaceError } from "./ThreadVmWorkspace.ts";
 
@@ -85,7 +85,9 @@ export const prepareThreadVmInitialState = Effect.fn("ThreadVmInitialState.prepa
       (input.workflow &&
         (input.workspace.scope.threadId !== workflowVmThreadId(input.workflow) ||
           input.workspace.branch !== workflowVmBranch(input.workflow) ||
-          (input.workflow.cardRebuild !== undefined && input.workflow.cardId === undefined))) ||
+          (input.workflow.cardRebuild !== undefined &&
+            (input.workflow.cardId === undefined ||
+              !validCardRebuild(input.workflow.cardRebuild))))) ||
       (!input.workflow && gitToken !== undefined)
     )
       return yield* fail("identity_changed");

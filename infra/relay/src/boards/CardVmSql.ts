@@ -77,6 +77,11 @@ export const lockOpenCardConversation = Effect.fnUntraced(function* (
 });
 
 export const readCardRebuildInput = (sql: PgClient, cardId: string, allocationId: string) =>
-  sql<{ resultId: string | null; patch: string | null }>`SELECT rebuild_result_id AS "resultId",
-    rebuild_patch AS patch FROM relay_board_card_vms
-    WHERE card_id=${cardId} AND rebuild_allocation_id=${allocationId}`;
+  sql<{ resultId: string | null; patch: string | null; patchSha256: string | null }>`
+    SELECT coalesce(cv.rebuild_result_id, cv.latest_result_id) AS "resultId",
+      cv.rebuild_patch AS patch, r.result#>>'{patch,sha256}' AS "patchSha256"
+    FROM relay_board_card_vms cv
+    LEFT JOIN relay_workflow_saved_results r ON r.thread_id=cv.thread_id
+      AND r.job_id=cv.latest_result_job_id AND r.result_id=cv.rebuild_result_id
+      AND r.result_id=cv.latest_result_id
+    WHERE cv.card_id=${cardId} AND cv.rebuild_allocation_id=${allocationId}`;

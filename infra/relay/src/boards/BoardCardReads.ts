@@ -16,6 +16,7 @@ import { summaryNeedsAttention } from "../jobs/WorkflowRunStatus.ts";
 import type { BoardCardRecord } from "../persistence/boardSchema.ts";
 import { relayWorkflowJobs as jobs } from "../persistence/schema.ts";
 import { inSnapshot, toPersistenceError, withSql } from "./BoardStore.ts";
+import { readCardPullRequest } from "./CardVmPublishing.ts";
 import { cardConversationOpen } from "./CardVmSql.ts";
 
 type CardRow = Omit<BoardCard, keyof BoardCardRecord> & { record: BoardCardRecord };
@@ -84,14 +85,8 @@ const readCardWorkspace = Effect.fnUntraced(function* (sql: PgClient, cardId: st
   if (!vm) return null;
   const [row] = yield* sql<{
     threadId: string;
-    pullRequestUrl: string | null;
     conversationJobId: string | null;
   }>`SELECT cv.thread_id AS "threadId",
-    (SELECT COALESCE(w.record#>>'{outcome,pullRequestUrl}',w.record->>'pullRequestUrl')
-      FROM relay_workflow_vm_publications w
-      WHERE w.card_id=cv.card_id AND w.record->>'operation'='open_pull_request'
-        AND COALESCE(w.record#>>'{outcome,pullRequestUrl}',w.record->>'pullRequestUrl') IS NOT NULL
-      ORDER BY w.ordinal DESC LIMIT 1) AS "pullRequestUrl",
     CASE WHEN ${cardConversationOpen(sql)} AND j.status IN ('done','failed','cancelled')
       AND j.pending_control IS NULL AND j.record#>>'{progress,executionReleased}'='true'
       AND COALESCE(j.record#>'{progress,resultSaving}','null'::jsonb)='null'::jsonb
@@ -106,7 +101,7 @@ const readCardWorkspace = Effect.fnUntraced(function* (sql: PgClient, cardId: st
   return {
     threadId: row.threadId,
     branch: cardBranchName(cardId),
-    pullRequest: pullRequestOf(row.pullRequestUrl),
+    pullRequest: pullRequestOf((yield* readCardPullRequest(sql, cardId)).url),
     conversationJobId: row.conversationJobId,
   };
 });

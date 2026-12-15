@@ -6,7 +6,10 @@ import { makeThreadCurrentQueueStore } from "../threads/ThreadCurrentQueueStore.
 import { threadVmQuotaUsage } from "../threads/ThreadVmQuota.ts";
 import { makeThreadVmPolicyStore } from "../threads/ThreadVmPolicy.ts";
 import { savedDiskHasCancelledRestorePlacement } from "../threads/ThreadVmSavedDiskPlacement.ts";
-import { threadVmSourceActivationPending } from "../threads/ThreadVmSourceActivation.ts";
+import {
+  personalVmSourceMissing,
+  threadVmSourceActivationPending,
+} from "../threads/ThreadVmSourceActivation.ts";
 import { isDetachedThreadVmMoveDestination } from "../threads/ThreadVmStatusStore.ts";
 import { threadVmSeedAndModelSql } from "../threads/ThreadVmProviderAdmission.ts";
 import { attachmentRelativePath } from "@t3tools/shared/attachmentLayout";
@@ -70,6 +73,7 @@ export const listPortableThreads = Effect.fn("relay.api.thread_history.list")(
         WHEN reset.operation_id IS NOT NULL OR restore.operation_id IS NOT NULL THEN 'preparing'
         WHEN saved.phase IN ('expired','expiring') OR (saved.phase='available' AND saved.expires_at<=clock_timestamp()) THEN 'expired'
         WHEN saved.phase IN ('available','restoring') THEN 'saved'
+        WHEN ${personalVmSourceMissing(sql)} THEN 'unavailable'
         WHEN a.state='paused' THEN 'paused'
         WHEN a.state='running' AND ${threadVmSourceActivationPending(sql)} THEN 'preparing'
         WHEN a.state='running' AND ready.phase='ready' THEN 'running'

@@ -61,6 +61,7 @@ import {
   WorkflowVmFollowUpPublishingRequest,
   WorkflowVmFollowUpPublishingResponse,
   WorkflowVmModelCatalog,
+  WORKFLOW_RESULT_MAX_BYTES,
 } from "./workflows.ts";
 import {
   BoardAttentionList,
@@ -840,6 +841,7 @@ export const RelayTenancyConflictReason = Schema.Literals([
   "thread_checkpoint_conflict",
   "thread_placement_changed",
   "thread_vm_move_required",
+  "thread_vm_source_missing",
   "thread_vm_move_cleanup_pending",
   "thread_deletion_conflict",
   "machine_deprovisioned",
@@ -2186,7 +2188,11 @@ export const RelayThreadVmInitialThread = Schema.Struct({
   createdAt: IsoDateTime,
 });
 export type RelayThreadVmInitialThread = typeof RelayThreadVmInitialThread.Type;
-export const CARD_REBUILD_PATCH_MAX_LENGTH = 4_000_000;
+export const CARD_REBUILD_PATCH_MAX_LENGTH = WORKFLOW_RESULT_MAX_BYTES;
+const RebuildPatch = Schema.String.check(
+  Schema.isMaxLength(CARD_REBUILD_PATCH_MAX_LENGTH),
+  Schema.makeFilter((patch) => utf8.encode(patch).length <= WORKFLOW_RESULT_MAX_BYTES),
+);
 export const RelayThreadVmWorkspaceInput = Schema.Struct({
   operationId: TrimmedNonEmptyString,
   scope: RelayThreadVmCredentialScope,
@@ -2204,8 +2210,9 @@ export const RelayThreadVmSetupInput = Schema.Struct({
       cardRebuild: Schema.optionalKey(
         Schema.Struct({
           resultId: Schema.NullOr(TrimmedNonEmptyString),
-          patch: Schema.NullOr(
-            Schema.String.check(Schema.isMaxLength(CARD_REBUILD_PATCH_MAX_LENGTH)),
+          patch: Schema.NullOr(RebuildPatch),
+          patchSha256: Schema.optionalKey(
+            Schema.NullOr(Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/u))),
           ),
         }),
       ),
@@ -2440,6 +2447,30 @@ export const RelayThreadVmResetResponse = Schema.Union([
 ]);
 export type RelayThreadVmResetResponse = typeof RelayThreadVmResetResponse.Type;
 
+const vmRequestIdentity = {
+  type: Schema.Literals(["restore", "restore_backup", "reset"]),
+  allocationId: RelayThreadVmResetRequest.fields.allocationId,
+};
+export const RelayThreadVmRequestStatus = Schema.Struct({
+  ...vmRequestIdentity,
+  threadId: ThreadId,
+  operationId: RelayThreadVmResetRequest.fields.operationId,
+  expectedGeneration: RelayThreadVmResetRequest.fields.expectedGeneration,
+  generation: RelayThreadVmReset.fields.generation,
+  status: Schema.Literals(["pending", "cancelled", "absent", "superseded"]),
+}).check(
+  Schema.makeFilter(({ status, generation, expectedGeneration }) =>
+    status === "absent"
+      ? generation === expectedGeneration
+      : status !== "superseded" || generation > expectedGeneration,
+  ),
+);
+export type RelayThreadVmRequestStatus = typeof RelayThreadVmRequestStatus.Type;
+export type RelayThreadVmRequestIdentity = Omit<
+  RelayThreadVmRequestStatus,
+  "threadId" | "generation" | "status"
+>;
+
 export const RelayThreadDeletionRequest = Schema.Struct({
   operationId: Schema.optionalKey(Schema.String.check(Schema.isUUID())),
   expectedGeneration: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -2510,6 +2541,7 @@ export const RelayThreadVmStatus = Schema.Struct({
   activity: Schema.Literals(["busy", "idle", "unknown"]),
   pausePhase: Schema.NullOr(Schema.Literals(["pending", "sealed", "completed", "cancelled"])),
   resumePhase: Schema.NullOr(Schema.Literals(["waiting", "resuming", "completed"])),
+  sourceMissing: Schema.optionalKey(Schema.Literal(true)),
   sourceActivationPending: Schema.Boolean,
   backupPhase: Schema.NullOr(
     Schema.Literals([
@@ -3200,6 +3232,19 @@ const RelayThreadVmsGroup = HttpApiGroup.make("threadVms")
       headers: RelayBearerRequestHeaders,
       payload: RelayThreadDeletionLookupRequest,
       success: RelayThreadDeletionLookup,
+      error: RelayTenancyErrors,
+    }),
+    HttpApiEndpoint.get("getRequestStatus", "/v1/threads/:threadId/vm-requests/:operationId", {
+      headers: RelayBearerRequestHeaders,
+      params: Schema.Struct({
+        threadId: ThreadId,
+        operationId: RelayThreadVmResetRequest.fields.operationId,
+      }),
+      query: Schema.Struct({
+        ...vmRequestIdentity,
+        expectedGeneration: Schema.NumberFromString.check(Schema.isInt(), Schema.isGreaterThan(0)),
+      }),
+      success: RelayThreadVmRequestStatus,
       error: RelayTenancyErrors,
     }),
     HttpApiEndpoint.post("reset", "/v1/threads/:threadId/vm-resets", {

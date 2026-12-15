@@ -6,7 +6,6 @@ import * as TestClock from "effect/testing/TestClock";
 import { RelayDb } from "../db.ts";
 import { GithubApp, GithubRequestFailed } from "../tenancy/GithubApp.ts";
 import * as BoardCards from "./BoardCards.ts";
-import { StageIssueReader, cardIssueContext } from "./StageContext.ts";
 import { cancelUnstartedBoardJob } from "./StageJobs.ts";
 import * as StageRuns from "./StageRuns.ts";
 import {
@@ -150,14 +149,16 @@ describe.skipIf(!databaseUrl)("starting stage jobs (PostgreSQL)", () => {
         const crashing = yield* move(yield* openCard("1"), implement.stageId);
         yield* TestClock.adjust("1 second");
         const next = yield* move(yield* openCard("2"), implement.stageId);
-        let reads = 0;
-        const crashOnce = Layer.succeed(StageIssueReader, {
-          read: ({ issue }) =>
-            reads++ === 0
-              ? Effect.die("The issue reader crashed.")
-              : Effect.succeed(cardIssueContext(issue)),
-        });
-        expect((yield* StageRuns.sweep().pipe(Effect.provide(crashOnce))).started).toHaveLength(1);
+        const sql = (yield* RelayDb).$client;
+        yield* sql`CREATE FUNCTION refuse_job() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF NEW.record#>>'{board,issueKey}'='ENG-1' THEN RAISE EXCEPTION 'insert failed'; END IF;
+            RETURN NEW;
+          END $$`;
+        yield* sql`CREATE TRIGGER refuse_job BEFORE INSERT ON relay_workflow_jobs
+          FOR EACH ROW EXECUTE FUNCTION refuse_job()`;
+        expect((yield* StageRuns.sweep()).started).toHaveLength(1);
+        yield* sql`DROP TRIGGER refuse_job ON relay_workflow_jobs`;
         expect(yield* activeJobs(crashing.cardId)).toEqual([]);
         expect(yield* activeJobs(next.cardId)).toHaveLength(1);
         expect((yield* StageRuns.sweep()).started).toHaveLength(1);

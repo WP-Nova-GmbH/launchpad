@@ -245,6 +245,7 @@ export function isAssignedThreadPlacement(
 export const ThreadVmCapabilities = Schema.Struct({
   configured: Schema.Boolean,
   startFromDraft: Schema.optionalKey(Schema.Literal(true)),
+  startFromBranch: Schema.optionalKey(Schema.Boolean),
   moveEnvironmentFiles: Schema.optionalKey(Schema.Literal(true)),
   autoPause: Schema.Boolean,
   autoBackup: Schema.Boolean,

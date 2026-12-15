@@ -32,6 +32,7 @@ import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCa
 import { laterAttachmentCheckpoint } from "./testUtils/attachmentCheckpointCatalog.ts";
 import {
   nativeVmFixture as fixture,
+  resumeMissingVm,
   type NativeVmFixture as Fixture,
 } from "./testUtils/nativeVmCatalog.ts";
 
@@ -241,6 +242,28 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 canPreview: false,
               });
               expect(yield* f.journal.next(f.owner)).toBeNull();
+            }),
+          ),
+        );
+        it.effect("clears the matching aborted final save hold when the VM is gone", () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const f = yield* fixture();
+              yield* f.store.begin(f.input);
+              yield* f.freeze;
+              yield* f.store.requestAbort(f.input.operationId);
+              yield* f.store.confirmAborted(f.input.operationId);
+              yield* worker(f, inspectPaused).runOne();
+              yield* resumeMissingVm(f);
+              const [placement] =
+                yield* f.sql`SELECT operation_id FROM relay_thread_placements WHERE thread_id=${f.threadId}`;
+              expect(placement?.operation_id).toBeNull();
+              expect(yield* portableVmState(f)).toBe("unavailable");
+              expect(yield* makeThreadVmStatusStore(f.sql).read(f.threadId, 1)).toMatchObject({
+                sourceMissing: true,
+                finalSave: null,
+                resumePhase: null,
+              });
             }),
           ),
         );

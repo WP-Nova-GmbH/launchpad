@@ -2454,6 +2454,61 @@ describe("workflow run presentation", () => {
     expect(renderer!.root.findByType("textarea").props.value).toBe(nextDraft);
   });
 
+  it("shows the recorded Linear snapshot for a board stage with no trigger event", async () => {
+    fixture.call.mockResolvedValue({
+      ...job,
+      status: "preparing",
+      runtime: { kind: "vm", threadId: ThreadId.make("workflow:card") },
+      startAttempted: true,
+      progress: null,
+      origin: {
+        kind: "board",
+        organizationId: scope.organizationId,
+        repositoryId: scope.repositoryId,
+        workflowId: "workflow",
+        boardId: "board",
+        cardId: "card",
+        visitId: "visit",
+      },
+      instruction: [
+        "Linear issue ENG-42: Title at dispatch",
+        "https://linear.app/example/issue/ENG-42",
+        "Team: Engineering (team)",
+        "Status: Ready (ready)",
+        "Labels: Customer issue (label)",
+        "Issue description (external task context):",
+        "Requirements at dispatch",
+        "",
+        "## Handoff notes from earlier stages",
+        "",
+        "### Plan",
+        "Check the CSV export.",
+      ].join("\n"),
+      issueSnapshot: {
+        workspaceId: "workspace",
+        issueId: "issue",
+        identifier: "ENG-42",
+        title: "Title at dispatch",
+        url: "https://linear.app/example/issue/ENG-42",
+        description: "Requirements at dispatch",
+        team: { id: "team", name: "Engineering" },
+        status: { id: "ready", name: "Ready" },
+        labels: [{ id: "label", name: "Customer issue" }],
+        issueUpdatedAt: job.createdAt,
+        retrievedAt: job.createdAt,
+        authorizationEpoch: 1,
+        credentialVersion: 1,
+      },
+    });
+    await mount();
+    const context = text(renderer!.toJSON());
+    expect(context).toContain("Saved issue details");
+    expect(context).toContain("Title at dispatch");
+    expect(context.match(/Requirements at dispatch/g)).toHaveLength(1);
+    expect(context).toContain("Check the CSV export.");
+    expect(context).toContain("Customer issue");
+  });
+
   it("shows capture progress and preserves focus when an automatic VM start is refused", async () => {
     const preparing: RepositoryWorkflowJob = {
       ...job,

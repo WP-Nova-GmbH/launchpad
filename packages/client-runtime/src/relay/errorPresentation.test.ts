@@ -13,6 +13,14 @@ import {
 } from "./errorPresentation.ts";
 
 describe("relayProtectedErrorMessage", () => {
+  it("directs a missing VM's owner to recovery instead of retrying the command", () => {
+    const error = new RelayTenancyConflictError({
+      code: "tenancy_conflict",
+      reason: "thread_vm_source_missing",
+      traceId: "trace-missing-vm",
+    });
+    expect(relayProtectedErrorMessage(error)).toContain("VM controls for recovery");
+  });
   it("explains that a VM thread starts by moving an uploaded local workspace", () => {
     const error = new RelayTenancyConflictError({
       code: "tenancy_conflict",

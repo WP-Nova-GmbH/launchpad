@@ -1,4 +1,8 @@
-import { workflowIssueUrl, type RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
+import {
+  workflowIssueUrl,
+  workflowStageHandoff,
+  type RepositoryWorkflowJob,
+} from "@t3tools/contracts/workflows";
 import { ChevronRightIcon, ClockIcon, ExternalLinkIcon } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef } from "react";
 
@@ -40,10 +44,11 @@ export function WorkflowIssueDetails({ job }: { job: RepositoryWorkflowJob }) {
     restoreDisclosureFocus.current = false;
   }, [awaitingSnapshot]);
 
-  if (job.origin?.kind !== "automation" || !issue)
+  if (!issue || (job.origin?.kind !== "automation" && job.origin?.kind !== "board"))
     return <p className="mt-2 text-sm">{job.instruction}</p>;
 
   const url = workflowIssueUrl(issue.url);
+  const handoff = workflowStageHandoff(job);
   const capturedAt = snapshot ? parseTimestampDate(snapshot.retrievedAt) : null;
 
   return (
@@ -126,6 +131,7 @@ export function WorkflowIssueDetails({ job }: { job: RepositoryWorkflowJob }) {
                       <dd>{snapshot.labels.map((label) => label.name).join(", ") || "None"}</dd>
                     </div>
                   </dl>
+                  {handoff ? <p className="whitespace-pre-wrap">{handoff}</p> : null}
                 </>
               ) : (
                 <p className="whitespace-pre-wrap">{job.instruction}</p>

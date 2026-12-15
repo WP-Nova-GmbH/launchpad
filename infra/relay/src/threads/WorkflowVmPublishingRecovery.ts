@@ -8,8 +8,8 @@ import type { RelayThreadVmWorkflowCheckpoint } from "@t3tools/contracts/relay";
 import * as NodeCrypto from "node:crypto";
 import * as Effect from "effect/Effect";
 import { authorizeWorkflowVmPublishingRetry } from "../jobs/WorkflowVmCheckpoint.ts";
+import { normalizeWorkflowVmPullRequestUrl } from "../boards/CardVmPublishing.ts";
 import {
-  normalizeWorkflowVmPullRequestUrl,
   readWorkflowVmPublishing,
   type WorkflowVmPublication,
 } from "../jobs/WorkflowVmPublishing.ts";
@@ -236,16 +236,31 @@ export const workflowPublishingCancellationOutcome = Effect.fnUntraced(function*
   const branch =
     (observed && current.operation === "push") ||
     confirmed.some(({ record }) => record.operation === "push");
+  const observedUrl = normalizeWorkflowVmPullRequestUrl(
+    current.canonicalKey,
+    observed?.pullRequestUrl ?? null,
+  );
+  if (
+    observedUrl &&
+    current.operation === "open_pull_request" &&
+    current.binding.cardId &&
+    current.pullRequestUrl === null &&
+    current.outcome === null
+  ) {
+    yield* sql`UPDATE relay_workflow_vm_publications
+      SET record=record || ${sql.json({ pullRequestUrl: observedUrl })}
+      WHERE job_id=${jobId} AND action_id=${current.actionId} AND card_id=${current.binding.cardId}
+        AND record->>'operation'='open_pull_request' AND record->>'canonicalKey'=${current.canonicalKey}
+        AND record->>'pullRequestUrl' IS NULL AND record->>'outcome' IS NULL`;
+  }
   const pullRequestUrl =
-    observed?.pullRequestUrl ??
+    observedUrl ??
     normalizeWorkflowVmPullRequestUrl(current.canonicalKey, current.pullRequestUrl) ??
     confirmed.find(({ record }) => record.outcome?.pullRequestUrl)?.record.outcome
       ?.pullRequestUrl ??
     null;
   const unknown =
-    !observed &&
-    possiblyDelivered &&
-    (current.operation !== "open_pull_request" || !pullRequestUrl);
+    possiblyDelivered && (current.operation === "open_pull_request" ? !pullRequestUrl : !observed);
   if (!branch && !pullRequestUrl && !unknown) return undefined;
   return {
     state: unknown ? "unknown" : "confirmed",

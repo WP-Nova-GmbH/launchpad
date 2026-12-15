@@ -208,6 +208,33 @@ describe("card VM rebuild", () => {
     ),
   );
 
+  it.effect("restores a large saved patch once and verifies its contents after replay", () =>
+    test(
+      Effect.gen(function* () {
+        const f = yield* fixture({ published: false });
+        const content = "x".repeat(5_000_000);
+        const patch = [
+          "diff --git a/large.txt b/large.txt",
+          "new file mode 100644",
+          "--- /dev/null",
+          "+++ b/large.txt",
+          "@@ -0,0 +1 @@",
+          "+" + content,
+          "",
+        ].join("\n");
+        const ready = yield* f.prepare({ patch });
+        const count = f.calls.length;
+        assert.deepEqual(yield* f.prepare({ patch }), ready);
+        assert.lengthOf(f.calls, count);
+        assert.isTrue((yield* f.fs.readFileString(`${f.workspace}/large.txt`)) === content + "\n");
+        assert.equal(
+          (yield* f.prepare({ patch: f.patch }).pipe(Effect.flip)).code,
+          "identity_changed",
+        );
+      }),
+    ),
+  );
+
   it.effect("rebuilds from the base commit alone when no saved result is available", () =>
     test(
       Effect.gen(function* () {

@@ -719,7 +719,7 @@ describe("mobile VM recovery", () => {
       }
       fixture.vmLifecycle.run.mockResolvedValueOnce(true);
       await press("Send again", true);
-      expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved);
+      expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved, "retry");
       expect(renderer!.root.findAllByType("dialog")).toHaveLength(0);
     },
   );
@@ -769,7 +769,7 @@ describe("mobile VM recovery", () => {
     expect(anyButton("Cancel recovery request").props.disabled).toBe(false);
     const saved = fixture.vmLifecycle.entries[0]!;
     await press("Send again");
-    expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved);
+    expect(fixture.vmLifecycle.run).toHaveBeenLastCalledWith(saved, "retry");
   });
 
   it("does not reopen a dismissed confirmation when VM status returns", async () => {

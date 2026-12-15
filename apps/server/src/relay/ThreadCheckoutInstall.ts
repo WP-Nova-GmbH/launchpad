@@ -1,5 +1,6 @@
 import * as NodeUtil from "node:util";
 import * as NodeCrypto from "node:crypto";
+import { ThreadVmMoveEnvironmentFilePaths } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -13,8 +14,10 @@ import {
   ThreadWorkspaceManifest,
 } from "./ThreadWorkspaceTransfer.ts";
 import {
+  flushWorkspace,
   materializeWorkspaceFiles,
   scanWorkspaceFiles,
+  verifyEnvironmentFileIgnores,
   workspaceFailure,
   workspaceFileHash,
 } from "./ThreadWorkspaceFiles.ts";
@@ -26,30 +29,44 @@ import { workspaceGit as git, workspaceGitText as gitText } from "./ThreadWorksp
 import { physicalFs, workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 
 const decodeManifest = Schema.decodeUnknownEffect(Schema.fromJsonString(ThreadWorkspaceManifest));
+const encodeEnvironmentFiles = Schema.encodeEffect(
+  Schema.fromJsonString(ThreadVmMoveEnvironmentFilePaths),
+);
+const decodeInspection = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.NullOr(
+      Schema.Struct({
+        checkedEnvironmentFiles: Schema.optionalKey(ThreadVmMoveEnvironmentFilePaths),
+      }),
+    ),
+  ),
+);
 
-const flushWorkspace = Effect.fnUntraced(function* (
-  root: string,
-  manifest: ThreadWorkspaceManifest,
-) {
-  const fs = yield* workspaceFileSystem;
-  const path = yield* Path.Path;
-  const gitDir = yield* fs.realPath(yield* gitText(root, ["rev-parse", "--absolute-git-dir"]));
-  // Close each handle immediately; large repositories must not exhaust FDs.
-  for (const file of [
-    path.join(gitDir, "index"),
-    ...manifest.files.filter((f) => f.kind !== "symlink").map((f) => path.join(root, f.path)),
-    gitDir,
-    root,
-  ])
-    yield* Effect.scoped(
-      fs.open(file, { flag: "r" }).pipe(Effect.flatMap((handle) => handle.sync)),
-    );
+export const verifyCheckoutEnvironment = Effect.fnUntraced(function* (claim: {
+  readonly checkoutPath: string;
+  readonly inspectionJson: string;
+}) {
+  const inspection = yield* decodeInspection(claim.inspectionJson);
+  if (!inspection?.checkedEnvironmentFiles) return false;
+  yield* verifyEnvironmentFileIgnores(claim.checkoutPath, inspection.checkedEnvironmentFiles);
+  return true;
 });
 
 /** Filesystem writes cannot share SQLite's transaction. Keep a durable hold and a
  * verified original-main backup until ownership activation or explicit rollback.
  */
 export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
+  const recordInstallation = Effect.fnUntraced(function* (input: ThreadCheckoutRequest) {
+    const files = yield* encodeEnvironmentFiles(input.workspace.environmentFiles ?? []);
+    const [updated] = yield* sql<{ inspectionJson: string }>`UPDATE thread_checkout_claims
+      SET phase='installed',inspection_json=json_patch(inspection_json,json_object('checkedEnvironmentFiles',json(${files})))
+      WHERE operation_id=${input.operationId} AND phase='installing' AND EXISTS
+        (SELECT 1 FROM thread_execution_fences WHERE thread_id=${input.threadId}
+          AND generation=${input.generation} AND operation_id=${input.operationId} AND phase='frozen')
+      RETURNING inspection_json AS "inspectionJson"`;
+    if (!updated) return yield* workspaceFailure("Checkout ownership changed during installation.");
+    return updated.inspectionJson;
+  });
   const claims = makeThreadCheckoutClaims(sql);
   const installFresh = Effect.fnUntraced(function* (
     input: ThreadCheckoutRequest,
@@ -70,7 +87,7 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
       )
     )
       return yield* workspaceFailure("The fresh VM checkout failed verification; retain the hold.");
-    yield* flushWorkspace(checkoutPath, input.workspace);
+    yield* flushWorkspace(checkoutPath, input.workspace.files);
     const changed =
       yield* sql`UPDATE thread_checkout_claims SET phase='installed' WHERE operation_id=${input.operationId}
       AND phase='installing' AND EXISTS(SELECT 1 FROM thread_execution_fences WHERE thread_id=${input.threadId}
@@ -90,7 +107,10 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
     const claim = yield* input.freshCheckoutRoot
       ? claims.reserveFresh(input, input.freshCheckoutRoot)
       : claims.reserve(input);
-    if (claim.phase === "installed") return claim;
+    if (claim.phase === "installed") {
+      yield* verifyEnvironmentFileIgnores(claim.checkoutPath, input.workspace.environmentFiles);
+      return claim;
+    }
     if (claim.phase !== "reserved")
       return yield* workspaceFailure(
         "Reconcile the interrupted checkout installation before retrying.",
@@ -110,6 +130,11 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
     return yield* withWorkspaceLease(
       claim.checkoutPath,
       Effect.gen(function* () {
+        yield* verifyEnvironmentFileIgnores(
+          claim.repositoryRoot,
+          input.workspace.environmentFiles,
+          verified.workspaceRoot,
+        );
         let backup: Effect.Success<ReturnType<typeof exportThreadWorkspace>> | null = null;
         if (claim.mode === "main") {
           backup = yield* exportThreadWorkspace({
@@ -210,12 +235,19 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
         );
         yield* fs.copyFile(path.join(input.artifactDirectory, "index"), path.join(gitDir, "index"));
         yield* git(claim.checkoutPath, ["hash-object", "-w", "--stdin"], { stdin: "" });
+        yield* verifyEnvironmentFileIgnores(
+          claim.checkoutPath,
+          input.workspace.environmentFiles,
+          verified.workspaceRoot,
+        );
         yield* materializeWorkspaceFiles(
           input.workspace.files,
           yield* fs.realPath(input.artifactDirectory),
           claim.checkoutPath,
           yield* resolveGitBackedFiles(claim.checkoutPath, input.workspace),
+          input.workspace.environmentFiles,
         );
+        yield* verifyEnvironmentFileIgnores(claim.checkoutPath, input.workspace.environmentFiles);
         if (
           (yield* gitText(claim.checkoutPath, ["write-tree"])) !== input.workspace.indexTree ||
           (yield* gitText(claim.checkoutPath, ["rev-parse", "HEAD"])) !== input.workspace.head ||
@@ -227,15 +259,19 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
           return yield* workspaceFailure(
             "Installed checkout failed verification; the move remains held.",
           );
-        yield* flushWorkspace(claim.checkoutPath, input.workspace);
-        const changed = yield* sql`UPDATE thread_checkout_claims SET phase = 'installed'
-        WHERE operation_id = ${input.operationId} AND phase = 'installing' AND EXISTS
-        (SELECT 1 FROM thread_execution_fences WHERE thread_id = ${input.threadId}
-          AND operation_id = ${input.operationId} AND generation = ${input.generation} AND phase = 'frozen') RETURNING operation_id`;
-        if (!changed.length)
-          return yield* workspaceFailure("Checkout ownership changed during installation.");
+        const deferred = new Set(input.workspace.environmentFiles);
+        yield* flushWorkspace(
+          claim.checkoutPath,
+          deferred.size
+            ? input.workspace.files.filter(
+                (file) => file.kind === "directory" || deferred.has(file.path),
+              )
+            : input.workspace.files,
+        );
+        const inspectionJson = yield* recordInstallation(input);
         return {
           ...installing,
+          inspectionJson,
           backupDirectory: backup?.directory ?? null,
           backupSha256: backup
             ? (yield* workspaceFileHash(path.join(backup.directory, "manifest.json"))).sha256
@@ -253,6 +289,7 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
     const fs = yield* workspaceFileSystem;
     const claim = yield* claims.reserve(input);
     yield* claims.verifyLocation(input.operationId);
+    yield* verifyEnvironmentFileIgnores(claim.checkoutPath, input.workspace.environmentFiles);
     if (claim.phase === "installed") return claim;
     if (claim.phase !== "installing")
       return yield* workspaceFailure("The checkout has no interrupted installation to reconcile.");
@@ -282,14 +319,9 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
             : branch.code !== 0 || branch.stdout.trim() !== claim.branch
         )
           return yield* workspaceFailure("The installed checkout branch changed.");
-        yield* flushWorkspace(claim.checkoutPath, input.workspace);
-        const updated = yield* sql`UPDATE thread_checkout_claims SET phase = 'installed'
-        WHERE operation_id = ${input.operationId} AND phase = 'installing' AND EXISTS
-        (SELECT 1 FROM thread_execution_fences WHERE thread_id = ${input.threadId} AND generation = ${input.generation}
-          AND operation_id = ${input.operationId} AND phase = 'frozen') RETURNING operation_id`;
-        if (!updated.length)
-          return yield* workspaceFailure("The checkout is held by another operation.");
-        return { ...claim, phase: "installed" as const };
+        yield* flushWorkspace(claim.checkoutPath, input.workspace.files);
+        const inspectionJson = yield* recordInstallation(input);
+        return { ...claim, inspectionJson, phase: "installed" as const };
       }),
     );
   });
@@ -479,7 +511,7 @@ export function makeThreadCheckoutInstaller(sql: SqlClient.SqlClient) {
                 (yield* gitText(claim.checkoutPath, ["write-tree"])) !== backup.indexTree
               )
                 return yield* workspaceFailure("The original checkout is not yet fully restored.");
-              yield* flushWorkspace(claim.checkoutPath, backup);
+              yield* flushWorkspace(claim.checkoutPath, backup.files);
             }
           }
           if (!exists) {

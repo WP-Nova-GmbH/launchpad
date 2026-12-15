@@ -29,13 +29,28 @@ const isSourceError = Schema.is(WorkflowSourceError);
 /** This reads no provider data and holds authority only for its calling transaction. */
 type AdmittedJob = Pick<WorkflowJobRecord, "jobId" | "organizationId" | "repositoryId" | "record">;
 
-export const originalAuthority = Effect.fn("workflowEvents.originalAuthority")(function* (
-  row: AdmittedJob,
-) {
+const admittedSource = Effect.fnUntraced(function* (row: AdmittedJob, lock: boolean) {
   const origin = row.record.origin;
+  const sql = (yield* RelayDb).$client;
+  if (origin?.kind === "board") {
+    const source = row.record.board?.source;
+    if (!source) return yield* blocked("source_withdrawn");
+    if (lock) yield* Fence.lock(source.applicationId, source.workspaceId);
+    const [active] = yield* sql`SELECT 1 FROM relay_boards b
+      JOIN relay_board_cards c ON c.board_id=b.board_id AND c.card_id=${origin.cardId}
+      JOIN relay_board_stage_visits v ON v.card_id=c.card_id AND v.visit_id=${origin.visitId}
+      WHERE b.board_id=${origin.boardId} AND b.repository_id=${row.repositoryId}
+        AND b.organization_id=${row.organizationId} AND b.intake->>'grantId'=${source.grantId}
+        AND b.intake->>'workspaceId'=${source.workspaceId}
+        AND c.issue_workspace_id=${source.workspaceId} AND c.issue_id=${source.issueId}
+        AND c.state='open' AND v.left_at IS NULL AND v.job_ids ->> -1=${row.jobId}
+        ${lock ? sql`FOR SHARE OF b, c, v` : sql``}`;
+    if (!active) return yield* blocked("source_withdrawn");
+    return source;
+  }
   if (origin?.kind !== "automation" || !row.record.event)
     return yield* blocked("issue_context_invalid");
-  const sql = (yield* RelayDb).$client;
+  if (lock) yield* Fence.lock(origin.source.applicationId, origin.source.workspaceId);
   const [admission] = yield* sql<{
     grant_generation: number;
     connection_id: string;
@@ -47,7 +62,15 @@ export const originalAuthority = Effect.fn("workflowEvents.originalAuthority")(f
     admission.grant_id !== origin.source.grantId
   )
     return yield* blocked("source_withdrawn");
-  const bound = yield* Store.authority(row.repositoryId, origin.source.grantId).pipe(
+  return { ...origin.source, grantGeneration: admission.grant_generation };
+});
+
+export const originalAuthority = Effect.fn("workflowEvents.originalAuthority")(function* (
+  row: AdmittedJob,
+  lock = false,
+) {
+  const source = yield* admittedSource(row, lock);
+  const bound = yield* Store.authority(row.repositoryId, source.grantId).pipe(
     Effect.catchIf(isSourceError, (error) =>
       Effect.fail(
         blocked(
@@ -64,23 +87,18 @@ export const originalAuthority = Effect.fn("workflowEvents.originalAuthority")(f
     ),
   );
   if (
-    bound.connection.connection_id !== origin.source.connectionId ||
+    bound.connection.connection_id !== source.connectionId ||
     bound.connection.organization_id !== row.organizationId ||
-    bound.connection.application_id !== origin.source.applicationId ||
-    bound.connection.workspace_id !== origin.source.workspaceId ||
-    bound.grant.generation !== admission.grant_generation
+    bound.connection.application_id !== source.applicationId ||
+    bound.connection.workspace_id !== source.workspaceId ||
+    bound.grant.generation !== source.grantGeneration
   )
     return yield* blocked("source_withdrawn");
   return bound;
 });
 
 /** Take the source fence before entering a transaction helper that locks the job. */
-export const lockOriginalAuthority = Effect.fnUntraced(function* (row: AdmittedJob) {
-  const origin = row.record.origin;
-  if (origin?.kind !== "automation") return yield* blocked("issue_context_invalid");
-  yield* Fence.lock(origin.source.applicationId, origin.source.workspaceId);
-  return yield* originalAuthority(row);
-});
+export const lockOriginalAuthority = (row: AdmittedJob) => originalAuthority(row, true);
 
 export const readAdmittedIssue = Effect.fnUntraced(function* (
   connection: Store.Connection,

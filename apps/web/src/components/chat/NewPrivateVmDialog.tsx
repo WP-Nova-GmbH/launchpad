@@ -3,9 +3,11 @@ import type { ThreadVmMoveEnvironmentFilesResult, ThreadVmStartFrom } from "@t3t
 import { Dialog, DialogDescription, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { PrivateVmEnvironmentFiles } from "./PrivateVmEnvironmentFiles";
 import { PrivateVmStartFrom, usePrivateVmStartFrom } from "./PrivateVmStartFrom";
+import type { PrivateVmRepository } from "./PrivateVmStartFrom.logic";
 
 export function NewPrivateVmDialog({
   cwd,
+  repository,
   localBranch,
   uncommittedChanges,
   initialStartFrom,
@@ -16,6 +18,7 @@ export function NewPrivateVmDialog({
   "actionLabel" | "cancelLabel" | "autoConfirm" | "blockedReason" | "onConfirm"
 > & {
   cwd: string;
+  repository: PrivateVmRepository | null;
   localBranch: string | null;
   uncommittedChanges: number;
   initialStartFrom?: ThreadVmStartFrom | undefined;
@@ -27,6 +30,7 @@ export function NewPrivateVmDialog({
   const start = usePrivateVmStartFrom({
     environmentId: props.environmentId,
     cwd,
+    repository,
     initial: initialStartFrom,
   });
   const { resolution } = start;

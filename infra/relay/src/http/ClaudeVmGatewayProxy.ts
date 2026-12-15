@@ -1,4 +1,3 @@
-import type { ClaudeVmGatewayErrorCode } from "@t3tools/contracts/relay";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -10,11 +9,11 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/unstable/http";
-import { verifyClaudeVmPass, type ClaudeVmPassClaims } from "../auth/ClaudeVmPass.ts";
+import { verifyClaudeVmPass } from "../auth/ClaudeVmPass.ts";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
 import { RelayDb } from "../db.ts";
 import { ClaudeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
-import { makeClaudeVmGateways } from "../tenancy/ClaudeVmGateways.ts";
+import { makeClaudeVmGateways, type ClaudeVmGateways } from "../tenancy/ClaudeVmGateways.ts";
 import { makeThreadVmClaudePassBindings } from "../threads/ThreadVmClaudePassBinding.ts";
 import {
   CLAUDE_VM_GATEWAY_BODY_LIMIT_BYTES,
@@ -32,25 +31,12 @@ const forwardedPaths = new Map([
   [`${CLAUDE_VM_INFERENCE_PREFIX}/v1/messages/count_tokens`, "/v1/messages/count_tokens"],
 ]);
 
-export interface ForwardingGateway {
-  readonly epoch: number;
-  readonly status: "connected" | "failing";
-  readonly errorCode: ClaudeVmGatewayErrorCode | null;
-  readonly baseUrl: string;
-  readonly token: string;
-}
+export type ClaudeVmGatewayForwarding = ReturnType<typeof makeThreadVmClaudePassBindings> &
+  Pick<ClaudeVmGateways, "readForForwarding" | "recordHealth">;
 
-export interface ClaudeVmGatewayForwarding {
-  readonly isCurrent: (claims: ClaudeVmPassClaims) => Effect.Effect<boolean, unknown>;
-  readonly readForForwarding: (
-    organizationId: string,
-  ) => Effect.Effect<ForwardingGateway | null, unknown>;
-  readonly recordHealth: (
-    organizationId: string,
-    epoch: number,
-    errorCode: ClaudeVmGatewayErrorCode | null,
-  ) => Effect.Effect<unknown, unknown>;
-}
+export type ForwardingGateway = NonNullable<
+  Effect.Success<ReturnType<ClaudeVmGateways["readForForwarding"]>>
+>;
 
 const readPass = (headers: Readonly<Record<string, string>>) => {
   const apiKey = headers["x-api-key"];

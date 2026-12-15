@@ -296,6 +296,35 @@ function afterWrite(
   };
 }
 
+function mockConcurrentRelay() {
+  let stored = initial;
+  const updates: RelayUpdateRepositoryEnvFiles[] = [];
+  mockRelay(
+    () => stored,
+    async (update) => {
+      updates.push(update);
+      if (update.expectedRevision !== stored.revision)
+        return Response.json(
+          {
+            _tag: "RelayTenancyConflictError",
+            code: "tenancy_conflict",
+            reason: "env_files_changed",
+            traceId: "trace",
+          },
+          { status: 409 },
+        );
+      stored = afterWrite(update, stored);
+      return Response.json(stored);
+    },
+  );
+  return {
+    updates,
+    change(files = stored.files) {
+      stored = { ...stored, files, revision: stored.revision + 1 };
+    },
+  };
+}
+
 const hosts = (type: string, label: string) =>
   renderer.root.findAll(
     (node) =>
@@ -615,6 +644,164 @@ describe("env files settings", () => {
           entries: [
             { kind: "variable", name: "PUBLIC_URL", value: "https://example.test" },
             { kind: "secret", name: "API_TOKEN", value: "token-value-1" },
+          ],
+        },
+      });
+    }),
+  );
+
+  it.effect(
+    "preserves a concurrently added secret when retrying a variable edit after reload",
+    () =>
+      withUi(async () => {
+        const relay = mockConcurrentRelay();
+        await open();
+        await type("Value for PORT", "4100");
+        relay.change(
+          initial.files.map((file) =>
+            file.path === "apps/api/.env"
+              ? { ...file, entries: [...file.entries, { kind: "secret", name: "NEW_SECRET" }] }
+              : file,
+          ),
+        );
+        await click("Save file");
+        await click("Reload files");
+        await click("Save file");
+        expect(relay.updates[1]).toEqual({
+          expectedRevision: 2,
+          mutation: {
+            kind: "saveFile",
+            path: "apps/api/.env",
+            entries: [
+              { kind: "variable", name: "PORT", value: "4100" },
+              { kind: "keepSecret", name: "DATABASE_URL" },
+              { kind: "keepSecret", name: "NEW_SECRET" },
+            ],
+          },
+        });
+      }),
+  );
+
+  it.effect("keeps conflicting drafts across switches and checks the next revision again", () =>
+    withUi(async () => {
+      const relay = mockConcurrentRelay();
+      await open();
+      await type("Value for PORT", "4100");
+      await click("apps/web/.env.local");
+      await type("Value for MODE", "prod");
+      const change = (port: string) =>
+        relay.change([
+          {
+            path: "apps/api/.env",
+            entries: [
+              { kind: "variable", name: "PORT", value: port },
+              { kind: "secret", name: "DATABASE_URL" },
+              { kind: "secret", name: "TOKEN" },
+            ],
+          },
+          {
+            path: "apps/web/.env.local",
+            entries: [{ kind: "variable", name: "MODE", value: "staging" }],
+          },
+        ]);
+      change("5000");
+      await click("Save file");
+      await click("Reload files");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("apps/api/.env");
+      expect(visibleText(renderer.root)).toContain("PORT");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("Apply my edits");
+      change("6000");
+      await click("Save file");
+      await click("Reload files");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("apps/web/.env.local");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("Discard");
+      expect(control("Value for MODE").props.value).toBe("staging");
+      await click("apps/api/.env");
+      await click("Apply my edits");
+      await click("Save file");
+      expect(relay.updates[2]).toMatchObject({
+        expectedRevision: 3,
+        mutation: {
+          entries: [
+            { kind: "variable", name: "PORT", value: "4100" },
+            { kind: "keepSecret", name: "DATABASE_URL" },
+            { kind: "keepSecret", name: "TOKEN" },
+          ],
+        },
+      });
+    }),
+  );
+
+  it.effect("keeps the saved secret without discarding independent variable edits", () =>
+    withUi(async () => {
+      const relay = mockConcurrentRelay();
+      await open();
+      await click("Replace DATABASE_URL");
+      await type("Secret value for DATABASE_URL", "local-secret");
+      await type("Value for PORT", "4200");
+      relay.change();
+      await click("Save file");
+      await click("Reload files");
+      expect(visibleText(renderer.root)).toContain("DATABASE_URL");
+      expect(visibleText(renderer.root)).not.toContain("local-secret");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("Use saved values");
+      await click("Save file");
+      expect(relay.updates[1]).toMatchObject({
+        expectedRevision: 2,
+        mutation: {
+          entries: [
+            { kind: "variable", name: "PORT", value: "4200" },
+            { kind: "keepSecret", name: "DATABASE_URL" },
+          ],
+        },
+      });
+    }),
+  );
+
+  it.effect("requires a fresh delete confirmation after reloading the saved file", () =>
+    withUi(async () => {
+      const relay = mockConcurrentRelay();
+      await open();
+      await click("Delete file");
+      relay.change();
+      await click("Delete file");
+      await click("Reload files");
+      await click("Delete file");
+      expect(relay.updates).toHaveLength(1);
+      await click("Delete file");
+      expect(relay.updates[1]).toEqual({
+        expectedRevision: 2,
+        mutation: { kind: "deleteFile", path: "apps/api/.env" },
+      });
+    }),
+  );
+
+  it.effect("recreates a deleted file only after reentering the missing secret", () =>
+    withUi(async () => {
+      const relay = mockConcurrentRelay();
+      await open();
+      await type("Value for PORT", "4300");
+      relay.change(initial.files.slice(1));
+      await click("Save file");
+      await click("Reload files");
+      expect(button("Save file").props.disabled).toBe(true);
+      await click("Recreate file");
+      expect(button("Save file").props.disabled).toBe(true);
+      await type("Secret value for DATABASE_URL", "replacement");
+      await click("Save file");
+      expect(relay.updates[1]).toEqual({
+        expectedRevision: 2,
+        mutation: {
+          kind: "saveFile",
+          path: "apps/api/.env",
+          entries: [
+            { kind: "variable", name: "PORT", value: "4300" },
+            { kind: "secret", name: "DATABASE_URL", value: "replacement" },
           ],
         },
       });

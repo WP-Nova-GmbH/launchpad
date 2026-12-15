@@ -80,15 +80,15 @@ import { ServerEnvironmentIdentity } from "../environment/ServerEnvironment.ts";
 import * as Option from "effect/Option";
 import { ThreadExecution } from "./ThreadExecution.ts";
 import { makeThreadCheckoutClaims } from "./ThreadCheckoutClaim.ts";
-import { makeThreadCheckoutInstaller } from "./ThreadCheckoutInstall.ts";
-import { workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
+import { makeThreadCheckoutInstaller, verifyCheckoutEnvironment } from "./ThreadCheckoutInstall.ts";
+import { verifyEnvironmentFileIgnores, workspaceFileHash } from "./ThreadWorkspaceFiles.ts";
+import { verifyLegacyVmReturn } from "./ThreadWorkspaceTransfer.ts";
 import { workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import {
   quoteWorkspacePath,
   ThreadWorkspaceOmittedFileError,
   ThreadWorkspaceTransferError,
 } from "./ThreadWorkspaceTransferError.ts";
-import { findRepositoryRemote } from "./ThreadWorkspaceArchive.ts";
 import { GitVcsDriver } from "../vcs/GitVcsDriver.ts";
 import { makeThreadTransferAborts } from "./ThreadTransferAbort.ts";
 import {
@@ -242,6 +242,41 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     );
     return { directory, manifest, sha256: digest };
   });
+  const checkNewBranch = Effect.fnUntraced(function* (
+    threadId: string,
+    cwd: string,
+    remote: string,
+    branch: string,
+  ) {
+    const ref = `refs/heads/${branch}`;
+    const unavailable = () =>
+      fail(
+        threadId,
+        `Couldn't check the new branch name on ${remote}. Check the connection and permissions, then retry.`,
+        true,
+      );
+    const result = yield* gitDriver
+      .execute({
+        operation: "ThreadMoveWorker.checkNewBranch",
+        cwd,
+        args: ["ls-remote", "--exit-code", "--refs", "--", remote, ref],
+        allowNonZeroExit: true,
+      })
+      .pipe(Effect.mapError(unavailable));
+    if (result.stdoutTruncated || result.stderrTruncated) return yield* unavailable();
+    if (result.exitCode === 2 && result.stdout === "") return;
+    if (result.exitCode !== 0) return yield* unavailable();
+    for (const line of result.stdout.replace(/\r?\n$/u, "").split(/\r?\n/u)) {
+      const actual = /^(?:[a-f0-9]{40}|[a-f0-9]{64})\t(refs\/\S+)$/u.exec(line)?.[1];
+      if (actual === ref)
+        return yield* fail(
+          threadId,
+          `${remote}/${branch} already exists. Cancel the move and choose a different name or the existing branch.`,
+          true,
+        );
+      if (!actual?.endsWith(`/${ref}`)) return yield* unavailable();
+    }
+  });
   const fetchStartBranch = Effect.fnUntraced(function* (
     owner: ThreadMoveOwner,
     start: ThreadVmStartFrom,
@@ -250,19 +285,20 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
   ) {
     if (cwd === undefined)
       return yield* fail(owner.threadId, "The source checkout is no longer registered.");
-    let remote: string | undefined;
-    for (const key of repositoryCanonicalKeys ?? []) {
-      remote = yield* findRepositoryRemote(cwd, key).pipe(
-        Effect.provideService(ProcessRunner, runner),
-      );
-      if (remote !== undefined) break;
-    }
-    if (remote === undefined)
+    const repository = yield* repositories.resolve(cwd, { refresh: true });
+    if (
+      !repository ||
+      repository.canonicalKey !== start.repository?.canonicalKey ||
+      repository.locator.remoteName !== start.repository.remoteName ||
+      repository.locator.remoteName.startsWith("-") ||
+      !repositoryCanonicalKeys?.includes(repository.canonicalKey)
+    )
       return yield* fail(
         owner.threadId,
-        "This checkout has no Git remote for the project's repository, so it can't start from a branch.",
+        "The project's Git remote could not be verified. Cancel the move and choose a branch again.",
         true,
       );
+    const remote = repository.locator.remoteName;
     const branch = quoteWorkspacePath(start.remoteBranch);
     yield* gitDriver
       .fetchRemoteTrackingBranch({ cwd, remoteName: remote, remoteBranch: start.remoteBranch })
@@ -275,6 +311,8 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           ),
         ),
       );
+    if (start.newBranch !== undefined)
+      yield* checkNewBranch(owner.threadId, cwd, remote, start.newBranch);
     const commit = yield* workspaceGitText(cwd, [
       "rev-parse",
       "--verify",
@@ -322,16 +360,16 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       );
     let environmentFiles: ReadonlyArray<string> | undefined;
     const source = destination.kind === "vm" ? destination.environmentFileSource : undefined;
+    const vmSource =
+      tracked ||
+      (yield* readInstalledThreadVm().pipe(
+        Effect.mapError(() =>
+          fail(owner.threadId, "Could not verify the source machine for this VM move.", true),
+        ),
+        Effect.provideContext(context),
+      )) !== null;
     if (destination.kind === "vm") {
-      const installedVm = tracked
-        ? null
-        : yield* readInstalledThreadVm().pipe(
-            Effect.mapError(() =>
-              fail(owner.threadId, "Could not verify the source machine for this VM move.", true),
-            ),
-            Effect.provideContext(context),
-          );
-      if (!tracked && installedVm === null) environmentFiles = destination.environmentFiles ?? [];
+      if (!vmSource) environmentFiles = destination.environmentFiles ?? [];
       if (
         source &&
         (environmentFiles === undefined ||
@@ -365,6 +403,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           ...(gitBackedFiles ? { gitBackedFiles: true } : {}),
           ...(baseRepository ? { baseRepository } : {}),
           ...(environmentFiles ? { skipLocalDirectories: true, environmentFiles } : {}),
+          ...(vmSource && destination.kind === "environment" ? { returningFromVm: true } : {}),
           ...(source ? { environmentFileCheckoutKey: source.checkoutKey } : {}),
           ...(startFrom ? { startFrom } : {}),
         },
@@ -1529,6 +1568,59 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
     yield* assertThreadMoveIdentity(owner, aborted);
     yield* makeThreadTransferAborts(sql).record(owner, aborted);
   });
+  const inspectDestinationHistory = Effect.fnUntraced(function* (
+    saved: Effect.Success<ReturnType<typeof inspectArchive>>,
+    repository: string | undefined,
+  ) {
+    const history = yield* inspectThreadHistoryArchive({
+      owner: saved.manifest.history,
+      manifest: saved.manifest.history,
+      directory: path.join(saved.directory, "history"),
+    }).pipe(Effect.provideContext(context));
+    let model: ModelSelection | undefined;
+    let projectId: string | undefined;
+    yield* history.events.pipe(
+      Stream.runForEach((event) =>
+        Effect.sync(() => {
+          if (event.type === "thread.created" || event.type === "thread.placement-imported")
+            projectId = event.payload.projectId;
+          if (
+            (event.type === "thread.created" || event.type === "thread.meta-updated") &&
+            event.payload.modelSelection
+          )
+            model = event.payload.modelSelection;
+        }),
+      ),
+    );
+    if (repository && projectId === `vm:${history.manifest.threadId}`)
+      yield* verifyLegacyVmReturn(
+        repository,
+        path.join(saved.directory, "workspace"),
+        saved.manifest.workspace,
+      ).pipe(Effect.provideContext(context));
+    return model;
+  });
+  const verifyInstalledEnvironment = Effect.fnUntraced(function* (
+    owner: ThreadMoveOwner,
+    manifestSha256: string | null,
+  ) {
+    if (tracked) return;
+    const claim = yield* claims.get(owner.operationId);
+    if (claim?.phase !== "installed" || claim.manifestSha256 !== manifestSha256)
+      return yield* fail(owner.threadId, "The move is missing its installed checkout.");
+    if (yield* verifyCheckoutEnvironment(claim).pipe(Effect.provideContext(context))) return;
+    const saved = yield* inspectArchive(owner, operationPath(owner, "destination"));
+    if (saved.sha256 !== manifestSha256)
+      return yield* fail(
+        owner.threadId,
+        "The destination archive changed. Restore it before retrying.",
+      );
+    yield* inspectDestinationHistory(saved, claim.repositoryRoot);
+    yield* verifyEnvironmentFileIgnores(
+      claim.checkoutPath,
+      saved.manifest.workspace.environmentFiles,
+    ).pipe(Effect.provideContext(context));
+  });
   const destination = Effect.fn("ThreadMoveWorker.destination")(function* (owner: ThreadMoveOwner) {
     let attempt: ThreadMoveAttempt | undefined;
     return yield* Effect.gen(function* () {
@@ -1538,6 +1630,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       const previous = yield* fences.get(owner.threadId);
       if (move.phase === "completed") {
         if (previous?.operationId === owner.operationId && previous.phase === "frozen") {
+          yield* verifyInstalledEnvironment(owner, move.manifestSha256);
           yield* assertThreadTransferProbeCheckpoint({
             operationId: owner.operationId,
             stateDir: config.stateDir,
@@ -1574,6 +1667,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         yield* assertThreadMoveIdentity(owner, committed);
         if (!["committed", "completed"].includes(committed.phase))
           return yield* fail(owner.threadId, "The destination doesn’t own the thread yet.");
+        yield* verifyInstalledEnvironment(owner, move.manifestSha256);
         const activated = yield* transport.activate(owner);
         yield* assertThreadMoveIdentity(owner, activated);
         if (activated.phase !== "completed")
@@ -1581,6 +1675,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             owner.threadId,
             "Opening the thread at the destination isn’t confirmed yet.",
           );
+        yield* verifyInstalledEnvironment(owner, move.manifestSha256);
         yield* fences.activate(owner);
         yield* finish(owner, "completed");
       });
@@ -1588,6 +1683,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       // Re-entering pending auth here cannot succeed and can replay setup/probes.
       if (move.phase === "ready" || move.phase === "committed") {
         attempt = yield* attempts.begin(owner, move);
+        yield* verifyInstalledEnvironment(owner, move.manifestSha256);
         yield* assertThreadTransferReady(identity).pipe(Effect.provideContext(context));
         const progress = makeThreadMoveProgress(
           move.progress ?? [],
@@ -1695,7 +1791,9 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
         );
       }
       const validateProject = Effect.gen(function* () {
-        if (tracked || (yield* claims.get(owner.operationId))?.phase === "installed") return;
+        if (tracked) return;
+        const installed = yield* claims.get(owner.operationId);
+        if (installed?.phase === "installed") return installed.repositoryRoot;
         const [project] = yield* sql<{ root: string }>`SELECT workspace_root AS root
           FROM projection_projects WHERE project_id=${move.destinationProjectId} AND deleted_at IS NULL`;
         if (!project)
@@ -1720,8 +1818,9 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             owner.threadId,
             "The destination project no longer matches the transferred repository. Its local files were left untouched.",
           );
+        return projectRoot;
       });
-      yield* validateProject;
+      const repositoryRoot = yield* validateProject;
       const claim = yield* claims.get(owner.operationId);
       const installedBaseline =
         claim?.phase === "installed"
@@ -1731,6 +1830,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
             AND source_sequence=${move.sourceCursor} AND native_runtime_json IS NOT NULL`
           : [];
       if (claim?.phase === "installed" && installedBaseline.length) {
+        yield* verifyInstalledEnvironment(owner, move.manifestSha256);
         // A later auth wait keeps the existing imported baseline and checkout receipts.
         yield* readThreadTransferInstallation(identity).pipe(Effect.provideContext(context));
       } else {
@@ -1756,23 +1856,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
           );
         if (!tracked) yield* fences.prepare({ ...owner, projectId: move.destinationProjectId });
         yield* progress.stage("installing");
-        const history = yield* inspectThreadHistoryArchive({
-          owner: saved.manifest.history,
-          manifest: saved.manifest.history,
-          directory: path.join(saved.directory, "history"),
-        }).pipe(Effect.provideContext(context));
-        let model: ModelSelection | undefined;
-        yield* history.events.pipe(
-          Stream.runForEach((event) =>
-            Effect.sync(() => {
-              if (
-                (event.type === "thread.created" || event.type === "thread.meta-updated") &&
-                event.payload.modelSelection
-              )
-                model = event.payload.modelSelection;
-            }),
-          ),
-        );
+        const model = yield* inspectDestinationHistory(saved, repositoryRoot);
         const githubRepository = threadGithubRepository(move.repositoryCanonicalKeys);
         const instance = model && (yield* registry.getInstance(model.instanceId));
         const driver = instance && threadTransferDriver(instance.driverKind);
@@ -1833,6 +1917,7 @@ export const makeThreadMoveWorker = Effect.fn("ThreadMoveWorker.make")(function*
       if (!(yield* checkAuth(yield* installedDriver(owner.threadId)))) return;
       yield* progress.stage("setup");
       yield* prepareThreadTransfer(identity).pipe(Effect.provideContext(context));
+      yield* verifyInstalledEnvironment(owner, move.manifestSha256);
       yield* progress.stage("activating");
       const ready = yield* transport.ready(owner, {
         sourceCursor: move.sourceCursor,

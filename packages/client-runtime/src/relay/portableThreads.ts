@@ -21,6 +21,7 @@ import * as Schema from "effect/Schema";
 import { AsyncResult, Atom, AtomRegistry } from "effect/unstable/reactivity";
 
 import { ThreadCommandRouting } from "../operations/commandRouting.ts";
+import { relayProtectedErrorMessage } from "./errorPresentation.ts";
 import { ManagedRelayTenancyClient } from "./managedRelayTenancy.ts";
 import { readManagedRelaySnapshotState, managedRelaySessionAtom } from "./managedRelayState.ts";
 import { ThreadMovePreflightError } from "./threadMoveSubmission.ts";
@@ -211,18 +212,24 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
         if (
           (portable.type === "thread.move.enqueue" || portable.type === "thread.move.edit") &&
           portable.destination.kind === "vm" &&
-          portable.destination.environmentFileSource !== undefined
+          (portable.destination.environmentFileSource !== undefined ||
+            portable.destination.startFrom !== undefined)
         ) {
           const health = yield* relay.getHealth().pipe(
             Effect.mapError(
               (cause) =>
                 new ThreadMovePreflightError({
-                  message: "Could not verify that Launchpad Connect supports moving .env files.",
+                  message: "Could not verify that Launchpad Connect supports this private VM move.",
                   cause,
                 }),
             ),
           );
-          if (health.threadVmCapabilities?.moveEnvironmentFiles !== true)
+          if (
+            (portable.destination.environmentFileSource !== undefined &&
+              health.threadVmCapabilities?.moveEnvironmentFiles !== true) ||
+            (portable.destination.startFrom !== undefined &&
+              health.threadVmCapabilities?.startFromBranch !== true)
+          )
             return yield* new ThreadMovePreflightError({
               message: "Update Launchpad Connect before moving this thread to a private VM.",
             });
@@ -251,9 +258,9 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
             : {}),
           receipt: null,
         };
-        const update = (receipt: RelayThreadCommandReceipt | null) =>
+        const update = (receipt: RelayThreadCommandReceipt | null | undefined) =>
           Atom.batch(() => {
-            rememberCompletion(registry, state, receipt);
+            if (receipt) rememberCompletion(registry, state, receipt);
             registry.update(portableCommandStatesAtom, (states) => {
               const rest = states.filter(
                 (item) =>
@@ -265,7 +272,7 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
                     item.commandId === state.commandId
                   ),
               );
-              return receipt?.receipt?.status === "accepted"
+              return receipt === undefined || receipt?.receipt?.status === "accepted"
                 ? rest
                 : trimRejectedNotices([...rest, { ...state, receipt }]);
             });
@@ -282,13 +289,24 @@ export const portableThreadCommandLayer = (registry: AtomRegistry.AtomRegistry) 
               : {}),
           })
           .pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationDispatchCommandError({
-                  message: "Could not confirm the request was received. Try again.",
-                  cause,
-                }),
-            ),
+            Effect.mapError((cause) => {
+              const error =
+                cause._tag === "ManagedRelayRequestFailedError" ? cause.relayError : null;
+              if (
+                error?._tag === "RelayTenancyConflictError" &&
+                error.reason === "thread_vm_source_missing"
+              ) {
+                if (!withdrawal) update(undefined);
+                const message = relayProtectedErrorMessage(error);
+                return portable.type === "thread.move.enqueue"
+                  ? new ThreadMovePreflightError({ message, cause })
+                  : new OrchestrationDispatchCommandError({ message, cause });
+              }
+              return new OrchestrationDispatchCommandError({
+                message: "Could not confirm the request was received. Try again.",
+                cause,
+              });
+            }),
           );
         if (!withdrawal) update(receipt);
         // Move callers reconcile this exact receipt with their persisted command ID.

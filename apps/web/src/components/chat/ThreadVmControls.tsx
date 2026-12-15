@@ -940,7 +940,7 @@ function ThreadVmControlPanel({
             label="Send again"
             disabled={disabled}
             onPress={() => {
-              void lifecycle.run(pending).then((accepted) => {
+              void lifecycle.run(pending, "retry").then((accepted) => {
                 if (accepted) setConfirm(null);
               });
             }}

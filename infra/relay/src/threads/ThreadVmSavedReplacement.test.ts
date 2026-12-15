@@ -6,6 +6,7 @@ import { ThreadArtifactObjectStorage } from "./ThreadArtifactObjects.ts";
 import { ThreadVmRuntimeConfiguration } from "./ThreadVmRuntime.ts";
 import { resetThreadVm } from "../http/ThreadVmResetApi.ts";
 import { restoreThreadVm } from "../http/ThreadVmRestoreApi.ts";
+import { getThreadVmRequestStatus } from "../http/ThreadVmsApi.ts";
 import { makeThreadVmStatusStore } from "./ThreadVmStatusStore.ts";
 import * as NodeCrypto from "node:crypto";
 import { describe, expect, layer } from "@effect/vitest";
@@ -18,6 +19,7 @@ import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
 import { makeThreadVmResetStore } from "./ThreadVmResetStore.ts";
 import { makeThreadVmRestoreStore } from "./ThreadVmRestoreStore.ts";
 import { makeThreadVmAllocationStore } from "./ThreadVmAllocationStore.ts";
+import { makeThreadVmBackupRecoveryStore } from "./ThreadVmBackupRecoveryStore.ts";
 import { threadVmQuotaUsage } from "./ThreadVmQuota.ts";
 
 const fixture = Effect.fnUntraced(function* (
@@ -110,7 +112,137 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "saved VM quota replacements (Postgres)",
   () => {
     layer(nativeCheckpointCatalogTestLayer)((it) => {
+      it.effect(
+        "recognizes an exact backup cancellation before admission, even after a generation change",
+        () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const f = yield* fixture("restore");
+              const db = yield* PgDrizzle.makeWithDefaults();
+              const { sql, threadId, objects } = f.incoming;
+              const recovery = makeThreadVmBackupRecoveryStore(sql, objects);
+              const request = {
+                ...f.request,
+                threadId,
+                actorUserId: f.owner,
+                backup: {
+                  sourceAllocationId: f.incoming.input.allocationId,
+                  backupOperationId: NodeCrypto.randomUUID(),
+                  capturedAt: "2026-10-04T12:00:00.000Z",
+                  nativeCheckpointOperationId: NodeCrypto.randomUUID(),
+                },
+              };
+              yield* recovery.cancelIntent(request);
+              const query = (allocationId: string) =>
+                getThreadVmRequestStatus(threadId, {
+                  ...f.request,
+                  type: "restore_backup",
+                  allocationId,
+                }).pipe(
+                  Effect.provideService(RelayDb, db),
+                  Effect.provideService(RelayClientPrincipal, {
+                    userId: f.owner,
+                    token: "fixture-token",
+                  }),
+                  Effect.provideService(ThreadArtifactObjectStorage, objects),
+                );
+              expect((yield* query(f.request.allocationId)).status).toBe("cancelled");
+              yield* sql`UPDATE relay_thread_placements SET generation=2 WHERE thread_id=${threadId}`;
+              expect((yield* query(f.request.allocationId)).status).toBe("cancelled");
+              expect((yield* Effect.flip(query(NodeCrypto.randomUUID())))._tag).toBe(
+                "RelayTenancyNotFoundError",
+              );
+            }),
+          ),
+      );
+      it.effect("reconciles an old request under the placement lock before late admission", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture("restore");
+            const db = yield* PgDrizzle.makeWithDefaults();
+            const { sql, threadId } = f.incoming;
+            const query = getThreadVmRequestStatus(threadId, {
+              ...f.request,
+              type: "restore",
+            }).pipe(
+              Effect.provideService(RelayDb, db),
+              Effect.provideService(RelayClientPrincipal, {
+                userId: f.owner,
+                token: "fixture-token",
+              }),
+              Effect.provideService(ThreadArtifactObjectStorage, f.incoming.objects),
+            );
+            expect((yield* query).status).toBe("absent");
+            yield* sql`UPDATE relay_thread_placements SET generation=2 WHERE thread_id=${threadId}`;
+            const intent = f.input.intent;
+            if (intent.kind !== "restore") throw new Error("Missing restore fixture");
+            const late = makeThreadVmRestoreStore(sql, f.incoming.objects).begin({
+              ...intent.request,
+              threadId,
+              actorUserId: f.owner,
+              serving: true,
+            });
+            const [decision, rejected, quota] = yield* Effect.all(
+              [query, Effect.flip(late), Effect.flip(f.coordinator.record(f.input))],
+              { concurrency: "unbounded" },
+            );
+            expect(decision).toEqual({
+              ...f.request,
+              type: "restore",
+              threadId,
+              generation: 2,
+              status: "superseded",
+            });
+            expect(rejected._tag).toBe("ThreadVmSavedDiskConflict");
+            expect(quota._tag).toBe("ThreadVmReplacementConflict");
+            yield* sql`DELETE FROM relay_organization_members WHERE user_id=${f.owner}`;
+            expect((yield* Effect.flip(query))._tag).toBe("RelayTenancyNotFoundError");
+          }),
+        ),
+      );
+
       for (const kind of ["reset", "restore"] as const) {
+        it.effect(
+          `${kind} reconciliation keeps a matching quota decision and hides mismatched identities`,
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const f = yield* fixture(kind);
+                const db = yield* PgDrizzle.makeWithDefaults();
+                const query = (
+                  threadId = f.incoming.threadId,
+                  allocationId = f.request.allocationId,
+                ) =>
+                  getThreadVmRequestStatus(threadId, {
+                    ...f.request,
+                    allocationId,
+                    type: kind,
+                  }).pipe(
+                    Effect.provideService(RelayDb, db),
+                    Effect.provideService(RelayClientPrincipal, {
+                      userId: f.owner,
+                      token: "fixture-token",
+                    }),
+                    Effect.provideService(ThreadArtifactObjectStorage, f.incoming.objects),
+                  );
+                yield* f.coordinator.record(f.input);
+                expect((yield* query()).status).toBe("pending");
+                expect((yield* Effect.flip(query(f.victim.threadId)))._tag).toBe(
+                  "RelayTenancyNotFoundError",
+                );
+                expect((yield* Effect.flip(query(undefined, NodeCrypto.randomUUID())))._tag).toBe(
+                  "RelayTenancyNotFoundError",
+                );
+                yield* f.coordinator.cancel({
+                  ownerUserId: f.owner,
+                  requestId: f.request.operationId,
+                });
+                yield* f.incoming
+                  .sql`UPDATE relay_thread_placements SET generation=2 WHERE thread_id=${f.incoming.threadId}`;
+                expect((yield* query()).status).toBe("cancelled");
+              }),
+            ),
+        );
         it.effect(`${kind} admits a saved paused source through quota replacement`, () =>
           Effect.scoped(
             Effect.gen(function* () {
@@ -125,6 +257,19 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               yield* f.remove;
               expect(yield* f.coordinator.runOne(f.input.hostId)).toBe(true);
               expect((yield* f.coordinator.get(f.request.operationId))?.phase).toBe("admitted");
+              const db = yield* PgDrizzle.makeWithDefaults();
+              const decision = yield* getThreadVmRequestStatus(f.incoming.threadId, {
+                ...f.request,
+                type: kind,
+              }).pipe(
+                Effect.provideService(RelayDb, db),
+                Effect.provideService(RelayClientPrincipal, {
+                  userId: f.owner,
+                  token: "fixture-token",
+                }),
+                Effect.provideService(ThreadArtifactObjectStorage, f.incoming.objects),
+              );
+              expect(decision.status).toBe("pending");
               expect(
                 (yield* makeThreadVmAllocationStore(f.incoming.sql).get(f.request.allocationId))
                   ?.state,

@@ -378,6 +378,7 @@ export const WorkflowVmPublishingResponse = Schema.Union([
     kind: Schema.Literal("credential"),
     token: TrimmedNonEmptyString,
     expiresAt: Schema.String,
+    pullRequestUrl: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(2048))),
     bot: Schema.Struct({ name: TrimmedNonEmptyString, email: TrimmedNonEmptyString }),
   }),
   Schema.Struct({
@@ -629,6 +630,26 @@ export const WorkflowQueueReason = Schema.Struct({
   retryAt: Schema.NullOr(Schema.Number),
 });
 export type WorkflowQueueReason = typeof WorkflowQueueReason.Type;
+export function workflowIssueInstruction(issue: WorkflowIssueSnapshot) {
+  return [
+    `Linear issue ${issue.identifier}: ${issue.title}`,
+    issue.url,
+    `Team: ${issue.team.name} (${issue.team.id})`,
+    `Status: ${issue.status.name} (${issue.status.id})`,
+    `Labels: ${issue.labels.map((label) => `${label.name} (${label.id})`).join(", ") || "None"}`,
+    "Issue description (external task context):",
+    issue.description,
+  ].join("\n");
+}
+
+export function workflowStageHandoff(job: RepositoryWorkflowJob) {
+  if (job.origin?.kind !== "board" || !job.issueSnapshot) return "";
+  const issue = workflowIssueInstruction(job.issueSnapshot).trimEnd();
+  return job.instruction.startsWith(issue)
+    ? job.instruction.slice(issue.length).trim()
+    : job.instruction;
+}
+
 export function workflowIssueUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -870,6 +891,16 @@ export const RepositoryWorkflowJob = Schema.Struct({
     Schema.Struct({
       issueKey: WorkflowIssueSnapshot.fields.identifier,
       routes: WorkflowStageRoutes,
+      source: Schema.optionalKey(
+        Schema.Struct({
+          applicationId: TriggerId,
+          workspaceId: TriggerId,
+          issueId: TriggerId,
+          connectionId: TriggerId,
+          grantId: TriggerId,
+          grantGeneration: Revision,
+        }),
+      ),
     }),
   ),
   origin: Schema.optional(WorkflowOrigin),

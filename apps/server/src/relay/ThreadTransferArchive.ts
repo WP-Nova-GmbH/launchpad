@@ -84,6 +84,7 @@ export function makeThreadTransferArchive(
     readonly native: { readonly codexHome: string; readonly rolloutPath: string } | null;
     readonly nativeCheckpointTurnId?: string;
     readonly skipLocalDirectories?: true;
+    readonly returningFromVm?: true;
     readonly environmentFiles?: ReadonlyArray<string>;
     readonly environmentFileCheckoutKey?: string;
     readonly gitBackedFiles?: true;
@@ -299,6 +300,7 @@ export function makeThreadTransferArchive(
           workspaceRoot,
           artifactRoot: directory,
           ...(gitBackedFiles ? { gitBackedFiles } : {}),
+          ...(input.returningFromVm ? { returningFromVm: true } : {}),
           ...(input.baseRepository ? { baseRepository: input.baseRepository } : {}),
           ...(input.skipLocalDirectories
             ? {

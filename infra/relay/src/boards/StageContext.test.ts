@@ -1,10 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import {
-  STAGE_INSTRUCTION_LIMIT,
-  STAGE_ISSUE_CONTEXT_LIMIT,
-  cardIssueContext,
-  stageInstruction,
-} from "./StageContext.ts";
+import { STAGE_INSTRUCTION_LIMIT, cardIssueContext, stageInstruction } from "./StageContext.ts";
 
 const note = (stageName: string, length: number, fill = stageName[0] ?? "n") => ({
   stageName,
@@ -19,13 +14,35 @@ describe("stage instruction", () => {
     );
   });
 
-  it("cuts the issue context to its share and marks the cut", () => {
-    const text = stageInstruction({ issue: "i".repeat(STAGE_ISSUE_CONTEXT_LIMIT + 1), notes: [] });
-    expect(text).toHaveLength(STAGE_ISSUE_CONTEXT_LIMIT);
-    expect(text.endsWith("[Cut to fit the instruction limit.]")).toBe(true);
-    expect(
-      stageInstruction({ issue: "i".repeat(STAGE_ISSUE_CONTEXT_LIMIT), notes: [] }),
-    ).toHaveLength(STAGE_ISSUE_CONTEXT_LIMIT);
+  it("preserves the full issue and only spends remaining space on notes", () => {
+    for (const length of [16_001, 31_900, 31_999, STAGE_INSTRUCTION_LIMIT]) {
+      const issue = "i".repeat(length);
+      const text = stageInstruction({ issue, notes: [note(longName(1), 8_000)] });
+      expect(text.startsWith(issue)).toBe(true);
+      expect(text.length).toBeLessThanOrEqual(STAGE_INSTRUCTION_LIMIT);
+    }
+  });
+
+  it("leaves valid Unicode when a handoff note is cut through a surrogate pair", () => {
+    const text = stageInstruction({
+      issue: "i".repeat(28_000),
+      notes: [{ stageName: "Code review", note: "✅💡".repeat(2_500) }],
+    });
+    expect(text.length).toBeLessThanOrEqual(STAGE_INSTRUCTION_LIMIT);
+    expect(text).toContain("[Cut to fit the instruction limit.]");
+    expect(new TextDecoder().decode(new TextEncoder().encode(text)) === text).toBe(true);
+  });
+
+  it("omits a note when the first code point cannot fit and keeps it at the boundary", () => {
+    const header = "\n\n## Handoff notes from earlier stages\n\n### Review\n";
+    const marker = "\n[Cut to fit the instruction limit.]";
+    const issue = "i".repeat(STAGE_INSTRUCTION_LIMIT - header.length - marker.length - 2);
+    const notes = [{ stageName: "Review", note: "💡".repeat(100) }];
+    expect(stageInstruction({ issue, notes })).toBe(issue + header + "💡" + marker);
+    expect(stageInstruction({ issue: issue + "i", notes })).toBe(
+      issue +
+        "i\n\n## Handoff notes from earlier stages\n\nLeft out to fit the instruction limit: Review.",
+    );
   });
 
   it("keeps every note whole, newest first, under its stage name when they fit", () => {
@@ -53,7 +70,7 @@ describe("stage instruction", () => {
 
   it("cuts the first note that does not fit and lists the stages left out", () => {
     const text = stageInstruction({
-      issue: "i".repeat(STAGE_ISSUE_CONTEXT_LIMIT),
+      issue: "i".repeat(16_000),
       notes: [note("Review", 8_000), note("Implement", 8_000), note("Plan", 8_000)],
     });
     expect(text.length).toBeLessThanOrEqual(STAGE_INSTRUCTION_LIMIT);
@@ -64,7 +81,7 @@ describe("stage instruction", () => {
   });
 
   it("lists a note that cannot keep any text instead of cutting it", () => {
-    const issue = "i".repeat(STAGE_ISSUE_CONTEXT_LIMIT);
+    const issue = "i".repeat(16_000);
     const listed = "\n\nLeft out to fit the instruction limit: Implement.";
     const fits =
       STAGE_INSTRUCTION_LIMIT -
@@ -83,7 +100,7 @@ describe("stage instruction", () => {
 
   it("stays within the limit for the largest board and the longest notes and names", () => {
     const notes = Array.from({ length: 19 }, (_, index) => note(longName(index), 8_000, "n"));
-    const text = stageInstruction({ issue: "i".repeat(40_000), notes });
+    const text = stageInstruction({ issue: "i".repeat(16_000), notes });
     expect(text.length).toBeLessThanOrEqual(STAGE_INSTRUCTION_LIMIT);
     expect(text).toContain(`Left out to fit the instruction limit: ${longName(2)}`);
     expect(text).toContain(longName(18));

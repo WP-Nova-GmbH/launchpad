@@ -71,12 +71,96 @@ function storage() {
   return store;
 }
 describe("account-scoped VM action presentation", () => {
+  it("keeps a cancelling restore, then removes only the operation confirmed aborted", async () => {
+    const journal = createThreadVmActionJournal(storage());
+    await journal.prepare(scope, request);
+    const other = { ...request, threadId: ThreadId.make("unrelated") };
+    await journal.prepare(scope, other);
+    let phase = "aborting";
+    const controller = createThreadVmActionController(journal, session, relayUrl, async () => ({
+      ...response.restore,
+      phase,
+    }));
+    const dispose = controller.mount();
+    await until(controller, (state) => state.ready);
+    const cancel = {
+      ...request,
+      action: { type: "cancel_restore" as const, operationId: request.action.payload.operationId },
+    };
+    expect(await controller.run(cancel)).toBe(false);
+    expect(controller.getSnapshot().entries).toEqual([request, other]);
+    phase = "aborted";
+    expect(await controller.run(cancel)).toBe(true);
+    expect(controller.getSnapshot().entries).toEqual([other]);
+    expect(await journal.list(scope)).toEqual([other]);
+    dispose();
+  });
+  it("serializes retries across tabs without locking other threads or resurrecting a cleared ID", async () => {
+    const disk = storage();
+    const first = createThreadVmActionJournal(disk);
+    await first.prepare(scope, request);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const a = createThreadVmActionController(first, session, relayUrl, async (input) => {
+      expect((await input.submission!.prepare())()).toBe(true);
+      started.resolve();
+      await release.promise;
+      return response;
+    });
+    const b = createThreadVmActionController(
+      createThreadVmActionJournal(disk),
+      session,
+      relayUrl,
+      async () => {
+        throw new Error("Repeated a stale retry");
+      },
+    );
+    const c = createThreadVmActionController(
+      createThreadVmActionJournal(disk),
+      session,
+      relayUrl,
+      async () => ({}),
+    );
+    const stops = [a.mount(), b.mount(), c.mount()];
+    await Promise.all([a, b, c].map((controller) => until(controller, (state) => state.ready)));
+    const pending = a.run(request, "retry");
+    await started.promise;
+    const stale = b.run(request, "retry");
+    expect(
+      await c.run({ ...request, threadId: ThreadId.make("other"), action: { type: "resume" } }),
+    ).toBe(true);
+    release.resolve();
+    expect(await pending).toBe(true);
+    expect(await stale).toBe(false);
+    expect(b.getSnapshot().entries).toEqual([]);
+    expect(b.getSnapshot().error).toMatch(/changed/i);
+    expect(await first.list(scope)).toEqual([]);
+    for (const stop of stops) stop();
+  });
+  it("rejects a fresh action while another tab owns an uncertain request", async () => {
+    const disk = storage();
+    const journal = createThreadVmActionJournal(disk);
+    const controller = createThreadVmActionController(
+      journal,
+      session,
+      relayUrl,
+      async () => response,
+    );
+    const stop = controller.mount();
+    await until(controller, (state) => state.ready);
+    await createThreadVmActionJournal(disk).prepare(scope, request);
+    expect(await controller.run(request)).toBe(false);
+    expect(controller.getSnapshot().entries).toEqual([request]);
+    expect(await journal.list(scope)).toEqual([request]);
+    stop();
+  });
   it("saves before sending, serializes repeated clicks, and recovers a lost reply", async () => {
     const journal = createThreadVmActionJournal(storage()),
       arrived = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
     let calls = 0;
     const controller = createThreadVmActionController(journal, session, relayUrl, async (input) => {
+      expect((await input.submission!.prepare())()).toBe(true);
       expect(await journal.list(scope)).toEqual([request]);
       expect(input.accountId).toBe("owner");
       calls++;
@@ -97,7 +181,7 @@ describe("account-scoped VM action presentation", () => {
     expect(await pending).toBe(false);
     expect(controller.getSnapshot().error).toBe("Lost response");
     expect(await journal.list(scope)).toEqual([request]);
-    expect(await controller.run(request)).toBe(true);
+    expect(await controller.run(request, "retry")).toBe(true);
     expect(await journal.list(scope)).toEqual([]);
     dispose();
   });
@@ -127,7 +211,8 @@ describe("account-scoped VM action presentation", () => {
     const journal = createThreadVmActionJournal(storage()),
       arrived = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
-    const controller = createThreadVmActionController(journal, session, relayUrl, async () => {
+    const controller = createThreadVmActionController(journal, session, relayUrl, async (input) => {
+      expect((await input.submission!.prepare())()).toBe(true);
       arrived.resolve();
       await release.promise;
       return response;
@@ -143,7 +228,7 @@ describe("account-scoped VM action presentation", () => {
     expect(await pending).toBe(false);
     expect(await journal.list(scope)).toEqual([request]);
     expect(controller.getSnapshot().busy).toBe(false);
-    expect(await controller.run(request)).toBe(true);
+    expect(await controller.run(request, "retry")).toBe(true);
     remount();
   });
   it("keeps another account empty and blocks actions when storage cannot be verified", async () => {

@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import { WorkflowVmDispatchBinding } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { readStageInstruction } from "../boards/StageContext.ts";
 import { RelayDb } from "../db.ts";
 import { Workflows, type WorkflowJobRecord } from "../jobs/Workflows.ts";
 import { readWorkflowVmBinding } from "../jobs/WorkflowVmBinding.ts";
@@ -22,9 +23,15 @@ const beginVmStart = Effect.fn("workflowEvents.beginVmStart")(function* (
   binding: WorkflowVmDispatchBinding,
   executionEnabled: boolean,
 ) {
-  const { event, workflow, runtime, vmAdmission } = row.record;
+  const { event, workflow, runtime, vmAdmission, origin, board } = row.record;
+  const issueId = origin?.kind === "board" ? board?.source?.issueId : event?.issueId;
   if (!executionEnabled) return yield* blocked("vm_execution_disabled");
-  if (!event || !vmAdmission || workflow?.definition.target.kind !== "vm" || runtime?.kind !== "vm")
+  if (
+    !issueId ||
+    !vmAdmission ||
+    workflow?.definition.target.kind !== "vm" ||
+    runtime?.kind !== "vm"
+  )
     return yield* blocked("target_invalid");
   const sql = (yield* RelayDb).$client;
   const store = yield* Workflows;
@@ -38,7 +45,7 @@ const beginVmStart = Effect.fn("workflowEvents.beginVmStart")(function* (
   });
   yield* checkCodex(false);
   const bound = yield* sql.withTransaction(originalAuthority(row));
-  const context = yield* readAdmittedIssue(bound.connection, event.issueId);
+  const context = yield* readAdmittedIssue(bound.connection, issueId);
   return yield* sql.withTransaction(
     Effect.gen(function* () {
       const current = yield* lockOriginalAuthority(row);
@@ -61,12 +68,17 @@ const beginVmStart = Effect.fn("workflowEvents.beginVmStart")(function* (
       )
         return yield* blocked("target_invalid");
       yield* checkCodex(true);
+      const instruction =
+        origin?.kind === "board"
+          ? yield* readStageInstruction(sql, origin.cardId, context.instruction)
+          : context.instruction;
       return yield* store.updateJob(
         row,
         {
           ...row.record,
           issueSnapshot: context.snapshot,
-          instruction: context.instruction,
+          instruction,
+          ...(board ? { board: { ...board, issueKey: context.snapshot.identifier } } : {}),
           offerAuthority: {
             authorizationEpoch: current.connection.authorization_epoch,
             grantGeneration: current.grant.generation,

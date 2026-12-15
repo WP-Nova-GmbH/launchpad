@@ -10,7 +10,10 @@ import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
 import { savedDiskHasCancelledRestorePlacement } from "./ThreadVmSavedDiskPlacement.ts";
 import { readPendingThreadVmProviderAuth } from "./ThreadVmPendingProviderAuth.ts";
 import { threadVmProviderInstance } from "./ThreadVmProviderAdmission.ts";
-import { threadVmSourceActivationPending } from "./ThreadVmSourceActivation.ts";
+import {
+  personalVmSourceMissing,
+  threadVmSourceActivationPending,
+} from "./ThreadVmSourceActivation.ts";
 import { threadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
 
 /** A cancelled, unassigned destination `a` remains allocated only for cleanup. */
@@ -43,6 +46,7 @@ export function makeThreadVmStatusStore(sql: PgClient) {
       activity: "busy" | "idle" | "unknown";
       pausePhase: "pending" | "sealed" | "completed" | "cancelled" | null;
       resumePhase: "waiting" | "resuming" | "completed" | null;
+      sourceMissing: boolean;
       sourceActivationPending: boolean;
       backupPhase:
         | "pending"
@@ -75,6 +79,7 @@ export function makeThreadVmStatusStore(sql: PgClient) {
       CASE WHEN v.observed_at >= clock_timestamp() - interval '2 minutes'
         THEN v.activity ELSE 'unknown' END AS activity,
       pause.phase AS "pausePhase", resume.phase AS "resumePhase",
+      ${personalVmSourceMissing(sql)} AS "sourceMissing",
       ${threadVmSourceActivationPending(sql)} AS "sourceActivationPending",
       backup.phase AS "backupPhase", verified.at AS "lastVerifiedBackupAt",
       final.operation_id AS "finalSaveOperationId",CASE WHEN final.phase='aborted' THEN 'aborting' ELSE final.phase END AS "finalSavePhase",
@@ -163,6 +168,7 @@ export function makeThreadVmStatusStore(sql: PgClient) {
       activity: row?.activity ?? "unknown",
       pausePhase: row?.pausePhase ?? null,
       resumePhase: row?.resumePhase ?? null,
+      ...(row?.sourceMissing ? { sourceMissing: true as const } : {}),
       sourceActivationPending: row?.sourceActivationPending ?? false,
       backupPhase: row?.backupPhase ?? null,
       lastVerifiedBackupAt: row?.lastVerifiedBackupAt ?? null,

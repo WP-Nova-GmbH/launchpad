@@ -10,6 +10,7 @@ import { suggestedEnvKeyKind } from "./envFileText";
 /** One editable key. A kept secret has no value here and keeps its saved one when saved. */
 export interface EnvDraftRow {
   readonly id: string;
+  readonly savedName?: string;
   readonly name: string;
   readonly kind: "variable" | "secret";
   readonly value: string;
@@ -19,6 +20,13 @@ export interface EnvDraftRow {
 export interface EnvFileDraft {
   readonly path: string;
   readonly rows: ReadonlyArray<EnvDraftRow>;
+  readonly conflict?: {
+    readonly baseline: RelayEnvFile | undefined;
+    readonly fileChanged: boolean;
+    readonly names: ReadonlyArray<string>;
+    readonly localRows: ReadonlyArray<EnvDraftRow>;
+    readonly savedRows: ReadonlyArray<EnvDraftRow>;
+  };
 }
 
 export interface EnvRowIssues {
@@ -32,11 +40,14 @@ const rowId = () => `row-${++nextRowId}`;
 export function draftFromFile(file: RelayEnvFile): EnvFileDraft {
   return {
     path: file.path,
-    rows: file.entries.map((entry) =>
-      entry.kind === "variable"
-        ? { id: rowId(), name: entry.name, kind: "variable", value: entry.value, keep: false }
-        : { id: rowId(), name: entry.name, kind: "secret", value: "", keep: true },
-    ),
+    rows: file.entries.map((entry) => ({
+      id: rowId(),
+      savedName: entry.name,
+      name: entry.name,
+      kind: entry.kind,
+      value: entry.kind === "variable" ? entry.value : "",
+      keep: entry.kind === "secret",
+    })),
   };
 }
 
@@ -107,7 +118,88 @@ const comparable = (draft: EnvFileDraft) =>
   JSON.stringify(draft.rows.map(({ name, kind, value, keep }) => [name, kind, value, keep]));
 
 export function isDraftChanged(draft: EnvFileDraft, saved: RelayEnvFile | undefined) {
-  return !saved || comparable(draft) !== comparable(draftFromFile(saved));
+  return !!draft.conflict || !saved || comparable(draft) !== comparable(draftFromFile(saved));
+}
+
+function sameValue(a: EnvDraftRow | undefined, b: EnvDraftRow | undefined) {
+  return a?.kind === b?.kind && a?.keep === b?.keep && a?.value === b?.value;
+}
+
+function includeConflictingRenames(names: Set<string>, rows: ReadonlyArray<EnvDraftRow>) {
+  let count;
+  do {
+    count = names.size;
+    for (const { name, savedName } of rows) {
+      if (savedName && (names.has(name) || names.has(savedName))) {
+        names.add(name);
+        names.add(savedName);
+      }
+    }
+  } while (names.size !== count);
+}
+
+export function mergeEnvFileDraft(
+  draft: EnvFileDraft,
+  previous: RelayEnvFile | undefined,
+  latest: RelayEnvFile | undefined,
+): EnvFileDraft | undefined {
+  const baseline = draft.conflict ? draft.conflict.baseline : previous;
+  const { path, rows } = draft;
+  if (!isDraftChanged(draft, baseline)) return latest && draftFromFile(latest);
+  if (!latest) {
+    if (!baseline) return { path, rows };
+    const localRows = rows.map((row) => (row.keep ? { ...row, keep: false } : row));
+    return {
+      path,
+      rows,
+      conflict: { baseline, fileChanged: true, names: [], localRows, savedRows: [] },
+    };
+  }
+
+  const original = new Map(baseline && draftFromFile(baseline).rows.map((row) => [row.name, row]));
+  const saved = new Map(draftFromFile(latest).rows.map((row) => [row.name, row]));
+  const local = new Map<string, EnvDraftRow[]>();
+  for (const row of rows) {
+    const group = local.get(row.name) ?? [];
+    group.push(row);
+    local.set(row.name, group);
+  }
+
+  const keys = new Set([...saved.keys(), ...local.keys(), ...original.keys()]);
+  const edited = new Set<string>();
+  const conflicts = new Set<string>();
+  for (const name of keys) {
+    const before = original.get(name);
+    const current = saved.get(name);
+    const mine = local.get(name) ?? [];
+    const duplicate = mine.length > 1;
+    if (!duplicate && sameValue(before, mine[0])) continue;
+    edited.add(name);
+    if (
+      before?.kind === "secret" ||
+      (!sameValue(before, current) && (duplicate || !sameValue(mine[0], current)))
+    )
+      conflicts.add(name);
+  }
+  includeConflictingRenames(conflicts, rows);
+  const merged = (useSaved: boolean) =>
+    [...keys].flatMap((name) => {
+      if (edited.has(name) && !(useSaved && conflicts.has(name)))
+        return (local.get(name) ?? []).map((row) =>
+          row.keep && !saved.get(name)?.keep ? { ...row, keep: false } : row,
+        );
+      const row = saved.get(name);
+      return row ? [row] : [];
+    });
+  const localRows = merged(false);
+  const fileChanged = !baseline || !!draft.conflict?.fileChanged;
+  if (!fileChanged && !conflicts.size) return { path, rows: localRows };
+  const savedRows = fileChanged ? [...saved.values()] : merged(true);
+  return {
+    path,
+    rows,
+    conflict: { baseline, fileChanged, names: [...conflicts], localRows, savedRows },
+  };
 }
 
 export function saveFileMutation(

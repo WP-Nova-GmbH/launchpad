@@ -29,7 +29,10 @@ import { fenceThreadVmMoveBeforeTransfer } from "./ThreadVmMoveCancellation.ts";
 
 export class ThreadPlacementConflict extends Schema.TaggedError<ThreadPlacementConflict>()(
   "ThreadPlacementConflict",
-  { message: Schema.String },
+  {
+    message: Schema.String,
+    reason: Schema.optionalKey(Schema.Literal("thread_vm_source_missing")),
+  },
 ) {}
 
 export type Placement = RelayPortableThreadPlacement;

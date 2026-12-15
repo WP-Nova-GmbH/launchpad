@@ -11,6 +11,7 @@ import { workflowVmClaudeGatewayReadySql } from "../jobs/WorkflowVmClaude.ts";
 import type { ThreadVmCaptureSourceReceipt } from "../machines/E2BNativeSnapshotReceipt.ts";
 import { acknowledgeThreadVmPauseBackup } from "./ThreadVmPauseStore.ts";
 import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
+import { personalVmSourceMissing } from "./ThreadVmSourceActivation.ts";
 import {
   authorizeWorkflowVmCheckpoint,
   lockWorkflowVmCheckpoint,
@@ -59,11 +60,12 @@ export interface ResumeClaim extends ResumeRecord {
 
 /** Power may return under a cleaned-up final save's hold; execution still waits
  * for its guest activation acknowledgement. Queries use placement t/allocation a. */
-export const threadVmResumePlacement = (sql: PgClient) => sql`(t.operation_id IS NULL OR EXISTS(
+export const threadVmResumePlacement = (sql: PgClient) => sql`(NOT ${personalVmSourceMissing(sql)}
+  AND (t.operation_id IS NULL OR EXISTS(
   SELECT 1 FROM relay_thread_vm_final_saves f WHERE f.operation_id=t.operation_id
     AND f.thread_id=t.thread_id AND f.generation=t.generation AND f.environment_id=t.environment_id
     AND f.allocation_id=a.allocation_id AND f.compute_ref=a.compute_ref
-    AND f.original_state='running' AND f.phase='aborted'))`;
+    AND f.original_state='running' AND f.phase='aborted')))`;
 
 /** SQL aliases t (placement) and a (allocation). The guest still checks the response revision. */
 export const workflowVmNativePauseCheckpoint = (sql: PgClient) => sql`EXISTS (
@@ -715,6 +717,43 @@ export function makeThreadVmResumeStore(sql: PgClient) {
       }),
     );
   });
+  const releaseMissingPersonalWake = Effect.fn("relay.thread_vm.resume.release_missing_personal")(
+    function* (claim: ResumeClaim) {
+      if (claim.workflowJobId !== null) return yield* conflict("Expected a personal VM.");
+      yield* sql.withTransaction(
+        Effect.gen(function* () {
+          yield* requireActive(claim);
+          const [released] = yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
+            WHERE operation_id=${claim.operationId} AND allocation_id=${claim.allocationId}
+              AND host_id=${claim.hostId} AND compute_ref=${claim.computeRef}
+              AND kind='resume' AND state='started' RETURNING operation_id`;
+          const [retired] = yield* sql`DELETE FROM relay_thread_vm_resumes
+            WHERE allocation_id=${claim.allocationId} AND operation_id=${claim.operationId}
+              AND claim_id=${claim.claimId} AND claim_until>clock_timestamp() AND phase='resuming'
+              AND connect_claim_id IS NULL RETURNING operation_id`;
+          if (!released || !retired) return yield* conflict("Resume claim or capacity changed.");
+          const receipt = {
+            kind: "native-personal-source-lost",
+            operationId: claim.operationId,
+            allocationId: claim.allocationId,
+            computeRef: claim.computeRef,
+            sourceOperationId: claim.provisionOperationId,
+            generation: claim.generation,
+            confirmedAbsent: true,
+          };
+          yield* sql`UPDATE relay_thread_vm_allocations SET state='paused',native_paused_generation=NULL,
+            sealed_traffic_access_token=NULL,deletion_stop_receipt=${sql.json(receipt)}
+            WHERE allocation_id=${claim.allocationId}`;
+          yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,
+            idle_since=NULL,${clearThreadVmIdleDeadline(sql)} WHERE allocation_id=${claim.allocationId}`;
+          if (claim.finalSaveOperationId)
+            yield* sql`UPDATE relay_thread_placements SET operation_id=NULL
+              WHERE thread_id=${claim.threadId} AND generation=${claim.generation}
+                AND operation_id=${claim.finalSaveOperationId}`;
+        }),
+      );
+    },
+  );
   /** The worker only calls after a matching non-waking inspect still shows paused. */
   const releaseInactiveWorkflowWake = Effect.fn("relay.thread_vm.resume.release_inactive_workflow")(
     function* (claim: ResumeClaim) {
@@ -861,6 +900,7 @@ export function makeThreadVmResumeStore(sql: PgClient) {
     begin,
     beginConnect,
     releaseInactiveWorkflowWake,
+    releaseMissingPersonalWake,
     settleConnect,
     finishPower,
     complete,

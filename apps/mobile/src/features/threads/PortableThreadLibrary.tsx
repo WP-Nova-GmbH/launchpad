@@ -92,7 +92,7 @@ function SavedVmRequests() {
           </Text>
           <Action
             disabled={lifecycle.busy || !lifecycle.ready}
-            onPress={() => void lifecycle.run(entry)}
+            onPress={() => void lifecycle.run(entry, "retry")}
           >
             Retry saved VM request
           </Action>

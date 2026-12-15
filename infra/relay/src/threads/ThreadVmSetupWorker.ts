@@ -196,31 +196,39 @@ export function makeThreadVmSetupWorker(
       const [cardRebuild] = snapshot?.cardId
         ? yield* readCardRebuildInput(sql, snapshot.cardId, row.allocationId)
         : [];
-      const reply = running.initialState
-        ? yield* deliver(
-            computeRef,
-            environmentId,
-            {
-              ...running.initialState,
-              templateId: row.templateId,
-              ...(snapshot
-                ? {
-                    workflow: {
-                      jobId: row.operationId,
-                      organizationId: RelayOrganizationId.make(setup.organizationId),
-                      installationId: snapshot.installationId,
-                      baseBranch: snapshot.branch,
-                      ...(snapshot.workflowPublishing ? { workflowPublishing: true as const } : {}),
-                      ...(snapshot.cardId ? { cardId: snapshot.cardId } : {}),
-                      ...(cardRebuild ? { cardRebuild } : {}),
-                    },
-                  }
-                : {}),
-              workspace,
-            },
-            gitToken,
-          ).pipe(Effect.timeout("60 seconds"))
-        : { status: "blocked" as const, code: "baseline_import_failed" as const };
+      const validRebuild =
+        !cardRebuild ||
+        (cardRebuild.resultId === null
+          ? cardRebuild.patch === null && cardRebuild.patchSha256 === null
+          : cardRebuild.patch !== null && cardRebuild.patchSha256 !== null);
+      const reply =
+        running.initialState && validRebuild
+          ? yield* deliver(
+              computeRef,
+              environmentId,
+              {
+                ...running.initialState,
+                templateId: row.templateId,
+                ...(snapshot
+                  ? {
+                      workflow: {
+                        jobId: row.operationId,
+                        organizationId: RelayOrganizationId.make(setup.organizationId),
+                        installationId: snapshot.installationId,
+                        baseBranch: snapshot.branch,
+                        ...(snapshot.workflowPublishing
+                          ? { workflowPublishing: true as const }
+                          : {}),
+                        ...(snapshot.cardId ? { cardId: snapshot.cardId } : {}),
+                        ...(cardRebuild ? { cardRebuild } : {}),
+                      },
+                    }
+                  : {}),
+                workspace,
+              },
+              gitToken,
+            ).pipe(Effect.timeout("60 seconds"))
+          : { status: "blocked" as const, code: "baseline_import_failed" as const };
       const unconfirmed =
         reply.status === "blocked" &&
         (reply.code === "setup_unconfirmed" || reply.code === "baseline_unconfirmed");

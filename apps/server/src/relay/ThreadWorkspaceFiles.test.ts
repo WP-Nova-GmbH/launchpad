@@ -8,6 +8,7 @@ import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts"
 import {
   findIgnoredPrivateVmEnvironmentFiles,
   listPrivateVmEnvironmentFiles,
+  returnedEnvironmentFiles,
   scanWorkspaceFiles,
 } from "./ThreadWorkspaceFiles.ts";
 
@@ -42,6 +43,27 @@ const fixture = Effect.gen(function* () {
 });
 
 it.layer(testLayer)("Private VM workspace selection", (it) => {
+  it.effect("checks Git before enforcing outbound path restrictions on VM returns", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const directory = f.path.join(f.checkout, ".VENV");
+      yield* f.fs.makeDirectory(directory);
+      yield* f.fs.writeFileString(f.path.join(directory, ".env.example"), "PORT=8080");
+      yield* f.fs.writeFileString(f.path.join(directory, ".env.template"), "PORT=8000");
+      yield* f.git(["add", "--", ".VENV/.env.template"]);
+      yield* f.fs.writeFileString(f.ignoreFile, ".env.local\n.env.template\n");
+      const returning = Effect.gen(function* () {
+        return yield* returnedEnvironmentFiles(
+          f.checkout,
+          (yield* scanWorkspaceFiles(f.checkout)).files,
+        );
+      });
+      expect(yield* returning).toEqual([f.ignored]);
+      yield* f.fs.writeFileString(f.ignoreFile, ".env.*\n");
+      expect((yield* listPrivateVmEnvironmentFiles(f.checkout)).files).toEqual([f.ignored]);
+      expect((yield* Effect.flip(returning)).message).toContain(".VENV/.env.example");
+    }),
+  );
   it.effect("binds a picker's choices to the exact checkout directory and offered files", () =>
     Effect.gen(function* () {
       const f = yield* fixture;

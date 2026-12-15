@@ -875,7 +875,7 @@ function WorkflowJobsContent(props: Props) {
               {selectedJob.workflow?.definition.name ?? "Workflow job"}
             </Text>
             <Text numberOfLines={2} className="text-foreground">
-              {selectedJob.origin?.kind === "automation" && issue
+              {(selectedJob.origin?.kind === "automation" || boardOrigin) && issue
                 ? `${issue.identifier}: ${issue.title}`
                 : boardOrigin && boardIssueLine
                   ? boardIssueLine

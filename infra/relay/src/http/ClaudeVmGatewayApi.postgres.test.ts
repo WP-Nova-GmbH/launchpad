@@ -2,6 +2,7 @@ import { describe, expect, it } from "@effect/vitest";
 import type { ClaudeVmGatewayErrorCode } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Predicate from "effect/Predicate";
+import * as Schema from "effect/Schema";
 import { ClaudeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
 import type { ClaudeVmGateways } from "../tenancy/ClaudeVmGateways.ts";
 import {
@@ -14,6 +15,7 @@ import {
 } from "../tenancy/ClaudeVmGateways.test-fixture.ts";
 import { makeClaudeVmGatewayActions } from "./ClaudeVmGatewayApi.ts";
 
+const encodeResponse = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const baseUrl = "https://gateway.example.com/anthropic";
 const token = "sk-secret-token-5678";
 
@@ -78,7 +80,7 @@ describe.skipIf(!databaseUrl)("Claude VM gateway actions (PostgreSQL)", () => {
             tokenHint: "5678",
           });
           for (const response of [connected, yield* actions.status(organizationId, "admin")])
-            expect(JSON.stringify(response)).not.toContain("secret-token");
+            expect(yield* encodeResponse(response)).not.toContain("secret-token");
           expect(yield* reason(actions.connect(admin, { baseUrl, token }))).toBe(
             "already_connected",
           );

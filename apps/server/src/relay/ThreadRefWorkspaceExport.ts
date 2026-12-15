@@ -1,4 +1,5 @@
 import * as Effect from "effect/Effect";
+import * as Path from "effect/Path";
 import { THREAD_VM_MOVE_CHOOSE_FILES_AGAIN } from "@t3tools/contracts";
 import type { ThreadWorkspaceManifest, WorkspaceFile } from "@t3tools/contracts/threadTransfer";
 import {
@@ -14,12 +15,14 @@ import {
 } from "./ThreadWorkspaceArchive.ts";
 import {
   hashWorkspaceGitBlobs,
+  restoreWorkspaceGitFiles,
   workspaceGit as git,
   workspaceGitText as gitText,
 } from "./ThreadWorkspaceGit.ts";
 import { workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
   copySelectedEnvironmentFiles,
+  isEnvironmentName,
   safeWorkspacePath,
   validateWorkspaceFiles,
   workspaceFileHash,
@@ -184,6 +187,31 @@ const addEnvironmentFiles = Effect.fnUntraced(function* (
   }
 });
 
+const saveTrackedEnvironmentFiles = Effect.fnUntraced(function* (
+  root: string,
+  directory: string,
+  blobs: ReadonlyArray<StartBlob>,
+  files: ReadonlyArray<WorkspaceFile>,
+) {
+  const fs = yield* workspaceFileSystem;
+  const path = yield* Path.Path;
+  const templates = new Map(
+    blobs
+      .filter((blob) => blob.mode !== "120000" && isEnvironmentName(blob.path))
+      .map((blob) => [blob.path, blob.objectId]),
+  );
+  const saved = new Set<string>();
+  const objects = [];
+  for (const file of files) {
+    const objectId = templates.get(file.path);
+    if (!objectId || file.kind !== "file" || saved.has(file.sha256)) continue;
+    saved.add(file.sha256);
+    const target = path.join(directory, "objects", file.sha256);
+    if (!(yield* fs.exists(target))) objects.push({ ...file, objectId, target, executable: false });
+  }
+  yield* restoreWorkspaceGitFiles(root, objects);
+});
+
 const findStartBase = Effect.fnUntraced(function* (
   root: string,
   commit: string,
@@ -236,7 +264,9 @@ export const exportRefWorkspace = Effect.fn("exportRefWorkspace")(function* (inp
     );
     const files = yield* describeStartFiles(root, tree);
     const gitBacked = new Set(
-      tree.blobs.flatMap((blob) => (blob.mode === "120000" ? [] : [blob.path])),
+      tree.blobs.flatMap((blob) =>
+        blob.mode === "120000" || isEnvironmentName(blob.path) ? [] : [blob.path],
+      ),
     );
     yield* addEnvironmentFiles(
       files,
@@ -249,6 +279,7 @@ export const exportRefWorkspace = Effect.fn("exportRefWorkspace")(function* (inp
     );
     files.sort(compareScanOrder);
     yield* validateWorkspaceFiles(files);
+    yield* saveTrackedEnvironmentFiles(root, directory, tree.blobs, files);
     const indexCommit = yield* writeIndexCommit(builder.temporaryGit, indexTree, input.startCommit);
     const baseCommit = yield* findStartBase(root, input.startCommit, input.baseRepository);
     const bundlePath = yield* writeWorkspaceBundle(

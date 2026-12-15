@@ -1,11 +1,10 @@
 import type { EnvironmentId, ThreadVmStartFrom } from "@t3tools/contracts";
 import { buildTemporaryWorktreeBranchName } from "@t3tools/shared/git";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { randomHex } from "../../lib/utils";
-import { useDebouncedValue } from "../../state/queries";
-import { useEnvironmentQuery } from "../../state/query";
-import { vcsEnvironment } from "../../state/vcs";
+import { useDebouncedValue, usePaginatedBranches } from "../../state/queries";
+import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Radio, RadioGroup } from "../ui/radio-group";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -13,23 +12,23 @@ import {
   defaultBaseBranch,
   initialPrivateVmStart,
   isBranchName,
-  primaryRemoteName,
-  remoteBranchExists,
+  matchesPrivateVmRepository,
   remoteBranchNames,
   resolvePrivateVmStart,
+  type PrivateVmRepository,
   type PrivateVmStartChoice,
   type PrivateVmStartRemote,
   type PrivateVmStartState,
 } from "./PrivateVmStartFrom.logic";
 
 const BRANCH_LIST_LIMIT = 100;
-const BRANCH_NAME_CHECK_LIMIT = 200;
 const BRANCH_SEARCH_DEBOUNCE_MS = 200;
 const START_CHOICES: ReadonlyArray<PrivateVmStartChoice> = ["local", "new", "existing"];
 
 interface BranchSource {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly repository: PrivateVmRepository | null;
 }
 
 export type PrivateVmStart = ReturnType<typeof usePrivateVmStartFrom>;
@@ -37,96 +36,83 @@ export type PrivateVmStart = ReturnType<typeof usePrivateVmStartFrom>;
 export function usePrivateVmStartFrom(
   props: BranchSource & { readonly initial: ThreadVmStartFrom | undefined },
 ) {
+  const { repository } = props;
   const [state, setState] = useState(() =>
-    initialPrivateVmStart(props.initial, buildTemporaryWorktreeBranchName(randomHex)),
+    initialPrivateVmStart(
+      props.initial && matchesPrivateVmRepository(props.initial, repository)
+        ? props.initial
+        : undefined,
+      buildTemporaryWorktreeBranchName(randomHex),
+    ),
   );
   const [search, setSearch] = useState("");
-  const listing = useEnvironmentQuery(
-    vcsEnvironment.listRefs({
-      environmentId: props.environmentId,
-      input: { cwd: props.cwd, refKind: "remote", refresh: true, limit: BRANCH_LIST_LIMIT },
-    }),
-  );
-  const refs = listing.data?.refs ?? [];
-  const remoteName = primaryRemoteName(refs);
-  const branches = remoteName === null ? [] : remoteBranchNames(refs, remoteName);
-  const newBranchTaken = useNewBranchTaken(
-    props,
-    state.choice === "new" ? remoteName : null,
-    state.newBranch.trim(),
-  );
-  const found = useBranchSearch(
-    props,
-    state.choice === "existing" ? remoteName : null,
-    branches,
-    search,
-  );
+  const [checkAtLaunch, setCheckAtLaunch] = useState(false);
+  const listing = usePushedBranches(props, "");
+  const query = state.choice === "existing" ? search.trim() : "";
+  const settled = useDebouncedValue(query, BRANCH_SEARCH_DEBOUNCE_MS);
+  const results = usePushedBranches(props, settled || null);
+  const name = state.newBranch.trim();
+  const settledName = useDebouncedValue(name, BRANCH_SEARCH_DEBOUNCE_MS);
+  const checkable = state.choice === "new" && name === settledName && isBranchName(name);
+  const lookup = usePushedBranches(props, checkable ? name : null);
+  const taken = lookup.pending || !checkable ? null : lookup.error ? "failed" : lookup.exact;
   const remote: PrivateVmStartRemote = listing.error
     ? { kind: "unavailable", reason: listing.error }
-    : listing.data === null
+    : listing.pending
       ? { kind: "loading" }
-      : remoteName === null
+      : !repository || listing.branches.length === 0
         ? { kind: "unavailable", reason: "This checkout has no pushed branches to start from." }
         : {
             kind: "ready",
-            name: remoteName,
-            defaultBase: defaultBaseBranch(refs, remoteName),
-            newBranchTaken,
+            repository,
+            defaultBase: defaultBaseBranch(listing.refs, repository.remoteName),
+            newBranchTaken: checkAtLaunch ? false : taken,
           };
   return {
     state,
-    update: (patch: Partial<PrivateVmStartState>) => setState((prev) => ({ ...prev, ...patch })),
+    update: (patch: Partial<PrivateVmStartState>) => {
+      setCheckAtLaunch(false);
+      setState((prev) => ({ ...prev, ...patch }));
+    },
+    repository,
     remote,
-    branches,
+    branches: listing.branches,
     search,
     setSearch,
-    found,
+    found: query ? { ...results, pending: results.pending || query !== settled } : listing,
+    checkAtLaunch: !checkAtLaunch && taken ? () => setCheckAtLaunch(true) : null,
     resolution: resolvePrivateVmStart(state, remote),
   };
 }
 
-function useNewBranchTaken(source: BranchSource, remoteName: string | null, name: string) {
-  const settled = useDebouncedValue(name, BRANCH_SEARCH_DEBOUNCE_MS);
-  const checkable = remoteName !== null && settled === name && isBranchName(name);
-  const lookup = useEnvironmentQuery(
-    checkable
-      ? vcsEnvironment.listRefs({
-          environmentId: source.environmentId,
-          input: {
-            cwd: source.cwd,
-            refKind: "remote",
-            query: name,
-            limit: BRANCH_NAME_CHECK_LIMIT,
-          },
-        })
-      : null,
-  );
-  if (!checkable) return null;
-  if (lookup.error) return false;
-  return lookup.data ? remoteBranchExists(lookup.data.refs, remoteName, name) : null;
-}
-
-function useBranchSearch(
-  source: BranchSource,
-  remoteName: string | null,
-  listed: ReadonlyArray<string>,
-  search: string,
-) {
-  const query = search.trim();
-  const settled = useDebouncedValue(query, BRANCH_SEARCH_DEBOUNCE_MS);
-  const result = useEnvironmentQuery(
-    remoteName !== null && settled.length > 0
-      ? vcsEnvironment.listRefs({
-          environmentId: source.environmentId,
-          input: { cwd: source.cwd, refKind: "remote", query: settled, limit: BRANCH_LIST_LIMIT },
-        })
-      : null,
-  );
-  if (query.length === 0) return { branches: listed, pending: false };
+function usePushedBranches(source: BranchSource, query: string | null) {
+  const remote = source.repository?.remoteName;
+  const enabled = remote !== undefined && query !== null;
+  const page = usePaginatedBranches({
+    environmentId: enabled ? source.environmentId : null,
+    cwd: source.cwd,
+    query: query?.slice(0, 256) || (remote ? `${remote}/`.slice(0, 256) : null),
+    pushedOnly: true,
+  });
+  const names = remote ? remoteBranchNames(page.refs, remote) : [];
+  const exact = query !== null && names.includes(query);
+  const more =
+    page.data?.nextCursor != null &&
+    !page.error &&
+    (query ? !exact : names.length < BRANCH_LIST_LIMIT);
+  const { loadNext, isFetchingNextPage } = page;
+  useEffect(() => {
+    if (more && !isFetchingNextPage) loadNext();
+  }, [more, isFetchingNextPage, loadNext]);
   return {
-    branches:
-      remoteName !== null && result.data ? remoteBranchNames(result.data.refs, remoteName) : [],
-    pending: settled !== query || (result.data === null && result.error === null),
+    branches: (exact ? [query, ...names.filter((name) => name !== query)] : names).slice(
+      0,
+      BRANCH_LIST_LIMIT,
+    ),
+    refs: page.refs,
+    exact,
+    error: page.error,
+    pending: enabled && !page.error && (!page.data || more),
   };
 }
 
@@ -143,7 +129,7 @@ export function PrivateVmStartFrom({
 }) {
   const labelId = useId();
   const { state, remote } = start;
-  const remoteName = remote.kind === "ready" ? remote.name : "origin";
+  const remoteName = start.repository?.remoteName;
   const base = state.base ?? (remote.kind === "ready" ? remote.defaultBase : null);
   return (
     <div className="space-y-3">
@@ -166,21 +152,25 @@ export function PrivateVmStartFrom({
             .filter(Boolean)
             .join(" · ")}
         />
-        <StartOption
-          value="new"
-          title="A new branch"
-          detail={`Clean start from ${base ? `${remoteName}/${base}` : "a pushed branch"}`}
-        />
-        <StartOption
-          value="existing"
-          title="An existing branch"
-          detail="Work on a branch that's already pushed"
-        />
+        {remoteName && (
+          <>
+            <StartOption
+              value="new"
+              title="A new branch"
+              detail={`Clean start from ${base ? `${remoteName}/${base}` : "a pushed branch"}`}
+            />
+            <StartOption
+              value="existing"
+              title="An existing branch"
+              detail={`Work on a branch already pushed to ${remoteName}`}
+            />
+          </>
+        )}
       </RadioGroup>
-      {state.choice === "new" ? (
+      {state.choice === "new" && remoteName ? (
         <NewBranchFields start={start} remoteName={remoteName} base={base} disabled={disabled} />
       ) : null}
-      {state.choice === "existing" ? (
+      {state.choice === "existing" && remoteName ? (
         <ExistingBranchFields start={start} remoteName={remoteName} disabled={disabled} />
       ) : null}
       {state.choice !== "local" ? (
@@ -240,6 +230,11 @@ function NewBranchFields({
           disabled={disabled}
           onChange={(event) => start.update({ newBranch: event.target.value })}
         />
+        {start.checkAtLaunch && start.state.newBranch.trim() !== base ? (
+          <Button size="xs" variant="secondary" disabled={disabled} onClick={start.checkAtLaunch}>
+            Check on remote at launch
+          </Button>
+        ) : null}
       </div>
       <div className="grid min-w-0 gap-1.5">
         <span id={`${id}-base`} className="text-xs font-medium">
@@ -279,7 +274,7 @@ function ExistingBranchFields({
   remoteName: string;
   disabled?: boolean | undefined;
 }) {
-  const { branches, pending } = start.found;
+  const { branches, pending, error } = start.found;
   return (
     <div className="space-y-2">
       <Input
@@ -295,9 +290,10 @@ function ExistingBranchFields({
       <div className="max-h-48 overflow-y-auto rounded-md border border-border p-2.5">
         {branches.length === 0 ? (
           <p role="status" className="text-xs text-muted-foreground">
-            {pending || start.remote.kind === "loading"
-              ? "Looking for branches…"
-              : "No pushed branches match."}
+            {error ??
+              (pending || start.remote.kind === "loading"
+                ? "Looking for branches…"
+                : "No pushed branches match.")}
           </p>
         ) : (
           <RadioGroup

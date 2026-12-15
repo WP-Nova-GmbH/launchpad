@@ -14,6 +14,16 @@ const descriptor = {
 } as const;
 
 describe("ExecutionEnvironmentDescriptor", () => {
+  it("only enables a verified VM branch start when the source advertises it", () => {
+    expect(decodeDescriptor(descriptor).capabilities.threadVmBranchStart).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, threadVmBranchStart: true },
+      }).capabilities.threadVmBranchStart,
+    ).toBe(true);
+  });
+
   it("requires an advertised required-worktree bootstrap capability", () => {
     expect(decodeDescriptor(descriptor).capabilities.requiredWorktreeBootstrap).toBeUndefined();
     expect(

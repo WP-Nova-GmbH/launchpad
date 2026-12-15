@@ -12,11 +12,29 @@ import {
   RelayPortableThreadPlacement,
   RelayThreadMove,
   RelayThreadVmInitialThread,
+  RelayThreadVmRequestStatus,
   RelayThreadVmRepositoryBinding,
 } from "./relay.ts";
 
 const decodeDevice = Schema.decodeUnknownExit(RelayDeviceRegistrationRequest);
 const decodeMove = Schema.decodeUnknownSync(RelayThreadMove);
+
+it("requires a scoped, advanced generation for superseded VM requests", () => {
+  const decode = Schema.decodeUnknownSync(RelayThreadVmRequestStatus);
+  const reply = {
+    threadId: "thread",
+    operationId: "00000000-0000-4000-8000-000000000001",
+    allocationId: "00000000-0000-4000-8000-000000000002",
+    type: "reset",
+    expectedGeneration: 1,
+    generation: 2,
+    status: "superseded",
+  };
+  expect(decode(reply)).toEqual(reply);
+  expect(() => decode({ ...reply, generation: 1 })).toThrow();
+  expect(() => decode({ ...reply, allocationId: undefined })).toThrow();
+  expect(() => decode({ ...reply, status: "absent" })).toThrow();
+});
 
 describe("VM Git metadata compatibility", () => {
   const decode = Schema.decodeUnknownSync(RelayThreadVmRepositoryBinding);

@@ -15,7 +15,7 @@ import {
 } from "@t3tools/contracts";
 import type { ProcessRunner } from "../processRunner.ts";
 import { decodeUtf8 } from "../stream/collectUint8StreamText.ts";
-import { restoreWorkspaceGitFiles, workspaceGit } from "./ThreadWorkspaceGit.ts";
+import { restoreWorkspaceGitFiles, workspaceGit, workspaceGitText } from "./ThreadWorkspaceGit.ts";
 import { physicalFs, workspaceFileSystem } from "./ThreadWorkspaceFileSystem.ts";
 import {
   quoteWorkspacePath,
@@ -209,7 +209,7 @@ const listTrackedPaths = Effect.fnUntraced(function* (
 
 const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
 const isEnvironmentSelection = Schema.is(ThreadVmMoveEnvironmentFilePaths);
-const isEnvironmentName = (entry: string) => {
+export const isEnvironmentName = (entry: string) => {
   const name = entry.split("/").at(-1);
   return name === ".env" || name?.startsWith(".env.") === true;
 };
@@ -245,6 +245,7 @@ const checkIgnored = Effect.fnUntraced(function* (
   root: string,
   paths: ReadonlyArray<string>,
   ignoreConfig: ReadonlyArray<string>,
+  env?: NodeJS.ProcessEnv,
 ) {
   if (!paths.length) return new Set<string>();
   const { stdout, code } = yield* workspaceGit(
@@ -252,6 +253,7 @@ const checkIgnored = Effect.fnUntraced(function* (
     [...ignoreConfig, "check-ignore", "-z", "--stdin"],
     {
       stdin: `${paths.join("\0")}\0`,
+      ...(env ? { env } : {}),
       allowFailure: true,
     },
   );
@@ -268,6 +270,55 @@ export const findIgnoredPrivateVmEnvironmentFiles = Effect.fnUntraced(function* 
   const paths = entries.filter((entry) => safeWorkspacePath(entry) && isEnvironmentName(entry));
   if (!paths.length) return new Set<string>();
   return yield* checkIgnored(root, paths, yield* privateVmIgnoreConfig(root));
+});
+
+export const returnedEnvironmentFiles = Effect.fnUntraced(function* (
+  root: string,
+  files: ReadonlyArray<WorkspaceFile>,
+) {
+  const paths = files.flatMap((file) =>
+    file.kind === "file" && isEnvironmentName(file.path) ? [file.path] : [],
+  );
+  const ignored = [...(yield* findIgnoredPrivateVmEnvironmentFiles(root, paths))];
+  const unsupported = ignored.find((entry) => !isEnvironmentPath(entry));
+  if (unsupported)
+    return yield* new ThreadWorkspaceTransferError({
+      message: `Git ignores ${quoteWorkspacePath(unsupported)}, but the move cannot protect this path. Move it outside the checkout and retry.`,
+      requiresRetry: true,
+    });
+  if (!isEnvironmentSelection(ignored))
+    return yield* new ThreadWorkspaceTransferError({
+      message: `This VM has too many ignored .env files to protect ${quoteWorkspacePath(ignored[256]!)}. Keep at most 256 in the checkout and retry.`,
+      requiresRetry: true,
+    });
+  return ignored;
+});
+
+export const verifyEnvironmentFileIgnores = Effect.fnUntraced(function* (
+  root: string,
+  files: ReadonlyArray<string> | undefined,
+  staged?: string,
+) {
+  if (!files?.length) return;
+  const path = yield* Path.Path;
+  const env = staged
+    ? {
+        GIT_DIR: (yield* workspaceGit(root, ["rev-parse", "--absolute-git-dir"])).stdout.trimEnd(),
+        GIT_INDEX_FILE: path.join(staged, ".git", "index"),
+        GIT_WORK_TREE: staged,
+      }
+    : undefined;
+  const ignored = yield* checkIgnored(
+    staged ?? root,
+    files,
+    yield* privateVmIgnoreConfig(root),
+    env,
+  );
+  const unsafe = files.filter((file) => !ignored.has(file));
+  if (unsafe.length)
+    return yield* workspaceFailure(
+      `Git would stage ${unsafe.map((file) => quoteWorkspacePath(file)).join(", ")}. Add an ignore rule on the destination machine and retry the move.`,
+    );
 });
 
 const validEnvironmentFile = Effect.fnUntraced(function* (root: string, entry: string) {
@@ -857,15 +908,55 @@ export const copyWorkspaceFiles = Effect.fn("copyWorkspaceFiles")(function* (
   return output;
 });
 
+export const flushWorkspace = Effect.fnUntraced(function* (
+  root: string,
+  files: ReadonlyArray<WorkspaceFile>,
+) {
+  const fs = yield* workspaceFileSystem;
+  const path = yield* Path.Path;
+  const gitDir = yield* fs.realPath(
+    yield* workspaceGitText(root, ["rev-parse", "--absolute-git-dir"]),
+  );
+  for (const file of [
+    path.join(gitDir, "index"),
+    ...files.filter((f) => f.kind !== "symlink").map((f) => path.join(root, f.path)),
+    gitDir,
+    root,
+  ])
+    yield* Effect.scoped(
+      fs.open(file, { flag: "r" }).pipe(Effect.flatMap((handle) => handle.sync)),
+    );
+});
+
 export const materializeWorkspaceFiles = Effect.fn("materializeWorkspaceFiles")(function* (
   files: ReadonlyArray<WorkspaceFile>,
   artifact: string,
   destination: string,
   gitBackedFiles?: ReadonlyMap<string, string>,
+  environmentFiles?: ReadonlyArray<string>,
 ) {
   const fs = yield* workspaceFileSystem;
   const path = yield* Path.Path;
   yield* validateWorkspaceFiles(files);
+  const protectedPaths = new Set(environmentFiles);
+  const deferred: Array<Extract<WorkspaceFile, { kind: "file" }>> = [];
+  const copy = Effect.fnUntraced(function* (file: Extract<WorkspaceFile, { kind: "file" }>) {
+    const target = path.join(destination, file.path);
+    const source = path.join(artifact, "objects", file.sha256);
+    if ((yield* fs.realPath(source)) !== source || !(yield* lstat(source)).isFile())
+      return yield* workspaceFailure("Workspace object is not a regular artifact file.");
+    yield* Effect.tryPromise({
+      try: () => physicalFs.promises.copyFile(source, target, physicalFs.constants.COPYFILE_EXCL),
+      catch: () =>
+        workspaceFailure(
+          "A destination file appeared during installation; it was not overwritten.",
+        ),
+    });
+    const digest = yield* workspaceFileHash(target);
+    if (digest.sha256 !== file.sha256 || digest.size !== file.size)
+      return yield* workspaceFailure("Workspace object failed its integrity check.");
+    yield* fs.chmod(target, file.executable ? 0o700 : 0o600);
+  });
   const gitFiles: Array<{
     target: string;
     objectId: string;
@@ -880,26 +971,26 @@ export const materializeWorkspaceFiles = Effect.fn("materializeWorkspaceFiles")(
     if (file.kind === "directory") yield* fs.makeDirectory(target, { mode: 0o700 });
     else if (file.kind === "symlink") yield* fs.symlink(file.target, target);
     else {
+      if (protectedPaths.has(file.path)) {
+        deferred.push(file);
+        continue;
+      }
       const objectId = gitBackedFiles?.get(file.path);
       if (objectId) {
         gitFiles.push({ target, objectId, ...file });
         continue;
       }
-      const source = path.join(artifact, "objects", file.sha256);
-      if ((yield* fs.realPath(source)) !== source || !(yield* lstat(source)).isFile())
-        return yield* workspaceFailure("Workspace object is not a regular artifact file.");
-      yield* Effect.tryPromise({
-        try: () => physicalFs.promises.copyFile(source, target, physicalFs.constants.COPYFILE_EXCL),
-        catch: () =>
-          workspaceFailure(
-            "A destination file appeared during installation; it was not overwritten.",
-          ),
-      });
-      const digest = yield* workspaceFileHash(target);
-      if (digest.sha256 !== file.sha256 || digest.size !== file.size)
-        return yield* workspaceFailure("Workspace object failed its integrity check.");
-      yield* fs.chmod(target, file.executable ? 0o700 : 0o600);
+      yield* copy(file);
     }
   }
   yield* restoreWorkspaceGitFiles(destination, gitFiles);
+  if (!protectedPaths.size) return;
+  if (deferred.length !== protectedPaths.size)
+    return yield* workspaceFailure("A private .env file is missing or already indexed.");
+  yield* flushWorkspace(
+    destination,
+    files.filter((file) => !protectedPaths.has(file.path)),
+  );
+  yield* verifyEnvironmentFileIgnores(destination, environmentFiles);
+  for (const file of deferred) yield* copy(file);
 });

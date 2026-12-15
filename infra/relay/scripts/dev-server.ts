@@ -39,7 +39,6 @@ import { threadVmPolicyApi } from "../src/http/ThreadVmPolicyApi.ts";
 
 import * as AutomaticVmStarts from "../src/workflowEvents/AutomaticVmStart.ts";
 import * as WorkflowWake from "../src/jobs/WorkflowWake.ts";
-import * as LinearIssues from "../src/boards/LinearIssues.ts";
 import * as StageRuns from "../src/boards/StageRuns.ts";
 import { deliverCardStatusWrites } from "../src/boards/CardStatusWrites.ts";
 import { generateBoards } from "../src/boards/GenerateBoards.ts";
@@ -387,11 +386,7 @@ const managedEndpointClientsLayer =
 
 const runtimeLayerBase = WorkflowWake.layer
   .pipe(Layer.provideMerge(workflowVmPreparationLayer))
-  .pipe(
-    Layer.provideMerge(AutomaticVmStarts.layer),
-    Layer.provideMerge(LinearIssues.stageIssueReaderLayer),
-    Layer.provideMerge(MobileRegistrations.layer),
-  )
+  .pipe(Layer.provideMerge(AutomaticVmStarts.layer), Layer.provideMerge(MobileRegistrations.layer))
   .pipe(
     Layer.provideMerge(AgentActivityPublisher.layer),
     Layer.provideMerge(

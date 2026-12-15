@@ -22,10 +22,13 @@ import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfigur
 import {
   configLayer,
   databaseUrl,
-  defaultTransport,
+  createConnection,
   directory,
 } from "../workflowSources/test-fixture.ts";
 import type { ThreadVmRuntimeSettings } from "../threads/ThreadVmRuntime.ts";
+import { layer as automaticStarts } from "../workflowEvents/AutomaticVmStart.ts";
+import { issue } from "./test-board.ts";
+import { linearApi } from "./test-intake.ts";
 import { githubApp, vmPrerequisites, vmSettings } from "./test-stage.ts";
 
 export type DispatchJob = EnvironmentConnector["Service"]["dispatchJob"];
@@ -45,9 +48,37 @@ const migrate = Effect.gen(function* () {
   yield* sql`INSERT INTO relay_repositories(repository_id,organization_id,name,created_at,updated_at)
     VALUES ('repo','org','Repository','2026','2026')`;
   yield* vmPrerequisites;
+  yield* createConnection();
+  yield* sql`INSERT INTO relay_workflow_repository_grants
+    (grant_id,connection_id,organization_id,repository_id,generation,created_at)
+    VALUES ('grant','connection','org','repo',1,'2026')`;
+  yield* sql`ALTER TABLE relay_boards ALTER COLUMN intake SET DEFAULT
+    '{"enabled":true,"grantId":"grant","workspaceId":"workspace","teamId":"team","stateId":"todo",
+      "labelIds":[],"inProgressStateId":null,"effectiveAfter":"2026","backfill":null}'::jsonb`;
 });
 
-const services = (url: string, dispatchJob: DispatchJob, settings: ThreadVmRuntimeSettings) => {
+export const issueReply = (id: string, description = "Current requirements") =>
+  Response.json({
+    data: {
+      organization: { id: "workspace" },
+      issue: {
+        ...issue(id),
+        id,
+        description,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        team: { id: "team", name: "Team" },
+        state: { id: "todo", name: "Todo" },
+        labels: { nodes: [], pageInfo: { hasNextPage: false } },
+      },
+    },
+  });
+
+const services = (
+  url: string,
+  dispatchJob: DispatchJob,
+  settings: ThreadVmRuntimeSettings,
+  github: typeof githubApp,
+) => {
   const database = Layer.effect(RelayDb, PgDrizzle.makeWithDefaults()).pipe(
     Layer.provideMerge(PgClient.layer({ url: Redacted.make(url) })),
   );
@@ -57,14 +88,14 @@ const services = (url: string, dispatchJob: DispatchJob, settings: ThreadVmRunti
     NodeFileSystem.layer,
     configLayer,
     directory,
-    defaultTransport,
+    linearApi(({ variables }) => issueReply(String(variables.id))).layer,
     SecretBox.layer.pipe(Layer.provide(configLayer)),
   );
-  return workflowVmPreparationLayer.pipe(
+  return Layer.merge(workflowVmPreparationLayer, automaticStarts).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         workflows,
-        githubApp,
+        github,
         Layer.succeed(ThreadVmRuntimeConfiguration, { settings }),
         Layer.mock(EnvironmentConnector)({ dispatchJob }),
         Layer.mock(Machines)({}),
@@ -81,6 +112,7 @@ export const withVmChain = <A, E, R>(
   program: Effect.Effect<A, E, R>,
   dispatchJob: DispatchJob,
   settings: ThreadVmRuntimeSettings = vmSettings,
+  github = githubApp,
 ) =>
   Effect.gen(function* () {
     const admin = yield* PgClient.PgClient;
@@ -95,7 +127,7 @@ export const withVmChain = <A, E, R>(
           Effect.andThen(program),
           Effect.provide(
             RelayTransactions.layer.pipe(
-              Layer.provideMerge(services(url.toString(), dispatchJob, settings)),
+              Layer.provideMerge(services(url.toString(), dispatchJob, settings, github)),
             ),
           ),
           Effect.scoped,
@@ -116,11 +148,37 @@ export const jobThread = Effect.fnUntraced(function* (jobId: string) {
   return row?.threadId ?? vmThread(jobId);
 });
 
+export const enrollCardVm = Effect.fnUntraced(function* ({
+  threadId,
+  allocationId,
+  operationId,
+  generation,
+}: {
+  readonly threadId: string;
+  readonly allocationId: string;
+  readonly operationId: string;
+  readonly generation: number;
+}) {
+  const sql = (yield* RelayDb).$client;
+  const environmentId = `environment-${allocationId}`;
+  const credentialId = `credential-${allocationId}`;
+  yield* sql`INSERT INTO relay_environment_credentials
+      (credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
+    VALUES (${credentialId},${environmentId},'workflow-key',${credentialId},'2026','2026')`;
+  yield* sql`INSERT INTO relay_thread_vm_bindings
+      (environment_id,allocation_id,thread_id,repository_id,generation,environment_public_key,credential_id)
+    VALUES (${environmentId},${allocationId},${threadId},'repo',${generation},'workflow-key',${credentialId})`;
+  yield* sql`INSERT INTO relay_thread_vm_enrollments
+      (allocation_id,operation_id,seed_hash,environment_id,environment_public_key,credential_id,
+       sealed_response,expires_at,installed_at)
+    VALUES (${allocationId},${operationId},${credentialId},${environmentId},'workflow-key',${credentialId},
+      'response',clock_timestamp()+interval '1 hour',clock_timestamp())`;
+  return environmentId;
+});
+
 export const bringUpVm = Effect.fnUntraced(function* (jobId: string) {
   const sql = (yield* RelayDb).$client;
   const threadId = yield* jobThread(jobId);
-  const environmentId = `environment-${jobId}`;
-  const credentialId = `credential-${jobId}`;
   const sandboxId = `sandbox-${jobId}`;
   const capacity = makeThreadVmCapacityStore(sql);
   yield* capacity.beginExecution(jobId);
@@ -128,17 +186,12 @@ export const bringUpVm = Effect.fnUntraced(function* (jobId: string) {
   yield* sql`UPDATE relay_thread_vm_allocations SET state='running',compute_ref=${sandboxId}
     WHERE allocation_id=${jobId}`;
   yield* sql`UPDATE relay_thread_vm_provisions SET phase='created' WHERE allocation_id=${jobId}`;
-  yield* sql`INSERT INTO relay_environment_credentials
-      (credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
-    VALUES (${credentialId},${environmentId},'workflow-key',${credentialId},'2026','2026')`;
-  yield* sql`INSERT INTO relay_thread_vm_bindings
-      (environment_id,allocation_id,thread_id,repository_id,generation,environment_public_key,credential_id)
-    VALUES (${environmentId},${jobId},${threadId},'repo',1,'workflow-key',${credentialId})`;
-  yield* sql`INSERT INTO relay_thread_vm_enrollments
-      (allocation_id,operation_id,seed_hash,environment_id,environment_public_key,credential_id,
-       sealed_response,expires_at,installed_at)
-    VALUES (${jobId},${jobId},${credentialId},${environmentId},'workflow-key',${credentialId},
-      'response',clock_timestamp()+interval '1 hour',clock_timestamp())`;
+  const environmentId = yield* enrollCardVm({
+    threadId,
+    allocationId: jobId,
+    operationId: jobId,
+    generation: 1,
+  });
   yield* makeThreadPlacementStore(sql).assignWorkflow({
     threadId,
     workflowJobId: jobId,

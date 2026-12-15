@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { normalizeWorkflowVmPullRequestUrl } from "./WorkflowVmPublishing.ts";
+import { normalizeWorkflowVmPullRequestUrl } from "../boards/CardVmPublishing.ts";
 
 describe("workflow VM pull request identity", () => {
   const repository = "github.com/wp-nova-gmbh/launchpad-acceptance-test";

@@ -15,7 +15,7 @@ import { ThreadPlacementConflict } from "./ThreadPlacementStore.ts";
 import { makeThreadVmResumeStore, threadVmResumePlacement } from "./ThreadVmResumeStore.ts";
 import { makeThreadVmPauseStore } from "./ThreadVmPauseStore.ts";
 import { threadCommandRequestsWake } from "./ThreadVmWakeAdmission.ts";
-import { threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
+import { personalVmSourceMissing, threadVmBackupHoldsSource } from "./ThreadVmSourceActivation.ts";
 
 type ThreadCommand = Extract<ClientOrchestrationCommand, { readonly threadId: string }>;
 type Receipt = RelayThreadPersistedReceipt;
@@ -240,6 +240,19 @@ export function makeThreadJournalStore(sql: PgClient) {
               : sql`${baselineResult}::jsonb`,
           );
           return yield* command(input.threadId, original.commandId);
+        }
+        if (baselineResult === null && placement.ownerUserId !== null) {
+          const [lost] = yield* sql`SELECT 1 FROM relay_thread_vm_bindings b
+            JOIN relay_thread_vm_allocations a USING(allocation_id, thread_id)
+            WHERE b.thread_id=${input.threadId} AND b.environment_id=${placement.environmentId}
+              AND b.generation=${placement.generation} AND b.revoked_at IS NULL
+              AND a.deleted_at IS NULL AND ${personalVmSourceMissing(sql)}`;
+          if (lost)
+            return yield* new ThreadPlacementConflict({
+              reason: "thread_vm_source_missing",
+              message:
+                "The VM is missing. Check this thread's recovery options before sending more work.",
+            });
         }
         const moveSource = moveEnvironmentSource(original);
         if (baselineResult === null && moveSource && !matchesMoveSource(moveSource, placement)) {

@@ -28,6 +28,8 @@ import {
   RelayOrganizationId,
   RelayRepositoryId,
   RelayClientPrincipal,
+  type RelayThreadVmRequestIdentity,
+  type RelayThreadVmRequestStatus,
   type RelayThreadVmReplacement,
   type RelayThreadVmCreateRequest,
 } from "@t3tools/contracts/relay";
@@ -44,6 +46,9 @@ import {
 } from "../threads/ThreadVmReplacementCoordinator.ts";
 import { makeThreadVmReplacementStore } from "../threads/ThreadVmReplacementStore.ts";
 import { makeThreadVmStatusStore } from "../threads/ThreadVmStatusStore.ts";
+import { makeThreadVmRestoreStore } from "../threads/ThreadVmRestoreStore.ts";
+import { makeThreadVmResetStore } from "../threads/ThreadVmResetStore.ts";
+import { makeThreadVmBackupRecoveryStore } from "../threads/ThreadVmBackupRecoveryStore.ts";
 import { makeThreadVmAllocationStore } from "../threads/ThreadVmAllocationStore.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntime.ts";
 import { relayInternalErrorResponse } from "./Api.ts";
@@ -154,6 +159,69 @@ export const cancelInitialThreadVmSetup = Effect.fn("relay.api.thread_vms.cancel
   Effect.catchTags({
     ThreadVmAllocationConflict: () => tenancyConflict("thread_placement_changed"),
   }),
+);
+
+export const getThreadVmRequestStatus = Effect.fn("relay.api.thread_vms.request_status")(
+  function* (threadId: string, input: RelayThreadVmRequestIdentity) {
+    const { userId } = yield* RelayClientPrincipal;
+    const sql = (yield* RelayDb).$client;
+    const objects = yield* ThreadArtifactObjectStorage;
+    const { operationId, allocationId, expectedGeneration, type } = input;
+    return yield* withPrivateThreadAccess(threadId, "read", ({ generation }) =>
+      Effect.gen(function* () {
+        const hidden = () => tenancyNotFound("thread_not_found");
+        const reply = (status: RelayThreadVmRequestStatus["status"]) => ({
+          ...input,
+          threadId: ThreadId.make(threadId),
+          generation,
+          status,
+        });
+        const restore = yield* makeThreadVmRestoreStore(sql, objects).get(operationId);
+        const reset = yield* makeThreadVmResetStore(sql, objects).get(operationId);
+        const recovery = yield* makeThreadVmBackupRecoveryStore(sql, objects).get(operationId);
+        for (const row of [restore, reset, recovery]) {
+          if (
+            row &&
+            (row.threadId !== threadId ||
+              row.allocationId !== allocationId ||
+              row.actorUserId !== userId ||
+              ("expectedGeneration" in row ? row.expectedGeneration : row.generation) !==
+                expectedGeneration)
+          )
+            return yield* hidden();
+        }
+        if (restore || reset || recovery) return reply("pending");
+        const replacement = yield* makeThreadVmReplacementCoordinator(sql, objects).get(
+          operationId,
+        );
+        if (replacement) {
+          const intent = replacement.intent;
+          if (
+            replacement.threadId !== threadId ||
+            replacement.ownerUserId !== userId ||
+            (intent.kind !== "restore" && intent.kind !== "reset") ||
+            intent.kind !== type ||
+            intent.request.allocationId !== allocationId ||
+            intent.request.expectedGeneration !== expectedGeneration
+          )
+            return yield* hidden();
+          return reply(replacement.phase === "cancelled" ? "cancelled" : "pending");
+        }
+        const [cancel] = yield* sql<{ matches: boolean }>`SELECT
+          (thread_id=${threadId} AND actor_user_id=${userId}
+           AND request->>'allocationId'=${allocationId}
+           AND request->>'expectedGeneration'=${String(expectedGeneration)}) AS matches
+          FROM relay_thread_vm_backup_recovery_cancellations WHERE operation_id=${operationId}`;
+        if (cancel) {
+          if (type !== "restore_backup" || !cancel.matches) return yield* hidden();
+          return reply("cancelled");
+        }
+        if (generation < expectedGeneration) return yield* hidden();
+        return reply(generation > expectedGeneration ? "superseded" : "absent");
+      }),
+    );
+  },
+  Effect.catchTag("ThreadVmReplacementConflict", () => tenancyConflict("thread_placement_changed")),
 );
 
 export const getThreadVmReplacement = Effect.fn("relay.api.thread_vms.get_replacement")(
@@ -273,6 +341,9 @@ export const threadVmsApi = HttpApiBuilder.group(RelayApi, "threadVms", (handler
     )
     .handle("getDeletion", ({ params }) => getThreadDeletion(params.threadId))
     .handle("lookupDeletions", ({ payload }) => lookupThreadDeletions(payload.threadIds))
+    .handle("getRequestStatus", ({ params, query }) =>
+      getThreadVmRequestStatus(params.threadId, { ...query, operationId: params.operationId }),
+    )
     .handle("reset", ({ params, payload }) => resetThreadVm(params.threadId, payload))
     .handle("getReset", ({ params }) => getThreadVmReset(params.threadId, params.operationId))
     .handle("cancelReset", ({ params }) => cancelThreadVmReset(params.threadId, params.operationId))

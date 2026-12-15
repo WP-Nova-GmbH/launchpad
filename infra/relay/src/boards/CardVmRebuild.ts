@@ -1,5 +1,7 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
-import { CARD_REBUILD_PATCH_MAX_LENGTH } from "@t3tools/contracts/relay";
+import { sha256 } from "@noble/hashes/sha2";
+import { WORKFLOW_RESULT_MAX_BYTES } from "@t3tools/contracts/workflows";
+import * as Encoding from "effect/Encoding";
 import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -80,6 +82,7 @@ const readPatchText = Effect.fnUntraced(function* (
     artifact.threadId !== threadId ||
     artifact.state !== "complete" ||
     artifact.sha256 !== patch.sha256 ||
+    artifact.sizeBytes > WORKFLOW_RESULT_MAX_BYTES ||
     artifact.sizeBytes !== patch.sizeBytes
   )
     return null;
@@ -101,7 +104,7 @@ const readPatchText = Effect.fnUntraced(function* (
       ).pipe(Effect.map(() => offset === bytes.length)),
     () => store.releasePin(lease).pipe(Effect.ignore),
   );
-  if (!complete) return null;
+  if (!complete || Encoding.encodeHex(sha256(bytes)) !== patch.sha256) return null;
   return yield* Effect.try({
     try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
     catch: () => new CardVmRebuildWaiting(),
@@ -137,13 +140,14 @@ export const readCardRebuildSource = Effect.fnUntraced(function* (sql: PgClient,
     resultId: null,
     patch: null,
   } as const;
-  if (!card.latestResultJobId || !card.latestResultId) return base;
+  if (!card.latestResultJobId && !card.latestResultId) return base;
+  if (!card.latestResultJobId || !card.latestResultId) return { kind: "unavailable" } as const;
   const latest = yield* readLatestPatch(sql, card.threadId, {
     jobId: card.latestResultJobId,
     resultId: card.latestResultId,
   });
   if (latest.kind === "wait") return latest;
-  if (latest.kind === "none" || latest.patch === null) return base;
-  if (latest.patch.length > CARD_REBUILD_PATCH_MAX_LENGTH) return base;
+  if (latest.kind === "none" || latest.patch === null || latest.patch.includes("\0"))
+    return { kind: "unavailable" } as const;
   return { ...base, resultId: card.latestResultId, patch: latest.patch };
 });

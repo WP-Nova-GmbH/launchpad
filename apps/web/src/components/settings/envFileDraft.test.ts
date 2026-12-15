@@ -3,6 +3,7 @@ import {
   draftFromFile,
   fileIssue,
   isDraftChanged,
+  mergeEnvFileDraft,
   mergePastedKeys,
   newPathIssue,
   rowIssues,
@@ -100,5 +101,86 @@ describe("env file drafts", () => {
     expect(newPathIssue("apps/web", existing)).toMatch(/folder/);
     expect(newPathIssue(".env/nested", existing)).toMatch(/is a file/);
     expect(newPathIssue("../.env", existing)).toMatch(/relative path/);
+  });
+});
+
+describe("reloading an edited env file", () => {
+  const [port, secret] = draftFromFile(saved).rows;
+  const edited = { path: saved.path, rows: [{ ...port!, value: "4100" }, secret!] };
+
+  it("applies independent deltas over the latest file including secret additions and deletions", () => {
+    const extra = [
+      { kind: "variable", name: "OLD", value: "remove" },
+      { kind: "variable", name: "MODE", value: "dev" },
+    ] as const;
+    const before = { ...saved, entries: [...saved.entries, ...extra] };
+    const local = { ...edited, rows: [...edited.rows, ...draftFromFile(before).rows.slice(2)] };
+    const latest = {
+      ...saved,
+      entries: [
+        saved.entries[0],
+        { kind: "variable", name: "MODE", value: "prod" },
+        { kind: "secret", name: "TOKEN" },
+      ],
+    } as const;
+    const merged = mergeEnvFileDraft(local, before, latest)!;
+    expect(merged.conflict).toBeUndefined();
+    expect(saveFileMutation(merged).entries).toEqual([
+      { kind: "variable", name: "PORT", value: "4100" },
+      { kind: "variable", name: "MODE", value: "prod" },
+      { kind: "keepSecret", name: "TOKEN" },
+    ]);
+  });
+
+  it.each([
+    ["replacing", [{ ...secret!, value: "mine", keep: false }]],
+    ["removing", []],
+    ["renaming", [{ ...secret!, name: "OTHER", value: "mine", keep: false }]],
+    ["converting", [toggleSecret(secret!)]],
+  ] as const)("requires confirmation before %s an opaque secret", (_, rows) => {
+    const draft = { ...edited, rows: [edited.rows[0]!, ...rows] };
+    const conflict = mergeEnvFileDraft(draft, saved, saved)?.conflict;
+    expect(conflict?.names).toContain("DATABASE_URL");
+    expect(conflict?.savedRows).toMatchObject([
+      { name: "PORT", value: "4100" },
+      { name: "DATABASE_URL", kind: "secret", keep: true },
+    ]);
+    expect(conflict?.localRows).toEqual(draft.rows);
+  });
+
+  it("flags either side deleting a key the other edited", () => {
+    const withoutPort = { path: saved.path, entries: [saved.entries[1]] };
+    expect(mergeEnvFileDraft(edited, saved, withoutPort)?.conflict?.names).toEqual(["PORT"]);
+    const changed = {
+      ...saved,
+      entries: [{ ...saved.entries[0], value: "5000" }, saved.entries[1]],
+    };
+    expect(mergeEnvFileDraft(draftFromFile(withoutPort), saved, changed)?.conflict?.names).toEqual([
+      "PORT",
+    ]);
+    expect(
+      mergeEnvFileDraft(edited, saved, {
+        ...changed,
+        entries: [{ ...saved.entries[0], value: "4100" }, saved.entries[1]],
+      })?.conflict,
+    ).toBeUndefined();
+  });
+
+  it("requires a decision when the other editor deletes or creates this path", () => {
+    expect(mergeEnvFileDraft(draftFromFile(saved), saved, undefined)).toBeUndefined();
+    const unresolved = mergeEnvFileDraft(edited, saved, undefined)!;
+    const deleted = unresolved.conflict;
+    expect(deleted?.localRows[1]).toMatchObject({ name: "DATABASE_URL", value: "", keep: false });
+    expect(rowIssues(deleted!.localRows).size).toBe(1);
+    const created = mergeEnvFileDraft(
+      { ...edited, rows: [edited.rows[0]!] },
+      undefined,
+      saved,
+    )?.conflict;
+    expect(created?.savedRows).toMatchObject([{ value: "4000" }, { keep: true }]);
+    expect(created?.localRows).toMatchObject([{ value: "4100" }, { keep: true }]);
+    const recreated = mergeEnvFileDraft(unresolved, undefined, saved)!;
+    expect(recreated.conflict?.localRows).toMatchObject([{ value: "4100" }, { keep: true }]);
+    expect(mergeEnvFileDraft(recreated, saved, saved)?.conflict).toBeDefined();
   });
 });

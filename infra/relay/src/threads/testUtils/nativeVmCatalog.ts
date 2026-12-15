@@ -1,6 +1,11 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
 import { finalSaveCatalogFixture } from "./finalSaveCatalog.ts";
+import { nativeRestoreSecretBoxTestLayer } from "./nativeRestoreCatalog.ts";
+import { makeThreadVmResumeStore } from "../ThreadVmResumeStore.ts";
+import { makeThreadVmResumeWorker } from "../ThreadVmResumeWorker.ts";
+import { makeThreadVmLeaseWorker } from "../ThreadVmLeaseWorker.ts";
+import { ThreadVmComputeError } from "../../machines/E2BThreadVmCompute.ts";
 
 export const nativeVmFixture = Effect.fnUntraced(function* (
   state: "running" | "paused" = "running",
@@ -19,6 +24,39 @@ export const nativeVmFixture = Effect.fnUntraced(function* (
   };
 });
 export type NativeVmFixture = Effect.Success<ReturnType<typeof nativeVmFixture>>;
+
+export const resumeMissingVm = Effect.fnUntraced(function* (
+  f: Pick<NativeVmFixture, "sql" | "threadId" | "hostId">,
+) {
+  const request = yield* makeThreadVmResumeStore(f.sql).request(f.threadId);
+  const worker = makeThreadVmResumeWorker(
+    f.sql,
+    {
+      inspect: () => Effect.succeed(null),
+      recoverIngress: () => Effect.die("A missing VM cannot connect"),
+    },
+    { reopenAfterResume: () => Effect.die("A missing VM cannot reopen") },
+    f.hostId,
+  );
+  yield* worker.runOne().pipe(Effect.provide(nativeRestoreSecretBoxTestLayer));
+  return request;
+});
+
+export const loseVmAfterTimeout = Effect.fnUntraced(function* (
+  f: Pick<
+    Effect.Success<ReturnType<typeof finalSaveCatalogFixture>>,
+    "sql" | "threadId" | "hostId" | "info"
+  >,
+) {
+  const lease = makeThreadVmLeaseWorker(
+    f.sql,
+    () => Effect.fail(new ThreadVmComputeError({ operation: "renew", message: "VM timed out" })),
+    f.hostId,
+    { inspect: () => Effect.succeed({ ...f.info, state: "paused" }) },
+  );
+  yield* lease.runOne();
+  return yield* resumeMissingVm(f);
+});
 
 export const writeIdleDeadline = (sql: PgClient, allocationId: string) =>
   sql`INSERT INTO relay_thread_vm_activity(allocation_id,activity,observed_at,idle_since,

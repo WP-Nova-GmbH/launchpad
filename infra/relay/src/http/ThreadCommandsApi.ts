@@ -454,7 +454,8 @@ export const stagePortableThreadCommand = Effect.fn("relay.api.thread_commands.s
         : Effect.fail(error),
     ),
     Effect.catchTags({
-      ThreadPlacementConflict: () => tenancyConflict("thread_command_conflict"),
+      ThreadPlacementConflict: (error) =>
+        tenancyConflict(error.reason ?? "thread_command_conflict"),
       SchemaError: () => tenancyConflict("thread_command_conflict"),
       ThreadVmResumeConflict: () => tenancyConflict("thread_command_conflict"),
       ThreadVmCapacityConflict: () => tenancyConflict("thread_command_conflict"),

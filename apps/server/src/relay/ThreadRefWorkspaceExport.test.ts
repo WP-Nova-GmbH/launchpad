@@ -81,7 +81,9 @@ const seedRemote = Effect.fnUntraced(function* (
       yield* write(upstream, "asset.bin", "pointer\n");
     }),
   );
+  yield* commitOn("tracked-template", write(upstream, ".env.example", "PORT=4000\n"));
   yield* commitOn("tracked-env", write(upstream, ".env", "TRACKED=1\n"));
+  yield* commitOn("linked-env", fs.symlink("README.md", path.join(upstream, ".env")));
   yield* git(["checkout", "-q", "-B", "submodule", "main"], upstream);
   const main = yield* git(["rev-parse", "main"], upstream);
   yield* git(["update-index", "--add", "--cacheinfo", `160000,${main},vendor/lib`], upstream);
@@ -215,6 +217,35 @@ it.layer(testLayer)("branch workspace export", (it) => {
     }),
   );
 
+  it.effect("imports the committed env template in full and thin transfers", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const startCommit = yield* f.tip("tracked-template");
+      yield* f.fs.writeFileString(f.path.join(f.source, ".env.example"), "LOCAL=1\n");
+      const artifact = yield* f.exportFrom({ startCommit, branch: "t3code/fresh" });
+      expect(artifact.manifest.gitBackedPaths).not.toContain(".env.example");
+      const { workspaceRoot } = yield* f.importInto(artifact);
+      expect(yield* f.fs.readFileString(f.path.join(workspaceRoot, ".env.example"))).toBe(
+        "PORT=4000\n",
+      );
+      expect(yield* f.fs.exists(f.path.join(workspaceRoot, ".env"))).toBe(false);
+      const thin = yield* f.exportFrom({
+        startCommit,
+        branch: "tracked-template",
+        baseRepository: repository,
+        environmentFiles: [".env"],
+      });
+      expect(thin.manifest.format).toBe("launchpad-workspace-v4");
+      const result = yield* f.importInto(thin);
+      expect(yield* f.fs.readFileString(f.path.join(result.workspaceRoot, ".env.example"))).toBe(
+        "PORT=4000\n",
+      );
+      expect(yield* f.fs.readFileString(f.path.join(result.workspaceRoot, ".env"))).toBe(
+        "SECRET=local\n",
+      );
+    }),
+  );
+
   it.effect("refuses starts that can't be reproduced on the VM", () =>
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -236,6 +267,10 @@ it.layer(testLayer)("branch workspace export", (it) => {
         ],
         [
           { startCommit: yield* f.tip("tracked-env"), branch: "x", environmentFiles: [".env"] },
+          `".env" is tracked on the start branch, so it can't be copied as an ignored .env file. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
+        ],
+        [
+          { startCommit: yield* f.tip("linked-env"), branch: "x", environmentFiles: [".env"] },
           `".env" is tracked on the start branch, so it can't be copied as an ignored .env file. ${THREAD_VM_MOVE_CHOOSE_FILES_AGAIN}`,
         ],
         [

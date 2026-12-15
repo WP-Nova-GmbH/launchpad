@@ -32,8 +32,10 @@ const fixtures = vi.hoisted(() => ({
   relayUrl: "https://relay.example.test",
   placement: null as RelayPortableThreadPlacement | null,
   sourceSupportsMoves: true,
+  sourceSupportsBranchStart: true,
   relayLaunchConfiguration: {
     isPending: false,
+    startFromBranch: true,
     unavailableReason: null as string | null,
     moveEnvironmentFiles: true,
   },
@@ -119,6 +121,7 @@ vi.mock("../../state/environments", () => ({
             environment: {
               capabilities: {
                 threadMoveSourceMessageId: fixtures.sourceSupportsMoves,
+                threadVmBranchStart: fixtures.sourceSupportsBranchStart,
               },
             },
           },
@@ -171,6 +174,7 @@ const source = { environmentId: EnvironmentId.make("mac"), threadId };
 const target = { environmentId: EnvironmentId.make("private-vm"), threadId };
 const restoredTarget = { environmentId: EnvironmentId.make("restored-vm"), threadId };
 const projectId = ProjectId.make("project");
+const repository = { canonicalKey: "github.com/test/project", remoteName: "upstream" };
 const draftId = DraftId.make("new-vm-draft");
 const createdAt = "2026-12-01T10:00:00Z";
 const draftText = "Add the requested setting.";
@@ -267,6 +271,7 @@ function Probe() {
   const state = usePrivateVmStartup({
     ...source,
     checkoutPath: "/project",
+    repository,
     queue: fixtures.sourceSnapshot.queue,
   });
   useLayoutEffect(() => {
@@ -325,8 +330,10 @@ beforeEach(() => {
   });
   fixtures.placement = origin;
   fixtures.sourceSupportsMoves = true;
+  fixtures.sourceSupportsBranchStart = true;
   fixtures.relayLaunchConfiguration = {
     isPending: false,
+    startFromBranch: true,
     unavailableReason: null,
     moveEnvironmentFiles: true,
   };
@@ -359,6 +366,75 @@ afterEach(async () => {
 });
 
 describe("starting a private VM from a draft", () => {
+  const startFrom = { repository, remoteBranch: "main", newBranch: "fix/topic" };
+  const branchLaunch: PrivateVmLaunch = {
+    ...launch,
+    phase: "moving",
+    move: { ...launch.move, destination: { kind: "vm", startFrom } },
+  };
+  it("keeps a selected branch off a relay that would drop the selection", async () => {
+    fixtures.relayLaunchConfiguration.startFromBranch = false;
+    writePrivateVmLaunch(threadId, branchLaunch);
+    await mount();
+    expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
+    expect(readPrivateVmLaunch(threadId)?.error).toMatch(/update launchpad connect/i);
+    await act(async () => startup.requestCancel());
+    await unmount();
+    writePrivateVmLaunch(threadId, { ...launch, phase: "moving" });
+    await mount();
+    expect(fixtures.actions.enqueueMove).toHaveBeenCalledExactlyOnceWith({
+      environmentId: source.environmentId,
+      input: launch.move,
+    });
+  });
+  it.each([false, true])(
+    "gates branch dispatch on the source capability with a prior attempt=%s",
+    async (moveDispatched) => {
+      fixtures.sourceSupportsBranchStart = false;
+      writePrivateVmLaunch(threadId, { ...branchLaunch, moveDispatched });
+      await mount();
+      expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
+      expect(readPrivateVmLaunch(threadId)?.error).toMatch(/update the source machine/i);
+      fixtures.sourceSupportsBranchStart = true;
+      await act(async () => startup.retry());
+      expect(fixtures.actions.enqueueMove).toHaveBeenCalledExactlyOnceWith({
+        environmentId: source.environmentId,
+        input: branchLaunch.move,
+      });
+    },
+  );
+
+  it.each([
+    { remoteBranch: "main" },
+    { ...startFrom, repository: { ...repository, remoteName: "origin" } },
+    { ...startFrom, repository: { ...repository, canonicalKey: "github.com/test/fork" } },
+  ])(
+    "returns an unbound or outdated branch start to the draft on cancellation %j",
+    async (stale) => {
+      writePrivateVmLaunch(threadId, {
+        ...branchLaunch,
+        move: { ...launch.move, destination: { kind: "vm", startFrom: stale } },
+      });
+      await mount();
+      expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
+      expect(readPrivateVmLaunch(threadId)?.error).toMatch(/choose a branch again/i);
+      await act(async () => startup.requestCancel());
+      expect(readPrivateVmLaunch(threadId)).toBeNull();
+      expect(useComposerDraftStore.getState().getComposerDraft(draftId)?.prompt).toBe(draftText);
+    },
+  );
+
+  it("reconciles an accepted branch move before checking changed capabilities", async () => {
+    fixtures.sourceSupportsBranchStart = false;
+    fixtures.actions.getCommandReceipt.mockResolvedValue(
+      success({ status: "accepted", sequence: 2 }),
+    );
+    writePrivateVmLaunch(threadId, { ...branchLaunch, moveDispatched: true });
+    await mount();
+    expect(readPrivateVmLaunch(threadId)?.moveAccepted).toBe(true);
+    expect(fixtures.actions.enqueueMove).not.toHaveBeenCalled();
+  });
+
   it("keeps a saved launch off an older source machine", async () => {
     writePrivateVmLaunch(threadId, { ...launch, phase: "moving", moveDispatched: true });
     fixtures.sourceSupportsMoves = false;
@@ -372,6 +448,7 @@ describe("starting a private VM from a draft", () => {
     writePrivateVmLaunch(threadId, { ...launch, phase: "moving", moveDispatched: true });
     fixtures.relayLaunchConfiguration = {
       isPending: false,
+      startFromBranch: false,
       unavailableReason: "Update Launchpad Connect to start new threads in private VMs.",
       moveEnvironmentFiles: false,
     };

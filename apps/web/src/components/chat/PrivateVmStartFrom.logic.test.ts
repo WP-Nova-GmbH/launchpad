@@ -4,10 +4,9 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   defaultBaseBranch,
   initialPrivateVmStart,
-  primaryRemoteName,
+  matchesPrivateVmRepository,
   privateVmStartBranch,
   privateVmStartLabel,
-  remoteBranchExists,
   remoteBranchNames,
   resolvePrivateVmStart,
   type PrivateVmStartRemote,
@@ -22,11 +21,12 @@ const remoteRef = (remoteName: string, branch: string, isDefault = false): VcsRe
   worktreePath: null,
 });
 
+const repository = { canonicalKey: "github.com/test/repo", remoteName: "origin" };
 const ready = (
   newBranchTaken: boolean | null = false,
 ): Extract<PrivateVmStartRemote, { kind: "ready" }> => ({
   kind: "ready",
-  name: "origin",
+  repository,
   defaultBase: "main",
   newBranchTaken,
 });
@@ -38,23 +38,28 @@ describe("remote branches", () => {
     remoteRef("origin", "main", true),
   ];
 
-  it("lists the branches of one remote, preferring origin", () => {
-    expect(primaryRemoteName(refs)).toBe("origin");
-    expect(primaryRemoteName([remoteRef("upstream", "main")])).toBe("upstream");
-    expect(primaryRemoteName([])).toBeNull();
+  it("lists only the branches of the selected remote", () => {
+    expect(remoteBranchNames(refs, "fork")).toEqual(["experiment"]);
     expect(remoteBranchNames(refs, "origin")).toEqual(["fix/relay-timeout", "main"]);
+  });
+
+  it("requires reselection after either part of a remote binding changes", () => {
+    const start = { remoteBranch: "main", repository };
+    expect(matchesPrivateVmRepository(start, repository)).toBe(true);
+    expect(matchesPrivateVmRepository(start, { ...repository, remoteName: "upstream" })).toBe(
+      false,
+    );
+    expect(
+      matchesPrivateVmRepository(start, { ...repository, canonicalKey: "github.com/test/fork" }),
+    ).toBe(false);
+    expect(matchesPrivateVmRepository({ remoteBranch: "main" }, repository)).toBe(false);
+    expect(matchesPrivateVmRepository(start, null)).toBe(false);
   });
 
   it("starts new branches from the remote's default branch", () => {
     expect(defaultBaseBranch(refs, "origin")).toBe("main");
     expect(defaultBaseBranch([remoteRef("upstream", "trunk")], "upstream")).toBe("trunk");
     expect(defaultBaseBranch([], "origin")).toBeNull();
-  });
-
-  it("matches a taken name on the chosen remote only", () => {
-    expect(remoteBranchExists(refs, "origin", "fix/relay-timeout")).toBe(true);
-    expect(remoteBranchExists(refs, "origin", "fix")).toBe(false);
-    expect(remoteBranchExists(refs, "origin", "experiment")).toBe(false);
   });
 });
 
@@ -86,11 +91,11 @@ describe("resolvePrivateVmStart", () => {
   it("starts a new branch from the default base unless another is chosen", () => {
     const state = initialPrivateVmStart({ remoteBranch: "main", newBranch: " fix/a " }, "");
     expect(resolvePrivateVmStart({ ...state, base: null }, ready())).toEqual({
-      startFrom: { remoteBranch: "main", newBranch: "fix/a" },
+      startFrom: { remoteBranch: "main", newBranch: "fix/a", repository },
       blockedReason: null,
     });
     expect(resolvePrivateVmStart({ ...state, base: "release" }, ready())).toEqual({
-      startFrom: { remoteBranch: "release", newBranch: "fix/a" },
+      startFrom: { remoteBranch: "release", newBranch: "fix/a", repository },
       blockedReason: null,
     });
   });
@@ -119,7 +124,7 @@ describe("resolvePrivateVmStart", () => {
   it("works on an existing branch once one is picked", () => {
     const state = initialPrivateVmStart({ remoteBranch: "fix/b" }, "t3code/1a2b3c4d");
     expect(resolvePrivateVmStart(state, ready())).toEqual({
-      startFrom: { remoteBranch: "fix/b" },
+      startFrom: { remoteBranch: "fix/b", repository },
       blockedReason: null,
     });
     expect(resolvePrivateVmStart({ ...state, existing: null }, ready())).toEqual({
@@ -135,5 +140,8 @@ it("names the branch a private VM starts on", () => {
   expect(privateVmStartBranch(newBranch)).toBe("fix/relay-timeout");
   expect(privateVmStartBranch(existing)).toBe("fix/existing");
   expect(privateVmStartLabel(newBranch)).toBe("New branch fix/relay-timeout from main");
+  expect(privateVmStartLabel({ ...newBranch, repository })).toBe(
+    "New branch fix/relay-timeout from origin/main",
+  );
   expect(privateVmStartLabel(existing)).toBe("Branch fix/existing");
 });

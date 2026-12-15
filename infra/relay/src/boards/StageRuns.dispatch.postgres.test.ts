@@ -3,17 +3,21 @@ import { ThreadId } from "@t3tools/contracts";
 import type { BoardCard } from "@t3tools/contracts/boards";
 import type { WorkflowControl, WorkflowControlResult } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
+import { HttpClient, HttpClientResponse } from "effect/unstable/http";
 import { RelayDb } from "../db.ts";
 import { respondToWorkflowJob } from "../http/WorkflowsApi.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
+import { layer as automaticStarts } from "../workflowEvents/AutomaticVmStart.ts";
 import { makeThreadVmCapacityStore } from "../threads/ThreadVmCapacityStore.ts";
 import * as BoardCards from "./BoardCards.ts";
 import { cancelBoardJob } from "./StageJobs.ts";
 import * as StageRuns from "./StageRuns.ts";
-import { openCard, person, resave, setupBoard } from "./test-board.ts";
+import { activeVisit, openCard, person, resave, setupBoard } from "./test-board.ts";
 import { asMember, databaseUrl } from "./test-fixture.ts";
-import { bringUpVm, type DispatchJob, vmThread, withVmChain } from "./test-vm.ts";
+import { linearApi } from "./test-intake.ts";
+import { bringUpVm, type DispatchJob, issueReply, vmThread, withVmChain } from "./test-vm.ts";
 
 const move = (card: BoardCard, stageId: string) =>
   BoardCards.moveCard({
@@ -50,12 +54,19 @@ const runner = (protocol: WorkflowControlResult["protocol"], controls: Array<Wor
       } as const;
     })) satisfies DispatchJob;
 
-const startedJob = Effect.fnUntraced(function* () {
+const readyJob = Effect.fnUntraced(function* (note?: string) {
   const { implement, done } = yield* setupBoard;
-  yield* move(yield* openCard("7"), implement.stageId);
+  const card = yield* openCard("7");
+  if (note) yield* BoardCards.setHandoffNote(activeVisit(card), note);
+  yield* move(card, implement.stageId);
   const [jobId] = (yield* StageRuns.sweep()).started;
   if (!jobId) throw new Error("The card entering Implement starts a job.");
   yield* bringUpVm(jobId);
+  return { jobId, done };
+});
+
+const startedJob = Effect.fnUntraced(function* () {
+  const { jobId, done } = yield* readyJob();
   return { jobId, record: yield* refreshWorkflowJob(jobId), done };
 });
 
@@ -136,6 +147,113 @@ describe.skipIf(!databaseUrl)("dispatching stage jobs (PostgreSQL)", () => {
           ],
         });
         expect(record).toMatchObject({ startAttempted: true, progress: { revision: 1 } });
+      }),
+      runner(10, controls),
+    );
+  });
+
+  it.effect("freezes the full issue at handoff and retries an uncertain delivery unchanged", () => {
+    const controls: Array<WorkflowControl> = [];
+    const delivered: string[] = [];
+    const dispatch = runner(10, controls);
+    const description = " after the wait".padStart(28_000, "r");
+    let current = "before the wait";
+    const source = linearApi(() => issueReply("7", current));
+    return withVmChain(
+      Effect.gen(function* () {
+        const { jobId } = yield* readyJob("💡".repeat(4_000));
+        expect(source.requests).toHaveLength(0);
+        current = description;
+        const offered = yield* refreshWorkflowJob(jobId);
+        expect(offered?.issueSnapshot?.description).toBe(description);
+        expect(offered?.instruction).toContain(description);
+        expect(offered?.instruction).toContain("💡\n[Cut to fit the instruction limit.]");
+        expect(offered?.startAttempted).toBe(true);
+        current = "after delivery";
+        const retried = yield* refreshWorkflowJob(jobId);
+        expect(retried?.issueSnapshot).toEqual(offered?.issueSnapshot);
+        expect(delivered).toEqual([offered?.instruction, offered?.instruction]);
+        expect(source.requests).toHaveLength(1);
+      }).pipe(Effect.provide(Layer.fresh(automaticStarts).pipe(Layer.provideMerge(source.layer)))),
+      (input) => {
+        if (input.workflowControl?.operation === "start") {
+          delivered.push(input.instruction);
+          if (delivered.length === 1) return Effect.succeed({ accepted: false });
+        }
+        return dispatch(input);
+      },
+    );
+  });
+
+  it.effect("blocks incomplete requirements and reads the corrected issue on retry", () => {
+    const controls: Array<WorkflowControl> = [];
+    let description = "r".repeat(32_000);
+    const source = linearApi(() => issueReply("7", description));
+    return withVmChain(
+      Effect.gen(function* () {
+        const { jobId } = yield* readyJob();
+        const blocked = yield* refreshWorkflowJob(jobId);
+        expect(blocked?.queueReason?.code).toBe("issue_context_too_large");
+        expect(blocked?.startAttempted).toBe(false);
+        expect(blocked?.issueSnapshot).toBeUndefined();
+        expect(controls.some((control) => control.operation === "start")).toBe(false);
+        description = "Corrected requirements";
+        yield* TestClock.adjust("31 seconds");
+        const retried = yield* refreshWorkflowJob(jobId);
+        expect(retried?.issueSnapshot?.description).toBe(description);
+        expect(controls.filter((control) => control.operation === "start")).toHaveLength(1);
+      }).pipe(Effect.provide(Layer.fresh(automaticStarts).pipe(Layer.provideMerge(source.layer)))),
+      runner(10, controls),
+    );
+  });
+
+  it.effect("discards the issue if Linear access changes while the request is in flight", () => {
+    const controls: Array<WorkflowControl> = [];
+    return withVmChain(
+      Effect.gen(function* () {
+        const { jobId } = yield* readyJob();
+        const sql = (yield* RelayDb).$client;
+        const source = HttpClient.make((request) =>
+          sql`UPDATE relay_workflow_connections SET authorization_epoch=authorization_epoch+1`.pipe(
+            Effect.orDie,
+            Effect.as(HttpClientResponse.fromWeb(request, issueReply("7"))),
+          ),
+        );
+        const held = yield* refreshWorkflowJob(jobId).pipe(
+          Effect.provide(Layer.fresh(automaticStarts)),
+          Effect.provideService(HttpClient.HttpClient, source),
+        );
+        expect(held?.startAttempted).toBe(false);
+        expect(held?.issueSnapshot).toBeUndefined();
+        expect(held?.queueReason?.code).toBe("source_unavailable");
+        expect(controls.map((control) => control.operation)).toEqual(["status"]);
+        yield* cancelAsBoard(jobId);
+        yield* refreshWorkflowJob(jobId);
+        expect(controls.some((control) => control.operation === "start")).toBe(false);
+        expect(yield* statusOf(jobId)).toMatch(/^(cancelling|cancelled)$/u);
+      }),
+      runner(10, controls),
+    );
+  });
+
+  it.effect("holds a disconnected source and never accepts a replacement grant", () => {
+    const controls: Array<WorkflowControl> = [];
+    return withVmChain(
+      Effect.gen(function* () {
+        const { implement } = yield* setupBoard;
+        const sql = (yield* RelayDb).$client;
+        yield* move(yield* openCard("7"), implement.stageId);
+        yield* sql`UPDATE relay_workflow_connections SET status='disconnected', payload_sealed=NULL`;
+        const [jobId] = (yield* StageRuns.sweep()).started;
+        if (!jobId) throw new Error("Missing queued job.");
+        expect((yield* refreshWorkflowJob(jobId))?.queueReason?.code).toBe("source_reconnect");
+        yield* sql`UPDATE relay_boards SET intake=jsonb_set(intake,'{grantId}','"replacement"')`;
+        yield* TestClock.adjust("31 seconds");
+        expect((yield* refreshWorkflowJob(jobId))?.queueReason?.code).toBe("source_withdrawn");
+        expect(
+          yield* sql`SELECT 1 FROM relay_thread_vm_capacity WHERE operation_id=${jobId}`,
+        ).toHaveLength(0);
+        expect(controls).toEqual([]);
       }),
       runner(10, controls),
     );

@@ -105,6 +105,7 @@ describe("relay health VM capability", () => {
             threadVmCapabilities: {
               configured: testCase.settings !== undefined,
               startFromDraft: true,
+              startFromBranch: true,
               moveEnvironmentFiles: true,
               autoPause: testCase.settings?.autoPauseEnabled ?? false,
               autoBackup: testCase.settings !== undefined,

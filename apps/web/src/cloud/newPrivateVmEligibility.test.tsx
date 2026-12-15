@@ -10,7 +10,7 @@ import { create, type ReactTestRenderer } from "react-test-renderer";
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { AppAtomRegistryProvider, appAtomRegistry } from "../rpc/atomRegistry";
-import { useNewPrivateVmEligibility } from "./newPrivateVmEligibility";
+import { privateVmBranchRepository, useNewPrivateVmEligibility } from "./newPrivateVmEligibility";
 
 const fixtures = vi.hoisted(() => ({
   lookupRepository: vi.fn(),
@@ -76,6 +76,32 @@ const source = {
 } as const;
 
 let renderer: ReactTestRenderer | undefined;
+
+it("offers only the project's verified remote without copying the URL into a draft", () => {
+  const { repositoryIdentity } = source.project;
+  expect(privateVmBranchRepository(repositoryIdentity, source.serverConfig)).toBeNull();
+  const serverConfig = {
+    ...source.serverConfig,
+    environment: {
+      ...source.serverConfig.environment,
+      capabilities: {
+        ...source.serverConfig.environment.capabilities,
+        threadVmBranchStart: true as const,
+      },
+    },
+  };
+  expect(privateVmBranchRepository(null, serverConfig)).toBeNull();
+  expect(
+    privateVmBranchRepository(
+      { ...repositoryIdentity, canonicalKey: "https://git.example/repo" },
+      serverConfig,
+    ),
+  ).toBeNull();
+  expect(privateVmBranchRepository(repositoryIdentity, serverConfig)).toEqual({
+    canonicalKey: repositoryIdentity.canonicalKey,
+    remoteName: "origin",
+  });
+});
 
 const claude = { instanceId: "claudeAgent", driver: "claudeAgent" };
 

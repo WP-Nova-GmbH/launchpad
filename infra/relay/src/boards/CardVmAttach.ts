@@ -3,6 +3,7 @@ import { ThreadId } from "@t3tools/contracts";
 import type { RepositoryWorkflow } from "@t3tools/contracts/workflows";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { RelaySecretBox } from "../auth/SecretBox.ts";
 import { RelayDb } from "../db.ts";
 import {
@@ -12,7 +13,12 @@ import {
 import { readWorkflowVmBinding } from "../jobs/WorkflowVmBinding.ts";
 import { lockWorkflowVmCheckpoint } from "../jobs/WorkflowVmCheckpoint.ts";
 import { readVmRunDefinition } from "../jobs/WorkflowVmDefinition.ts";
+import {
+  checkWorkflowVmPublishingAccess,
+  recheckWorkflowVmGitHub,
+} from "../jobs/WorkflowVmGithub.ts";
 import { Workflows, WorkflowPersistenceError, type WorkflowJobRecord } from "../jobs/Workflows.ts";
+import { GithubApp } from "../tenancy/GithubApp.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { workflowVmExecutionReleased } from "../threads/WorkflowVmFollowUpState.ts";
 import { cardThreadId } from "./CardVmSql.ts";
@@ -26,6 +32,8 @@ type AttachTarget = {
   readonly previousJobId: string;
   readonly workflow: RepositoryWorkflow;
   readonly revision: number;
+  readonly vm: Effect.Success<ReturnType<typeof readWorkflowVmBinding>>;
+  readonly publishing: boolean;
 };
 
 const requireReleasedCardVm = Effect.fnUntraced(function* (
@@ -41,7 +49,7 @@ const requireReleasedCardVm = Effect.fnUntraced(function* (
       AND t.operation_id IS NULL AND ${workflowVmExecutionReleased(sql)}
       AND f.operation_id IS NULL AND f.reclaim_operation_id IS NULL`;
   if (!released) return yield* unavailable();
-  yield* readWorkflowVmBinding(
+  const current = yield* readWorkflowVmBinding(
     sql,
     {
       jobId: target.previousJobId,
@@ -52,6 +60,12 @@ const requireReleasedCardVm = Effect.fnUntraced(function* (
     "active",
     true,
   ).pipe(Effect.catchTag("RelayTenancyNotFoundError", () => unavailable()));
+  if (current.allocationId !== target.vm.allocationId || current.cardId !== target.cardId)
+    return yield* unavailable();
+  if (target.publishing)
+    yield* recheckWorkflowVmGitHub(sql, current.binding, target.vm.snapshot).pipe(
+      Effect.catchTag("WorkflowInvalidError", () => unavailable()),
+    );
 });
 
 const acceptAttach = Effect.fnUntraced(function* (sql: PgClient, target: AttachTarget) {
@@ -136,6 +150,31 @@ export const attachToCardVm = Effect.fnUntraced(function* (
     )).record;
   if (resolved.kind === "blocked") return yield* blockAttach(row, expectedLease, resolved.detail);
   const sql = (yield* RelayDb).$client;
+  const identity = {
+    jobId: job.jobId,
+    organizationId: row.organizationId,
+    repositoryId: row.repositoryId,
+    threadId: cardThreadId(cardId),
+  };
+  const vm = yield* readWorkflowVmBinding(sql, { ...identity, jobId: previousJobId }).pipe(
+    Effect.catchTag("RelayTenancyNotFoundError", () => Effect.succeed(null)),
+  );
+  if (!vm || vm.cardId !== cardId) return job;
+  if (resolved.publishing) {
+    const app = yield* Effect.serviceOption(GithubApp);
+    if (Option.isNone(app))
+      return yield* blockAttach(row, expectedLease, "Configure the organization's GitHub App.");
+    const check = yield* recheckWorkflowVmGitHub(sql, identity, vm.snapshot).pipe(
+      Effect.andThen(
+        checkWorkflowVmPublishingAccess(vm.snapshot, resolved.workflow.definition.steps),
+      ),
+      Effect.provideService(GithubApp, app.value),
+      Effect.catchTag("WorkflowInvalidError", ({ message }) =>
+        blockAttach(row, expectedLease, message),
+      ),
+    );
+    if (check) return check;
+  }
   const target = {
     row,
     expectedLease,
@@ -143,22 +182,22 @@ export const attachToCardVm = Effect.fnUntraced(function* (
     previousJobId,
     workflow: resolved.workflow,
     revision: resolved.definition.revision,
-  };
-  const identity = {
-    jobId: job.jobId,
-    organizationId: row.organizationId,
-    repositoryId: row.repositoryId,
-    threadId: cardThreadId(cardId),
+    vm,
+    publishing: resolved.publishing,
   };
   const frozen = yield* withFrozenWorkflowRunConfiguration(
     sql,
     yield* RelaySecretBox,
     identity,
     acceptAttach(sql, target),
+    vm.binding,
   ).pipe(Effect.result);
   if (frozen._tag === "Success") return (yield* store.getJob(job.jobId))?.record ?? job;
   if (frozen.failure._tag !== "WorkflowRunConfigurationError") return yield* frozen.failure;
-  if (frozen.failure.reason === "not_allowed")
+  if (
+    frozen.failure.reason === "not_allowed" ||
+    frozen.failure.reason === "missing_disk_configuration"
+  )
     return yield* blockAttach(row, expectedLease, frozen.failure.message);
   if (frozen.failure.reason === "storage")
     return yield* new WorkflowPersistenceError({ cause: frozen.failure });

@@ -1,6 +1,7 @@
 import {
   WorkflowIssueSnapshot,
   workflowIssueUrl,
+  workflowIssueInstruction,
   type WorkflowQueueReason,
 } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
@@ -45,18 +46,6 @@ const decode = Schema.decodeUnknownEffect(
 );
 const decodeSnapshot = Schema.decodeUnknownEffect(WorkflowIssueSnapshot);
 
-export function issueInstruction(issue: WorkflowIssueSnapshot) {
-  return [
-    `Linear issue ${issue.identifier}: ${issue.title}`,
-    issue.url,
-    `Team: ${issue.team.name} (${issue.team.id})`,
-    `Status: ${issue.status.name} (${issue.status.id})`,
-    `Labels: ${issue.labels.map((label) => `${label.name} (${label.id})`).join(", ") || "None"}`,
-    "Issue description (external task context):",
-    issue.description,
-  ].join("\n");
-}
-
 /** The original connection is authority; event-time filters are not rematched here. */
 export const readIssue = Effect.fn("workflowSources.readIssue")(function* (
   connection: Store.Connection,
@@ -97,7 +86,7 @@ export const readIssue = Effect.fn("workflowSources.readIssue")(function* (
     authorizationEpoch: loaded.connection.authorization_epoch,
     credentialVersion: loaded.connection.credential_version,
   }).pipe(Effect.mapError(() => new IssueContextError({ code: "issue_context_invalid" })));
-  const instruction = issueInstruction(snapshot);
+  const instruction = workflowIssueInstruction(snapshot);
   if (instruction.length > 32_000)
     return yield* new IssueContextError({ code: "issue_context_too_large" });
   return { snapshot, instruction };

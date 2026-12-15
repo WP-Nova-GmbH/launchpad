@@ -14,7 +14,13 @@ import {
 import { workflowPullMarker } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { cardPullRequestTaken, publishedBranch } from "../boards/CardVmPublishing.ts";
+import {
+  cardPullRequestTaken,
+  normalizeWorkflowVmPullRequestUrl,
+  pullRequestNumber,
+  publishedBranch,
+  readCardPullRequest,
+} from "../boards/CardVmPublishing.ts";
 import { RelayDb } from "../db.ts";
 import { relayInternalErrorResponse } from "../http/Api.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
@@ -143,20 +149,6 @@ export const stopWorkflowVmPublishCommand = Effect.fnUntraced(function* (
     WHERE job_id=${binding.jobId} AND action_id=${actionId} AND NOT EXISTS (SELECT 1 FROM stopped)`;
 });
 
-function pullRequestNumber(canonicalKey: string, url: string | null) {
-  const prefix = `https://${canonicalKey}/pull/`;
-  if (!url || url.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase()) return undefined;
-  const number = url.slice(prefix.length);
-  return /^[1-9][0-9]*$/u.test(number) && Number.isSafeInteger(Number(number))
-    ? Number(number)
-    : undefined;
-}
-
-export function normalizeWorkflowVmPullRequestUrl(canonicalKey: string, url: string | null) {
-  const number = pullRequestNumber(canonicalKey, url);
-  return number === undefined ? null : `https://${canonicalKey}/pull/${number}`;
-}
-
 const observePublication = Effect.fn("WorkflowVmPublishing.observe")(function* (
   publication: WorkflowVmPublication,
   requireHead: boolean,
@@ -273,7 +265,7 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
           if (
             !row?.record.workflow ||
             row.record.startAttempted !== true ||
-            !snapshot.workflowPublishing
+            (binding.cardId === undefined && !snapshot.workflowPublishing)
           )
             return yield* unavailable();
           const job = row.record;
@@ -326,8 +318,20 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
             yield* recheckWorkflowVmGitHub(sql, binding, snapshot);
           }
           const previous = yield* readWorkflowVmPublishing(sql, binding.jobId, action.actionId);
+          let pullRequestUrl = action.pullRequestUrl;
+          if (
+            binding.cardId !== undefined &&
+            action.operation === "open_pull_request" &&
+            request.kind !== "stop"
+          ) {
+            const known = yield* readCardPullRequest(sql, binding.cardId);
+            pullRequestUrl = normalizeWorkflowVmPullRequestUrl(snapshot.canonicalKey, known.url);
+            if (known.conflict || (known.url !== null && pullRequestUrl === null))
+              return yield* unavailable();
+          }
           return yield* use({
             ...action,
+            pullRequestUrl,
             binding,
             canonicalKey: snapshot.canonicalKey,
             installationId: snapshot.installationId,
@@ -353,6 +357,10 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
               existing.commitObject !== commitObject)
           )
             return yield* unavailable();
+          const known =
+            binding.cardId !== undefined && publication.operation === "open_pull_request"
+              ? publication.pullRequestUrl
+              : existing.record.pullRequestUrl;
           if (existing.record.commitSha === null && publication.commitSha !== null) {
             if (publication.operation === "push" && commitObject === null)
               return yield* unavailable();
@@ -361,9 +369,19 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
               publication.commitSha !== publication.oldRemoteSha
             )
               return yield* unavailable();
-            const record = { ...existing.record, commitSha: publication.commitSha };
+            const record = {
+              ...existing.record,
+              commitSha: publication.commitSha,
+              pullRequestUrl: known,
+            };
             yield* sql`UPDATE relay_workflow_vm_publications SET record=${sql.json(record)},
               commit_object=${commitObject} WHERE job_id=${binding.jobId} AND action_id=${actionId}`;
+            return record;
+          }
+          if (known !== existing.record.pullRequestUrl) {
+            const record = { ...existing.record, pullRequestUrl: known };
+            yield* sql`UPDATE relay_workflow_vm_publications SET record=${sql.json(record)}
+              WHERE job_id=${binding.jobId} AND action_id=${actionId}`;
             return record;
           }
           return existing.record;
@@ -411,7 +429,11 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
               (!prior?.commitObject || !sameIntent(prior.record, action))
             )
               return yield* unavailable();
-            if (action.operation === "open_pull_request") yield* ensureIntent(publication, null);
+            if (action.operation === "open_pull_request") {
+              if (publication.binding.cardId !== undefined && publication.pullRequestUrl !== null)
+                return yield* unavailable();
+              yield* ensureIntent(publication, null);
+            }
           } else if (!(yield* readWorkflowVmPublishing(sql, input.jobId, action.actionId))) {
             yield* ensureIntent({ ...publication, commitSha: null }, null);
           }
@@ -434,13 +456,17 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
       });
       yield* transaction((current) =>
         current.installationId === context.installationId &&
-        current.canonicalKey === context.canonicalKey
+        current.canonicalKey === context.canonicalKey &&
+        current.pullRequestUrl === context.pullRequestUrl
           ? Effect.void
           : unavailable(),
       );
       return {
         kind: "credential",
         ...token,
+        ...(context.binding.cardId !== undefined &&
+          context.operation === "open_pull_request" &&
+          context.pullRequestUrl && { pullRequestUrl: context.pullRequestUrl }),
         bot: { name: bot.name, email: bot.email },
       } satisfies WorkflowVmPublishingResponse;
     }
@@ -479,8 +505,15 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
         )
           return yield* unavailable();
       }
-      return yield* transaction(() =>
+      return yield* transaction((publication) =>
         Effect.gen(function* () {
+          if (
+            publication.operation === "open_pull_request" &&
+            publication.binding.cardId !== undefined &&
+            publication.pullRequestUrl !== null &&
+            publication.pullRequestUrl !== outcome.pullRequestUrl
+          )
+            return yield* unavailable();
           const [running] = yield* sql`SELECT 1 FROM relay_workflow_vm_publish_commands
           WHERE job_id=${input.jobId} AND stopped_at IS NULL`;
           if (running) return yield* unavailable();
@@ -515,8 +548,14 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
         return yield* unavailable();
       const confirmed = yield* observePublication(recorded, false, number);
       if (confirmed?.pullRequestUrl !== url) return yield* unavailable();
-      return yield* transaction(() =>
+      return yield* transaction((publication) =>
         Effect.gen(function* () {
+          if (
+            publication.binding.cardId !== undefined &&
+            publication.pullRequestUrl !== null &&
+            publication.pullRequestUrl !== url
+          )
+            return yield* unavailable();
           const [written] = yield* sql`UPDATE relay_workflow_vm_publications
           SET record=record || ${sql.json({ pullRequestUrl: url })}
           WHERE job_id=${input.jobId} AND action_id=${action.actionId}

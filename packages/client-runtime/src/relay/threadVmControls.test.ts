@@ -40,6 +40,11 @@ import { layer as tenancyLayer } from "./managedRelayTenancy.ts";
 import { remoteHttpClientLayer } from "../rpc/http.ts";
 import { managedRelaySessionAtom } from "./managedRelayState.ts";
 import { rememberPortableThreadPlacement } from "./portableThreadPresentation.ts";
+import { createThreadVmActionController } from "./threadVmActionController.ts";
+import {
+  createThreadVmActionJournal,
+  type ThreadVmActionSubmission,
+} from "./threadVmActionSubmission.ts";
 
 const environmentId = EnvironmentId.make("retired-environment"),
   threadId = ThreadId.make("vm-thread"),
@@ -443,7 +448,7 @@ describe("VM host availability", () => {
               threadVmConfigured: configured,
               threadVmCapabilities: {
                 configured,
-                ...(advertised ? { startFromDraft: true } : {}),
+                ...(advertised ? { startFromDraft: true, startFromBranch: true } : {}),
                 autoPause: false,
                 autoBackup: false,
                 autoDelete: false,
@@ -461,6 +466,7 @@ describe("VM host availability", () => {
             suspendOnWaiting: true,
           });
           expect(h.registry.get(view).unavailableReason).toBe(unavailableReason);
+          expect(h.registry.get(view).startFromBranch).toBe(advertised);
         }
       }),
     ),
@@ -4774,7 +4780,368 @@ describe("deletion from ordinary thread entry points", () => {
   );
 });
 
+function savedVmJournal(beforeWrite?: () => void) {
+  let saved: string | null = null;
+  return createThreadVmActionJournal({
+    read: async () => saved,
+    write: async (_, value) => {
+      beforeWrite?.();
+      saved = value;
+    },
+    remove: async () => {
+      saved = null;
+    },
+    withLock: (_, run) => run(),
+  });
+}
+
+async function mountSavedVmController(
+  journal: ReturnType<typeof savedVmJournal>,
+  h: Effect.Success<ReturnType<typeof harness>>,
+) {
+  const controller = createThreadVmActionController(
+    journal,
+    h.registry.get(managedRelaySessionAtom),
+    relayUrl,
+    async (input) => {
+      const result = await h.controls.action.run(h.registry, input);
+      if (result._tag === "Failure") throw result.cause;
+      return result.value;
+    },
+  );
+  const ready = Promise.withResolvers<void>();
+  const stop = controller.subscribe(() => {
+    if (controller.getSnapshot().ready) ready.resolve();
+  });
+  const dispose = controller.mount();
+  await ready.promise;
+  stop();
+  return { controller, dispose };
+}
+
+async function retrySavedOperation(
+  h: Effect.Success<ReturnType<typeof harness>>,
+  action: ThreadVmActionSubmission["action"],
+) {
+  const journal = savedVmJournal();
+  const mount = () => mountSavedVmController(journal, h);
+  const first = await mount();
+  expect(await first.controller.run({ environmentId, threadId, action })).toBe(false);
+  first.dispose();
+  const second = await mount();
+  const [pending] = second.controller.getSnapshot().entries;
+  expect(pending?.action.type).toBe(action.type);
+  expect(await second.controller.run(pending!, "retry")).toBe(true);
+  expect(second.controller.getSnapshot().entries).toEqual([]);
+  return second;
+}
+
 describe("shared VM controls", () => {
+  const vmRepository = {
+    canonicalKey: "github.com/acme/app",
+    branch: "main",
+    revision: "a".repeat(40),
+  };
+  const vmBackup = {
+    sourceAllocationId: "original-vm",
+    backupOperationId: "00000000-0000-4000-8000-000000000003",
+    capturedAt: at,
+    nativeCheckpointOperationId: "00000000-0000-4000-8000-000000000004",
+  };
+  const savedVmRequest = {
+    operationId: "00000000-0000-4000-8000-000000000001",
+    allocationId: "00000000-0000-4000-8000-000000000002",
+    savedDiskOperationId: "00000000-0000-4000-8000-000000000003",
+    expectedGeneration: 1,
+  };
+  const nextReset = {
+    ...vmRepository,
+    expectedGeneration: 2,
+    operationId: "00000000-0000-4000-8000-000000000005",
+    allocationId: "00000000-0000-4000-8000-000000000006",
+  };
+  const savedVmScope = { accountId: "owner", relayUrl };
+  const savedRestore = {
+    environmentId,
+    threadId,
+    action: { type: "restore" as const, payload: savedVmRequest },
+  };
+  const availableRestore = {
+    ...status,
+    savedDisk: { ...status.savedDisk, operationId: savedVmRequest.savedDiskOperationId },
+  };
+  const savedAction = (type: ThreadVmActionSubmission["action"]["type"]) =>
+    type === "restore"
+      ? savedRestore.action
+      : type === "reset"
+        ? { type, payload: { ...savedVmRequest, ...vmRepository } }
+        : { type, payload: { ...savedVmRequest, backup: vmBackup } };
+  const savedActionStatus = (
+    type: ThreadVmActionSubmission["action"]["type"],
+    expired = false,
+  ) => ({
+    ...availableRestore,
+    generation: expired ? 2 : 1,
+    repository: vmRepository,
+    lastVerifiedBackupAt: type === "restore_backup" ? vmBackup.capturedAt : null,
+    allocation:
+      type === "restore_backup" && !expired
+        ? { allocationId: vmBackup.sourceAllocationId, ownerUserId: "owner", state: "paused" }
+        : null,
+    savedDisk: {
+      ...availableRestore.savedDisk,
+      phase: type === "reset" || expired ? "expired" : "available",
+    },
+  });
+  const missingOperation = () =>
+    Response.json(
+      {
+        _tag: "RelayTenancyNotFoundError",
+        code: "tenancy_not_found",
+        reason: "thread_not_found",
+        traceId: "vm-test",
+      },
+      { status: 404 },
+    );
+  const requestStatus = (state: string) => ({
+    type: "restore",
+    threadId,
+    operationId: savedVmRequest.operationId,
+    allocationId: savedVmRequest.allocationId,
+    expectedGeneration: 1,
+    status: state,
+    generation: state === "superseded" ? 2 : 1,
+  });
+  it.effect("rejects a stale journal scope even when the thread has an active relay route", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const requests: string[] = [];
+        const h = yield* harness(async (url, init) => {
+          requests.push(new Request(url, init).method);
+          return Response.json(availableRestore);
+        });
+        const result = yield* Effect.promise(() =>
+          h.controls.action.run(h.registry, {
+            ...savedRestore,
+            accountId: savedVmScope.accountId,
+            relayUrl: "https://other.example.test",
+          }),
+        );
+        expect(result._tag).toBe("Failure");
+        expect(requests).toEqual([]);
+      }),
+    ),
+  );
+  it.effect.each(["write", "session", "unmount"] as const)(
+    "never sends a fresh action interrupted during the durable save (%s)",
+    (failure) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const methods: string[] = [];
+          const h = yield* harness(async (url, init) => {
+            methods.push(new Request(url, init).method);
+            return Response.json(availableRestore);
+          });
+          yield* Effect.promise(async () => {
+            let writes = 0;
+            const journal = savedVmJournal(() => {
+              writes++;
+              if (failure === "write") throw new Error("Cannot write");
+              if (failure === "unmount") mounted.dispose();
+              else h.registry.set(managedRelaySessionAtom, null);
+            });
+            const mounted = await mountSavedVmController(journal, h);
+            expect(await mounted.controller.run(savedRestore)).toBe(false);
+            expect(writes).toBe(1);
+            expect(methods).not.toContain("POST");
+            expect(await journal.list(savedVmScope)).toEqual([]);
+            mounted.dispose();
+          });
+        }),
+      ),
+  );
+  it.effect.each([
+    { pausePhase: "pending" },
+    { backupPhase: "verifying" },
+    { lastVerifiedBackupAt: null },
+  ])("rejects newly unavailable backup recovery before saving or sending (%j)", (change) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const methods: string[] = [];
+        const h = yield* harness(async (url, init) => {
+          methods.push(new Request(url, init).method);
+          return Response.json({
+            ...savedActionStatus("restore_backup"),
+            allocation: {
+              allocationId: vmBackup.sourceAllocationId,
+              ownerUserId: "owner",
+              state: "running",
+            },
+            ...change,
+          });
+        });
+        yield* Effect.promise(async () => {
+          let writes = 0;
+          const journal = savedVmJournal(() => writes++);
+          const first = await mountSavedVmController(journal, h);
+          const action = savedAction("restore_backup");
+          expect(await first.controller.run({ environmentId, threadId, action })).toBe(false);
+          first.dispose();
+          const second = await mountSavedVmController(journal, h);
+          expect(methods).toContain("GET");
+          expect(methods).not.toContain("POST");
+          expect(writes).toBe(0);
+          expect(second.controller.getSnapshot().entries).toEqual([]);
+          second.dispose();
+        });
+      }),
+    ),
+  );
+  it.effect.each(["restore", "reset", "restore_backup"] as const)(
+    "retires a lost %s reply after cancellation at the original generation",
+    (type) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const action = savedAction(type);
+          const methods: string[] = [];
+          const h = yield* harness(async (url, init) => {
+            const request = new Request(url, init);
+            methods.push(request.method);
+            if (request.method === "POST") throw new Error("Lost reply");
+            if (request.url.endsWith("/vm-status")) return Response.json(savedActionStatus(type));
+            return Response.json({
+              threadId,
+              operationId: savedVmRequest.operationId,
+              allocationId: savedVmRequest.allocationId,
+              generation: 2,
+              phase: type === "reset" ? "cancelled" : "aborted",
+              errorCode: null,
+            });
+          });
+          yield* Effect.promise(async () => {
+            const journal = savedVmJournal();
+            const first = await mountSavedVmController(journal, h);
+            expect(await first.controller.run({ environmentId, threadId, action })).toBe(false);
+            first.dispose();
+            const second = await mountSavedVmController(journal, h);
+            const [pending] = second.controller.getSnapshot().entries;
+            expect(await second.controller.run(pending!, "retry")).toBe(false);
+            expect(second.controller.getSnapshot().error).toMatch(/cancelled/i);
+            expect(second.controller.getSnapshot().entries).toEqual([]);
+            expect(methods.filter((method) => method === "POST")).toHaveLength(1);
+            second.dispose();
+          });
+        }),
+      ),
+  );
+  it.effect.each([
+    "pending",
+    "cancelled",
+    "superseded",
+    "old_relay",
+    "404",
+    "403",
+    "503",
+    "network",
+    "mismatch",
+    "aborting",
+    "account",
+  ] as const)("only clears a legacy restore with conclusive evidence (%s)", (outcome) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const methods: string[] = [];
+        let queries = 0;
+        const h = yield* harness(async (url, init) => {
+          const request = new Request(url, init);
+          methods.push(request.method);
+          if (request.url.endsWith("/vm-status"))
+            return Response.json({
+              ...availableRestore,
+              generation: outcome === "superseded" ? 2 : 1,
+            });
+          if (request.url.includes("/vm-requests/")) {
+            queries++;
+            if (outcome === "old_relay") return new Response(null, { status: 404 });
+            if (outcome === "account") h.registry.set(managedRelaySessionAtom, null);
+            if (outcome === "mismatch")
+              return Response.json({
+                ...requestStatus("absent"),
+                allocationId: nextReset.allocationId,
+              });
+            return Response.json(requestStatus(outcome === "account" ? "cancelled" : outcome));
+          }
+          if (outcome === "aborting")
+            return Response.json({
+              ...savedVmRequest,
+              threadId,
+              generation: 2,
+              phase: "aborting",
+              errorCode: null,
+            });
+          if (outcome === "network") throw new Error("Connection failed");
+          if (outcome === "404" || outcome === "403" || outcome === "503")
+            return new Response(null, { status: Number(outcome) });
+          return missingOperation();
+        });
+        yield* Effect.promise(async () => {
+          const journal = savedVmJournal();
+          await journal.prepare(savedVmScope, savedRestore);
+          const { controller, dispose } = await mountSavedVmController(journal, h);
+          expect(await controller.run(savedRestore, "retry")).toBe(false);
+          if (outcome === "superseded" || outcome === "cancelled") {
+            expect(controller.getSnapshot().error).toContain(outcome);
+            expect(controller.getSnapshot().entries).toEqual([]);
+          } else expect(controller.getSnapshot().entries).toEqual([savedRestore]);
+          expect(queries).toBe(
+            ["404", "403", "503", "network", "aborting"].includes(outcome) ? 0 : 1,
+          );
+          expect(methods).not.toContain("POST");
+          dispose();
+        });
+      }),
+    ),
+  );
+  it.effect("replays the exact original payload only after verified same-generation absence", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const posts: unknown[] = [];
+        let eligible = false;
+        const h = yield* harness(async (url, init) => {
+          const request = new Request(url, init);
+          if (request.method === "POST") {
+            posts.push(await request.json());
+            return Response.json({
+              status: "accepted",
+              restore: {
+                ...savedVmRequest,
+                threadId,
+                generation: 2,
+                phase: "pending",
+                errorCode: null,
+              },
+            });
+          }
+          if (request.url.endsWith("/vm-status"))
+            return Response.json(eligible ? availableRestore : status);
+          if (request.url.includes("/vm-requests/")) return Response.json(requestStatus("absent"));
+          return missingOperation();
+        });
+        yield* Effect.promise(async () => {
+          const journal = savedVmJournal();
+          await journal.prepare(savedVmScope, savedRestore);
+          const { controller, dispose } = await mountSavedVmController(journal, h);
+          expect(await controller.run(savedRestore, "retry")).toBe(false);
+          expect(controller.getSnapshot().entries).toEqual([savedRestore]);
+          expect(posts).toEqual([]);
+          eligible = true;
+          expect(await controller.run(savedRestore, "retry")).toBe(true);
+          expect(controller.getSnapshot().entries).toEqual([]);
+          expect(posts).toEqual([savedVmRequest]);
+          dispose();
+        });
+      }),
+    ),
+  );
   it.effect(
     "checks a recovery candidate only on request and rejects stale or late account results",
     () =>
@@ -4987,6 +5354,152 @@ describe("shared VM controls", () => {
       }),
     ),
   );
+  it.effect(
+    "drops a new restore rejected before submission when another device restored first",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const action = { type: "restore" as const, payload: savedVmRequest };
+          const calls: string[] = [];
+          const h = yield* harness(async (url, init) => {
+            const req = new Request(url, init);
+            calls.push(req.method);
+            if (req.url.endsWith("/vm-status")) return Response.json({ ...status, generation: 2 });
+            return new Response(null, { status: 404 });
+          });
+          yield* Effect.promise(async () => {
+            const journal = savedVmJournal();
+            const first = await mountSavedVmController(journal, h);
+            expect(await first.controller.run({ environmentId, threadId, action })).toBe(false);
+            first.dispose();
+            const second = await mountSavedVmController(journal, h);
+            try {
+              expect(calls).not.toContain("POST");
+              expect(second.controller.getSnapshot().entries).toEqual([]);
+            } finally {
+              second.dispose();
+            }
+          });
+        }),
+      ),
+  );
+  it.effect.each(["restore", "restore_visible", "reset", "restore_backup"] as const)(
+    "confirms a lost %s reply after the next generation is already running",
+    (scenario) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const type = scenario === "restore_visible" ? "restore" : scenario;
+          const payload = savedVmRequest;
+          const restore = {
+            threadId,
+            operationId: payload.operationId,
+            allocationId: payload.allocationId,
+            generation: 2,
+            phase: "completed",
+            errorCode: null,
+          };
+          const action = savedAction(type);
+          const posts: unknown[] = [];
+          let reads = 0;
+          let expired = false;
+          const h = yield* harness(async (url, init) => {
+            const request = new Request(url, init);
+            if (request.method === "POST") {
+              posts.push(await request.json());
+              if (!expired) throw new Error("Lost admission response");
+              return Response.json({
+                status: "accepted",
+                reset: { ...restore, ...nextReset, generation: 3, phase: "pending" },
+              });
+            }
+            const route = type === "reset" ? "vm-resets" : "vm-restores";
+            if (request.url.endsWith(`/${route}/${payload.operationId}`)) {
+              reads++;
+              return Response.json(restore);
+            }
+            if (!posts.length || expired) return Response.json(savedActionStatus(type, expired));
+            return Response.json({
+              ...status,
+              savedDisk: undefined,
+              generation: 2,
+              restore: scenario === "restore_visible" ? restore : undefined,
+              setupPhase: "ready",
+              capacityState: "started",
+              allocation: {
+                allocationId: payload.allocationId,
+                ownerUserId: "owner",
+                state: "running",
+              },
+            });
+          });
+          const second = yield* Effect.promise(() => retrySavedOperation(h, action));
+          expect(reads).toBe(1);
+          expect(posts).toHaveLength(1);
+          expired = true;
+          const reset = { type: "reset" as const, payload: nextReset };
+          const changed = yield* Effect.promise(() =>
+            second.controller.run({ environmentId, threadId, action: reset }),
+          );
+          expect(changed).toBe(true);
+          expect(posts[1]).toEqual(nextReset);
+          second.dispose();
+        }),
+      ),
+  );
+
+  it.effect.each([
+    "missing",
+    "failed",
+    "account",
+    "thread",
+    "operation",
+    "allocation",
+    "generation",
+    "aborted",
+    "cancelled",
+    "pending",
+    "error",
+  ] as const)(
+    "does not accept an unrelated or unresolved operation after a generation change (%s)",
+    (outcome) =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const payload = savedVmRequest;
+          const isReset = outcome === "cancelled";
+          const requests: string[] = [];
+          const h = yield* harness(async (url, init) => {
+            const request = new Request(url, init);
+            requests.push(request.method + " " + new URL(request.url).pathname);
+            if (request.url.endsWith("/vm-status"))
+              return Response.json({ ...status, generation: 2 });
+            if (outcome === "missing") return new Response(null, { status: 404 });
+            if (outcome === "failed") throw new Error("Unavailable");
+            if (outcome === "account") h.registry.set(managedRelaySessionAtom, null);
+            return Response.json({
+              threadId: outcome === "thread" ? "other" : threadId,
+              operationId: outcome === "operation" ? "other" : payload.operationId,
+              allocationId: outcome === "allocation" ? "other" : payload.allocationId,
+              generation: outcome === "generation" ? 9 : 2,
+              phase:
+                outcome === "aborted" || outcome === "pending" || isReset ? outcome : "completed",
+              errorCode: outcome === "error" ? "failed" : null,
+            });
+          });
+          const action = isReset
+            ? { type: "reset" as const, payload: { ...payload, ...vmRepository } }
+            : { type: "restore" as const, payload };
+          const input = { environmentId, threadId, action };
+          expect((yield* Effect.promise(() => h.controls.action.run(h.registry, input)))._tag).toBe(
+            "Failure",
+          );
+          expect(requests).toContain(
+            `GET /v1/threads/${threadId}/vm-${action.type}s/${payload.operationId}`,
+          );
+          expect(requests.every((request) => request.startsWith("GET "))).toBe(true);
+        }),
+      ),
+  );
+
   it.effect(
     "keeps a lost restore retry's original IDs and displays the retained quota choice",
     () =>

@@ -207,7 +207,8 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         ? job
         : (yield* update(row!, endedMachineJob(job, now), null)).record;
     const automaticVm = job.origin?.kind === "automation";
-    const vmExecutionEnabled = automaticVm
+    const requiresIssue = automaticVm || job.origin?.kind === "board";
+    const vmExecutionEnabled = requiresIssue
       ? Option.getOrUndefined(yield* Effect.serviceOption(ThreadVmRuntimeConfiguration))?.settings
           ?.workflowExecutionEnabled === true
       : false;
@@ -236,7 +237,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       if (row!.pendingControl?.response.operation === "cancel")
         return (yield* store.settleQueuedVmCancellation(row!, leaseUntil)).record;
       if (job.status !== "queued") return job;
-      if (automaticVm) {
+      if (requiresIssue) {
         if ((job.queueReason?.retryAt ?? 0) > Date.parse(now)) return job;
         if (!vmExecutionEnabled) return yield* blocked("vm_execution_disabled");
         const db = yield* Effect.serviceOption(RelayDb);
@@ -320,15 +321,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       row!.pendingControl?.checkpointDispatch ??
       row!.pendingControl?.supersededCheckpoint?.dispatch;
     if (attemptedCheckpoint && !sameWorkflowVmDispatch(attemptedCheckpoint, vm.binding)) return job;
-    if (
-      job.origin?.kind === "board" &&
-      job.startAttempted === false &&
-      !row!.pendingControl &&
-      job.queueReason?.code === "environment_busy" &&
-      (job.queueReason.retryAt ?? 0) > Date.parse(now)
-    )
-      return job;
-    if (automaticVm && job.startAttempted === false && !row!.pendingControl) {
+    if (requiresIssue && job.startAttempted === false && !row!.pendingControl) {
       if ((job.queueReason?.retryAt ?? 0) > Date.parse(now)) return job;
       if (!vmExecutionEnabled) return yield* blocked("vm_execution_disabled");
     }
@@ -628,7 +621,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         job = claimed.record;
       }
     }
-    const firstVmStart = automaticVm && job.startAttempted === false;
+    const firstVmStart = requiresIssue && job.startAttempted === false;
     const vmPublishing = workflow.definition.steps.some((step) => step.kind === "action");
     const usesOrganizationSkills = workflowUsesOrganizationSkills(workflow.definition);
     const usesConversationSteps = workflowUsesConversationSteps(workflow.definition);
@@ -685,7 +678,9 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         });
       if (!firstVmStart && (capability.progress || capability.outcome === "cancelled"))
         knownStart = capability;
-      if (automaticVm && !firstVmStart && !vmExecutionEnabled && !knownStart) return job;
+      if (requiresIssue && !firstVmStart && !vmExecutionEnabled && !knownStart) return job;
+      if (origin.kind === "board" && !firstVmStart && !knownStart && !job.issueSnapshot)
+        return yield* blocked("issue_context_invalid");
       if (!knownStart && publishingError)
         return yield* new WorkflowInvalidError({ message: publishingError });
       // Persist before sending: a crash or timeout leaves every later delivery frozen.
@@ -697,7 +692,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         job = row.record;
       }
     }
-    if (control.operation === "start" && origin.kind !== "automation" && !knownStart) {
+    if (control.operation === "start" && !requiresIssue && !knownStart) {
       row = yield* update(row!, { ...job, startAttempted: true }, row!.pendingControl, false);
       job = row.record;
     }
@@ -852,6 +847,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
     }
     if (
       control.operation === "start" &&
+      automaticVm &&
       firstVmStart &&
       ["busy", "unavailable", "missing"].includes(outcome.outcome)
     ) {
@@ -871,6 +867,8 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
       return (yield* update(row!, {
         ...job,
         startAttempted: false,
+        issueSnapshot: undefined,
+        offerAuthority: undefined,
         queueReason: { code: "environment_busy", retryAt: Date.parse(now) + 10_000 },
         detail: outcome.detail ?? cardConversationBusy,
         updatedAt: now,
@@ -902,7 +900,7 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
           return latest?.record ?? null;
         if (
           latest.record.vmAdmission &&
-          latest.record.origin?.kind === "automation" &&
+          (latest.record.origin?.kind === "automation" || latest.record.origin?.kind === "board") &&
           isWorkflowQueued(error)
         ) {
           const timestamp = yield* DateTime.now;

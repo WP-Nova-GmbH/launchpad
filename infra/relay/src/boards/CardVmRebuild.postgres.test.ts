@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { CARD_REBUILD_PATCH_MAX_LENGTH } from "@t3tools/contracts/relay";
+import * as TestClock from "effect/testing/TestClock";
 import { cardBranchName } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
 import { RelayDb } from "../db.ts";
@@ -45,6 +45,7 @@ const lostAfterFirstStage = Effect.fnUntraced(function* (
   run: ReturnType<typeof cardRun>,
   objects: Map<string, Uint8Array>,
   saved: string | null,
+  beforeRebuild?: () => void,
 ) {
   yield* setupFlow;
   const { card, jobId: first } = yield* firstStage("7", "implement");
@@ -55,6 +56,7 @@ const lostAfterFirstStage = Effect.fnUntraced(function* (
       : yield* savePatch(objects, { cardId: card.cardId, jobId: first, patch: saved });
   yield* finishJob(run, first, "review");
   yield* loseVm(first);
+  beforeRebuild?.();
   return { cardId: card.cardId, first, resultId, second: yield* nextStage() };
 });
 
@@ -81,7 +83,9 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
           revision: base,
           commitSha: base,
         });
-        expect(yield* rebuildInput(cardId, second)).toEqual([{ resultId, patch }]);
+        expect(yield* rebuildInput(cardId, second)).toEqual([
+          { resultId, patch, patchSha256: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+        ]);
         expect(yield* placementOf(threadId)).toEqual({ jobId: second, allocations: 1 });
         expect(yield* readCardVm((yield* RelayDb).$client, cardId)).toMatchObject({
           baseCommit: base,
@@ -106,25 +110,82 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
       Effect.gen(function* () {
         const { cardId, second } = yield* lostAfterFirstStage(run, objects, null);
         expect((yield* setupOf(second))?.revision).toBe(base);
-        expect(yield* rebuildInput(cardId, second)).toEqual([{ resultId: null, patch: null }]);
+        expect(yield* rebuildInput(cardId, second)).toEqual([
+          { resultId: null, patch: null, patchSha256: null },
+        ]);
       }).pipe(Effect.provide(savedObjects(objects))),
       run.dispatch,
     );
   });
 
-  it.effect("rebuilds from the base alone when the latest patch is too large to send", () => {
+  it.effect("keeps the identity of a verified empty patch", () => {
     const run = cardRun();
     const objects = new Map<string, Uint8Array>();
-    const oversized = "x".repeat(CARD_REBUILD_PATCH_MAX_LENGTH + 1);
     return withVmChain(
       Effect.gen(function* () {
-        const { cardId, second } = yield* lostAfterFirstStage(run, objects, oversized);
-        expect((yield* setupOf(second))?.revision).toBe(base);
-        expect(yield* rebuildInput(cardId, second)).toEqual([{ resultId: null, patch: null }]);
+        const { cardId, resultId, second } = yield* lostAfterFirstStage(run, objects, "");
+        expect(resultId).toBeTruthy();
+        expect(yield* rebuildInput(cardId, second)).toMatchObject([{ resultId, patch: "" }]);
       }).pipe(Effect.provide(savedObjects(objects))),
       run.dispatch,
     );
   });
+
+  it.effect("preserves a 5 MB result beyond the old inline limit", () => {
+    const run = cardRun();
+    const objects = new Map<string, Uint8Array>();
+    const large = "x".repeat(5_000_000);
+    return withVmChain(
+      Effect.gen(function* () {
+        const { cardId, second, resultId } = yield* lostAfterFirstStage(run, objects, large);
+        const [input] = yield* rebuildInput(cardId, second);
+        expect(input?.resultId).toBe(resultId);
+        expect(input?.patch === large).toBe(true);
+        expect(input?.patchSha256).toMatch(/^[a-f0-9]{64}$/u);
+      }).pipe(Effect.provide(savedObjects(objects))),
+      run.dispatch,
+    );
+  });
+
+  it.effect.each(["missing", "corrupt"])(
+    "holds a %s patch until retry can restore it",
+    (problem) => {
+      const run = cardRun();
+      const objects = new Map<string, Uint8Array>();
+      const recovered = new Map<string, Uint8Array>();
+
+      return withVmChain(
+        Effect.gen(function* () {
+          const { cardId, second, resultId } = yield* lostAfterFirstStage(
+            run,
+            objects,
+            patch,
+            () => {
+              if (problem === "corrupt") {
+                for (const [key, bytes] of objects)
+                  recovered.set(key, new Uint8Array(bytes.length).fill(65));
+              }
+            },
+          );
+          const sql = (yield* RelayDb).$client;
+          const [row] = yield* sql<{ detail: string; status: string }>`
+          SELECT record->>'detail' AS detail, status FROM relay_workflow_jobs WHERE job_id=${second}`;
+          expect(row?.status).toBe("queued");
+          expect(row?.detail).toContain("could not be verified");
+          expect(yield* setupOf(second)).toBeUndefined();
+          expect(
+            yield* sql`SELECT 1 FROM relay_thread_vm_capacity WHERE operation_id=${second}
+          AND state IN ('started', 'reserved')`,
+          ).toHaveLength(0);
+          for (const [key, bytes] of objects) recovered.set(key, bytes);
+          yield* TestClock.adjust("31 seconds");
+          yield* refreshWorkflowJob(second);
+          expect(yield* rebuildInput(cardId, second)).toMatchObject([{ resultId, patch }]);
+        }).pipe(Effect.provide(savedObjects(recovered))),
+        run.dispatch,
+      );
+    },
+  );
 
   it.effect("rebuilds the VM of a reopened card after closing deleted it", () => {
     const run = cardRun();
@@ -148,7 +209,9 @@ describe.skipIf(!databaseUrl)("rebuilding a card VM (PostgreSQL)", () => {
           yield* sql`SELECT 1 FROM relay_thread_deletions WHERE thread_id=${threadId}`,
         ).toEqual([]);
         expect(yield* setupOf(second)).toMatchObject({ revision: base });
-        expect(yield* rebuildInput(card.cardId, second)).toEqual([{ resultId, patch }]);
+        expect(yield* rebuildInput(card.cardId, second)).toEqual([
+          { resultId, patch, patchSha256: expect.stringMatching(/^[0-9a-f]{64}$/u) },
+        ]);
         expect(yield* placementOf(threadId)).toEqual({ jobId: second, allocations: 1 });
       }).pipe(Effect.provide(savedObjects(objects))),
       run.dispatch,

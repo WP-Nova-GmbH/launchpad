@@ -224,6 +224,7 @@ export const make = Effect.gen(function* () {
     capabilities: {
       threadTransferFormats: THREAD_TRANSFER_SUPPORTED_FORMATS,
       threadMoveSourceMessageId: true,
+      threadVmBranchStart: true,
       repositoryIdentity: true,
       connectionProbe: true,
       attachmentUploads: true,

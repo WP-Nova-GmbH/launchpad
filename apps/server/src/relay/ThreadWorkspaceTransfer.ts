@@ -25,8 +25,10 @@ import {
   copyWorkspaceFiles,
   findIgnoredPrivateVmEnvironmentFiles,
   foldPath,
+  isEnvironmentName,
   isWorkspaceSqliteSidecar,
   materializeWorkspaceFiles,
+  returnedEnvironmentFiles,
   safeWorkspacePath,
   scanWorkspaceFiles,
   validateWorkspaceFiles,
@@ -42,6 +44,33 @@ import { ThreadWorkspaceManifest, type WorkspaceFile } from "@t3tools/contracts/
 export { ThreadWorkspaceManifest } from "@t3tools/contracts/threadTransfer";
 const decodeManifest = Schema.decodeUnknownEffect(ThreadWorkspaceManifest);
 const isEnvironmentPath = Schema.is(ThreadVmMoveEnvironmentFilePath);
+
+export const verifyLegacyVmReturn = Effect.fnUntraced(function* (
+  repository: string,
+  artifact: string,
+  manifest: ThreadWorkspaceManifest,
+) {
+  if (manifest.environmentFilesChecked) return;
+  const known = new Set(manifest.environmentFiles);
+  const candidates = manifest.files.filter(
+    (file) => file.kind === "file" && isEnvironmentName(file.path) && !known.has(file.path),
+  );
+  if (!candidates.length) return;
+  const fs = yield* workspaceFileSystem;
+  const index = (yield* Path.Path).join(artifact, "index");
+  if (
+    (yield* fs.realPath(index)) !== index ||
+    !NodeUtil.isDeepStrictEqual(yield* workspaceFileHash(index), manifest.index)
+  )
+    return yield* workspaceFailure("The archived Git index changed. Restore it before retrying.");
+  const { stdout } = yield* git(repository, ["ls-files", "-z"], { env: { GIT_INDEX_FILE: index } });
+  const tracked = new Set(stdout.split("\0"));
+  const unknown = candidates.find((file) => !tracked.has(file.path));
+  if (unknown)
+    return yield* workspaceFailure(
+      `The older VM archive cannot confirm Git protection for ${quoteWorkspacePath(unknown.path)}. Cancel and start a new move with an updated VM runner.`,
+    );
+});
 
 const readIndexBlobs = Effect.fnUntraced(function* (cwd: string, indexTree: string) {
   const { stdout } = yield* git(cwd, ["ls-tree", "-r", "--full-tree", "-z", indexTree]);
@@ -243,6 +272,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
   readonly workspaceRoot: string;
   readonly artifactRoot: string;
   readonly skipLocalDirectories?: true;
+  readonly returningFromVm?: true;
   readonly environmentFiles?: ReadonlyArray<string>;
   readonly environmentFileCheckoutKey?: string;
   readonly requiredFiles?: ReadonlyArray<string>;
@@ -343,6 +373,9 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
     }
     const gitBackedPaths = matchingPaths.size > 0 ? matchingPaths : undefined;
     const files = yield* copyWorkspaceFiles(root, directory, scan, gitBackedPaths);
+    const environmentFiles = input.returningFromVm
+      ? yield* returnedEnvironmentFiles(root, files)
+      : input.environmentFiles;
     if (input.environmentFiles !== undefined)
       yield* checkCheckpointEnvironmentFiles(
         root,
@@ -362,7 +395,7 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
         ? "launchpad-workspace-v4"
         : gitBackedPaths
           ? "launchpad-workspace-v3"
-          : input.environmentFiles?.length
+          : environmentFiles?.length
             ? "launchpad-workspace-v2"
             : "launchpad-workspace-v1",
       threadId: input.threadId,
@@ -376,7 +409,8 @@ export const exportThreadWorkspace = Effect.fn("exportThreadWorkspace")(function
       index: yield* workspaceFileHash(indexPath),
       files,
       ...(gitBackedPaths ? { gitBackedPaths: [...gitBackedPaths] } : {}),
-      ...(input.environmentFiles?.length ? { environmentFiles: input.environmentFiles } : {}),
+      ...(environmentFiles?.length ? { environmentFiles } : {}),
+      ...(input.returningFromVm ? { environmentFilesChecked: true } : {}),
       ...(baseCommit ? { baseCommit } : {}),
     };
     yield* writeWorkspaceManifest(directory, manifest);

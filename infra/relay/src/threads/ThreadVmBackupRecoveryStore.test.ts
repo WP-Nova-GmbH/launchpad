@@ -6,12 +6,13 @@ import { makeThreadVmBackupRecoveryStore } from "./ThreadVmBackupRecoveryStore.t
 import { makeThreadVmBackupRecoveryWorker } from "./ThreadVmBackupRecoveryWorker.ts";
 import { makeThreadVmRestoreStore } from "./ThreadVmRestoreStore.ts";
 import { makeThreadPlacementStore } from "./ThreadPlacementStore.ts";
-import { finalSaveCatalogFixture } from "./testUtils/finalSaveCatalog.ts";
+import { makeThreadVmBackupSourceStore } from "./ThreadVmBackupSourceStore.ts";
+import { loseVmAfterTimeout, nativeVmFixture } from "./testUtils/nativeVmCatalog.ts";
 import { laterAttachmentCheckpoint } from "./testUtils/attachmentCheckpointCatalog.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
 
 const fixture = Effect.fnUntraced(function* () {
-  const f = yield* finalSaveCatalogFixture(),
+  const f = yield* nativeVmFixture(),
     captureOperationId = NodeCrypto.randomUUID();
   const source = {
     ...f,
@@ -97,6 +98,27 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "completed native backup recovery (Postgres)",
   () => {
     layer(nativeCheckpointCatalogTestLayer)((it) => {
+      it.effect("recovers a verified backup after the personal VM disappears during wake", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* makeThreadVmBackupSourceStore(f.sql, f.objects).confirmActivation({
+              ...f.owner,
+              operationId: f.backupOperationId,
+            });
+            yield* loseVmAfterTimeout(f);
+            expect((yield* f.store.candidate(f.threadId))?.available).toBe(true);
+            yield* f.store.begin(f.input);
+            const worker = f.worker({ inspect: () => Effect.succeed(null) });
+            for (let i = 0; i < 4; i++) expect(yield* worker.runOne()).toBe(true);
+            expect(yield* f.restores.get(f.input.operationId)).toMatchObject({
+              phase: "pending",
+              sourceBuildId: f.sourceBuildId,
+            });
+            expect((yield* f.allocations.get(f.sourceAllocationId))?.state).toBe("deleted");
+          }),
+        ),
+      );
       it.effect(
         "refuses native recovery for legacy allocation storage before revoking its owner",
         () =>

@@ -50,6 +50,9 @@ const decodeProjectMetaUpdatedPayload = Schema.decodeUnknownEffect(ProjectMetaUp
 const decodeThreadTurnStartCommand = Schema.decodeUnknownEffect(ThreadTurnStartCommand);
 const decodeClientOrchestrationCommand = Schema.decodeUnknownEffect(ClientOrchestrationCommand);
 const decodePortableThreadCommand = Schema.decodeUnknownEffect(PortableThreadCommand);
+const portableCommandJson = Schema.fromJsonString(PortableThreadCommand);
+const encodePortableCommandJson = Schema.encodeEffect(portableCommandJson);
+const decodePortableCommandJson = Schema.decodeEffect(portableCommandJson);
 const decodeOrchestrationMessage = Schema.decodeUnknownEffect(OrchestrationMessage);
 const decodeThreadMessageSentPayload = Schema.decodeUnknownEffect(ThreadMessageSentPayload);
 const decodeThreadTurnStartRequestedPayload = Schema.decodeUnknownEffect(
@@ -79,6 +82,11 @@ it.effect("keeps selected private VM environment files in the portable move comm
   Effect.gen(function* () {
     const destination = {
       kind: "vm",
+      startFrom: {
+        remoteBranch: "main",
+        newBranch: "fix/typo",
+        repository: { canonicalKey: "github.com/test/project", remoteName: "upstream" },
+      },
       environmentFiles: ["api/.env.local", ".env"],
       environmentFileSource: {
         environmentId: "source",
@@ -96,7 +104,9 @@ it.effect("keeps selected private VM environment files in the portable move comm
         destination,
       });
       if (move.type !== type) throw new Error("Different move command decoded");
-      assert.deepStrictEqual<unknown>(move.destination, destination);
+      const decoded = yield* decodePortableCommandJson(yield* encodePortableCommandJson(move));
+      if (decoded.type !== type) throw new Error("Different move command decoded");
+      assert.deepStrictEqual<unknown>(decoded.destination, destination);
     }
   }),
 );
@@ -123,6 +133,22 @@ it.effect("rejects unsafe and duplicate private VM environment file selections",
       );
     assert.ok(yield* Effect.flip(decode({ kind: "vm", environmentFiles: [".env"] })));
     assert.deepStrictEqual(yield* decode({ kind: "vm" }), { kind: "vm" });
+  }),
+);
+
+it.effect("rejects incomplete or empty remote bindings for private VM branch starts", () =>
+  Effect.gen(function* () {
+    const decode = Schema.decodeUnknownEffect(ThreadMoveDestination);
+    for (const repository of [
+      { canonicalKey: "github.com/test/project" },
+      { remoteName: "upstream" },
+      { remoteName: " ", canonicalKey: "github.com/test/project" },
+      { remoteName: "upstream", canonicalKey: "" },
+    ]) {
+      assert.ok(
+        yield* Effect.flip(decode({ kind: "vm", startFrom: { remoteBranch: "main", repository } })),
+      );
+    }
   }),
 );
 

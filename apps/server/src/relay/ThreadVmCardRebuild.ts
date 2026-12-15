@@ -15,12 +15,19 @@ export const cardRebuildDigest = (rebuild: Pick<ThreadVmCardRebuild, "patch">) =
     .update(rebuild.patch === null ? "base" : `patch:${rebuild.patch}`)
     .digest("hex");
 
+export function validCardRebuild(rebuild: ThreadVmCardRebuild) {
+  if (rebuild.patch === null) return rebuild.resultId === null && !rebuild.patchSha256;
+  return (
+    rebuild.resultId !== null &&
+    (rebuild.patchSha256 === undefined ||
+      NodeCrypto.createHash("sha256").update(rebuild.patch).digest("hex") === rebuild.patchSha256)
+  );
+}
+
 export const cardRebuildNotice = (rebuild: ThreadVmCardRebuild) =>
   rebuild.patch !== null
     ? "Rebuilt the workspace from the base commit and the latest saved result"
-    : rebuild.resultId === null
-      ? "Rebuilt the workspace from the base commit"
-      : "Rebuilt the workspace from the base commit. The latest saved result was too large to restore.";
+    : "Rebuilt the workspace from the base commit";
 
 export const importCardPublishedHead = <E>(
   git: (args: ReadonlyArray<string>, env?: NodeJS.ProcessEnv) => Effect.Effect<string, E>,

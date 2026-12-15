@@ -918,6 +918,9 @@ it.effect(
       const recoveredActions: string[] = [];
       const events: string[] = [];
       const prUrl = "https://github.com/Acme/Repo/pull/1";
+      let relayPull: string | undefined;
+      let pullState = "open";
+      const readNumbers: string[] = [];
       const bot = { name: "app[bot]", email: "123+app[bot]@users.noreply.github.com" };
       const io: WorkflowActionIO = {
         read: Effect.sync(() => state),
@@ -926,6 +929,7 @@ it.effect(
           credential: (_, scope) =>
             Effect.sync(() => ({
               bot,
+              ...(scope === "read" && relayPull ? { pullRequestUrl: relayPull } : {}),
               token: Redacted.make(
                 scope === "open_pull_request"
                   ? `synthetic-${scope}-${++prTokens}`
@@ -1074,10 +1078,13 @@ it.effect(
               const receipt = {
                 number: 1,
                 html_url: prUrl,
-                state: "open",
-                merged_at: null,
-                body: "<!-- launchpad-workflow-job:job -->",
-                base: { ref: "main", repo: { full_name: "acme/repo" } },
+                state: pullState === "closed" || pullState === "merged" ? "closed" : "open",
+                merged_at: pullState === "merged" ? "2026-01-02T00:00:00Z" : null,
+                body: relayPull ? "Edited by a reviewer" : "<!-- launchpad-workflow-job:job -->",
+                base: {
+                  ref: pullState === "retargeted" ? "other" : "main",
+                  repo: { full_name: "acme/repo" },
+                },
                 head: { ref: branch, sha: prHead, repo: { full_name: "acme/repo" } },
               };
               if (isPost) {
@@ -1094,6 +1101,14 @@ it.effect(
                 return result(`${encodeJson(receipt)}\n201`);
               }
               const list = input.args.at(-1)?.includes("?");
+              if (relayPull) {
+                if (list)
+                  return result(
+                    `${encodeJson([{ ...receipt, number: 2, html_url: prUrl.replace("/1", "/2"), body: "<!-- launchpad-workflow-card:job -->" }])}\n200`,
+                  );
+                readNumbers.push(input.args.at(-1)!.split("/").at(-1)!);
+                if (pullState === "missing") return result("{}\n404");
+              }
               return result(`${encodeJson(list ? (pullCreated ? [receipt] : []) : receipt)}\n200`);
             }
             return yield* process.run(input);
@@ -1355,6 +1370,46 @@ it.effect(
       );
       assert.equal(prAttempts, 5);
       assert.equal(rejected.size, pullRefusals.length);
+      pullCreated = true;
+      yield* execute("pr", restoredDir);
+      assert.equal(state.publication!.pullRequestUrl, prUrl);
+      assert.equal(prAttempts, 5);
+      relayPull = prUrl.toLowerCase();
+      const nextStage: WorkflowRun = {
+        ...completedRun,
+        jobId: "next-stage",
+        runtime: { ...vmRuntime, cardId: "job", jobId: "next-stage", generation: 2 },
+        publication: { ...completedRun.publication!, pullRequestUrl: null },
+        actions: [
+          completedRun.actions![0]!,
+          { ...completedRun.actions![1]!, state: "running", pullRequestUrl: null, commands: [] },
+        ],
+      };
+      state = nextStage;
+      yield* execute("pr", restoredDir);
+      assert.equal(state.publication!.pullRequestUrl, prUrl);
+      assert.deepEqual(readNumbers, ["1"]);
+      for (const [condition, message] of [
+        ["closed", "closed"],
+        ["merged", "merged"],
+        ["missing", "recorded PR #1"],
+        ["retargeted", "recorded PR no longer matches"],
+      ] as const) {
+        state = nextStage;
+        pullState = condition;
+        const failure = yield* Effect.flip(execute("pr", restoredDir));
+        assert.include(failure.message, message);
+      }
+      pullState = "open";
+      state = nextStage;
+      yield* setSavedPull(prUrl.replace("/1", "/2"));
+      assert.match((yield* Effect.flip(execute("pr", restoredDir))).message, /recorded PR/i);
+      yield* setSavedPull(prUrl);
+      yield* execute("pr", restoredDir);
+      assert.deepEqual(readNumbers, ["1", "1", "1", "1", "1", "1"]);
+      assert.equal(prAttempts, 5);
+      assert.equal(prCount, 1);
+      relayPull = undefined;
       state = completedRun;
 
       const beginNoopPush = (actionId: string, parent: string, checkpointTurnId: string) => {

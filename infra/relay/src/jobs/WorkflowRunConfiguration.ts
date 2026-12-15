@@ -47,7 +47,14 @@ const encodeAttemptIdentity = Schema.encodeEffect(
 
 export class WorkflowRunConfigurationError extends Schema.TaggedError<WorkflowRunConfigurationError>()(
   "WorkflowRunConfigurationError",
-  { reason: Schema.Literals(["unavailable", "not_allowed", "storage"]) },
+  {
+    reason: Schema.Literals([
+      "unavailable",
+      "missing_disk_configuration",
+      "not_allowed",
+      "storage",
+    ]),
+  },
 ) {
   override get message() {
     switch (this.reason) {
@@ -55,6 +62,8 @@ export class WorkflowRunConfigurationError extends Schema.TaggedError<WorkflowRu
         return "The submitter no longer has access to this repository.";
       case "storage":
         return "The workflow run configuration could not be stored or read.";
+      case "missing_disk_configuration":
+        return "The original configuration for this card VM is unavailable. Reset the card to start with current settings.";
       case "unavailable":
         return "No workflow run configuration is available for this preparation.";
     }
@@ -109,6 +118,71 @@ const openSnapshot = Effect.fnUntraced(function* (
   return opened;
 });
 
+const openInstalledSnapshot = Effect.fnUntraced(function* (
+  sql: PgClient,
+  box: RelaySecretBox["Service"],
+  binding: WorkflowVmDispatchBinding,
+) {
+  if (binding.cardId === undefined) return yield* openSnapshot(sql, box, binding);
+  const [origin] = yield* sql<{ jobId: string }>`
+    WITH RECURSIVE lineage AS (
+      SELECT p.allocation_id, p.operation_id, p.generation, p.workflow_snapshot
+      FROM relay_thread_vm_provisions p JOIN relay_thread_vm_allocations a USING(allocation_id)
+      WHERE p.allocation_id=${binding.allocationId} AND p.operation_id=${binding.operationId}
+        AND p.generation=${binding.generation} AND p.workflow_snapshot->>'cardId'=${binding.cardId}
+        AND a.organization_id=${binding.organizationId} AND a.thread_id=${binding.threadId}
+        AND a.resource_kind='organization_workflow'
+      UNION ALL
+      SELECT p.allocation_id, p.operation_id, p.generation, p.workflow_snapshot
+      FROM lineage l JOIN relay_thread_vm_restores r ON r.allocation_id=l.allocation_id
+        AND r.operation_id=l.operation_id AND r.target_generation=l.generation
+        AND r.thread_id=${binding.threadId} AND r.phase='completed'
+        AND r.bootstrap_receipt->>'kind'='native-warm-restore-bootstrap-v1'
+        AND r.bootstrap_receipt#>>'{boot,allocationId}'=l.allocation_id
+        AND r.bootstrap_receipt#>>'{boot,operationId}'=l.operation_id
+        AND r.bootstrap_receipt#>>'{boot,generation}'=l.generation::text
+        AND r.bootstrap_receipt#>>'{boot,threadId}'=r.thread_id
+      JOIN relay_thread_vm_provisions p ON p.allocation_id=r.bootstrap_receipt#>>'{source,allocationId}'
+        AND p.operation_id=r.bootstrap_receipt#>>'{source,operationId}'
+        AND p.generation=r.source_generation AND p.generation<l.generation
+        AND p.generation::text=r.bootstrap_receipt#>>'{source,generation}'
+        AND r.thread_id=r.bootstrap_receipt#>>'{source,threadId}'
+        AND p.workflow_snapshot=l.workflow_snapshot
+      JOIN relay_thread_vm_allocations a ON a.allocation_id=p.allocation_id
+        AND a.thread_id=r.thread_id AND a.organization_id=${binding.organizationId}
+        AND a.resource_kind='organization_workflow'
+    )
+    SELECT l.allocation_id AS "jobId" FROM lineage l
+    JOIN relay_workflow_jobs j ON j.job_id=l.allocation_id AND j.record#>>'{origin,cardId}'=${binding.cardId}
+    WHERE l.generation=1 AND l.allocation_id=l.operation_id`;
+  if (!origin) return yield* unavailable();
+  return yield* openSnapshot(sql, box, { ...binding, jobId: origin.jobId });
+});
+
+const configurationForFreeze = Effect.fnUntraced(function* (
+  sql: PgClient,
+  box: RelaySecretBox["Service"],
+  identity: RunIdentity,
+  installed: WorkflowVmDispatchBinding | undefined,
+) {
+  if (installed) {
+    if (
+      installed.cardId === undefined ||
+      installed.threadId !== identity.threadId ||
+      installed.organizationId !== identity.organizationId ||
+      installed.repositoryId !== identity.repositoryId
+    )
+      return yield* unavailable();
+    return yield* openInstalledSnapshot(sql, box, installed).pipe(
+      Effect.catchTag("WorkflowRunConfigurationError", () =>
+        Effect.fail(new WorkflowRunConfigurationError({ reason: "missing_disk_configuration" })),
+      ),
+    );
+  }
+  const { revision, files, hasSecrets } = yield* readEnvFilesForFreeze(sql, box, identity);
+  return { sourceRevision: revision, files, hasSecrets };
+});
+
 const secretValues = ({ files }: RelayWorkflowVmEnvFiles) =>
   files.flatMap(({ entries }) =>
     entries.filter(({ kind }) => kind === "secret").map(({ value }) => value),
@@ -129,6 +203,7 @@ export const withFrozenWorkflowRunConfiguration = <E, R>(
   box: RelaySecretBox["Service"],
   identity: RunIdentity,
   acceptPreparation: Effect.Effect<void, E, R>,
+  installed?: WorkflowVmDispatchBinding,
 ) =>
   sql
     .withTransaction(
@@ -169,11 +244,12 @@ export const withFrozenWorkflowRunConfiguration = <E, R>(
         if (!job.queued) return yield* unavailable();
         if (job.userId !== null && (!member || (member.role !== "admin" && !grant)))
           return yield* denied();
-        const {
-          revision: sourceRevision,
-          files,
-          hasSecrets,
-        } = yield* readEnvFilesForFreeze(sql, box, { organizationId, repositoryId });
+        const { sourceRevision, files, hasSecrets } = yield* configurationForFreeze(
+          sql,
+          box,
+          identity,
+          installed,
+        );
 
         const sealedPayload = yield* box.seal(
           yield* encodeEnvelope({
@@ -241,13 +317,7 @@ export const resolveWorkflowRunAttemptConfiguration = Effect.fnUntraced(function
     commandId: string;
   },
 ) {
-  const identity = {
-    jobId: binding.jobId,
-    organizationId: binding.organizationId,
-    repositoryId: binding.repositoryId,
-    threadId: binding.threadId,
-  };
-  const { jobId, organizationId, repositoryId, threadId } = identity;
+  const { jobId, organizationId, repositoryId, threadId } = binding;
   if (attempt.attemptId !== attempt.commandId) return yield* denied();
   const setupPrefix = `workflow:${jobId}:`;
   const validCommand =
@@ -311,16 +381,16 @@ export const resolveWorkflowRunAttemptConfiguration = Effect.fnUntraced(function
   const [registration] = yield* sql`SELECT attempt_id FROM relay_workflow_vm_attempts
     WHERE job_id=${jobId} AND attempt_id=${attempt.attemptId} AND identity=${attemptIdentity}::jsonb FOR SHARE`;
   if (!registration) return yield* denied();
-  return yield* readWorkflowRunFollowUpConfiguration(sql, box, identity);
+  return yield* readWorkflowRunFollowUpConfiguration(sql, box, binding);
 }, Effect.mapError(safeError));
 
 /** Only call after authorizing the current workflow attempt or follow-up actor. */
 export const readWorkflowRunFollowUpConfiguration = Effect.fnUntraced(function* (
   sql: PgClient,
   box: RelaySecretBox["Service"],
-  identity: RunIdentity,
+  binding: WorkflowVmDispatchBinding,
 ) {
-  const { files } = yield* openSnapshot(sql, box, identity);
+  const { files } = yield* openInstalledSnapshot(sql, box, binding);
   return { files } satisfies RelayWorkflowVmEnvFiles;
 }, Effect.mapError(safeError));
 
@@ -330,5 +400,5 @@ export const readWorkflowRunReviewSecrets = Effect.fnUntraced(function* (
   box: RelaySecretBox["Service"],
   binding: WorkflowVmDispatchBinding,
 ) {
-  return Redacted.make(secretValues(yield* openSnapshot(sql, box, binding)));
+  return Redacted.make(secretValues(yield* openInstalledSnapshot(sql, box, binding)));
 }, Effect.mapError(safeError));

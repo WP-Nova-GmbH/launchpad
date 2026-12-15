@@ -148,6 +148,7 @@ interface GitRepositoryPaths {
 }
 
 interface GitRefsSnapshot {
+  readonly remoteDefaults: ReadonlySet<string>;
   readonly localBranches: ReadonlyArray<VcsRef>;
   readonly remoteBranches: ReadonlyArray<VcsRef>;
   readonly hasPrimaryRemote: boolean;
@@ -2887,10 +2888,20 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const worktreeMap = new Map(existingWorktreeEntries);
     const localBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
     const remoteBranches: Array<{ readonly ref: VcsRef; readonly lastCommit: number }> = [];
+    const remoteDefaults = new Set<string>();
 
     for (const line of refsResult.stdout.split("\n")) {
       if (line.length === 0) continue;
       const [fullRefName, lastCommitRaw, symbolicTarget] = line.split("\t");
+      if (
+        symbolicTarget &&
+        fullRefName?.startsWith("refs/remotes/") &&
+        fullRefName.endsWith("/HEAD")
+      ) {
+        const prefix = fullRefName.slice(0, -"HEAD".length);
+        if (symbolicTarget.startsWith(prefix))
+          remoteDefaults.add(symbolicTarget.slice("refs/remotes/".length));
+      }
       if (!fullRefName || symbolicTarget) continue;
       const parsedLastCommit = Number.parseInt(lastCommitRaw ?? "0", 10);
       const lastCommit = Number.isFinite(parsedLastCommit) ? parsedLastCommit : 0;
@@ -2938,6 +2949,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return {
       localBranches: localBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
       remoteBranches: remoteBranches.toSorted(byRecencyThenName).map(({ ref }) => ref),
+      remoteDefaults,
       hasPrimaryRemote: remoteNames.includes("origin"),
     } satisfies GitRefsSnapshot;
   });
@@ -3076,9 +3088,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           ? ref.worktreePath === repositoryPaths.worktreeRoot
           : ref.name === repositoryPaths.currentBranch,
       }));
+      const remoteBranches =
+        input.refKind === "remote"
+          ? snapshot.remoteBranches.map((ref) =>
+              snapshot.remoteDefaults.has(ref.name) ? { ...ref, isDefault: true } : ref,
+            )
+          : snapshot.remoteBranches;
       const combinedBranches = input.includeMatchingRemoteRefs
-        ? [...localBranches, ...snapshot.remoteBranches]
-        : dedupeRemoteBranchesWithLocalMatches([...localBranches, ...snapshot.remoteBranches]);
+        ? [...localBranches, ...remoteBranches]
+        : dedupeRemoteBranchesWithLocalMatches([...localBranches, ...remoteBranches]);
       // Keep current/default refs on the first page even when the default
       // only exists as origin/<default> (remote refs sort after all locals).
       const allBranches = combinedBranches.toSorted((left, right) => {

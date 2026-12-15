@@ -105,11 +105,8 @@ export function makeThreadVmResumeWorker(
       if (!startWorkflowExecution) yield* store.begin(claim);
       let info = yield* compute.inspect(claim.computeRef);
       if (!info) {
-        if (
-          claim.workflowJobId &&
-          reconcileMissingWorkflowVm &&
-          (yield* reconcileMissingWorkflowVm(claim))
-        )
+        if (claim.workflowJobId === null) return yield* store.releaseMissingPersonalWake(claim);
+        if (reconcileMissingWorkflowVm && (yield* reconcileMissingWorkflowVm(claim)))
           yield* wakeWorkflows();
         return;
       }
@@ -152,6 +149,8 @@ export function makeThreadVmResumeWorker(
         if (connected.sandboxId !== claim.computeRef || !connected.trafficAccessToken) return;
         token = connected.trafficAccessToken;
         info = yield* compute.inspect(claim.computeRef);
+        if (!info && claim.workflowJobId === null)
+          return yield* store.releaseMissingPersonalWake(claim);
       } else if (startWorkflowExecution) yield* store.begin(claim);
       if (
         !info ||

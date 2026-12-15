@@ -48,6 +48,46 @@ function storage() {
   return { ...store, data };
 }
 describe("durable VM lifecycle requests", () => {
+  it("only retires a superseded request when its entire identity matches", async () => {
+    const journal = createThreadVmActionJournal(storage());
+    await journal.prepare(scope, request);
+    const other = { ...request, threadId: ThreadId.make("another") };
+    await journal.prepare(scope, other);
+    const receipt = {
+      status: "superseded",
+      operationId,
+      allocationId,
+      type: "restore",
+      threadId: request.threadId,
+      expectedGeneration: 4,
+      generation: 5,
+    };
+    for (const mismatch of [
+      { type: "reset" },
+      { generation: 4 },
+      { expectedGeneration: 3 },
+      { allocationId: operationId },
+      { threadId: other.threadId },
+      { operationId: allocationId },
+    ])
+      await expect(
+        journal.acknowledge(scope, request, { ...receipt, ...mismatch }),
+      ).rejects.toThrow();
+    expect(await journal.list(scope)).toEqual([request, other]);
+    await expect(journal.acknowledge(scope, request, receipt)).rejects.toThrow(/superseded/i);
+    expect(await journal.list(scope)).toEqual([other]);
+  });
+  it("keeps a cancelling request until the relay confirms its abort", async () => {
+    const journal = createThreadVmActionJournal(storage());
+    await journal.prepare(scope, request);
+    const reply = (phase: string) => ({ ...accepted, restore: { ...accepted.restore, phase } });
+    await expect(journal.acknowledge(scope, request, reply("aborting"))).rejects.toThrow();
+    expect(await journal.list(scope)).toEqual([request]);
+    await expect(journal.acknowledge(scope, request, reply("aborted"))).rejects.toThrow(
+      /cancelled/i,
+    );
+    expect(await journal.list(scope)).toEqual([]);
+  });
   it("keeps the owner-selected backup and native point through a lost reply and restart", async () => {
     const disk = storage();
     const selected: ThreadVmActionSubmission = {

@@ -18,6 +18,7 @@ import { ProcessRunner, layer as ProcessRunnerLayer } from "../processRunner.ts"
 import {
   exportThreadWorkspace,
   importThreadWorkspace,
+  verifyLegacyVmReturn,
   type FetchWorkspaceBase,
 } from "./ThreadWorkspaceTransfer.ts";
 import {
@@ -654,6 +655,10 @@ it.layer(testLayer)("portable workspace", (it) => {
           expect(omitted.manifest.files.map((file) => file.path)).not.toContain(local);
           const selected = yield* exportThreadWorkspace({ ...f.input, environmentFiles: [local] });
           expect(selected.manifest.files.map((file) => file.path)).toContain(local);
+          const returning = yield* exportThreadWorkspace({ ...f.input, returningFromVm: true });
+          expect(returning.manifest.environmentFiles).toEqual([local]);
+          const ordinary = yield* exportThreadWorkspace(f.input);
+          expect(ordinary.manifest.environmentFiles).toBeUndefined();
         }).pipe(
           Effect.provideService(ProcessRunner, {
             run: (input) =>
@@ -760,6 +765,116 @@ it.layer(testLayer)("portable workspace", (it) => {
         message: expect.stringContaining(localOnly),
       });
     }),
+  );
+
+  it.effect("keeps a locally excluded env file ignored after moving back to another checkout", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const env = ".env.prod.local";
+      yield* f.fs.writeFileString(f.path.join(f.source, ".git/info/exclude"), env + "\n");
+      yield* f.fs.writeFileString(f.path.join(f.source, env), "LOCAL=1\n");
+      const outbound = yield* exportThreadWorkspace({ ...f.input, environmentFiles: [env] });
+      const vm = yield* importThreadWorkspace(f.request(outbound));
+      expect(yield* f.git(["check-ignore", "--", env], vm.workspaceRoot)).toBe(env);
+      yield* f.fs.makeDirectory(f.path.join(vm.workspaceRoot, "ignored"));
+      yield* f.fs.writeFileString(f.path.join(vm.workspaceRoot, "ignored/cache"), "keep me");
+      yield* f.fs.symlink("cache", f.path.join(vm.workspaceRoot, "ignored/.env.link"));
+      yield* f.fs.writeFileString(f.path.join(vm.workspaceRoot, "ignored/.env.example"), "PORT=1");
+      yield* f.git(["add", "--force", "ignored/.env.example"], vm.workspaceRoot);
+      const incoming = yield* exportThreadWorkspace({
+        ...f.input,
+        workspaceRoot: vm.workspaceRoot,
+        returningFromVm: true,
+      });
+      expect(incoming.manifest.environmentFiles).toEqual([env]);
+      const { workspaceRoot } = yield* importThreadWorkspace(f.request(incoming));
+      expect(yield* f.fs.readFileString(f.path.join(workspaceRoot, env))).toBe("LOCAL=1\n");
+      expect(yield* f.fs.readFileString(f.path.join(workspaceRoot, "ignored/cache"))).toBe(
+        "keep me",
+      );
+      yield* f.git(["add", "-A"], workspaceRoot);
+      expect(yield* f.git(["ls-files", "--", env], workspaceRoot)).toBe("");
+    }),
+  );
+
+  it.effect("keeps ignored env files private when a VM returns a .venv directory", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      const path = "tools/.venv/.env.local";
+      yield* f.fs.makeDirectory(f.path.join(f.source, "tools/.venv"), { recursive: true });
+      yield* f.fs.writeFileString(f.path.join(f.source, path), "TEST=value");
+      yield* f.fs.writeFileString(f.path.join(f.source, ".git/info/exclude"), path + "\n");
+      expect(yield* f.git(["check-ignore", "--", path])).toBe(path);
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, returningFromVm: true }),
+      );
+      expect(error.message).toContain(path);
+      expect(error.message).toContain("retry");
+      expect(error.message).not.toContain("TEST=value");
+      expect(yield* f.fs.readDirectory(f.input.artifactRoot)).toEqual([]);
+      const ordinary = yield* exportThreadWorkspace(f.input);
+      expect(ordinary.manifest.files.map((file) => file.path)).toContain(path);
+      expect(ordinary.manifest.environmentFiles).toBeUndefined();
+      expect(ordinary.manifest.environmentFilesChecked).toBeUndefined();
+    }),
+  );
+  it.effect("protects 256 ignored env files on a VM return and stops at 257", () =>
+    Effect.gen(function* () {
+      const f = yield* fixture;
+      for (let i = 0; i < 256; i++)
+        yield* f.fs.writeFileString(f.path.join(f.source, `ignored/.env.${i}`), "LOCAL=1");
+      const exported = yield* exportThreadWorkspace({ ...f.input, returningFromVm: true });
+      expect(exported.manifest.environmentFiles).toHaveLength(256);
+      expect(exported.manifest.environmentFilesChecked).toBe(true);
+      yield* f.fs.writeFileString(f.path.join(f.source, "ignored/.env.256"), "LOCAL=1");
+      const error = yield* Effect.flip(
+        exportThreadWorkspace({ ...f.input, returningFromVm: true }),
+      );
+      expect(error.message).toContain("too many ignored .env files");
+      expect(error.message).toContain("ignored/.env.");
+      expect(error.message).toContain("retry");
+    }),
+  );
+
+  it.effect(
+    "checks ambiguous old VM metadata against the sealed index without using local edits",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        const untracked = ".env.development";
+        const tracked = ".env.template";
+        yield* f.fs.writeFileString(f.path.join(f.source, tracked), "PORT=8000");
+        yield* f.git(["add", "--", tracked]);
+        yield* f.fs.writeFileString(f.path.join(f.source, "ignored/.env"), "SECRET=hidden");
+        yield* f.fs.writeFileString(f.path.join(f.source, untracked), "PORT=8080");
+        const exported = yield* exportThreadWorkspace({ ...f.input, returningFromVm: true });
+        yield* f.git(["add", "--force", untracked]);
+        const { environmentFilesChecked, ...legacy } = exported.manifest;
+        expect(environmentFilesChecked).toBe(true);
+        expect(legacy.environmentFiles).toEqual(["ignored/.env"]);
+        yield* verifyLegacyVmReturn(f.source, exported.directory, exported.manifest);
+        const failure = yield* Effect.flip(
+          verifyLegacyVmReturn(f.source, exported.directory, legacy),
+        );
+        expect(failure.message).toContain(untracked);
+        expect(failure.message).toContain("new move");
+        const { environmentFiles, ...missing } = legacy;
+        expect(environmentFiles).toBeDefined();
+        const templates = missing.files.filter((file) => file.path !== untracked);
+        const unsafe = yield* Effect.flip(
+          verifyLegacyVmReturn(f.source, exported.directory, { ...missing, files: templates }),
+        );
+        expect(unsafe.message).toContain("ignored/.env");
+        yield* verifyLegacyVmReturn(f.source, exported.directory, { ...legacy, files: templates });
+        yield* f.fs.copyFile(
+          f.path.join(f.source, ".git/index"),
+          f.path.join(exported.directory, "index"),
+        );
+        const changed = yield* Effect.flip(
+          verifyLegacyVmReturn(f.source, exported.directory, legacy),
+        );
+        expect(changed.message).toContain("index");
+      }),
   );
 
   it.effect("keeps a copied locally ignored file out of Git without ignoring other files", () =>

@@ -1421,6 +1421,15 @@ export const relayThreadVmAllocations = pgTable(
           captureAdmissionSealed: boolean;
         }
       | {
+          kind: "native-personal-source-lost";
+          operationId: string;
+          allocationId: string;
+          computeRef: string;
+          sourceOperationId: string;
+          generation: number;
+          confirmedAbsent: true;
+        }
+      | {
           kind: "native-workflow-source-lost";
           allocationId: string;
           computeRef: string;

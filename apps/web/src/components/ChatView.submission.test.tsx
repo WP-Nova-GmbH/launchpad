@@ -831,33 +831,61 @@ for (const change of [
   });
 }
 
+const branchRepository = { canonicalKey: "github.com/example/project", remoteName: "upstream" };
+function configurePrivateVmSource() {
+  const config = mocks.environment!.serverConfig!;
+  mocks.environment = {
+    ...mocks.environment!,
+    serverConfig: {
+      ...config,
+      environment: {
+        ...config.environment,
+        capabilities: { ...config.environment.capabilities, threadVmBranchStart: true },
+      },
+    },
+  };
+  const identity = {
+    canonicalKey: branchRepository.canonicalKey,
+    locator: {
+      source: "git-remote" as const,
+      remoteName: branchRepository.remoteName,
+      remoteUrl: "https://github.com/example/project.git",
+    },
+  };
+  mocks.project = { ...mocks.project!, repositoryIdentity: identity };
+  vi.spyOn(newPrivateVmEligibility, "useNewPrivateVmEligibility").mockReturnValue(null);
+  vi.spyOn(moveSubmissions, "threadMoveRelayUrl").mockReturnValue("https://relay.example.test");
+  vi.stubGlobal("navigator", {
+    locks: { request: async (_key: string, action: () => Promise<unknown>) => action() },
+  });
+  const saved = new Map<string, string>();
+  vi.mocked(window.localStorage.setItem).mockImplementation((key, value) => saved.set(key, value));
+  vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
+  vi.spyOn(window.localStorage, "removeItem").mockImplementation((key) => {
+    saved.delete(key);
+  });
+  return identity;
+}
+
 for (const [start, startFrom, label] of [
   ["the local checkout", undefined, "New private VM"],
   [
     "a new branch",
-    { remoteBranch: "main", newBranch: "fix/relay-timeout" },
+    { remoteBranch: "main", newBranch: "fix/relay-timeout", repository: branchRepository },
     "New private VM · fix/relay-timeout",
   ],
-  ["a pushed branch", { remoteBranch: "fix/existing" }, "New private VM · fix/existing"],
+  [
+    "a pushed branch",
+    { remoteBranch: "fix/existing", repository: branchRepository },
+    "New private VM · fix/existing",
+  ],
 ] satisfies ReadonlyArray<[string, ThreadVmStartFrom | undefined, string]>) {
   it(`starts a private VM from ${start} and keeps that choice after setup is cancelled`, async ({
     onTestFinished,
   }) => {
     const placeholder = mocks.thread!;
     mocks.thread = null;
-    vi.spyOn(newPrivateVmEligibility, "useNewPrivateVmEligibility").mockReturnValue(null);
-    vi.spyOn(moveSubmissions, "threadMoveRelayUrl").mockReturnValue("https://relay.example.test");
-    vi.stubGlobal("navigator", {
-      locks: { request: async (_key: string, action: () => Promise<unknown>) => action() },
-    });
-    const saved = new Map<string, string>();
-    vi.mocked(window.localStorage.setItem).mockImplementation((key, value) =>
-      saved.set(key, value),
-    );
-    vi.spyOn(window.localStorage, "getItem").mockImplementation((key) => saved.get(key) ?? null);
-    vi.spyOn(window.localStorage, "removeItem").mockImplementation((key) => {
-      saved.delete(key);
-    });
+    const identity = configurePrivateVmSource();
     const draftId = DraftId.make(`private-vm-start-${start}`);
     const store = useComposerDraftStore.getState();
     store.setProjectDraftThreadId(scopeProjectRef(environmentId, projectId), draftId, {
@@ -908,6 +936,23 @@ for (const [start, startFrom, label] of [
       await composerProps().onSend();
     });
     expect(readPrivateVmLaunch(threadId)?.move.destination).toEqual(launch?.move.destination);
+    if (startFrom) {
+      mocks.project = {
+        ...mocks.project!,
+        repositoryIdentity: {
+          ...identity,
+          locator: { ...identity.locator, remoteName: "origin" },
+        },
+      };
+      await act(() => writePrivateVmLaunch(threadId, null));
+      composerProps().promptRef.current = "Fix the relay timeout";
+      await act(async () => {
+        await composerProps().onSend();
+      });
+      expect(readPrivateVmLaunch(threadId)).toBeNull();
+      expect(renderedText()).not.toContain(label);
+      expect(renderer!.root.findAllByType(NewPrivateVmDialog)).toHaveLength(1);
+    }
   });
 }
 

@@ -397,6 +397,41 @@ it.effect(
 );
 
 describe("saved VM restore client", () => {
+  it.effect("looks up the exact saved request without mutating it", () => {
+    const identity = {
+      threadId: ThreadId.make("thread"),
+      type: "restore" as const,
+      operationId: "01900000-0000-7000-8000-000000000001",
+      allocationId: "01900000-0000-7000-8000-000000000002",
+      expectedGeneration: 1,
+    };
+    const receipt = { ...identity, generation: 2, status: "superseded" };
+    const fetchFn: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const url = new URL(request.url);
+      expect(request.method).toBe("GET");
+      expect(request.headers.get("authorization")).toBe("Bearer signed-in-token");
+      expect(url.pathname).toBe(`/v1/threads/thread/vm-requests/${identity.operationId}`);
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        type: identity.type,
+        allocationId: identity.allocationId,
+        expectedGeneration: "1",
+      });
+      return Response.json(receipt);
+    };
+    return Effect.gen(function* () {
+      const client = yield* ManagedRelayTenancyClient;
+      expect(
+        yield* client.getThreadVmRequestStatus({ ...identity, clerkToken: "signed-in-token" }),
+      ).toEqual(receipt);
+    }).pipe(
+      Effect.provide(
+        layer({ relayUrl: "https://relay.example.test" }).pipe(
+          Layer.provide(remoteHttpClientLayer(fetchFn)),
+        ),
+      ),
+    );
+  });
   it.effect("submits the exact selected backup with account authentication", () => {
     const threadId = ThreadId.make("backup-thread"),
       payload = {

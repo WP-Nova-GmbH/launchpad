@@ -475,12 +475,6 @@ describe("initial VM thread state", () => {
       summary: "Rebuilt the workspace from the base commit and the latest saved result",
     },
     { resultId: null, patch: null, summary: "Rebuilt the workspace from the base commit" },
-    {
-      resultId: "result-2",
-      patch: null,
-      summary:
-        "Rebuilt the workspace from the base commit. The latest saved result was too large to restore.",
-    },
   ])("tells the card thread what its rebuilt workspace came from ($summary)", (rebuild) =>
     Effect.gen(function* () {
       const f = yield* fixture;
@@ -505,7 +499,11 @@ describe("initial VM thread state", () => {
         installationId: "installation",
         baseBranch: "main",
       };
-      const setup = (cardRebuild?: { resultId: string | null; patch: string | null }) =>
+      const setup = (cardRebuild?: {
+        resultId: string | null;
+        patch: string | null;
+        patchSha256?: string;
+      }) =>
         prepareThreadVmInitialState(
           {
             ...input,
@@ -516,6 +514,18 @@ describe("initial VM thread state", () => {
           Redacted.make("git-token"),
         ).pipe(f.provide);
       assert.equal((yield* setup().pipe(Effect.flip)).code, "identity_changed");
+      assert.equal(
+        (yield* setup({ resultId: "result-2", patch: null }).pipe(Effect.flip)).code,
+        "identity_changed",
+      );
+      if (rebuild.patch !== null) {
+        const altered = {
+          resultId: rebuild.resultId,
+          patch: rebuild.patch,
+          patchSha256: "a".repeat(64),
+        };
+        assert.equal((yield* setup(altered).pipe(Effect.flip)).code, "identity_changed");
+      }
       const receipt = yield* setup({ resultId: rebuild.resultId, patch: rebuild.patch });
       const thread = Option.getOrThrow(yield* f.query.getThreadDetailById(scope.threadId));
       assert.deepEqual(

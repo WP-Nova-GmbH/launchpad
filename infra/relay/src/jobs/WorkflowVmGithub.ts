@@ -98,43 +98,21 @@ export const selectWorkflowVmGitHubBinding = Effect.fnUntraced(function* (
   return { canonicalKey: alias.canonicalKey, installationId: installation.installationId };
 });
 
-export const resolveWorkflowVmGitHub = Effect.fn("WorkflowVmGitHub.resolve")(function* (
-  input: RepositoryScope & {
-    readonly baseBranch: string | null;
-    readonly publishingSteps?: readonly WorkflowStep[];
-  },
+export const checkWorkflowVmPublishingAccess = Effect.fnUntraced(function* (
+  {
+    canonicalKey,
+    installationId,
+  }: Pick<WorkflowVmGitHubResolution, "canonicalKey" | "installationId">,
+  steps: readonly WorkflowStep[] | undefined,
 ) {
-  const sql = (yield* RelayDb).$client;
   const github = yield* GithubApp;
-  const binding = yield* selectWorkflowVmGitHubBinding(sql, input, false).pipe(
-    Effect.catchTag("WorkflowInvalidError", (error) =>
-      error.vmStartFailure?.kind === "github-access-missing"
-        ? github.installUrl.pipe(
-            Effect.flatMap((url) => Effect.fail(url ? error : appSetupRequired())),
-          )
-        : Effect.fail(error),
-    ),
-  );
-  const repository = binding.canonicalKey.slice("github.com/".length);
+  const binding = { canonicalKey, installationId };
+  const repository = canonicalKey.slice("github.com/".length);
   const missingAccess = { kind: "github-access-missing", repository } as const;
-  const resolved = yield* github
-    .resolveRepositoryBranch({
-      ...binding,
-      baseBranch: input.baseBranch,
-    })
-    .pipe(
-      Effect.catchTags({
-        GithubAppNotConfigured: appSetupRequired,
-        GithubRequestFailed: (error) => gitHubReadFailure(error, input.baseBranch, repository),
-      }),
-      Effect.timeoutOrElse({ duration: "6 seconds", orElse: tryAgain }),
-    );
-  const openPr = input.publishingSteps?.some(
+  const openPr = steps?.some(
     (step) => step.kind === "action" && step.action === "open_pull_request",
   );
-  const push = input.publishingSteps?.some(
-    (step) => step.kind === "action" && step.action === "push",
-  );
+  const push = steps?.some((step) => step.kind === "action" && step.action === "push");
   if (openPr || push) {
     const access = openPr ? (push ? "workflow-publish" : "workflow-pr") : "workflow-push";
     yield* github.mintRepositoryToken({ ...binding, access }).pipe(
@@ -163,6 +141,39 @@ export const resolveWorkflowVmGitHub = Effect.fn("WorkflowVmGitHub.resolve")(fun
       Effect.timeoutOrElse({ duration: "6 seconds", orElse: tryAgain }),
     );
   }
+});
+
+export const resolveWorkflowVmGitHub = Effect.fn("WorkflowVmGitHub.resolve")(function* (
+  input: RepositoryScope & {
+    readonly baseBranch: string | null;
+    readonly publishingSteps?: readonly WorkflowStep[];
+  },
+) {
+  const sql = (yield* RelayDb).$client;
+  const github = yield* GithubApp;
+  const binding = yield* selectWorkflowVmGitHubBinding(sql, input, false).pipe(
+    Effect.catchTag("WorkflowInvalidError", (error) =>
+      error.vmStartFailure?.kind === "github-access-missing"
+        ? github.installUrl.pipe(
+            Effect.flatMap((url) => Effect.fail(url ? error : appSetupRequired())),
+          )
+        : Effect.fail(error),
+    ),
+  );
+  const repository = binding.canonicalKey.slice("github.com/".length);
+  const resolved = yield* github
+    .resolveRepositoryBranch({
+      ...binding,
+      baseBranch: input.baseBranch,
+    })
+    .pipe(
+      Effect.catchTags({
+        GithubAppNotConfigured: appSetupRequired,
+        GithubRequestFailed: (error) => gitHubReadFailure(error, input.baseBranch, repository),
+      }),
+      Effect.timeoutOrElse({ duration: "6 seconds", orElse: tryAgain }),
+    );
+  yield* checkWorkflowVmPublishingAccess(binding, input.publishingSteps);
   return {
     ...binding,
     ...resolved,

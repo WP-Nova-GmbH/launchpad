@@ -43,6 +43,8 @@ import {
   type RelayThreadVmResumeResponse,
   type RelayThreadVmCancelSetupResponse,
   type RelayThreadVmResetRequest,
+  type RelayThreadVmRequestIdentity,
+  type RelayThreadVmRequestStatus,
   type RelayThreadVmResetResponse,
   type RelayThreadVmReset,
   type RelayThreadVmRestoreRequest,
@@ -536,6 +538,12 @@ export class ManagedRelayTenancyClient extends Context.Service<
       readonly clerkToken: string;
       readonly threadIds: ReadonlyArray<ThreadId>;
     }) => Effect.Effect<ReadonlyArray<RelayThreadDeletion>, ManagedRelayClientError>;
+    readonly getThreadVmRequestStatus: (
+      input: RelayThreadVmRequestIdentity & {
+        readonly clerkToken: string;
+        readonly threadId: ThreadId;
+      },
+    ) => Effect.Effect<RelayThreadVmRequestStatus, ManagedRelayClientError>;
     readonly resetThreadVm: (input: {
       readonly clerkToken: string;
       readonly threadId: ThreadId;
@@ -870,6 +878,9 @@ function disabledTenancyClient(relayUrl: string): ManagedRelayTenancyClient["Ser
     ),
     getThreadDeletion: unavailable("clientRuntime.managedRelayTenancy.getThreadDeletion"),
     lookupThreadDeletions: unavailable("clientRuntime.managedRelayTenancy.lookupThreadDeletions"),
+    getThreadVmRequestStatus: unavailable(
+      "clientRuntime.managedRelayTenancy.getThreadVmRequestStatus",
+    ),
     resetThreadVm: unavailable("clientRuntime.managedRelayTenancy.resetThreadVm"),
     getThreadVmReset: unavailable("clientRuntime.managedRelayTenancy.getThreadVmReset"),
     cancelThreadVmReset: unavailable("clientRuntime.managedRelayTenancy.cancelThreadVmReset"),
@@ -2178,6 +2189,26 @@ const make = Effect.fn("ManagedRelayTenancyClient.make")(function* (
         return deletions;
       },
       Effect.withSpan("clientRuntime.managedRelayTenancy.lookupThreadDeletions"),
+      withRelayClientTracing,
+    ),
+    getThreadVmRequestStatus: Effect.fnUntraced(
+      function* (input) {
+        return yield* client.threadVms
+          .getRequestStatus({
+            headers: bearerHeaders(input.clerkToken),
+            params: { threadId: input.threadId, operationId: input.operationId },
+            query: {
+              type: input.type,
+              allocationId: input.allocationId,
+              expectedGeneration: input.expectedGeneration,
+            },
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("read VM request status")),
+            timeoutRelayRequest("VM request status"),
+          );
+      },
+      Effect.withSpan("clientRuntime.managedRelayTenancy.getThreadVmRequestStatus"),
       withRelayClientTracing,
     ),
     resetThreadVm: Effect.fnUntraced(

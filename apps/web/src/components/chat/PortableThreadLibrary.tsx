@@ -86,7 +86,7 @@ function SavedVmRequests() {
             size="sm"
             variant="secondary"
             disabled={lifecycle.busy || !lifecycle.ready}
-            onClick={() => void lifecycle.run(entry)}
+            onClick={() => void lifecycle.run(entry, "retry")}
           >
             Retry saved VM request
           </Button>

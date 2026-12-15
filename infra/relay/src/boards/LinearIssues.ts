@@ -1,18 +1,14 @@
-import { BOARD_SNAPSHOT_CARD_LIMIT, type BoardIssue } from "@t3tools/contracts/boards";
-import * as Cause from "effect/Cause";
+import { BOARD_SNAPSHOT_CARD_LIMIT } from "@t3tools/contracts/boards";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { RelayDb } from "../db.ts";
 import type { BoardIntakeRecord } from "../persistence/boardSchema.ts";
 import { shortIssueTitle } from "../workflowEvents/Linear.ts";
-import { readIssue } from "../workflowSources/IssueContext.ts";
 import * as Linear from "../workflowSources/Linear.ts";
 import * as Sources from "../workflowSources/Sources.ts";
 import * as Store from "../workflowSources/Store.ts";
 import type { IntakeIssue } from "./CardIntake.ts";
-import { StageIssueReader, cardIssueContext } from "./StageContext.ts";
 
 const BACKFILL_PAGE_SIZE = 100;
 
@@ -28,28 +24,6 @@ export const boardConnection = Effect.fn("LinearIssues.boardConnection")(functio
   );
   return { intake: board.intake, connection };
 });
-
-const readBoardIssue = Effect.fnUntraced(function* (repositoryId: string, issue: BoardIssue) {
-  const { connection } = yield* boardConnection(repositoryId);
-  if (connection.workspace_id !== issue.workspaceId) return cardIssueContext(issue);
-  return (yield* readIssue(connection, issue.issueId)).instruction;
-});
-
-export const stageIssueReaderLayer = Layer.effect(
-  StageIssueReader,
-  Effect.gen(function* () {
-    const context = yield* Effect.context<Effect.Services<ReturnType<typeof readBoardIssue>>>();
-    return StageIssueReader.of({
-      read: ({ repositoryId, issue }) =>
-        readBoardIssue(repositoryId, issue).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause) ? Effect.interrupt : Effect.succeed(cardIssueContext(issue)),
-          ),
-          Effect.provide(context),
-        ),
-    });
-  }),
-);
 
 const Node = Schema.Struct({ id: Schema.String });
 const BackfillPage = Schema.Struct({

@@ -26,7 +26,7 @@ export class ClaudeGatewayHttp extends Context.Service<
       request: HttpClientRequest.HttpClientRequest,
     ) => Effect.Effect<HttpClientResponse.HttpClientResponse, HttpClientError.HttpClientError>;
   }
->()("relay/ClaudeGatewayHttp") {}
+>()("launchpad-relay/tenancy/ClaudeGatewayHttp") {}
 
 const readBoundedBody = (response: HttpClientResponse.HttpClientResponse) =>
   response.stream.pipe(

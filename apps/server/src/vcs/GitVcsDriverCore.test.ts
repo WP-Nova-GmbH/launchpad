@@ -2282,6 +2282,34 @@ it.layer(TestLayer)("GitVcsDriver core integration", (it) => {
       }),
     );
 
+    it.effect("marks each remote's own default when listing pushed branches", () =>
+      Effect.gen(function* () {
+        const cwd = yield* makeTmpDir();
+        const { initialBranch } = yield* initRepoWithCommit(cwd);
+        for (const [name, branch] of [
+          ["origin", initialBranch],
+          ["upstream", "release"],
+        ] as const) {
+          yield* git(cwd, ["remote", "add", name, cwd]);
+          yield* git(cwd, ["update-ref", `refs/remotes/${name}/${branch}`, "HEAD"]);
+          yield* git(cwd, ["remote", "set-head", name, branch]);
+        }
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+        const refs = yield* driver.listRefs({
+          cwd,
+          refKind: "remote",
+          includeMatchingRemoteRefs: true,
+        });
+        assert.deepEqual(
+          refs.refs
+            .filter((ref) => ref.isDefault)
+            .map((ref) => ref.name)
+            .sort(),
+          [`origin/${initialBranch}`, "upstream/release"],
+        );
+      }),
+    );
+
     it.effect("marks the origin default ref as default when no local copy exists", () =>
       Effect.gen(function* () {
         const cwd = yield* makeTmpDir();

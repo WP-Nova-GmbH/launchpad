@@ -27,6 +27,7 @@ import {
   type EnvDraftRow,
   type EnvFileDraft,
   isDraftChanged,
+  mergeEnvFileDraft,
   mergePastedKeys,
   newPathIssue,
   rowIssues,
@@ -325,13 +326,12 @@ function EnvFilesEditor({
           const next = new Map(current);
           for (const path of written) next.delete(path);
           if (mutation?.kind === "deleteFile") next.delete(mutation.path);
-          // Untouched files follow the relay; edited ones keep their edits across a reload.
-          for (const [path, draft] of next) {
-            const before = previous.get(path);
-            if (!before || isDraftChanged(draft, before)) continue;
-            const saved = files.get(path);
-            if (saved) next.set(path, draftFromFile(saved));
-            else next.delete(path);
+          if (!mutation && record?.revision !== result.revision) {
+            for (const [path, draft] of next) {
+              const merged = mergeEnvFileDraft(draft, previous.get(path), files.get(path));
+              if (merged) next.set(path, merged);
+              else next.delete(path);
+            }
           }
           for (const path of written) {
             const saved = files.get(path);
@@ -391,6 +391,7 @@ function EnvFilesEditor({
 
   const disabled = pending !== null || needsReload;
   const submit = (mutation: RelayUpdateRepositoryEnvFiles["mutation"]) => {
+    if (mutation.kind !== "importFiles" && drafts.get(mutation.path)?.conflict) return;
     if (record && !disabled) void run({ expectedRevision: record.revision, mutation });
   };
   const draft = selectedPath === null ? undefined : drafts.get(selectedPath);
@@ -593,7 +594,7 @@ function EnvFilesEditor({
 function EnvFileEditor({
   draft,
   saved,
-  disabled,
+  disabled: busy,
   saving,
   onChange,
   onDiscard,
@@ -612,7 +613,10 @@ function EnvFileEditor({
   const pasteId = useId();
   const [paste, setPaste] = useState<string | null>(null);
   const [pasteError, setPasteError] = useState<string | null>(null);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<typeof saved>();
+  const confirmDelete = saved && deleteTarget === saved;
+  const { conflict } = draft;
+  const disabled = busy || !!conflict;
   const issues = rowIssues(draft.rows);
   const blocker = fileIssue(draft);
   const changed = isDraftChanged(draft, saved);
@@ -629,19 +633,52 @@ function EnvFileEditor({
             variant="ghost-destructive"
             size="sm"
             disabled={disabled}
-            onClick={() => setConfirmDelete(true)}
+            onClick={() => setDeleteTarget(saved)}
           >
             Delete file
           </Button>
         ) : null}
       </div>
+      {conflict ? (
+        <WorkflowAlert
+          title={`Resolve changes to ${draft.path}`}
+          variant="warning"
+          actions={
+            <>
+              {!conflict.fileChanged ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => onChange({ path: draft.path, rows: conflict.savedRows })}
+                >
+                  Use saved values
+                </Button>
+              ) : null}
+              <Button
+                size="sm"
+                disabled={busy}
+                onClick={() => onChange({ path: draft.path, rows: conflict.localRows })}
+              >
+                {saved ? "Apply my edits" : "Recreate file"}
+              </Button>
+            </>
+          }
+        >
+          {!saved
+            ? "Someone deleted this file. To recreate it, enter any saved secrets again."
+            : conflict.fileChanged
+              ? "Someone created this file. Apply your edits to the saved file or discard your draft."
+              : `Choose which edits to keep for ${conflict.names.join(", ")}. Saved secrets may have changed. Other edits are kept either way.`}
+        </WorkflowAlert>
+      ) : null}
       {confirmDelete ? (
         <WorkflowAlert
           title={`Delete ${draft.path}?`}
           variant="warning"
           actions={
             <>
-              <Button variant="ghost" size="sm" onClick={() => setConfirmDelete(false)}>
+              <Button variant="ghost" size="sm" onClick={() => setDeleteTarget(undefined)}>
                 Cancel
               </Button>
               <Button variant="destructive" size="sm" disabled={disabled} onClick={onDelete}>
@@ -689,6 +726,7 @@ function EnvFileEditor({
             spellCheck={false}
             placeholder={"PORT=4000\nDATABASE_URL=postgres://…"}
             value={paste}
+            disabled={disabled}
             onChange={(event) => {
               setPaste(event.currentTarget.value);
               setPasteError(null);
@@ -702,7 +740,7 @@ function EnvFileEditor({
             <Button
               type="button"
               size="sm"
-              disabled={paste.trim() === ""}
+              disabled={disabled || paste.trim() === ""}
               onClick={() => {
                 const parsed = parseEnvFileText(paste);
                 if (!parsed.entries?.length) {

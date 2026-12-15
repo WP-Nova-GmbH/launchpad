@@ -6,7 +6,10 @@ import { ThreadVmControlsProvider, ThreadVmNotice } from "./chat/ThreadVmControl
 import { usePrivateVmStartup, PrivateVmStartupPanel } from "./chat/usePrivateVmLaunch";
 import { NewPrivateVmDialog } from "./chat/NewPrivateVmDialog";
 import { privateVmStartBranch } from "./chat/PrivateVmStartFrom.logic";
-import { useNewPrivateVmEligibility } from "../cloud/newPrivateVmEligibility";
+import {
+  privateVmBranchRepository,
+  useNewPrivateVmEligibility,
+} from "../cloud/newPrivateVmEligibility";
 import {
   readPrivateVmLaunch,
   withPrivateVmLaunchLock,
@@ -3986,8 +3989,13 @@ export default function ChatView(props: ChatViewProps) {
   const isGitRepo =
     canUseLiveWorkspace &&
     (liveIsGitRepo ?? recallCheckoutIsRepo(environmentId, gitStatusCwd) ?? true);
+  const vmBranchRepository = privateVmBranchRepository(
+    activeProject?.repositoryIdentity,
+    serverConfig,
+  );
   const privateVmStartup = usePrivateVmStartup({
     environmentId,
+    repository: vmBranchRepository,
     threadId,
     checkoutPath: activeProject?.workspaceRoot ?? null,
     queue: activeThread?.promptQueue,
@@ -6183,6 +6191,8 @@ export default function ChatView(props: ChatViewProps) {
     environmentId,
     activeProject?.id,
     activeProject?.workspaceRoot,
+    vmBranchRepository?.canonicalKey,
+    vmBranchRepository?.remoteName,
     activeWorktreePath,
     gitStatusQuery.data?.refName,
     envMode,
@@ -11194,6 +11204,7 @@ export default function ChatView(props: ChatViewProps) {
                 environmentId={environmentId}
                 target={{ projectId: activeProject.id }}
                 cwd={activeProject.workspaceRoot}
+                repository={vmBranchRepository}
                 sourceLabel={privateVmSourceLabel}
                 localBranch={gitStatusQuery.data?.refName ?? null}
                 uncommittedChanges={gitStatusQuery.data?.workingTree.files.length ?? 0}

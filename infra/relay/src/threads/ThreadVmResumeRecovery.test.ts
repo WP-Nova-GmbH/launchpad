@@ -4,6 +4,9 @@ import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
 import { makeThreadVmLeaseWorker } from "./ThreadVmLeaseWorker.ts";
+import { makeThreadVmCapacityStore } from "./ThreadVmCapacityStore.ts";
+import { makeThreadVmActivityWorker } from "./ThreadVmActivityWorker.ts";
+import { makeThreadVmStatusStore } from "./ThreadVmStatusStore.ts";
 import { makeThreadVmResumeStore } from "./ThreadVmResumeStore.ts";
 import { makeThreadVmResumeWorker } from "./ThreadVmResumeWorker.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
@@ -11,6 +14,7 @@ import { nativeRestoreSecretBoxTestLayer } from "./testUtils/nativeRestoreCatalo
 import {
   nativeVmFixture,
   readIdleDeadline,
+  resumeMissingVm,
   writeIdleDeadline,
   type NativeVmFixture,
 } from "./testUtils/nativeVmCatalog.ts";
@@ -60,6 +64,109 @@ const connectClaim = Effect.fnUntraced(function* (f: NativeVmFixture) {
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)("thread VM resume recovery", () => {
   it.layer(Layer.mergeAll(nativeCheckpointCatalogTestLayer, nativeRestoreSecretBoxTestLayer))(
     (it) => {
+      it.effect("retires a missing managed pause without losing its allocation or retrying", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* nativeVmFixture("paused");
+            const store = makeThreadVmResumeStore(f.sql);
+            const capacity = makeThreadVmCapacityStore(f.sql);
+            yield* writeIdleDeadline(f.sql, f.input.allocationId);
+            const request = yield* resumeMissingVm(f);
+            expect(yield* store.get(f.input.allocationId)).toBeNull();
+            expect((yield* capacity.get(request.operationId))?.state).toBe("released");
+            expect((yield* Effect.flip(store.request(f.threadId)))._tag).toBe(
+              "ThreadVmResumeConflict",
+            );
+            expect(yield* store.claim(f.hostId)).toBeNull();
+            expect(yield* makeThreadVmStatusStore(f.sql).read(f.threadId, 1)).toMatchObject({
+              sourceMissing: true,
+              resumePhase: null,
+              capacityState: "released",
+              activity: "unknown",
+              allocation: { allocationId: f.input.allocationId, state: "paused" },
+            });
+            expect(
+              yield* makeThreadVmActivityWorker(
+                f.sql,
+                () => Effect.die("Missing source"),
+                f.hostId,
+              ).runOne(),
+            ).toBe(false);
+            const [source] =
+              yield* f.sql`SELECT a.compute_ref,a.sealed_traffic_access_token,a.native_paused_generation,
+              b.revoked_at,v.idle_since,v.pause_due_at,v.delete_due_at
+              FROM relay_thread_vm_allocations a JOIN relay_thread_vm_bindings b USING(allocation_id)
+              JOIN relay_thread_vm_activity v USING(allocation_id)
+              WHERE a.allocation_id=${f.input.allocationId}`;
+            expect(source).toEqual({
+              compute_ref: f.computeRef,
+              sealed_traffic_access_token: null,
+              native_paused_generation: null,
+              revoked_at: null,
+              idle_since: null,
+              pause_due_at: null,
+              delete_due_at: null,
+            });
+          }),
+        ),
+      );
+
+      for (const change of ["expired", "superseded", "in-flight", "access revoked"] as const)
+        it.effect(`retains a missing VM's capacity when the wake claim is ${change}`, () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const f = yield* nativeVmFixture();
+              yield* pauseNatively(f);
+              const store = makeThreadVmResumeStore(f.sql);
+              const capacity = makeThreadVmCapacityStore(f.sql);
+              const request = yield* store.request(f.threadId);
+              yield* capacity.admitNext(f.hostId);
+              const claim = (yield* store.claim(f.hostId))!;
+              yield* store.begin(claim);
+              if (change === "in-flight") yield* store.beginConnect(claim);
+              if (change === "superseded")
+                yield* f.sql`UPDATE relay_thread_vm_resumes SET claim_id='other' WHERE operation_id=${request.operationId}`;
+              if (change === "expired")
+                yield* f.sql`UPDATE relay_thread_vm_resumes SET claim_until=clock_timestamp() WHERE operation_id=${request.operationId}`;
+              if (change === "access revoked")
+                yield* f.sql`DELETE FROM relay_organization_members WHERE user_id=${f.input.actorUserId}`;
+              expect((yield* Effect.flip(store.releaseMissingPersonalWake(claim)))._tag).toBe(
+                "ThreadVmResumeConflict",
+              );
+              expect((yield* capacity.get(request.operationId))?.state).toBe("started");
+              expect((yield* store.get(f.input.allocationId))?.phase).toBe("resuming");
+              expect(
+                (yield* makeThreadVmStatusStore(f.sql).read(f.threadId, 1)).sourceMissing,
+              ).toBeUndefined();
+            }),
+          ),
+        );
+
+      it.effect("settles an unanswered connect before retiring a missing source exactly once", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* nativeVmFixture();
+            yield* unknownWake(f);
+            const retry = makeThreadVmResumeWorker(
+              f.sql,
+              {
+                inspect: () => Effect.succeed(null),
+                recoverIngress: () => Effect.die("Missing source"),
+              },
+              noReopen,
+              f.hostId,
+            );
+            expect(yield* retry.runOne()).toBe(true);
+            expect(yield* retry.runOne()).toBe(false);
+            expect(yield* makeThreadVmStatusStore(f.sql).read(f.threadId, 1)).toMatchObject({
+              sourceMissing: true,
+              capacityState: "released",
+              resumePhase: null,
+            });
+          }),
+        ),
+      );
+
       it.effect("a native timeout pause clears the VM's whole idle deadline", () =>
         Effect.scoped(
           Effect.gen(function* () {

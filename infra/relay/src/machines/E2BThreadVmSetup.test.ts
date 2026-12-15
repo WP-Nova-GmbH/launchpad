@@ -1,14 +1,16 @@
 import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import {
+  RelayOrganizationId,
   RelayThreadVmCheckoutFailureProbe,
+  RelayThreadVmWorkflowSetupEnvelope,
   RelayThreadVmSetupInput,
 } from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
-import { makeE2BThreadVmSetup } from "./E2BThreadVmSetup.ts";
+import { makeE2BThreadVmSetup, sendSetupInput } from "./E2BThreadVmSetup.ts";
 
 const settings = {
   apiUrl: "http://127.0.0.1:3000",
@@ -63,6 +65,9 @@ const receipt = {
 };
 const encode = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeInput = Schema.decodeUnknownSync(Schema.fromJsonString(RelayThreadVmSetupInput));
+const decodeWorkflow = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(RelayThreadVmWorkflowSetupEnvelope),
+);
 const decodeProbe = Schema.decodeUnknownSync(
   Schema.fromJsonString(RelayThreadVmCheckoutFailureProbe),
 );
@@ -78,6 +83,41 @@ const fixture = () => {
   return { transport, guest, ...makeE2BThreadVmSetup(settings, transport, guest) };
 };
 describe("E2B guest preparation delivery", () => {
+  it.effect("streams the full UTF-8 patch limit in order with a single complete envelope", () =>
+    Effect.gen(function* () {
+      const f = fixture();
+      const patch = '🌍"\n'.repeat(1_666_666) + "abcd";
+      const workflow = {
+        jobId: "job",
+        organizationId: RelayOrganizationId.make("org"),
+        installationId: "installation",
+        baseBranch: "main",
+        cardId: "card",
+        cardRebuild: { resultId: "result", patch },
+      };
+      const token = Redacted.make("test");
+      yield* f.prepare("sandbox", "environment", { ...input, workflow }, token);
+      const payload = f.guest.mock.calls[0]![1];
+      const chunks: Uint8Array[] = [];
+      yield* Effect.promise(() =>
+        sendSetupInput(payload, async (chunk) => {
+          chunks.push(chunk);
+        }),
+      );
+      expect(chunks.length).toBeGreaterThan(1);
+      expect(chunks.every((chunk) => chunk.length <= 512 * 1024)).toBe(true);
+      const text = new TextDecoder().decode(Buffer.concat(chunks));
+      expect(text.indexOf("\n")).toBe(text.length - 1);
+      const received = yield* decodeWorkflow(text);
+      expect(received.input.workflow?.cardRebuild?.patch === patch).toBe(true);
+      const oversized = { ...workflow, cardRebuild: { resultId: "result", patch: patch + "x" } };
+      yield* f
+        .prepare("sandbox", "environment", { ...input, workflow: oversized }, token)
+        .pipe(Effect.flip);
+      expect(f.guest).toHaveBeenCalledTimes(1);
+    }),
+  );
+
   it.effect("uses the private read-only recovery mode with no credentials in its payload", () =>
     Effect.gen(function* () {
       const f = fixture();

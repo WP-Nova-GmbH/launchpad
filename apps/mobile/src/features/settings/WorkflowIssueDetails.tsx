@@ -1,17 +1,22 @@
 import { useState } from "react";
 import { Linking, Pressable, View } from "react-native";
-import { workflowIssueUrl, type RepositoryWorkflowJob } from "@t3tools/contracts/workflows";
+import {
+  workflowIssueUrl,
+  workflowStageHandoff,
+  type RepositoryWorkflowJob,
+} from "@t3tools/contracts/workflows";
 import { AppText as Text } from "../../components/AppText";
 
 export function WorkflowIssueDetails({ job }: { job: RepositoryWorkflowJob }) {
   const [expanded, setExpanded] = useState(false);
   const issue = job.issueSnapshot ?? job.event;
-  if (job.origin?.kind !== "automation" || !issue)
+  if (!issue || (job.origin?.kind !== "automation" && job.origin?.kind !== "board"))
     return <Text className="text-foreground">{job.instruction}</Text>;
   const snapshot = job.issueSnapshot;
   const awaitingSnapshot =
     !snapshot && job.status === "queued" && job.workflow === null && job.progress === null;
   const url = workflowIssueUrl(issue.url);
+  const handoff = workflowStageHandoff(job);
   return (
     <View className="gap-2">
       <Text className="text-foreground">
@@ -43,6 +48,7 @@ export function WorkflowIssueDetails({ job }: { job: RepositoryWorkflowJob }) {
                   Labels: {snapshot.labels.map((label) => label.name).join(", ") || "None"}
                 </Text>
                 <Text className="text-foreground">{snapshot.description || "No description."}</Text>
+                {handoff ? <Text className="text-foreground">{handoff}</Text> : null}
               </View>
             ) : (
               <View className="gap-2">

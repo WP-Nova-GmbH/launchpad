@@ -281,6 +281,67 @@ describe("portable command routing", () => {
     ),
   );
 
+  it.effect("sends a branch selection only through a relay that preserves the project remote", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let support: boolean | undefined;
+        const bodies: unknown[] = [];
+        const h = yield* harness(async (input, init) => {
+          const request = new Request(input, init);
+          if (new URL(request.url).pathname === "/health")
+            return Response.json({
+              ok: true,
+              service: "relay",
+              threadVmCapabilities: {
+                configured: true,
+                startFromDraft: true,
+                moveEnvironmentFiles: true,
+                startFromBranch: support,
+                autoPause: false,
+                autoBackup: false,
+                autoDelete: false,
+                replacement: false,
+                restore: false,
+                reset: false,
+                permanentDelete: false,
+                privatePreview: false,
+              },
+            });
+          bodies.push(await request.json());
+          return Response.json(pending);
+        });
+        const move = {
+          threadId,
+          commandId,
+          createdAt,
+          messageId: MessageId.make("move"),
+          destination: {
+            kind: "vm" as const,
+            startFrom: {
+              repository: { canonicalKey: "github.com/test/repo", remoteName: "upstream" },
+              remoteBranch: "main",
+              newBranch: "fix/topic",
+            },
+          },
+        };
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(snapshot, environmentId);
+          for (support of [undefined, false]) {
+            const error = yield* enqueueThreadMove(move).pipe(Effect.flip);
+            expect(error).toBeInstanceOf(ThreadMovePreflightError);
+            expect(error.message).toContain("Update Launchpad Connect");
+          }
+          expect(bodies).toEqual([]);
+          support = true;
+          expect(yield* enqueueThreadMove(move)).toEqual({ relay: pending });
+          expect(bodies).toEqual([{ command: { ...move, type: "thread.move.enqueue" } }]);
+          expect(h.direct).toEqual([]);
+        }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
   it.effect("stages selected VM environment files only on a relay that preserves them", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -916,6 +977,45 @@ describe("portable command routing", () => {
           expect(h.registry.get(portableCommandStatesAtom)[0]?.receipt).toBeNull();
           expect(yield* pauseThreadQueue(input)).toEqual({ relay: pending });
           expect(bodies[0]).toEqual(bodies[1]);
+          expect(h.direct).toEqual([]);
+        }).pipe(Effect.provide(h.layer));
+      }),
+    ),
+  );
+
+  it.effect("clears pending work and explains recovery when the VM is confirmed missing", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const h = yield* harness(async () =>
+          Response.json(
+            {
+              _tag: "RelayTenancyConflictError",
+              code: "tenancy_conflict",
+              reason: "thread_vm_source_missing",
+              traceId: "missing-vm",
+            },
+            { status: 409 },
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const routing = yield* ThreadCommandRouting;
+          routing!.remember(snapshot, environmentId);
+          const command = { threadId, commandId, createdAt };
+          expect((yield* Effect.flip(pauseThreadQueue(command))).message).toContain("recovery");
+          const failure = yield* Effect.flip(
+            enqueueThreadMove({
+              ...command,
+              commandId: CommandId.make("move-from-missing-vm"),
+              messageId: MessageId.make("move"),
+              destination: {
+                kind: "environment",
+                environmentId: EnvironmentId.make("home"),
+                projectId: ProjectId.make("project"),
+              },
+            }),
+          );
+          expect(failure).toBeInstanceOf(ThreadMovePreflightError);
+          expect(h.registry.get(portableCommandStatesAtom)).toEqual([]);
           expect(h.direct).toEqual([]);
         }).pipe(Effect.provide(h.layer));
       }),

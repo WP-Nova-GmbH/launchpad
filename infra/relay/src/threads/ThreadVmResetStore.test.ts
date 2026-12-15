@@ -176,6 +176,9 @@ const importing = Effect.fnUntraced(function* (f: Effect.Success<ReturnType<type
   const a = yield* api(f),
     e = yield* enrolled(f);
   yield* e.assign(e.receipt);
+  yield* f.sql`INSERT INTO relay_thread_vm_codex_auth
+    (allocation_id,environment_id,generation,thread_id,organization_id,mode)
+    VALUES(${e.receipt.allocationId},${e.environmentId},${e.receipt.generation},${f.threadId},'org','personal')`;
   const store = makeThreadVmResetImportStore(f.sql, f.objects);
   const claim = (yield* store.claim(f.hostId))!;
   const recovery = yield* a.authorize(store.recovery(f.input.operationId));

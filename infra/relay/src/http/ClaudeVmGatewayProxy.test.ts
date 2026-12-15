@@ -1,24 +1,34 @@
 import * as NodeCrypto from "node:crypto";
-import * as NodeHttp from "node:http";
-import type * as NodeNet from "node:net";
 
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import { describe, expect, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
 import type { ClaudeVmGatewayErrorCode } from "@t3tools/contracts/relay";
+import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
+import * as Schema from "effect/Schema";
+import * as HttpServer from "effect/unstable/http/HttpServer";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
 import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
+import { ConnectionError, SqlError } from "effect/unstable/sql/SqlError";
 
 import * as RelayConfiguration from "../Config.ts";
 import { signClaudeVmPass } from "../auth/ClaudeVmPass.ts";
 import { ClaudeGatewayHttp, make as makeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
 import { CLAUDE_VM_INFERENCE_PREFIX } from "./ClaudeVmGatewayAnswers.ts";
-import { proxyClaudeVmInference, type ForwardingGateway } from "./ClaudeVmGatewayProxy.ts";
+import {
+  proxyClaudeVmInference,
+  type ClaudeVmGatewayForwarding,
+  type ForwardingGateway,
+} from "./ClaudeVmGatewayProxy.ts";
 
+const encodeResponse = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const relayKeys = NodeCrypto.generateKeyPairSync("ed25519", {
   privateKeyEncoding: { format: "pem", type: "pkcs8" },
   publicKeyEncoding: { format: "pem", type: "spki" },
@@ -54,71 +64,38 @@ const claims = {
   },
 };
 
-const signal = () => {
-  let resolve = () => {};
-  const promise = new Promise<void>((done) => (resolve = done));
-  return { promise, resolve: () => resolve() };
-};
-
 interface SeenRequest {
-  readonly method: string;
   readonly url: string;
-  readonly headers: NodeHttp.IncomingHttpHeaders;
+  readonly headers: Readonly<Record<string, string>>;
   readonly body: string;
 }
-type GatewayHandler = (
-  request: NodeHttp.IncomingMessage,
-  response: NodeHttp.ServerResponse,
-  seen: Array<SeenRequest>,
-) => void;
 
 const reply =
-  (status: number, body: string, headers: NodeHttp.OutgoingHttpHeaders = {}): GatewayHandler =>
-  (request, response, seen) => {
-    let text = "";
-    request.on("data", (chunk) => (text += chunk));
-    request.on("end", () => {
-      seen.push({
-        method: request.method!,
-        url: request.url!,
-        headers: request.headers,
-        body: text,
-      });
-      response.writeHead(status, { "content-type": "application/json", ...headers });
-      response.end(body);
-    });
-    request.on("error", () => undefined);
-  };
+  (status: number, body: string, headers: Record<string, string> = {}) =>
+  () =>
+    HttpServerResponse.text(body, { status, contentType: "application/json", headers });
 
-const startGateway = (handler: GatewayHandler) =>
-  Effect.acquireRelease(
-    Effect.promise(
-      () =>
-        new Promise<{ baseUrl: string; seen: Array<SeenRequest>; server: NodeHttp.Server }>(
-          (resolve) => {
-            const seen: Array<SeenRequest> = [];
-            const server = NodeHttp.createServer((request, response) =>
-              handler(request, response, seen),
-            );
-            server.listen(0, "127.0.0.1", () =>
-              resolve({
-                baseUrl: `http://127.0.0.1:${(server.address() as NodeNet.AddressInfo).port}/gateway`,
-                seen,
-                server,
-              }),
-            );
-          },
-        ),
-    ),
-    ({ server }) =>
-      Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            server.closeAllConnections();
-            server.close(() => resolve());
-          }),
-      ),
+const events = (tail: Stream.Stream<string>) => () =>
+  HttpServerResponse.stream(
+    Stream.make("event: message_start\ndata: {}\n\n").pipe(Stream.concat(tail), Stream.encodeText),
+    { contentType: "text/event-stream" },
   );
+
+const startGateway = Effect.fnUntraced(function* (
+  respond: () => HttpServerResponse.HttpServerResponse,
+) {
+  const seen: Array<SeenRequest> = [];
+  const server = Context.get(yield* Layer.build(NodeHttpServer.layerTest), HttpServer.HttpServer);
+  yield* server.serve(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      seen.push({ url: request.url, headers: request.headers, body: yield* request.text });
+      return respond();
+    }),
+  );
+  if (server.address._tag === "UnixPathAddress") return yield* Effect.die("Expected TCP fixture");
+  return { baseUrl: `http://127.0.0.1:${server.address.port}/gateway`, seen };
+});
 
 const forwarding = (gateways: Array<ForwardingGateway | null>, current = true) => {
   const writes: Array<readonly [number, ClaudeVmGatewayErrorCode | null]> = [];
@@ -143,6 +120,7 @@ const forwarding = (gateways: Array<ForwardingGateway | null>, current = true) =
           writes.push([epoch, errorCode]);
           if (gateway && gateway.epoch === epoch)
             gateway = { ...gateway, status: errorCode ? "failing" : "connected", errorCode };
+          return gateway?.epoch === epoch;
         }),
     },
   };
@@ -157,7 +135,7 @@ const connected = (baseUrl: string, epoch = 1, token = "gateway-token"): Forward
 });
 
 const send = (
-  store: ReturnType<typeof forwarding>["store"],
+  store: ClaudeVmGatewayForwarding,
   init: {
     readonly path?: string;
     readonly method?: string;
@@ -197,14 +175,40 @@ const errorOf = (response: Response) =>
   Effect.promise(() => response.json() as Promise<{ error: { type: string; message: string } }>);
 
 describe("Claude gateway proxy", () => {
+  it.effect("hides store failures and preserves the gateway response if a health write fails", () =>
+    Effect.gen(function* () {
+      const gateway = yield* startGateway(reply(401, "{}"));
+      const { store } = forwarding([connected(gateway.baseUrl)]);
+      const fail = () =>
+        Effect.fail(
+          new SqlError({
+            reason: new ConnectionError({ cause: "private-db-detail" }),
+          }),
+        );
+      for (const broken of [
+        { ...store, isCurrent: fail },
+        { ...store, readForForwarding: fail },
+      ]) {
+        const response = yield* send(broken);
+        expect(response.status).toBe(500);
+        expect(yield* Effect.promise(() => response.text())).not.toContain("private-db-detail");
+      }
+      expect(gateway.seen).toHaveLength(0);
+      const refused = yield* send({ ...store, recordHealth: fail });
+      expect(refused.status).toBe(400);
+      expect((yield* errorOf(refused)).error.message).toContain("replace it in Claude for VMs");
+      expect(gateway.seen).toHaveLength(1);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
   it.effect("forwards with the gateway token, keeps the query and hides the token", () =>
     Effect.gen(function* () {
       const gateway = yield* startGateway(
         reply(200, '{"type":"message"}', { "request-id": "req_1", "set-cookie": "a=1" }),
       );
       const f = forwarding([connected(gateway.baseUrl)]);
-      const response = yield* send(f.store, { headers: { "x-claude-code-session-id": "s" } });
       const pass = (yield* signClaudeVmPass(claims)).pass;
+      const response = yield* send(f.store, { pass, headers: { "x-claude-code-session-id": "s" } });
       expect(response.status).toBe(200);
       expect(yield* Effect.promise(() => response.text())).toBe('{"type":"message"}');
       expect([...response.headers.keys()].sort()).toEqual(
@@ -215,7 +219,7 @@ describe("Claude gateway proxy", () => {
       expect(seen?.headers["x-api-key"]).toBe("gateway-token");
       expect(seen?.headers.authorization).toBe("Bearer gateway-token");
       expect(seen?.headers["x-claude-code-session-id"]).toBe("s");
-      expect(JSON.stringify(seen?.headers)).not.toContain(pass.split(".")[2]);
+      expect(Object.values(seen?.headers ?? {}).join(" ")).not.toContain(pass.split(".")[2]);
       expect(seen?.body).toBe('{"model":"claude","messages":[]}');
       expect(f.writes).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
@@ -223,23 +227,19 @@ describe("Claude gateway proxy", () => {
 
   it.effect("streams server-sent events as the gateway sends them", () =>
     Effect.gen(function* () {
-      const firstRead = signal();
-      const gateway = yield* startGateway((request, response) => {
-        request.resume();
-        request.on("end", () => {
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.write("event: message_start\ndata: {}\n\n");
-          void firstRead.promise.then(() => {
-            response.write("event: ping\ndata: {}\n\n");
-            response.end("event: message_stop\ndata: {}\n\n");
-          });
-        });
-      });
+      const firstRead = yield* Deferred.make<void>();
+      const gateway = yield* startGateway(
+        events(
+          Stream.fromEffect(Deferred.await(firstRead)).pipe(
+            Stream.map(() => "event: ping\ndata: {}\n\nevent: message_stop\ndata: {}\n\n"),
+          ),
+        ),
+      );
       const response = yield* send(forwarding([connected(gateway.baseUrl)]).store);
       const reader = response.body!.getReader();
       const first = new TextDecoder().decode((yield* Effect.promise(() => reader.read())).value);
       expect(first).toBe("event: message_start\ndata: {}\n\n");
-      firstRead.resolve();
+      yield* Deferred.succeed(firstRead, undefined);
       let rest = "";
       for (;;) {
         const chunk = yield* Effect.promise(() => reader.read());
@@ -252,20 +252,15 @@ describe("Claude gateway proxy", () => {
 
   it.effect("aborts the gateway request when the VM disconnects", () =>
     Effect.gen(function* () {
-      const closed = signal();
-      const gateway = yield* startGateway((request, response) => {
-        request.resume();
-        request.on("end", () => {
-          response.writeHead(200, { "content-type": "text/event-stream" });
-          response.write("event: message_start\ndata: {}\n\n");
-          response.on("close", () => closed.resolve());
-        });
-      });
+      const closed = yield* Deferred.make<void>();
+      const gateway = yield* startGateway(
+        events(Stream.never.pipe(Stream.ensuring(Deferred.succeed(closed, undefined)))),
+      );
       const response = yield* send(forwarding([connected(gateway.baseUrl)]).store);
       const reader = response.body!.getReader();
       yield* Effect.promise(() => reader.read());
       yield* Effect.promise(() => reader.cancel());
-      yield* Effect.promise(() => closed.promise);
+      yield* Deferred.await(closed);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 
@@ -321,8 +316,8 @@ describe("Claude gateway proxy answers", () => {
   it.effect("turns a gateway 401 into a permanent 400 and records it once", () =>
     Effect.gen(function* () {
       let status = 401;
-      const gateway = yield* startGateway((request, response, seen) =>
-        reply(status, '{"error":"gateway-token rejected"}')(request, response, seen),
+      const gateway = yield* startGateway(() =>
+        reply(status, '{"error":"gateway-token rejected"}')(),
       );
       const f = forwarding([connected(gateway.baseUrl)]);
       for (const _ of [1, 2]) {
@@ -331,7 +326,7 @@ describe("Claude gateway proxy answers", () => {
         expect(response.headers.get("x-should-retry")).toBe("false");
         const body = yield* errorOf(response);
         expect(body.error.message).toContain("replace it in Claude for VMs");
-        expect(JSON.stringify(body)).not.toContain("gateway-token");
+        expect(yield* encodeResponse(body)).not.toContain("gateway-token");
       }
       expect(f.writes).toEqual([[1, "token_rejected"]]);
       status = 200;

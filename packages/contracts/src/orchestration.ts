@@ -1020,6 +1020,12 @@ export const ThreadVmStartBranch = Schema.String.check(
   ),
 );
 export const ThreadVmStartFrom = Schema.Struct({
+  repository: Schema.optionalKey(
+    Schema.Struct({
+      canonicalKey: RepositoryIdentity.fields.canonicalKey,
+      remoteName: RepositoryIdentity.fields.locator.fields.remoteName,
+    }),
+  ),
   remoteBranch: ThreadVmStartBranch,
   newBranch: Schema.optionalKey(ThreadVmStartBranch),
 });

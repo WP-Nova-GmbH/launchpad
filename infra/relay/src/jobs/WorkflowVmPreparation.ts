@@ -477,7 +477,12 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
     );
     if ("jobId" in git) return git;
     const card = cardId === undefined ? null : yield* readCardRebuildSource(sql, cardId);
-    if (card?.kind === "wait") return job;
+    if (card?.kind === "wait")
+      return yield* block("Waiting to read the card's latest saved result. Launchpad will retry.");
+    if (card?.kind === "unavailable")
+      return yield* block(
+        "The latest saved result could not be verified. Restore the saved result and retry, or reset the card to start over without it.",
+      );
     const rebuild = card?.kind === "rebuild" ? card : null;
     const commitSha = rebuild?.baseCommit ?? git.commitSha;
 
@@ -561,7 +566,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
       }),
     );
     const freeze = yield* (
-      automatic
+      automatic || cardId !== undefined
         ? sql.withTransaction(lockOriginalAuthority(row).pipe(Effect.andThen(freezeConfiguration)))
         : freezeConfiguration
     ).pipe(Effect.result);

@@ -67,6 +67,7 @@ export interface WorkflowVmPublishingIO {
     {
       readonly token: Redacted.Redacted<string>;
       readonly bot: { readonly name: string; readonly email: string };
+      readonly pullRequestUrl?: string;
     },
     WorkflowActionError
   >;
@@ -1136,17 +1137,29 @@ export const make = Effect.gen(function* () {
             pr.base.repo.full_name.toLowerCase() === repository.toLowerCase() &&
             pr.head.repo?.full_name.toLowerCase() === repository.toLowerCase();
           const lookup = Effect.fnUntraced(function* () {
-            const known = (yield* io.read).publication?.pullRequestUrl;
+            const local = (yield* io.read).publication?.pullRequestUrl;
+            const known = readToken.pullRequestUrl ?? local;
             if (known) {
               const number = pullNumber(known);
+              if (local && number !== pullNumber(local))
+                return yield* new WorkflowActionError({
+                  message:
+                    "The recorded PR differs from the runner's saved PR. Check the card's PR before retrying.",
+                });
               if (number !== null) {
-                const pr = yield* protectedGit
-                  .getPull(readToken.token, number)
-                  .pipe(Effect.mapError(error));
+                const pr = yield* protectedGit.getPull(readToken.token, number).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new WorkflowActionError({
+                        message: `Check the recorded PR #${number} and GitHub access before retrying. ${error(cause).message}`,
+                      }),
+                  ),
+                );
                 if (pr.number === number && checkedPull(pr)) return pr;
               }
               return yield* new WorkflowActionError({
-                message: "The recorded PR no longer matches this job.",
+                message:
+                  "The recorded PR no longer matches this job. Verify the repository, base, and head branch before retrying.",
               });
             }
             const existing = existingWorkflowPull(

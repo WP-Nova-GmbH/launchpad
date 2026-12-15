@@ -574,11 +574,23 @@ it.layer(TestLayer)("CheckpointStore.layer", (it) => {
           }),
       });
       let secrets: ReadonlyArray<string> | null = [`first-secret-line\n${secretLine}`];
+      const capture = {
+        ...checkpoint,
+        baselineCommitId: baseline.commitId,
+        checkpointRef: targetRef,
+        resultId: "card-result",
+        turnId,
+        turnCount: 1,
+        stepId: "agent",
+        outcome: "completed" as const,
+        createdAt: "2026-11-04T00:00:00.000Z",
+      };
       const query = yield* CheckpointDiffQuery.make.pipe(
         Effect.provide(projection),
         Effect.provideService(WorkflowRunStore, {
           ...runs,
           getVmBindingForThread: () => Effect.succeed(binding),
+          getCapturedWorkflowTurn: () => Effect.succeed(capture),
           getCheckpointPinForRun: () =>
             Effect.succeed({
               ...baseline,
@@ -611,7 +623,12 @@ it.layer(TestLayer)("CheckpointStore.layer", (it) => {
         query.getTurnDiff({ threadId, fromTurnCount: 0, toTurnCount: 1 }),
         query.getFullThreadDiff({ threadId, toTurnCount: 1 }),
       ];
-      for (const request of requests) {
+      const cardPatch = query.getCardWorkflowResultDiff(
+        { ...binding, cardId: "card" },
+        capture,
+        baseline.commitId,
+      );
+      for (const request of [...requests.map(Effect.asVoid), Effect.asVoid(cardPatch)]) {
         const failure = yield* Effect.flip(request);
         expect(failure).toMatchObject({
           _tag: "CheckpointWorkflowDiffRestrictedError",
