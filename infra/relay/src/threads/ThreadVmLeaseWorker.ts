@@ -46,6 +46,12 @@ type Renew = (
   pauseOnTimeout?: boolean,
 ) => Effect.Effect<void | "pause_scheduled", ThreadVmComputeError>;
 
+const personalEnrollmentFailed = (sql: PgClient) => sql`COALESCE(a.resource_kind='personal'
+  AND p.error_code IN ('enrollment_unconfirmed','enrollment_access_denied','enrollment_build_mismatch')
+  AND p.create_started_at <= clock_timestamp() - interval '30 minutes'
+  AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_enrollments e
+    WHERE e.allocation_id=a.allocation_id AND e.installed_at IS NOT NULL), false)`;
+
 /** Renew running allocations and observe native-paused workflow VMs without waking them. */
 export function makeThreadVmLeaseWorker(
   sql: PgClient,
@@ -108,7 +114,7 @@ export function makeThreadVmLeaseWorker(
         AND (a.resource_kind='personal' OR (a.resource_kind='organization_workflow'
           AND p.workflow_snapshot IS NOT NULL AND t.audience='repository' AND t.generation=p.generation))
         AND a.deleted_at IS NULL AND a.compute_ref IS NOT NULL
-        AND p.phase = 'created'
+        AND p.phase = 'created' AND NOT ${personalEnrollmentFailed(sql)}
         AND (a.state='paused' OR a.allocation_id=${idleFinishedVm ?? ""} OR l.renewed_at IS NULL
           OR l.renewed_at < clock_timestamp() - interval '4 minutes')
         AND (l.attempted_at IS NULL OR l.attempted_at < clock_timestamp() - interval '1 minute')

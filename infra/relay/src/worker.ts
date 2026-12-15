@@ -19,6 +19,7 @@ import {
   makeThreadArtifactObjects,
   ThreadArtifactObjectStorage,
 } from "./threads/ThreadArtifactObjects.ts";
+import { runThreadVmPass, THREAD_VM_LEASE_PASS_TIMEOUT } from "./threads/ThreadVmPass.ts";
 import { threadVmEnrollmentApi } from "./http/ThreadVmEnrollmentApi.ts";
 import { threadEnvironmentApi } from "./http/ThreadEnvironmentApi.ts";
 import { threadCommandsApi } from "./http/ThreadCommandsApi.ts";
@@ -540,84 +541,54 @@ export const ApiLive = Api.make(
 
     if (threadVmSettings) {
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmProvisioning(threadVmSettings).pipe(
-          Effect.timeout("90 seconds"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning(
-                  "Thread VM provisioning is pending; durable claims will be retried.",
-                ),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmProvisioning(threadVmSettings),
+          "Thread VM provisioning is pending; durable claims will be retried.",
+          "90 seconds",
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmActivity(threadVmSettings).pipe(
-          Effect.timeout("45 seconds"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread VM activity inspection will retry."),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmActivity(threadVmSettings),
+          "Thread VM activity inspection will retry.",
+          "45 seconds",
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmPauses(threadVmSettings).pipe(
-          Effect.timeout("45 seconds"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread VM pause reconciliation will retry."),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmPauses(threadVmSettings),
+          "Thread VM pause reconciliation will retry.",
+          "45 seconds",
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmResumes(threadVmSettings).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread VM resume reconciliation failed."),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmResumes(threadVmSettings),
+          "Thread VM resume reconciliation failed.",
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmLeases(threadVmSettings).pipe(
-          Effect.timeout("45 seconds"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread VM lease renewal will retry."),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmLeases(threadVmSettings),
+          "Thread VM lease renewal will retry.",
+          THREAD_VM_LEASE_PASS_TIMEOUT,
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
       yield* Cloudflare.Workers.cron("* * * * *", () =>
-        reconcileThreadVmBackups(threadVmSettings).pipe(
-          Effect.timeout(THREAD_VM_BACKUP_SWEEP_TIMEOUT),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread VM backup reconciliation will retry."),
-          ),
-          Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-        ),
+        runThreadVmPass(
+          reconcileThreadVmBackups(threadVmSettings),
+          "Thread VM backup reconciliation will retry.",
+          THREAD_VM_BACKUP_SWEEP_TIMEOUT,
+        ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
       );
     }
 
     yield* Cloudflare.Workers.cron("*/5 * * * *", () =>
-      reconcileThreadArtifacts().pipe(
-        Effect.timeout("2 minutes"),
-        Effect.catchCause((cause) =>
-          Cause.hasInterrupts(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("Thread artifact cleanup will retry."),
-        ),
-        Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer)),
-      ),
+      runThreadVmPass(
+        reconcileThreadArtifacts(),
+        "Thread artifact cleanup will retry.",
+        "2 minutes",
+      ).pipe(Effect.provide(Layer.merge(runtimeLayer, relayTraceLayer))),
     );
 
     yield* Cloudflare.Workers.cron("* * * * *", () =>

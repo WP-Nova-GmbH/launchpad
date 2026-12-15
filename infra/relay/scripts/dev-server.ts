@@ -26,11 +26,11 @@ import {
   THREAD_VM_BACKUP_SWEEP_TIMEOUT,
 } from "../src/threads/ThreadVmRuntime.ts";
 import { ThreadArtifactObjectStorage } from "../src/threads/ThreadArtifactObjects.ts";
+import { runThreadVmPass, THREAD_VM_LEASE_PASS_TIMEOUT } from "../src/threads/ThreadVmPass.ts";
 import {
   makeLocalThreadArtifactObjects,
   verifyLocalThreadArtifactRoot,
 } from "../src/threads/ThreadArtifactLocalObjects.ts";
-import * as Cause from "effect/Cause";
 import { threadVmEnrollmentApi } from "../src/http/ThreadVmEnrollmentApi.ts";
 import { threadEnvironmentApi } from "../src/http/ThreadEnvironmentApi.ts";
 import { threadCommandsApi } from "../src/http/ThreadCommandsApi.ts";
@@ -630,100 +630,63 @@ const main = Effect.gen(function* () {
       managedEndpointSweepLayer,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmProvisioning(threadVmSettings).pipe(
-              Effect.timeout("90 seconds"),
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning(
-                      "Thread VM provisioning is pending; durable claims will be retried.",
-                    ),
-              ),
-              Effect.repeat(Schedule.spaced("2 seconds")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmProvisioning(threadVmSettings),
+              "Thread VM provisioning is pending; durable claims will be retried.",
+              "90 seconds",
+            ).pipe(Effect.repeat(Schedule.spaced("2 seconds")), Effect.forkScoped),
           )
         : Layer.empty,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmActivity(threadVmSettings).pipe(
-              Effect.timeout("45 seconds"),
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Thread VM activity inspection will retry."),
-              ),
-              Effect.repeat(Schedule.spaced("1 minute")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmActivity(threadVmSettings),
+              "Thread VM activity inspection will retry.",
+              "45 seconds",
+            ).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped),
           )
         : Layer.empty,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmPauses(threadVmSettings).pipe(
-              Effect.timeout("45 seconds"),
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Thread VM pause reconciliation will retry."),
-              ),
-              Effect.repeat(Schedule.spaced("1 minute")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmPauses(threadVmSettings),
+              "Thread VM pause reconciliation will retry.",
+              "45 seconds",
+            ).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped),
           )
         : Layer.empty,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmResumes(threadVmSettings).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Thread VM resume reconciliation failed."),
-              ),
-              Effect.repeat(Schedule.spaced("1 minute")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmResumes(threadVmSettings),
+              "Thread VM resume reconciliation failed.",
+            ).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped),
           )
         : Layer.empty,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmLeases(threadVmSettings).pipe(
-              Effect.timeout("45 seconds"),
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Thread VM lease renewal will retry."),
-              ),
-              Effect.repeat(Schedule.spaced("1 minute")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmLeases(threadVmSettings),
+              "Thread VM lease renewal will retry.",
+              THREAD_VM_LEASE_PASS_TIMEOUT,
+            ).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped),
           )
         : Layer.empty,
       threadVmSettings
         ? Layer.effectDiscard(
-            reconcileThreadVmBackups(threadVmSettings).pipe(
-              Effect.timeout(THREAD_VM_BACKUP_SWEEP_TIMEOUT),
-              Effect.catchCause((cause) =>
-                Cause.hasInterrupts(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("Thread VM backup reconciliation will retry."),
-              ),
-              Effect.repeat(Schedule.spaced("1 minute")),
-              Effect.forkScoped,
-            ),
+            runThreadVmPass(
+              reconcileThreadVmBackups(threadVmSettings),
+              "Thread VM backup reconciliation will retry.",
+              THREAD_VM_BACKUP_SWEEP_TIMEOUT,
+            ).pipe(Effect.repeat(Schedule.spaced("1 minute")), Effect.forkScoped),
           )
         : Layer.empty,
       Layer.effectDiscard(
-        reconcileThreadArtifacts().pipe(
-          Effect.timeout("2 minutes"),
-          Effect.catchCause((cause) =>
-            Cause.hasInterrupts(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("Thread artifact cleanup will retry."),
-          ),
-          Effect.repeat(Schedule.spaced("5 minutes")),
-          Effect.forkScoped,
-        ),
+        runThreadVmPass(
+          reconcileThreadArtifacts(),
+          "Thread artifact cleanup will retry.",
+          "2 minutes",
+        ).pipe(Effect.repeat(Schedule.spaced("5 minutes")), Effect.forkScoped),
       ),
       Layer.effectDiscard(
         deliverPendingWorkflowJobs().pipe(

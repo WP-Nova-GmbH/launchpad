@@ -1,12 +1,17 @@
 import * as NodeCrypto from "node:crypto";
 import { describe, expect, layer } from "@effect/vitest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as TestClock from "effect/testing/TestClock";
 import { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
 import { makeThreadVmLeaseWorker } from "./ThreadVmLeaseWorker.ts";
+import { runThreadVmPass, THREAD_VM_LEASE_PASS_TIMEOUT } from "./ThreadVmPass.ts";
 import { finalSaveCatalogFixture as fixture } from "./testUtils/finalSaveCatalog.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
 
 type Fixture = Effect.Success<ReturnType<typeof fixture>>;
+const fourSlowE2bRequests = "2 minutes";
 const pause = Effect.fnUntraced(function* (
   f: Fixture,
   phase: "pending" | "sealed",
@@ -105,6 +110,34 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           ),
       );
 
+      it.effect("a renewal slowed by E2B still lands within one lease pass", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const renewing = yield* Deferred.make<void>();
+            const worker = makeThreadVmLeaseWorker(
+              f.sql,
+              () =>
+                Deferred.succeed(renewing, undefined).pipe(
+                  Effect.andThen(Effect.sleep(fourSlowE2bRequests)),
+                ),
+              f.hostId,
+            );
+            const pass = yield* runThreadVmPass(
+              worker.runOne(),
+              "Thread VM lease renewal will retry.",
+              THREAD_VM_LEASE_PASS_TIMEOUT,
+            ).pipe(Effect.forkScoped);
+            yield* Deferred.await(renewing);
+            yield* TestClock.adjust(fourSlowE2bRequests);
+            yield* Fiber.join(pass);
+            const [lease] = yield* f.sql`SELECT renewed_at FROM relay_thread_vm_leases
+              WHERE allocation_id=${f.input.allocationId}`;
+            expect(lease?.renewed_at).not.toBeNull();
+          }),
+        ),
+      );
+
       it.effect("a failed renewal keeps the VM owned and never records success", () =>
         Effect.scoped(
           Effect.gen(function* () {
@@ -134,6 +167,28 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
+
+      for (const errorCode of [null, "enrollment_unconfirmed"] as const)
+        it.effect(
+          `${errorCode ? "lets" : "keeps"} a personal VM ${errorCode ? "lapse when" : "alive while"} enrollment ${errorCode ? "keeps failing" : "is still pending"}`,
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const f = yield* fixture();
+                yield* f.sql`UPDATE relay_thread_vm_provisions SET error_code=${errorCode},
+                  create_started_at=clock_timestamp()-interval '31 minutes'
+                  WHERE allocation_id=${f.input.allocationId}`;
+                let renewals = 0;
+                const worker = makeThreadVmLeaseWorker(
+                  f.sql,
+                  () => Effect.sync(() => void renewals++),
+                  f.hostId,
+                );
+                expect(yield* worker.runOne()).toBe(errorCode === null);
+                expect(renewals).toBe(errorCode === null ? 1 : 0);
+              }),
+            ),
+        );
 
       for (const state of ["paused", "deleting"] as const) {
         it.effect(`does not renew a ${state} allocation`, () =>
