@@ -92,6 +92,12 @@ function useConfirmation<A>() {
 function useCardChanges({ scope, call, store, onChanged }: CardActionsInput) {
   const [pendingCardIds, setPendingCardIds] = useState<ReadonlySet<string>>(new Set());
   const { repositoryId } = scope;
+  const request = <P,>(cardId: string, clerkToken: string, payload: P) => ({
+    clerkToken,
+    repositoryId,
+    cardId,
+    payload,
+  });
   const settle = async (cardId: string, failure: string, change: () => Promise<BoardChange>) => {
     setPendingCardIds((ids) => new Set(ids).add(cardId));
     const outcome = await reportCardChange(failure, change);
@@ -106,14 +112,7 @@ function useCardChanges({ scope, call, store, onChanged }: CardActionsInput) {
         moveBoardCard(
           store,
           (payload) =>
-            call((client, token) =>
-              client.moveBoardCard({
-                clerkToken: token,
-                repositoryId,
-                cardId: card.cardId,
-                payload,
-              }),
-            ),
+            call((client, token) => client.moveBoardCard(request(card.cardId, token, payload))),
           { card, stageId, cancelRunningJob },
         ),
       ),
@@ -123,12 +122,7 @@ function useCardChanges({ scope, call, store, onChanged }: CardActionsInput) {
           store,
           (payload) =>
             call((client, token) =>
-              client.runBoardStageAgain({
-                clerkToken: token,
-                repositoryId,
-                cardId: card.cardId,
-                payload,
-              }),
+              client.runBoardStageAgain(request(card.cardId, token, payload)),
             ),
           card,
         ),
@@ -138,14 +132,7 @@ function useCardChanges({ scope, call, store, onChanged }: CardActionsInput) {
         resetBoardCard(
           store,
           (payload) =>
-            call((client, token) =>
-              client.resetBoardCard({
-                clerkToken: token,
-                repositoryId,
-                cardId: card.cardId,
-                payload,
-              }),
-            ),
+            call((client, token) => client.resetBoardCard(request(card.cardId, token, payload))),
           card,
         ),
       ),

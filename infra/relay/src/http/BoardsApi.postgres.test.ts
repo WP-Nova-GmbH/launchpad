@@ -278,7 +278,7 @@ describe.skipIf(!databaseUrl)("board API permissions (PostgreSQL)", () => {
           yield* Effect.flip(asUser("developer")(resetBoardCard("repo", card.cardId, seen))),
         ).toMatchObject({
           _tag: "WorkflowConflictError",
-          message: "This card changed. Reload the board before resetting it.",
+          message: "This card changed. Reload the board before moving it.",
         });
         yield* endJob(jobId, { status: "cancelled" });
         expect((yield* StageRuns.sweep()).settled).toEqual([]);

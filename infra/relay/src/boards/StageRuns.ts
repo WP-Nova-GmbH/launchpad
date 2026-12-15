@@ -1,5 +1,5 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
-import type { BoardIssue } from "@t3tools/contracts/boards";
+import type { BoardCard, BoardIssue } from "@t3tools/contracts/boards";
 import { WorkflowConflictError, type WorkflowStageRoute } from "@t3tools/contracts/workflows";
 import * as Effect from "effect/Effect";
 import * as Semaphore from "effect/Semaphore";
@@ -154,9 +154,8 @@ export type PersonMove = {
   readonly cancelRunningJob: boolean;
 };
 
-export const movePersonCard = Effect.fn("StageRuns.movePersonCard")(function* (move: PersonMove) {
-  const { userId, cancelRunningJob, ...target } = move;
-  return yield* BoardCards.moveCard({ ...target, entry: { by: "person", userId } }, (sql, card) =>
+const leaveForPerson =
+  (userId: string, cancelRunningJob: boolean, detail: string) => (sql: PgClient, card: BoardCard) =>
     Effect.gen(function* () {
       const jobId = yield* BoardCards.unendedVisitJob(sql, card.activeVisitId);
       if (!jobId) return;
@@ -165,25 +164,28 @@ export const movePersonCard = Effect.fn("StageRuns.movePersonCard")(function* (m
           message:
             "This card's stage job has not finished. Confirm cancelling it to move the card.",
         });
-      yield* cancelBoardJob(sql, jobId, {
-        userId,
-        detail: "Cancelled because a person moved the card to another stage.",
-      });
-    }),
+      yield* cancelBoardJob(sql, jobId, { userId, detail });
+    });
+
+export const movePersonCard = Effect.fn("StageRuns.movePersonCard")(function* (move: PersonMove) {
+  const { userId, cancelRunningJob, ...target } = move;
+  return yield* BoardCards.moveCard(
+    { ...target, entry: { by: "person", userId } },
+    leaveForPerson(
+      userId,
+      cancelRunningJob,
+      "Cancelled because a person moved the card to another stage.",
+    ),
   );
 });
 
 export const resetPersonCard = Effect.fn("StageRuns.resetPersonCard")(function* (
-  reset: BoardCards.CardReset,
+  reset: Omit<PersonMove, "stageId" | "cancelRunningJob">,
 ) {
-  return yield* BoardCards.resetCard(reset, (sql, card) =>
-    Effect.gen(function* () {
-      const jobId = yield* BoardCards.unendedVisitJob(sql, card.activeVisitId);
-      if (!jobId) return;
-      yield* cancelBoardJob(sql, jobId, {
-        userId: reset.userId,
-        detail: "Cancelled because a person reset the card.",
-      });
-    }),
+  const { userId, ...target } = reset;
+  const stageId = yield* BoardCards.landingStageOf(reset.cardId);
+  return yield* BoardCards.moveCard(
+    { ...target, stageId, entry: { by: "person", userId, reset: true } },
+    leaveForPerson(userId, true, "Cancelled because a person reset the card."),
   );
 });

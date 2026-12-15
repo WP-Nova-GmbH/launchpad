@@ -1,16 +1,16 @@
 import type { PgClient } from "@effect/sql-pg/PgClient";
 import * as Effect from "effect/Effect";
+import { latestResetSequence } from "./StageContext.ts";
 
 export const cardThreadId = (cardId: string) => `workflow:${cardId}`;
 
-export const cardVmPredatesReset = (sql: PgClient) => sql`COALESCE(
-  (SELECT max(reset.sequence) FROM relay_board_stage_visits reset
-    WHERE reset.card_id=cv.card_id AND reset.entry->>'reset'='true')
-  > COALESCE((SELECT max(ran.sequence) FROM relay_board_stage_visits ran
+export const cardVmPredatesReset = (sql: PgClient) => {
+  const reset = latestResetSequence(sql, sql.literal("cv.card_id"));
+  return sql`${reset} > COALESCE((SELECT max(ran.sequence) FROM relay_board_stage_visits ran
     CROSS JOIN LATERAL jsonb_array_elements_text(ran.job_ids) AS ran_job(job_id)
     JOIN relay_workflow_jobs vm_job ON vm_job.job_id=ran_job.job_id
-    WHERE ran.card_id=cv.card_id AND vm_job.record#>>'{runtime,threadId}'=cv.thread_id), 0),
-  false)`;
+    WHERE ran.card_id=cv.card_id AND vm_job.record#>>'{runtime,threadId}'=cv.thread_id), 0)`;
+};
 
 export const cardVmKeepsRunning = (sql: PgClient) => sql`EXISTS (
   SELECT 1 FROM relay_board_card_vms cv JOIN relay_board_cards card ON card.card_id=cv.card_id

@@ -3,6 +3,7 @@ import type { BoardIssue } from "@t3tools/contracts/boards";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import type { Fragment } from "effect/unstable/sql/Statement";
 
 export const STAGE_INSTRUCTION_LIMIT = 32_000;
 export const STAGE_ISSUE_CONTEXT_LIMIT = 16_000;
@@ -71,9 +72,12 @@ export const readIssueContext = Effect.fnUntraced(function* (card: {
   return Option.isSome(reader) ? yield* reader.value.read(card) : cardIssueContext(card.issue);
 });
 
+export const latestResetSequence = (sql: PgClient, cardId: string | Fragment) =>
+  sql`COALESCE((SELECT max(reset.sequence) FROM relay_board_stage_visits reset
+    WHERE reset.card_id=${cardId} AND reset.entry->>'reset'='true'), 0)`;
+
 export const sinceLastReset = (sql: PgClient, cardId: string) =>
-  sql`sequence >= COALESCE((SELECT max(sequence) FROM relay_board_stage_visits
-    WHERE card_id=${cardId} AND entry->>'reset'='true'), 0)`;
+  sql`sequence >= ${latestResetSequence(sql, cardId)}`;
 
 export const readStageNotes = Effect.fnUntraced(function* (sql: PgClient, cardId: string) {
   const rows = yield* sql<StageNote & { stageId: string }>`
