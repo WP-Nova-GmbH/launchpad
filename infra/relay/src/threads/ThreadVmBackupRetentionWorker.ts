@@ -18,7 +18,12 @@ export function makeThreadVmBackupRetentionWorker(
     if (!claim) return false;
     yield* compute.deleteSnapshot(claim.snapshotId).pipe(
       Effect.andThen(store.complete(claim)),
-      Effect.catchTag("ThreadVmComputeError", () => store.defer(claim)),
+      Effect.catch((cause) =>
+        Effect.logWarning("Snapshot retirement failed and will retry", { cause }).pipe(
+          Effect.andThen(store.defer(claim)),
+          Effect.annotateLogs({ operationId: claim.operationId, snapshotId: claim.snapshotId }),
+        ),
+      ),
     );
     return true;
   });

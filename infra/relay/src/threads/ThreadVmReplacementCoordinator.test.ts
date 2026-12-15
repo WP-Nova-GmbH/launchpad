@@ -29,6 +29,7 @@ import { makeThreadVmActivityStore } from "./ThreadVmActivityStore.ts";
 import { makeThreadPlacementStore } from "./ThreadPlacementStore.ts";
 import { makeThreadVmPolicyStore } from "./ThreadVmPolicy.ts";
 import { threadVmQuotaUsage } from "./ThreadVmQuota.ts";
+import { makeThreadVmStatusStore } from "./ThreadVmStatusStore.ts";
 
 const incomingMove = Effect.fnUntraced(function* (
   sql: PgClient,
@@ -381,6 +382,39 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
       );
+      it.effect(
+        "a victim that never finishes draining shows a failed save and frees the request",
+        () =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const f = yield* fixture();
+              yield* f.choose;
+              const status = makeThreadVmStatusStore(f.sql);
+              const recheck = f.sql`UPDATE relay_thread_vm_replacements SET checked_at=NULL WHERE request_id=${f.request.allocationId}`;
+              yield* f.coordinator.runOne(f.hostId);
+              expect((yield* f.store.get(f.input.operationId))?.phase).toBe("draining");
+              yield* f.sql`UPDATE relay_thread_vm_final_saves SET created_at=clock_timestamp()-interval '30 minutes' WHERE operation_id=${f.input.operationId}`;
+              yield* recheck;
+              expect(yield* f.coordinator.runOne(f.hostId)).toBe(true);
+              expect(yield* f.store.get(f.input.operationId)).toMatchObject({
+                phase: "aborted",
+                errorCode: "source_drain_timeout",
+                sourceActivationPending: true,
+              });
+              expect((yield* status.read(f.threadId, 1)).finalSave).toMatchObject({
+                phase: "aborting",
+                errorCode: "source_drain_timeout",
+              });
+              yield* f.coordinator.runOne(f.hostId);
+              expect(yield* f.coordinator.get(f.request.allocationId)).toMatchObject({
+                phase: "cancelled",
+                errorCode: "replacement_aborted",
+              });
+              yield* f.store.confirmActivation({ ...f.owner, operationId: f.input.operationId });
+              expect((yield* status.read(f.threadId, 1)).finalSave).toBeNull();
+            }),
+          ),
+      );
       it.effect("access removal cancels the waiting request before another VM is admitted", () =>
         Effect.scoped(
           Effect.gen(function* () {
@@ -626,6 +660,56 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             expect((yield* f.coordinator.get(request.allocationId))?.phase).toBe("admitted");
             yield* Deferred.succeed(release, undefined);
             yield* Fiber.join(held);
+          }),
+        ),
+      );
+      it.effect("an unreadable request does not stop another owner's request from advancing", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* f.record;
+            const otherOwner = NodeCrypto.randomUUID(),
+              request = {
+                ...f.request,
+                allocationId: NodeCrypto.randomUUID(),
+                threadId: ThreadId.make(NodeCrypto.randomUUID()),
+              };
+            yield* f.sql`INSERT INTO relay_organization_members(organization_id,user_id,role,created_at,updated_at) VALUES('org',${otherOwner},'admin','now','now')`;
+            yield* f.coordinator.record({
+              ...f.replacementInput,
+              requestId: request.allocationId,
+              threadId: request.threadId,
+              ownerUserId: otherOwner,
+              intent: yield* incomingMove(
+                f.sql,
+                request.threadId,
+                request.allocationId,
+                otherOwner,
+              ),
+            });
+            yield* f.sql`UPDATE relay_thread_vm_replacements SET intent_json='{"kind":"retired"}'::jsonb
+              WHERE request_id=${f.request.allocationId}`;
+            expect(yield* f.coordinator.runOne(f.hostId)).toBe(true);
+            expect(yield* f.coordinator.runOne(f.hostId)).toBe(true);
+            expect((yield* f.coordinator.get(request.allocationId))?.phase).toBe("admitted");
+            expect(yield* f.coordinator.runOne(f.hostId)).toBe(false);
+          }),
+        ),
+      );
+      it.effect("access removal still cancels a request whose victim save cannot abort", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* f.choose;
+            yield* f.sql`DELETE FROM relay_organization_members WHERE user_id=${f.input.actorUserId}`;
+            yield* f.sql`UPDATE relay_thread_vm_bindings SET revoked_at='now' WHERE allocation_id=${f.input.allocationId}`;
+            expect(yield* f.coordinator.runOne(f.hostId)).toBe(true);
+            expect(yield* f.coordinator.get(f.request.allocationId)).toMatchObject({
+              phase: "cancelled",
+              errorCode: "access_or_placement_changed",
+            });
+            expect((yield* f.store.get(f.input.operationId))?.phase).toBe("draining");
+            expect(yield* f.allocations.get(f.request.allocationId)).toBeNull();
           }),
         ),
       );

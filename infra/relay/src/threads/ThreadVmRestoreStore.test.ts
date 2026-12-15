@@ -189,6 +189,41 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
+      it.effect("a saved workspace expiry that fails steps back and retries later", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* nativeRestoreFixture(),
+              saved = (yield* f.saved.get(f.input.savedDiskOperationId))!;
+            yield* f.sql`UPDATE relay_thread_vm_saved_disks SET saved_at=clock_timestamp()-interval '31 days' WHERE operation_id=${saved.operationId}`;
+            yield* f.sql`CREATE FUNCTION refuse_disk_expired() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'update failed'; END $$`;
+            yield* f.sql`CREATE TRIGGER refuse_disk_expired BEFORE UPDATE ON relay_thread_vm_saved_disks
+              FOR EACH ROW WHEN (NEW.phase='expired') EXECUTE FUNCTION refuse_disk_expired()`;
+            const worker = makeThreadVmSavedDiskWorker(
+              f.sql,
+              { deleteSnapshot: () => Effect.succeed(true) },
+              f.hostId,
+            );
+            expect(
+              yield* worker
+                .runOne()
+                .pipe(
+                  Effect.ensuring(
+                    f.sql`DROP TRIGGER refuse_disk_expired ON relay_thread_vm_saved_disks`.pipe(
+                      Effect.andThen(f.sql`DROP FUNCTION refuse_disk_expired()`),
+                      Effect.orDie,
+                    ),
+                  ),
+                ),
+            ).toBe(true);
+            expect((yield* f.saved.get(saved.operationId))?.phase).toBe("expiring");
+            expect(yield* f.saved.claimExpired(f.hostId)).toBeNull();
+            yield* f.sql`UPDATE relay_thread_vm_saved_disks SET retry_at=clock_timestamp() WHERE operation_id=${saved.operationId}`;
+            expect(yield* worker.runOne()).toBe(true);
+            expect((yield* f.saved.get(saved.operationId))?.phase).toBe("expired");
+          }),
+        ),
+      );
       for (const phase of ["available", "expiring"] as const) {
         it.effect(`preserves legacy ${phase} snapshots during routine saved workspace expiry`, () =>
           Effect.scoped(

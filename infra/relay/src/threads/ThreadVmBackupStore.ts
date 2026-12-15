@@ -3,6 +3,7 @@ import * as Crypto from "effect/Crypto";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+import { releaseThreadNativeCheckpointOperation } from "./ThreadNativeCheckpointStore.ts";
 import {
   E2BNativeSnapshotReceipt,
   ThreadVmCaptureSourceReceipt,
@@ -222,6 +223,15 @@ export function makeThreadVmBackupStore(sql: PgClient) {
     return rows.length === 1;
   });
 
+  const cancelCapturePause = Effect.fnUntraced(function* (claim: BackupClaim) {
+    const cancelled =
+      yield* sql`UPDATE relay_thread_vm_pauses SET phase='cancelled',claim_id=NULL,claim_until=NULL
+    WHERE backup_operation_id=${claim.operationId} AND phase IN ('pending','sealed') AND source_receipt=${sql.json(claim.sourceReceipt)}
+      AND pause_dispatched_at IS NULL AND pause_dispatch_claim_id IS NULL RETURNING allocation_id`;
+    if (cancelled.length)
+      yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,idle_since=NULL WHERE allocation_id=${claim.allocationId}`;
+  });
+
   /** A failed catalog alias alone cannot settle a workflow capture. */
   const recordFailure = Effect.fn("relay.thread_vm.backup.record_failure")(function* (
     claim: BackupClaim,
@@ -240,12 +250,39 @@ export function makeThreadVmBackupStore(sql: PgClient) {
           AND compute_ref=${claim.computeRef} AND source_receipt=${sql.json(claim.sourceReceipt)} AND phase='creating' AND native_capture_receipt IS NULL
           AND claim_id=${claim.claimId} AND claim_until>clock_timestamp() RETURNING operation_id`;
         if (!rows.length) return false;
-        const cancelled =
-          yield* sql`UPDATE relay_thread_vm_pauses SET phase='cancelled',claim_id=NULL,claim_until=NULL
-        WHERE backup_operation_id=${claim.operationId} AND phase IN ('pending','sealed') AND source_receipt=${sql.json(claim.sourceReceipt)}
-          AND pause_dispatched_at IS NULL AND pause_dispatch_claim_id IS NULL RETURNING allocation_id`;
-        if (cancelled.length)
-          yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,idle_since=NULL WHERE allocation_id=${claim.allocationId}`;
+        yield* cancelCapturePause(claim);
+        return true;
+      }),
+    );
+  });
+
+  const recordAbsent = Effect.fn("relay.thread_vm.backup.record_absent")(function* (
+    claim: BackupClaim,
+  ) {
+    if (claim.sourceReceipt.workflowCheckpoint) return false;
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`SELECT thread_id FROM relay_thread_placements WHERE thread_id=${claim.threadId} FOR UPDATE`;
+        const [row] = yield* sql<{ pauseOwned: boolean }>`UPDATE relay_thread_vm_backups x
+        SET phase=CASE WHEN EXISTS(SELECT 1 FROM relay_thread_vm_pauses p WHERE p.backup_operation_id=x.operation_id)
+            THEN 'retired' ELSE 'failed' END,
+          capture_started_at=NULL,claim_id=NULL,claim_until=NULL
+        WHERE operation_id=${claim.operationId} AND allocation_id=${claim.allocationId} AND generation=${claim.generation}
+          AND compute_ref=${claim.computeRef} AND source_receipt=${sql.json(claim.sourceReceipt)} AND phase='creating' AND native_capture_receipt IS NULL
+          AND snapshot_id IS NULL AND source_template_id IS NULL AND source_build_id IS NULL
+          AND capture_started_at<=clock_timestamp()-interval '15 minutes'
+          AND claim_id=${claim.claimId} AND claim_until>clock_timestamp() RETURNING phase='retired' AS "pauseOwned"`;
+        if (!row) return false;
+        yield* cancelCapturePause(claim);
+        if (
+          row.pauseOwned &&
+          (yield* sql`SELECT 1 FROM relay_thread_native_checkpoint_operations WHERE operation_id=${claim.operationId}`)
+            .length
+        )
+          yield* releaseThreadNativeCheckpointOperation(sql, {
+            threadId: claim.threadId,
+            operationId: claim.operationId,
+          });
         return true;
       }),
     );
@@ -281,6 +318,7 @@ export function makeThreadVmBackupStore(sql: PgClient) {
     beginCapture,
     recordCapture,
     recordFailure,
+    recordAbsent,
     defer,
     get,
   };

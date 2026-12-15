@@ -69,9 +69,9 @@ export function makeThreadVmBackupRetentionStore(sql: PgClient) {
             AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_backups active
               WHERE active.allocation_id = a.allocation_id
                 AND active.phase IN ('pending','creating','captured','verifying','cleanup'))
-            AND EXISTS (SELECT 1 FROM relay_thread_vm_backups newer
+            AND (a.deleted_at IS NOT NULL OR EXISTS (SELECT 1 FROM relay_thread_vm_backups newer
               WHERE newer.allocation_id = x.allocation_id AND newer.phase = 'verified' AND newer.native_capture_receipt IS NOT NULL
-                AND (newer.verified_at,newer.operation_id) > (x.verified_at,x.operation_id))))
+                AND (newer.verified_at,newer.operation_id) > (x.verified_at,x.operation_id)))))
         ORDER BY x.verified_at,x.operation_id LIMIT 1 FOR UPDATE OF t SKIP LOCKED`;
         if (!candidate) return null;
         const [current] = yield* sql<{ snapshotId: string; phase: string }>`
@@ -92,11 +92,13 @@ export function makeThreadVmBackupRetentionStore(sql: PgClient) {
             AND work.phase IN ('pending','creating','captured','verifying','cleanup')`;
           const pins = yield* sql`SELECT 1 FROM relay_thread_vm_backup_pins
           WHERE backup_operation_id = ${candidate.operationId}`;
-          const [newer] = yield* sql`SELECT 1 FROM relay_thread_vm_backups n
-          JOIN relay_thread_vm_backups x ON x.allocation_id = n.allocation_id
-          WHERE x.operation_id = ${candidate.operationId} AND n.phase = 'verified' AND n.native_capture_receipt IS NOT NULL
-            AND (n.verified_at,n.operation_id) > (x.verified_at,x.operation_id) LIMIT 1`;
-          if (!placement || active.length || pins.length || !newer) return null;
+          const [superseded] = yield* sql`SELECT 1 FROM relay_thread_vm_backups x
+          JOIN relay_thread_vm_allocations a ON a.allocation_id = x.allocation_id
+          WHERE x.operation_id = ${candidate.operationId} AND (a.deleted_at IS NOT NULL OR EXISTS (
+            SELECT 1 FROM relay_thread_vm_backups n WHERE n.allocation_id = x.allocation_id
+              AND n.phase = 'verified' AND n.native_capture_receipt IS NOT NULL
+              AND (n.verified_at,n.operation_id) > (x.verified_at,x.operation_id)))`;
+          if (!placement || active.length || pins.length || !superseded) return null;
         }
         const claimId = yield* (yield* Crypto.Crypto).randomUUIDv4;
         const rows = yield* sql`UPDATE relay_thread_vm_backups SET phase = 'retiring',

@@ -10,6 +10,7 @@ import { describe, expect, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import { CommandId, ThreadId } from "@t3tools/contracts";
 import { ThreadVmComputeError } from "../machines/E2BThreadVmCompute.ts";
+import { E2BRestoreError } from "../machines/E2BRestoreClient.ts";
 import { makeThreadVmBackupWorker } from "./ThreadVmBackupWorker.ts";
 import { makeThreadVmBackupRetentionStore } from "./ThreadVmBackupRetentionStore.ts";
 import { makeThreadVmBackupRetentionWorker } from "./ThreadVmBackupRetentionWorker.ts";
@@ -17,6 +18,46 @@ import { makeThreadDeletionStore } from "./ThreadDeletionStore.ts";
 import { laterAttachmentCheckpoint } from "./testUtils/attachmentCheckpointCatalog.ts";
 import { nativeCheckpointCatalogTestLayer } from "./testUtils/nativeCheckpointCatalog.ts";
 import { backupCatalogFixture as fixture } from "./testUtils/backupCatalog.ts";
+
+const lostCaptureReply = Effect.fnUntraced(function* (
+  f: Effect.Success<ReturnType<typeof fixture>>,
+  kind: "periodic" | "pause" | "final-save",
+) {
+  let id: string, pauseOperationId: string | undefined;
+  if (kind === "final-save") {
+    yield* f.store.begin(f.input);
+    yield* f.finalFreeze;
+    id = (yield* f.store.reserveBackup(f.input.operationId)).backupOperationId!;
+  } else if (kind === "pause") {
+    const recovery = makeThreadVmPauseRecoveryStore(f.sql, f.objects);
+    yield* makeThreadVmPauseStore(f.sql).reserveIdle(f.hostId);
+    const pause = (yield* recovery.get(f.owner))!;
+    pauseOperationId = pause.operationId;
+    const point = yield* laterAttachmentCheckpoint(f, 1, pause.operationId);
+    yield* f.upload(point.attachments);
+    yield* f.attachmentStore.publish({
+      threadId: f.threadId,
+      operationId: point.attachments.header.operationId,
+      manifestArtifactId: point.attachments.artifactId,
+      nativeCheckpointOperationId: point.native.header.operationId,
+    });
+    id = (yield* recovery.sourceFrozen({
+      ...f.owner,
+      operationId: pause.operationId,
+      nativeCheckpointOperationId: point.native.header.operationId,
+      bootId: NodeCrypto.randomUUID(),
+      sealEpoch: 1,
+    })).backupOperationId!;
+  } else {
+    id = yield* f.enqueue;
+    yield* f.freeze(id);
+  }
+  const claim = (yield* f.backup.claim(f.hostId))!;
+  yield* f.backup.beginCapture(claim);
+  yield* f.backup.defer(claim);
+  yield* f.sql`UPDATE relay_thread_vm_backups SET retry_at=clock_timestamp() WHERE operation_id=${id}`;
+  return { id, claim, pauseOperationId };
+});
 
 describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
   "native full snapshot capture and retention (Postgres)",
@@ -199,6 +240,55 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               expect((yield* f.backup.get(current))?.phase).toBe("verified");
             }),
           ),
+      );
+      it.effect("a snapshot retirement that fails steps back and the next one proceeds", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture(),
+              ids: Array<string> = [];
+            for (let i = 0; i < 3; i++) {
+              const id = yield* f.enqueue;
+              yield* f.backUp(id);
+              yield* f.intervalElapsed(id);
+              yield* f.work;
+              ids.push(id);
+            }
+            const [first, second] = ids;
+            const deleted: Array<string> = [];
+            const worker = makeThreadVmBackupRetentionWorker(
+              f.sql,
+              {
+                deleteSnapshot: (id) =>
+                  Effect.sync(() => {
+                    deleted.push(id);
+                    return true;
+                  }),
+              },
+              f.hostId,
+            );
+            yield* f.sql`CREATE FUNCTION refuse_snapshot_retired() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'update failed'; END $$`;
+            yield* f.sql
+              .unsafe(`CREATE TRIGGER refuse_snapshot_retired BEFORE UPDATE ON relay_thread_vm_backups
+              FOR EACH ROW WHEN (NEW.phase='retired' AND NEW.operation_id='${first}')
+              EXECUTE FUNCTION refuse_snapshot_retired()`);
+            const passes = yield* Effect.forEach([0, 1, 2], () => worker.runOne()).pipe(
+              Effect.ensuring(
+                f.sql`DROP TRIGGER refuse_snapshot_retired ON relay_thread_vm_backups`.pipe(
+                  Effect.andThen(f.sql`DROP FUNCTION refuse_snapshot_retired()`),
+                  Effect.orDie,
+                ),
+              ),
+            );
+            expect(passes).toEqual([true, true, false]);
+            expect(deleted).toEqual([`snapshot-${first}`, `snapshot-${second}`]);
+            expect((yield* f.backup.get(first!))?.phase).toBe("retiring");
+            expect((yield* f.backup.get(second!))?.phase).toBe("retired");
+            yield* f.sql`UPDATE relay_thread_vm_backups SET retry_at=clock_timestamp() WHERE operation_id=${first!}`;
+            expect(yield* worker.runOne()).toBe(true);
+            expect((yield* f.backup.get(first!))?.phase).toBe("retired");
+          }),
+        ),
       );
       it.effect(
         "new execution and moves stay fenced until the captured source acknowledges reopening",
@@ -520,40 +610,9 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             Effect.scoped(
               Effect.gen(function* () {
                 const f = yield* fixture();
-                let id: string, pauseOperationId: string | undefined;
                 const pauses = makeThreadVmPauseStore(f.sql),
                   recovery = makeThreadVmPauseRecoveryStore(f.sql, f.objects);
-                if (kind === "final-save") {
-                  yield* f.store.begin(f.input);
-                  yield* f.finalFreeze;
-                  id = (yield* f.store.reserveBackup(f.input.operationId)).backupOperationId!;
-                } else if (kind === "pause") {
-                  yield* pauses.reserveIdle(f.hostId);
-                  const pause = (yield* recovery.get(f.owner))!;
-                  pauseOperationId = pause.operationId;
-                  const point = yield* laterAttachmentCheckpoint(f, 1, pause.operationId);
-                  yield* f.upload(point.attachments);
-                  yield* f.attachmentStore.publish({
-                    threadId: f.threadId,
-                    operationId: point.attachments.header.operationId,
-                    manifestArtifactId: point.attachments.artifactId,
-                    nativeCheckpointOperationId: point.native.header.operationId,
-                  });
-                  id = (yield* recovery.sourceFrozen({
-                    ...f.owner,
-                    operationId: pause.operationId,
-                    nativeCheckpointOperationId: point.native.header.operationId,
-                    bootId: NodeCrypto.randomUUID(),
-                    sealEpoch: 1,
-                  })).backupOperationId!;
-                } else {
-                  id = yield* f.enqueue;
-                  yield* f.freeze(id);
-                }
-                const claim = (yield* f.backup.claim(f.hostId))!;
-                yield* f.backup.beginCapture(claim);
-                yield* f.backup.defer(claim);
-                yield* f.sql`UPDATE relay_thread_vm_backups SET retry_at=clock_timestamp() WHERE operation_id=${id}`;
+                const { id, claim, pauseOperationId } = yield* lostCaptureReply(f, kind);
                 const failedSnapshot = `failed-${id}`;
                 const worker = makeThreadVmBackupWorker(
                   f.sql,
@@ -640,6 +699,81 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                   expect((yield* f.backup.get(id))?.phase).toBe("retired");
                   expect(yield* f.pinPhase(id)).toBe("released");
                 }
+              }),
+            ),
+        );
+      for (const kind of ["periodic", "pause", "final-save"] as const)
+        it.effect(
+          `a ${kind} capture whose snapshot never appeared releases its source once the request cannot land`,
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const f = yield* fixture();
+                const { id, pauseOperationId } = yield* lostCaptureReply(f, kind);
+                let reply = new E2BRestoreError({
+                  operation: "snapshot alias",
+                  reason: "not_found",
+                  status: 404,
+                });
+                const worker = makeThreadVmBackupWorker(
+                  f.sql,
+                  {
+                    inspect: () => Effect.die("Read-only capture reconciliation"),
+                    snapshot: () => Effect.die("Never repeat unknown POST"),
+                    findSnapshot: () => Effect.succeed(null),
+                    restore: {
+                      resolveNamedSnapshot: () => Effect.die("No ready snapshot"),
+                      resolveFailedNamedSnapshot: () => Effect.fail(reply),
+                    },
+                  },
+                  f.hostId,
+                  false,
+                );
+                const attempt = Effect.gen(function* () {
+                  yield* f.sql`UPDATE relay_thread_vm_backups SET retry_at=clock_timestamp() WHERE operation_id=${id}`;
+                  expect(yield* worker.runOne()).toBe(true);
+                  return (yield* f.backup.get(id))?.phase;
+                });
+                expect(yield* attempt).toBe("creating");
+                yield* f.sql`UPDATE relay_thread_vm_backups SET capture_started_at=clock_timestamp()-interval '15 minutes' WHERE operation_id=${id}`;
+                reply = new E2BRestoreError({
+                  operation: "snapshot alias",
+                  reason: "http",
+                  status: 404,
+                });
+                expect(yield* attempt).toBe("creating");
+                reply = new E2BRestoreError({
+                  operation: "snapshot alias",
+                  reason: "not_found",
+                  status: 404,
+                });
+                expect(yield* attempt).toBe(kind === "pause" ? "retired" : "failed");
+                if (kind === "final-save") {
+                  yield* makeThreadVmFinalSaveWorker(f.sql, f.objects, f.hostId).runOne();
+                  yield* makeThreadVmFinalSaveAbortWorker(
+                    f.sql,
+                    f.objects,
+                    {
+                      findSnapshot: () => Effect.die("No capture exists"),
+                      deleteSnapshot: () => Effect.die("No capture exists"),
+                    },
+                    f.hostId,
+                  ).runOne();
+                  expect((yield* f.store.get(f.input.operationId))?.phase).toBe("aborted");
+                } else if (kind === "pause") {
+                  expect(
+                    yield* makeThreadVmPauseRecoveryStore(f.sql, f.objects).get(f.owner),
+                  ).toMatchObject({
+                    operationId: pauseOperationId,
+                    phase: "cancelled",
+                    canActivate: true,
+                  });
+                } else {
+                  expect((yield* f.source.get(f.owner))?.canActivate).toBe(true);
+                  yield* f.source.confirmActivation({ ...f.owner, operationId: id });
+                }
+                expect((yield* f.backup.get(id))?.phase).toBe("retired");
+                expect(yield* f.pinPhase(id)).toBe("released");
               }),
             ),
         );

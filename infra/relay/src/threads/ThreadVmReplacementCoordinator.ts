@@ -437,7 +437,48 @@ export function makeThreadVmReplacementCoordinator(
       }),
     );
   });
+  const advance = Effect.fnUntraced(function* (requestId: string) {
+    const request = yield* get(requestId);
+    if (!request || !["awaiting_choice", "waiting"].includes(request.phase)) return;
+    let save = request.finalSaveOperationId ? yield* saves.get(request.finalSaveOperationId) : null;
+    yield* lockThreads(request, save?.threadId);
+    if (save) save = yield* saves.get(save.operationId);
+    yield* sql`UPDATE relay_thread_vm_replacements SET checked_at=clock_timestamp() WHERE request_id=${request.requestId}`;
+    const cancelFromSweep = (errorCode: string) =>
+      cancelLocked(request, errorCode).pipe(
+        Effect.catchTag("ThreadVmFinalSaveConflict", () => Effect.void),
+      );
+    if (request.intent.kind === "create") return yield* cancelFromSweep("thread_vm_move_required");
+    if (!(yield* currentAccess(request)))
+      return yield* cancelFromSweep("access_or_placement_changed");
+    if (save && ["aborting", "aborted"].includes(save.phase))
+      return yield* cancelFromSweep("replacement_aborted");
+    if (request.phase === "waiting") {
+      const absent = yield* sql`SELECT 1 FROM relay_thread_vm_allocations
+      WHERE allocation_id=${request.victimAllocationId} AND state='deleted' AND deleted_at IS NOT NULL`;
+      if (!save || save.phase !== "completed" || !absent.length) return;
+    }
+    const hold = (errorCode: string) =>
+      sql`UPDATE relay_thread_vm_replacements SET error_code=${errorCode} WHERE request_id=${request.requestId}`;
+    yield* admit(request).pipe(
+      Effect.catchTags({
+        ThreadVmQuotaExceeded: () =>
+          hold(request.phase === "awaiting_choice" ? "quota_reached" : "quota_policy"),
+        ThreadPlacementConflict: () => hold("source_busy"),
+        ThreadVmAllocationConflict: () => hold("destination_conflict"),
+        ThreadVmProvisionConflict: () => hold("destination_conflict"),
+        ThreadVmCapacityConflict: () => hold("destination_conflict"),
+        ThreadVmResetConflict: () => hold("recovery_changed"),
+        ThreadVmRestoreConflict: () => hold("recovery_changed"),
+        ThreadVmSavedDiskConflict: () => hold("recovery_changed"),
+        ThreadNativeCheckpointConflict: () => hold("recovery_changed"),
+        ThreadVmBackupConflict: () => hold("recovery_changed"),
+        ThreadMoveCheckpointConflict: () => hold("recovery_changed"),
+      }),
+    );
+  });
   const runOne = Effect.fn("relay.thread_vm.replacement.advance_one")(function* (hostId: string) {
+    if (yield* saves.abortOverdueDrain(hostId)) return true;
     return yield* sql.withTransaction(
       Effect.gen(function* () {
         const candidates = yield* sql<{
@@ -459,49 +500,19 @@ export function makeThreadVmReplacementCoordinator(
           }
         }
         if (!candidate) return false;
-        const request = yield* get(candidate.requestId);
-        if (!request || !["awaiting_choice", "waiting"].includes(request.phase)) return true;
-        let save = request.finalSaveOperationId
-          ? yield* saves.get(request.finalSaveOperationId)
-          : null;
-        yield* lockThreads(request, save?.threadId);
-        if (save) save = yield* saves.get(save.operationId);
-        yield* sql`UPDATE relay_thread_vm_replacements SET checked_at=clock_timestamp() WHERE request_id=${request.requestId}`;
-        if (request.intent.kind === "create") {
-          yield* cancelLocked(request, "thread_vm_move_required");
-          return true;
-        }
-        if (!(yield* currentAccess(request))) {
-          yield* cancelLocked(request, "access_or_placement_changed");
-          return true;
-        }
-        if (save && ["aborting", "aborted"].includes(save.phase)) {
-          yield* cancelLocked(request, "replacement_aborted");
-          return true;
-        }
-        if (request.phase === "waiting") {
-          const absent = yield* sql`SELECT 1 FROM relay_thread_vm_allocations
-          WHERE allocation_id=${request.victimAllocationId} AND state='deleted' AND deleted_at IS NOT NULL`;
-          if (!save || save.phase !== "completed" || !absent.length) return true;
-        }
-        const hold = (errorCode: string) =>
-          sql`UPDATE relay_thread_vm_replacements SET error_code=${errorCode} WHERE request_id=${request.requestId}`;
-        yield* admit(request).pipe(
-          Effect.catchTags({
-            ThreadVmQuotaExceeded: () =>
-              hold(request.phase === "awaiting_choice" ? "quota_reached" : "quota_policy"),
-            ThreadPlacementConflict: () => hold("source_busy"),
-            ThreadVmAllocationConflict: () => hold("destination_conflict"),
-            ThreadVmProvisionConflict: () => hold("destination_conflict"),
-            ThreadVmCapacityConflict: () => hold("destination_conflict"),
-            ThreadVmResetConflict: () => hold("recovery_changed"),
-            ThreadVmRestoreConflict: () => hold("recovery_changed"),
-            ThreadVmSavedDiskConflict: () => hold("recovery_changed"),
-            ThreadNativeCheckpointConflict: () => hold("recovery_changed"),
-            ThreadVmBackupConflict: () => hold("recovery_changed"),
-            ThreadMoveCheckpointConflict: () => hold("recovery_changed"),
-          }),
-        );
+        const { requestId } = candidate;
+        yield* sql
+          .withTransaction(advance(requestId))
+          .pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Quota replacement request could not advance", { cause }).pipe(
+                Effect.andThen(
+                  sql`UPDATE relay_thread_vm_replacements SET checked_at=clock_timestamp() WHERE request_id=${requestId}`,
+                ),
+                Effect.annotateLogs({ requestId }),
+              ),
+            ),
+          );
         return true;
       }),
     );

@@ -144,6 +144,28 @@ describe("native E2B snapshot catalog", () => {
       ).toMatchObject({ operation: "snapshot", reason: "http", status: 404 });
     }),
   );
+  it.effect("reports a native missing alias apart from a generic HTTP 404", () =>
+    Effect.gen(function* () {
+      const native = makeE2BRestoreClient(settings, async () =>
+        Response.json({ code: 404, message: "Template alias not found" }, { status: 404 }),
+      );
+      expect(yield* native.resolveFailedNamedSnapshot("capture").pipe(Effect.flip)).toMatchObject({
+        operation: "snapshot alias",
+        reason: "not_found",
+        status: 404,
+      });
+      expect(yield* native.resolveTerminalNamedSnapshot("capture")).toBeNull();
+      const proxy = makeE2BRestoreClient(
+        settings,
+        async () => new Response("<h1>Not found</h1>", { status: 404 }),
+      );
+      expect(yield* proxy.resolveFailedNamedSnapshot("capture").pipe(Effect.flip)).toMatchObject({
+        operation: "snapshot alias",
+        reason: "http",
+        status: 404,
+      });
+    }),
+  );
   it.effect("distinguishes a native missing exact snapshot from a generic HTTP 404", () =>
     Effect.gen(function* () {
       const missing = makeE2BRestoreClient(settings, async () =>

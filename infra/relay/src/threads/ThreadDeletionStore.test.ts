@@ -473,6 +473,43 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
           }),
         ),
       );
+      it.effect("a deletion step that fails unexpectedly moves behind the other deletions", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            yield* f.deletions.begin(f.deletionInput);
+            yield* f.sql`CREATE FUNCTION refuse_vm_deleted() RETURNS trigger LANGUAGE plpgsql AS $$
+              BEGIN RAISE EXCEPTION 'update failed'; END $$`;
+            yield* f.sql`CREATE TRIGGER refuse_vm_deleted BEFORE UPDATE ON relay_thread_vm_allocations
+              FOR EACH ROW WHEN (NEW.state='deleted') EXECUTE FUNCTION refuse_vm_deleted()`;
+            const worker = makeThreadDeletionWorker(
+              f.sql,
+              f.objects,
+              nativeCompute(f),
+              f.hostId,
+              () => Effect.succeed(true),
+            );
+            expect(
+              yield* worker
+                .runOne()
+                .pipe(
+                  Effect.ensuring(
+                    f.sql`DROP TRIGGER refuse_vm_deleted ON relay_thread_vm_allocations`.pipe(
+                      Effect.andThen(f.sql`DROP FUNCTION refuse_vm_deleted()`),
+                      Effect.orDie,
+                    ),
+                  ),
+                ),
+            ).toBe(true);
+            expect(yield* f.deletions.get(f.threadId)).toMatchObject({
+              phase: "stopping",
+              errorCode: "cleanup_unconfirmed",
+            });
+            expect(yield* f.deletions.claim(f.hostId)).toBeNull();
+            yield* drain(f, worker);
+          }),
+        ),
+      );
       it.effect(
         "native deletion preserves existing historical certificates and never sends their extension commands",
         () =>

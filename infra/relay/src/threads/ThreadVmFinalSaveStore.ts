@@ -976,6 +976,28 @@ export function makeThreadVmFinalSaveStore(
       }),
     );
   });
+  const abortOverdueDrain = Effect.fn("relay.thread_vm.final_save.abort_overdue_drain")(function* (
+    hostId: string,
+  ) {
+    return yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const [overdue] = yield* sql<{ operationId: string; allocationId: string }>`
+        SELECT f.operation_id AS "operationId",f.allocation_id AS "allocationId"
+        FROM relay_thread_vm_final_saves f JOIN relay_thread_placements t ON t.thread_id=f.thread_id AND t.operation_id=f.operation_id
+        WHERE f.host_id=${hostId} AND f.phase='draining' AND f.created_at<=clock_timestamp()-interval '30 minutes'
+        ORDER BY f.created_at,f.operation_id LIMIT 1 FOR UPDATE OF t,f SKIP LOCKED`;
+        if (!overdue) return false;
+        yield* sql`SELECT allocation_id FROM relay_thread_vm_allocations WHERE allocation_id=${overdue.allocationId} FOR UPDATE`;
+        yield* sql`UPDATE relay_thread_vm_activity
+        SET revision=revision+1,activity='unknown',observed_at=NULL,idle_since=NULL
+        WHERE allocation_id=${overdue.allocationId}`;
+        yield* sql`UPDATE relay_thread_vm_final_saves SET phase='aborted',completed_at=clock_timestamp(),
+          claim_id=NULL,claim_until=NULL,error_code='source_drain_timeout'
+        WHERE operation_id=${overdue.operationId} AND phase='draining'`;
+        return true;
+      }),
+    );
+  });
   const cancelBeforeFreeze = Effect.fn("relay.thread_vm.final_save.cancel_before_freeze")(
     function* (input: {
       readonly threadId: string;
@@ -1217,6 +1239,7 @@ export function makeThreadVmFinalSaveStore(
     beginDeletion,
     confirmDeleted,
     requestAbort,
+    abortOverdueDrain,
     cancelBeforeFreeze,
     confirmAborted,
     confirmActivation,

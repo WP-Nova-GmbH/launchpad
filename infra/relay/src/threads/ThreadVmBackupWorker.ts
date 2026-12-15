@@ -92,7 +92,15 @@ export function makeThreadVmBackupWorker(
       }
       if (!snapshot) {
         if (claim.phase !== "creating") return;
-        const failed = yield* compute.restore.resolveFailedNamedSnapshot(claim.snapshotName);
+        const failed = yield* compute.restore
+          .resolveFailedNamedSnapshot(claim.snapshotName)
+          .pipe(
+            Effect.catchTag("E2BRestoreError", (error) =>
+              error.operation === "snapshot alias" && error.reason === "not_found"
+                ? Effect.succeed("absent" as const)
+                : Effect.fail(error),
+            ),
+          );
         if (!failed) return;
         if (claim.sourceReceipt.workflowCheckpoint) {
           // Stock E2B can fail the catalog build while a detached upload is
@@ -101,6 +109,10 @@ export function makeThreadVmBackupWorker(
             yield* Effect.logDebug(
               "Source VM not found during workflow snapshot reconciliation.",
             ).pipe(Effect.annotateLogs({ backupOperationId: claim.operationId }));
+          return;
+        }
+        if (failed === "absent") {
+          yield* store.recordAbsent(claim);
           return;
         }
         yield* store.recordFailure(claim, {

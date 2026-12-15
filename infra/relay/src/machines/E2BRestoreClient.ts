@@ -129,7 +129,7 @@ export function makeE2BRestoreClient(
     if (!name)
       return yield* new E2BRestoreError({ operation: "snapshot alias", reason: "identity" });
     const alias = yield* decodeAlias(
-      yield* request("snapshot alias", `/templates/aliases/${encodeURIComponent(name)}`),
+      yield* request("snapshot alias", `/templates/aliases/${encodeURIComponent(name)}`, true),
     ).pipe(
       Effect.mapError(
         () => new E2BRestoreError({ operation: "snapshot alias", reason: "response" }),
@@ -169,7 +169,7 @@ export function makeE2BRestoreClient(
       function* (name: string, options?: { readonly requireReady: boolean }) {
         const template = yield* named(name).pipe(
           Effect.catchTag("E2BRestoreError", (error) =>
-            error.operation === "snapshot alias" && error.reason === "http" && error.status === 404
+            error.operation === "snapshot alias" && error.status === 404
               ? Effect.succeed(null)
               : Effect.fail(error),
           ),

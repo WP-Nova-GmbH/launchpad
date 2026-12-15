@@ -19,7 +19,12 @@ export function makeThreadVmSavedDiskWorker(
     if (!claim) return yield* purgeOneReleasedWorkflowConfiguration(sql, hostId);
     yield* compute.deleteSnapshot(claim.snapshotId).pipe(
       Effect.andThen(store.completeExpiry(claim)),
-      Effect.catchTag("ThreadVmComputeError", () => store.deferExpiry(claim)),
+      Effect.catch((cause) =>
+        Effect.logWarning("Saved disk expiry failed and will retry", { cause }).pipe(
+          Effect.andThen(store.deferExpiry(claim)),
+          Effect.annotateLogs({ operationId: claim.operationId, snapshotId: claim.snapshotId }),
+        ),
+      ),
     );
     return true;
   });

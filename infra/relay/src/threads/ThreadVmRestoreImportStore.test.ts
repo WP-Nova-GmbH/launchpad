@@ -28,6 +28,7 @@ import { makeThreadVmRestoreImportStore } from "./ThreadVmRestoreImportStore.ts"
 import { makeThreadVmRestoreImportWorker } from "./ThreadVmRestoreImportWorker.ts";
 import { makeThreadVmProvisionStore } from "./ThreadVmProvisionStore.ts";
 import { makeThreadVmSavedDiskStore } from "./ThreadVmSavedDiskStore.ts";
+import { makeThreadVmBackupRetentionWorker } from "./ThreadVmBackupRetentionWorker.ts";
 import { nativeRestoreFixture, nativeRestoreTestLayer } from "./testUtils/nativeRestoreCatalog.ts";
 const importedFixture = Effect.fnUntraced(function* () {
   const f = yield* nativeRestoreFixture();
@@ -195,6 +196,36 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               );
             }),
           ),
+      );
+      it.effect("retires the deleted source VM's last snapshot once its restore completes", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* importedFixture(),
+              claim = (yield* f.imports())!;
+            const backupOperationId = (yield* f.saved.get(f.input.savedDiskOperationId))!
+              .backupOperationId;
+            const deleted: Array<string> = [];
+            const retention = makeThreadVmBackupRetentionWorker(
+              f.sql,
+              {
+                deleteSnapshot: (snapshotId) =>
+                  Effect.sync(() => {
+                    deleted.push(snapshotId);
+                    return true;
+                  }),
+              },
+              f.hostId,
+            );
+            yield* f.authorized(f.importStore.record(claim, f.receipt));
+            expect(yield* retention.runOne()).toBe(false);
+            yield* f.authorized(confirmThreadVmRestoreActivation(f.owner, f.receipt));
+            expect(yield* retention.runOne()).toBe(true);
+            expect(yield* retention.runOne()).toBe(false);
+            const backup = yield* f.backup.get(backupOperationId);
+            expect(backup?.phase).toBe("retired");
+            expect(deleted).toEqual([backup?.snapshotId]);
+          }),
+        ),
       );
       it.effect(
         "retries a lost launch reply without importing again and uses restore startup after completion",

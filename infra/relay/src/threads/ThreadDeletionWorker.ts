@@ -293,6 +293,12 @@ export function makeThreadDeletionWorker(
         ThreadDeletionConflict: () => store.defer(claim, "cleanup_unconfirmed"),
         ThreadVmAllocationConflict: () => store.defer(claim, "stop_unconfirmed"),
       }),
+      Effect.catch((cause) =>
+        Effect.logWarning("Thread deletion step failed", { cause }).pipe(
+          Effect.andThen(store.defer(claim, "cleanup_unconfirmed")),
+          Effect.annotateLogs({ threadId: claim.threadId }),
+        ),
+      ),
     );
     return true;
   });
