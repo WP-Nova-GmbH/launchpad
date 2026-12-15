@@ -56,6 +56,7 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
   corruptHistoryId?: boolean;
   corruptHistoryText?: boolean;
   vmDestination?: boolean;
+  vmSource?: boolean;
   bundleContent?: Uint8Array;
   packed?: boolean;
   selectTransferEncoding?: boolean;
@@ -99,12 +100,22 @@ export const prepareMoveCheckpointArchive = Effect.fnUntraced(function* (input: 
       VALUES(${operationId},${input.threadId},'org','user','template','creating')`;
     yield* input.sql`INSERT INTO relay_thread_vm_move_destinations(operation_id,allocation_id) VALUES(${operationId},${operationId})`;
   }
+  if (input.vmSource) {
+    const credential = NodeCrypto.randomUUID();
+    yield* input.sql`INSERT INTO relay_thread_vm_allocations(allocation_id,thread_id,organization_id,owner_user_id,template_id,state)
+      VALUES(${credential},${input.threadId},'org','user','template','creating')`;
+    yield* input.sql`INSERT INTO relay_environment_credentials(credential_id,environment_id,environment_public_key,credential_hash,created_at,updated_at)
+      VALUES(${credential},${input.sourceEnvironmentId},'key',${credential},'now','now')`;
+    yield* input.sql`INSERT INTO relay_thread_vm_bindings(environment_id,allocation_id,thread_id,repository_id,generation,environment_public_key,credential_id)
+      VALUES(${input.sourceEnvironmentId},${credential},${input.threadId},'repo',1,'key',${credential})`;
+  }
+  const vmParticipant = input.vmDestination || input.vmSource;
   if (input.packed && input.selectTransferEncoding !== false)
     yield* placements.selectEncoding({
       ...move,
       destinationThreadTransferFormats: formats,
-      ...(input.vmDestination && offerGitBackedWorkspace ? { allowGitBackedWorkspace: true } : {}),
-      ...(input.vmDestination && offerThinWorkspace ? { allowThinWorkspace: true } : {}),
+      ...(vmParticipant && offerGitBackedWorkspace ? { allowGitBackedWorkspace: true } : {}),
+      ...(vmParticipant && offerThinWorkspace ? { allowThinWorkspace: true } : {}),
     });
   const eventBytes = bytes(
     input.history

@@ -23,6 +23,7 @@ const fixture = Effect.fnUntraced(function* (
     corruptHistoryText?: boolean;
     priorProvider?: boolean;
     vmDestination?: boolean;
+    vmSource?: boolean;
     bundleContent?: Uint8Array;
     packed?: boolean;
     selectTransferEncoding?: boolean;
@@ -138,14 +139,20 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
         );
-      for (const variant of ["complete", "missing raw file", "non-VM destination"] as const)
+      for (const variant of [
+        "complete",
+        "missing raw file",
+        "non-VM destination",
+        "VM source returning to a desktop",
+      ] as const)
         it.effect(`verifies Git-backed workspace publication with ${variant}`, () =>
           Effect.scoped(
             Effect.gen(function* () {
               const shared = new TextEncoder().encode("shared by raw and Git-backed paths");
               const f = yield* fixture({
                 packed: true,
-                vmDestination: variant !== "non-VM destination",
+                vmDestination: variant === "complete" || variant === "missing raw file",
+                vmSource: variant === "VM source returning to a desktop",
                 bundleContent: new Uint8Array([19, 20, 21]),
                 gitBackedPaths: ["clean.txt", "tracked.txt"],
                 workspaceContents: new Map([
@@ -155,7 +162,7 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 ]),
                 ...(variant === "missing raw file" ? { omitWorkspacePath: "scratch.txt" } : {}),
               });
-              if (variant !== "complete") {
+              if (variant === "missing raw file" || variant === "non-VM destination") {
                 const error = yield* Effect.flip(f.publish);
                 expect(error._tag).toBe("ThreadMoveCheckpointConflict");
                 expect(error.message).toMatch(
@@ -185,6 +192,10 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
               yield* f.store.releasePins(f.move.operationId);
               const checkpoint = makeThreadMoveCheckpointStore(yield* PgClient.PgClient, f.objects);
               const repository = yield* checkpoint.repositoryUpload(f.move.threadId);
+              if (variant === "VM source returning to a desktop") {
+                expect(repository).toBeNull();
+                return;
+              }
               expect(repository?.bundle.sizeBytes).toBe(3);
               expect(repository?.bundle.chunks).toHaveLength(1);
             }),

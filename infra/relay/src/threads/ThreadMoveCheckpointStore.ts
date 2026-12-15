@@ -319,11 +319,15 @@ export function makeThreadMoveCheckpointStore(
                 manifestSha256: string;
                 transferEncodingPolicy: string | null;
                 localUpload: boolean;
+                vmReturn: boolean;
               }>`SELECT m.phase,m.source_cursor AS "sourceCursor",m.manifest_sha256 AS "manifestSha256",
                 m.transfer_encoding_policy AS "transferEncodingPolicy",
                 EXISTS(SELECT 1 FROM relay_thread_vm_move_destinations d WHERE d.operation_id=m.operation_id)
                   AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_bindings b
-                    WHERE b.environment_id=m.source_environment_id AND b.thread_id=m.thread_id) AS "localUpload"
+                    WHERE b.environment_id=m.source_environment_id AND b.thread_id=m.thread_id) AS "localUpload",
+                NOT EXISTS(SELECT 1 FROM relay_thread_vm_move_destinations d WHERE d.operation_id=m.operation_id)
+                  AND EXISTS(SELECT 1 FROM relay_thread_vm_bindings b
+                    WHERE b.environment_id=m.source_environment_id AND b.thread_id=m.thread_id) AS "vmReturn"
                 FROM relay_thread_moves m WHERE m.operation_id=${input.operationId} AND m.thread_id=${input.threadId}`;
               if (
                 !placement ||
@@ -338,7 +342,7 @@ export function makeThreadMoveCheckpointStore(
                 return yield* conflict("Move no longer owns this exact frozen source.");
               const thinPolicy = move.transferEncodingPolicy === "workspace-git-thin-v4-8MiB";
               if (
-                ((gitBackedWorkspace || thinWorkspace) && !move.localUpload) ||
+                ((gitBackedWorkspace || thinWorkspace) && !move.localUpload && !move.vmReturn) ||
                 (gitBackedWorkspace &&
                   move.transferEncodingPolicy !== "workspace-git-v3-8MiB" &&
                   !thinPolicy) ||
