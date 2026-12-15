@@ -62,7 +62,7 @@ async function postProof(
     method: "POST",
     headers: { "content-type": "application/json", ...headers },
     body: encodeRequest({ proof }),
-    redirect: "error",
+    redirect: "manual",
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
   });
   if (!response.ok) {

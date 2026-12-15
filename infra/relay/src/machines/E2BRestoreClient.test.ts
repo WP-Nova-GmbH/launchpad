@@ -277,9 +277,20 @@ describe("native E2B snapshot catalog", () => {
       const { client, transport } = fixture();
       yield* client.resolveSource("snapshot", buildId);
       const [, options] = transport.mock.calls[0]!;
-      expect(options?.redirect).toBe("error");
+      expect(options?.redirect).toBe("manual");
       expect(options?.headers).toEqual({ "X-API-Key": "management-secret" });
       expect(options?.signal).toBeInstanceOf(AbortSignal);
+      const redirected = makeE2BRestoreClient(
+        settings,
+        vi.fn<typeof fetch>(
+          async () =>
+            new Response(null, { status: 307, headers: { location: "https://other.example/" } }),
+        ),
+      );
+      expect(yield* redirected.resolveSource("snapshot", buildId).pipe(Effect.flip)).toMatchObject({
+        reason: "http",
+        status: 307,
+      });
       const empty = makeE2BRestoreClient({ ...settings, apiKey: Redacted.make(" ") }, transport);
       yield* empty.resolveSource("snapshot", buildId).pipe(Effect.flip);
       expect(transport).toHaveBeenCalledTimes(1);

@@ -119,7 +119,7 @@ export const callLinearTools = Effect.fn("linearMcp.callTools")(function* (
               });
             }).pipe(
               Effect.provideService(FetchHttpClient.RequestInit, {
-                redirect: "error",
+                redirect: "manual",
                 credentials: "omit",
               }),
             ),

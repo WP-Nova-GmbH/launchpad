@@ -86,5 +86,6 @@ in Launchpad. Enable Linear admission after verifying webhook delivery.
 The relay refuses a Claude gateway that resolves to a private address, and it
 resolves names through public DNS. When the gateway is reachable only from the
 company network, set `RELAY_CLAUDE_GATEWAY_PRIVATE_HOSTS=<host>=<address>` in
-`beta.env`. The relay then connects to that address for that host name only.
+`beta.env`. The relay then connects to that address for that host name only,
+on port 443. A gateway on another port needs `<host>:<port>=<address>`.
 Admins still enter the gateway's https address in Launchpad.

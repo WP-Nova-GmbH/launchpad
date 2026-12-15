@@ -68,7 +68,7 @@ export function makeE2BRestoreClient(
         transport(`${base}${path}`, {
           method: "GET",
           headers: { "X-API-Key": Redacted.value(settings.apiKey) },
-          redirect: "error",
+          redirect: "manual",
           signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
         }),
       // Transport errors may include headers; neither credentials nor their raw causes leave this adapter.

@@ -1,5 +1,5 @@
 import { ThreadId } from "@t3tools/contracts";
-import { RelayThreadVmInitialThread } from "@t3tools/contracts/relay";
+import { RelayThreadVmInitialThread, RelayThreadVmSetupErrorCode } from "@t3tools/contracts/relay";
 import {
   isTerminalWorkflowJob,
   type RepositoryWorkflow,
@@ -43,6 +43,23 @@ import { recheckWorkflowVmGitHub, resolveWorkflowVmGitHub } from "./WorkflowVmGi
 
 const unavailable = () => new WorkflowRunConfigurationError({ reason: "unavailable" });
 const encodeInitialThread = Schema.encodeEffect(Schema.fromJsonString(RelayThreadVmInitialThread));
+const isSetupErrorCode = Schema.is(RelayThreadVmSetupErrorCode);
+const setupFailures: Record<RelayThreadVmSetupErrorCode, string> = {
+  repository_unavailable: "Repository checkout failed.",
+  unsupported_git_dependencies:
+    "The repository uses Git submodules or Git LFS, which workflow VMs cannot check out.",
+  workspace_not_empty: "The workflow VM's workspace was not empty before checkout.",
+  identity_changed: "The workflow VM changed identity during setup.",
+  setup_failed: "Preparing the repository workspace failed.",
+  baseline_import_failed: "Setting up the workflow's starting thread in the VM failed.",
+  baseline_unconfirmed: "Setting up the workflow's starting thread could not be confirmed.",
+  setup_unconfirmed: "Repository checkout could not be confirmed.",
+  provider_credentials_missing: "The workflow VM is missing its agent credentials.",
+  provider_version_mismatch: "The workflow VM's agent version does not match this relay.",
+  unsupported_provider: "The workflow VM does not support the selected agent.",
+};
+const setupFailure = (code: string | null | undefined) =>
+  isSetupErrorCode(code) ? setupFailures[code] : "Workflow VM setup failed.";
 
 export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePreparation")(
   function* (row: WorkflowJobRecord, expectedLease: string) {
@@ -229,7 +246,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
           const detail =
             job.vmStartRejection ??
             (checkoutFailed
-              ? "Repository checkout failed. Start a new run to try again."
+              ? `${setupFailure(preparation.blocker)} Start a new run to try again.`
               : cancelled
                 ? createRejectedAfterCancel
                   ? "Cancelled before the workflow VM was created."
@@ -303,7 +320,7 @@ export const advanceWorkflowVmPreparation = Effect.fn("workflowVm.advancePrepara
           ? yield* store.getWorkflowVmCodexConnection(row.organizationId)
           : null;
       if (checkoutFailed) {
-        detail = "Repository checkout failed. Cleaning up the workflow VM.";
+        detail = `${setupFailure(preparation.blocker)} Cleaning up the workflow VM.`;
       } else if (
         preparation.capacityState === "waiting" &&
         isWorkflowSourceBlocker(preparation.blocker)

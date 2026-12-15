@@ -34,6 +34,7 @@ import { AutomaticVmStarts } from "../workflowEvents/AutomaticVmStart.ts";
 import { blocked, originalAuthority, WorkflowQueued } from "../workflowEvents/OriginalAuthority.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntimeConfiguration.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
+import { queuedCardVmDetail } from "../boards/CardVm.ts";
 import { readCardPublishedHead } from "../boards/CardVmPublishing.ts";
 import { hasReboundWorkflowCheckpoint } from "../threads/WorkflowVmWorkspace.ts";
 import {
@@ -253,7 +254,10 @@ export const refreshWorkflowJob = Effect.fn("WorkflowDispatcher.refresh")(functi
         (job.queueReason.retryAt ?? 0) > Date.parse(now)
       )
         return job;
-      const detail = queueReasonText[code];
+      const detail =
+        (code === "vm_waiting_capacity" && job.origin?.kind === "board"
+          ? yield* queuedCardVmDetail(job.origin.cardId, job.jobId)
+          : null) ?? queueReasonText[code];
       if (
         job.queueReason?.code !== code ||
         job.queueReason.retryAt !== null ||

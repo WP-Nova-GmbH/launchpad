@@ -14,6 +14,7 @@ import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 import { RelayDb } from "../db.ts";
 import { relayInternalErrorResponse } from "../http/Api.ts";
+import { githubTokenFailure } from "../http/githubTokenErrors.ts";
 import { tenancyConflict, tenancyNotFound } from "../http/tenancyErrors.ts";
 import { GithubApp } from "../tenancy/GithubApp.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
@@ -711,8 +712,8 @@ export const handleWorkflowVmFollowUpPush = Effect.fn("WorkflowVmFollowUpPush.re
     SqlError: storageError,
     ThreadArtifactConflict: storageError,
     ThreadArtifactObjectError: storageError,
-    GithubAppNotConfigured: unavailable,
-    GithubRequestFailed: storageError,
+    GithubAppNotConfigured: githubTokenFailure,
+    GithubRequestFailed: githubTokenFailure,
     WorkflowInvalidError: changed,
   }),
 );

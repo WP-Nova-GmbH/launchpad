@@ -42,6 +42,7 @@ import { recordWorkflowVmFollowUpWork } from "../threads/WorkflowVmFollowUpState
 import { makeThreadPlacementStore } from "../threads/ThreadPlacementStore.ts";
 import { makeThreadJournalStore } from "../threads/ThreadJournalStore.ts";
 import { relayInternalErrorResponse, appendRelayCredentialResponseHeaders } from "./Api.ts";
+import { githubTokenFailure } from "./githubTokenErrors.ts";
 import { withPrivateThreadOwnerAccess } from "./privateThreadAccess.ts";
 import { tenancyNotFound, tenancyConflict } from "./tenancyErrors.ts";
 import { makeThreadVmCodexAuthStore } from "../threads/ThreadVmCodexAuthStore.ts";
@@ -740,8 +741,8 @@ export const mintThreadVmRepositoryToken = Effect.fn("relay.api.thread_environme
   Effect.catchTags({
     ThreadPlacementConflict: () => tenancyConflict("thread_placement_changed"),
     SqlError: () => relayInternalErrorResponse("persistence_failed"),
-    GithubAppNotConfigured: () => relayInternalErrorResponse("upstream_unavailable"),
-    GithubRequestFailed: () => relayInternalErrorResponse("upstream_unavailable"),
+    GithubAppNotConfigured: githubTokenFailure,
+    GithubRequestFailed: githubTokenFailure,
   }),
 );
 

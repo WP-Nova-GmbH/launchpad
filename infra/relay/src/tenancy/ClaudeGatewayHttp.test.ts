@@ -43,6 +43,17 @@ const jsonBody = (request: HttpClientRequest.HttpClientRequest | undefined): unk
 const baseUrl = "https://gateway.example.com/anthropic";
 
 describe("ClaudeGatewayHttp probe", () => {
+  it.effect("never sends a probe to a gateway address without https", () =>
+    Effect.gen(function* () {
+      const f = stubbed(() => Effect.succeed(Response.json({ type: "message", content: [] })));
+      const http = yield* f.service;
+      expect(yield* http.probe("http://gateway.example.com/anthropic", "tok-1234")).toBe(
+        "unreachable",
+      );
+      expect(f.requests).toEqual([]);
+    }),
+  );
+
   it.effect("sends one Messages request with both auth headers and no redirects", () =>
     Effect.gen(function* () {
       const f = stubbed(() => Effect.succeed(Response.json({ type: "message", content: [] })));

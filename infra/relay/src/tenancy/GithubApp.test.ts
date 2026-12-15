@@ -292,6 +292,27 @@ const decodeRepositoryTokenRequest = Schema.decodeUnknownSync(
   ),
 );
 
+const installationGrants = (installation: Readonly<Record<string, string>>) => {
+  const requested: Array<Readonly<Record<string, string>>> = [];
+  const respond = (request: HttpClientRequest.HttpClientRequest) => {
+    if (request.body._tag !== "Uint8Array") throw new Error("Expected JSON request body");
+    const { permissions = installation } = decodeRepositoryTokenRequest(
+      new TextDecoder().decode(request.body.body),
+    );
+    requested.push(permissions);
+    return Object.entries(permissions).every(
+      ([key, level]) =>
+        installation[key] === level || (level === "read" && installation[key] === "write"),
+    )
+      ? Response.json({ ...scopedTokenResponse, permissions: { ...permissions, metadata: "read" } })
+      : Response.json(
+          { message: "The permissions requested are not granted to this installation." },
+          { status: 422 },
+        );
+  };
+  return { requested, respond };
+};
+
 describe("GithubApp.mintRepositoryToken", () => {
   it.effect("discards tokens when the App is removed or replaced while minting", () =>
     Effect.gen(function* () {
@@ -334,7 +355,20 @@ describe("GithubApp.mintRepositoryToken", () => {
 
   it.effect("requests one repository and returns only a matching unexpired token", () =>
     Effect.gen(function* () {
-      const { app, requests } = makeApp(() => Response.json(scopedTokenResponse, { status: 201 }));
+      const permissions = {
+        contents: "write",
+        pull_requests: "write",
+        issues: "write",
+        checks: "read",
+        statuses: "read",
+        actions: "read",
+      };
+      const { app, requests } = makeApp(() =>
+        Response.json(
+          { ...scopedTokenResponse, permissions: { ...permissions, metadata: "read" } },
+          { status: 201 },
+        ),
+      );
       const github = yield* app;
       expect(
         yield* github.mintRepositoryToken({
@@ -353,8 +387,57 @@ describe("GithubApp.mintRepositoryToken", () => {
       if (request.body._tag !== "Uint8Array") throw new Error("Expected JSON request body");
       expect(decodeRepositoryTokenRequest(new TextDecoder().decode(request.body.body))).toEqual({
         repositories: ["project"],
+        permissions,
       });
-      expect(new TextDecoder().decode(request.body.body)).toBe('{"repositories":["project"]}');
+      expect(new TextDecoder().decode(request.body.body)).toBe(
+        '{"repositories":["project"],"permissions":{"contents":"write","pull_requests":"write","issues":"write","checks":"read","statuses":"read","actions":"read"}}',
+      );
+    }),
+  );
+
+  it.effect("asks for repository work permissions and never installation-wide access", () =>
+    Effect.gen(function* () {
+      const work = {
+        contents: "write",
+        pull_requests: "write",
+        issues: "write",
+        checks: "read",
+        statuses: "read",
+        actions: "read",
+      };
+      const installation = installationGrants({
+        ...work,
+        administration: "write",
+        workflows: "write",
+        metadata: "read",
+      });
+      const github = yield* makeApp(installation.respond).app;
+      expect(
+        yield* github.mintRepositoryToken({
+          installationId: "42",
+          canonicalKey: "github.com/acme/project",
+        }),
+      ).toMatchObject({ token: scopedTokenResponse.token });
+      expect(installation.requested).toEqual([work]);
+    }),
+  );
+
+  it.effect("keeps Contents and Pull requests when the installation lacks checks or issues", () =>
+    Effect.gen(function* () {
+      const installation = installationGrants({
+        contents: "write",
+        pull_requests: "write",
+        administration: "write",
+        metadata: "read",
+      });
+      const github = yield* makeApp(installation.respond).app;
+      expect(
+        yield* github.mintRepositoryToken({
+          installationId: "42",
+          canonicalKey: "github.com/acme/project",
+        }),
+      ).toMatchObject({ token: scopedTokenResponse.token });
+      expect(installation.requested.at(-1)).toEqual({ contents: "write", pull_requests: "write" });
     }),
   );
 
@@ -429,9 +512,10 @@ describe("GithubApp.mintRepositoryToken", () => {
         for (const permissions of [
           { contents: "write" },
           { contents: "write", pull_requests: "read" },
+          { contents: "read" },
         ]) {
-          const { app } = makeApp(() => Response.json({ ...scopedTokenResponse, permissions }));
-          const github = yield* app;
+          const installation = installationGrants({ ...permissions, metadata: "read" });
+          const github = yield* makeApp(installation.respond).app;
           expect(
             yield* github.mintRepositoryToken({
               installationId: "42",
@@ -441,6 +525,7 @@ describe("GithubApp.mintRepositoryToken", () => {
             token: scopedTokenResponse.token,
             expiresAt: scopedTokenResponse.expires_at,
           });
+          expect(installation.requested.at(-1)).toEqual(permissions);
         }
       }),
   );

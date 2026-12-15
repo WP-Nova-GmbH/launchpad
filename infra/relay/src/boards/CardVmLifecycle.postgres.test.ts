@@ -6,6 +6,7 @@ import {
 } from "@t3tools/shared/workflowStorage";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import type { Fragment } from "effect/unstable/sql/Statement";
 import { RelayDb } from "../db.ts";
 import { refreshWorkflowJob } from "../jobs/WorkflowDispatcher.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
@@ -61,6 +62,50 @@ const recordPublication = Effect.fnUntraced(function* (
     VALUES (${jobId},${actionId},${sql.json(record)},${cardId})`;
 });
 
+const stuckRetiredCardVms = Effect.fnUntraced(function* (cardId: string, jobId: string) {
+  const sql = (yield* RelayDb).$client;
+  const threadId = cardThreadId(cardId);
+  const clone = Effect.fnUntraced(function* (table: string, match: Fragment, changes: Fragment) {
+    const names = yield* sql<{
+      name: string;
+    }>`SELECT column_name AS name FROM information_schema.columns
+      WHERE table_schema=current_schema() AND table_name=${table} AND is_generated='NEVER'`;
+    const columns = (prefix: string) =>
+      sql.unsafe(names.map(({ name }) => `${prefix}"${name}"`).join(","));
+    yield* sql`INSERT INTO ${sql(table)}(${columns("")})
+      SELECT ${columns("c.")} FROM ${sql(table)} r,generate_series(1,20) g,
+        jsonb_populate_record(NULL::${sql(table)},to_jsonb(r)||${changes}) c WHERE ${match}`;
+  });
+  yield* clone(
+    "relay_workflow_jobs",
+    sql`r.job_id=${jobId}`,
+    sql`jsonb_build_object('job_id','stuck-job-'||g)`,
+  );
+  yield* clone(
+    "relay_board_cards",
+    sql`r.card_id=${cardId}`,
+    sql`jsonb_build_object('card_id','stuck-card-'||g,'issue_id','stuck-issue-'||g)`,
+  );
+  yield* clone(
+    "relay_board_card_vms",
+    sql`r.card_id=${cardId}`,
+    sql`jsonb_build_object('card_id','stuck-card-'||g,'thread_id','stuck-thread-'||g)`,
+  );
+  yield* clone(
+    "relay_thread_placements",
+    sql`r.thread_id=${threadId}`,
+    sql`jsonb_build_object('thread_id','stuck-thread-'||g,'workflow_job_id','stuck-job-'||g)`,
+  );
+  yield* clone(
+    "relay_thread_vm_allocations",
+    sql`r.thread_id=${threadId} AND r.deleted_at IS NULL`,
+    sql`jsonb_build_object('allocation_id','stuck-allocation-'||g,'thread_id','stuck-thread-'||g,
+      'compute_ref','stuck-compute-'||g,'runtime_protocol','legacy')`,
+  );
+  yield* sql`INSERT INTO relay_thread_vm_capacity(operation_id,allocation_id,host_id,kind,state)
+    SELECT 'stuck-capacity-'||g,'stuck-allocation-'||g,'host','create','released' FROM generate_series(1,20) g`;
+});
+
 describe.skipIf(!databaseUrl)("a card VM's lifecycle (PostgreSQL)", () => {
   it.effect("wakes a paused card VM in arrival order behind the VM allowance", () => {
     const run = cardRun();
@@ -74,6 +119,10 @@ describe.skipIf(!databaseUrl)("a card VM's lifecycle (PostgreSQL)", () => {
         yield* moveCardTo(paused.card.cardId, stages.implement);
         const woken = yield* nextStage();
         expect(yield* waitingAllocations()).toEqual([waiting, paused.jobId]);
+        expect(yield* jobState(woken)).toMatchObject({
+          status: "queued",
+          detail: "Waking this card's paused workflow VM.",
+        });
         yield* releaseSlot(holder.jobId);
         expect(yield* admitWorkflow()).toBeNull();
         yield* refreshWorkflowJob(waiting);
@@ -167,6 +216,27 @@ describe.skipIf(!databaseUrl)("a card VM's lifecycle (PostgreSQL)", () => {
         expect((yield* store.get(threadId))?.phase).toBe("completed");
         expect(yield* jobState(jobId)).toMatchObject({ status: "done", threadId });
         expect(yield* readCardVm(sql, card.cardId)).toMatchObject({ threadId });
+      }),
+      run.dispatch,
+    );
+  });
+
+  it.effect("reaches a closed card's VM behind a full batch of VMs it cannot delete", () => {
+    const run = cardRun();
+    return withVmChain(
+      Effect.gen(function* () {
+        const sql = (yield* RelayDb).$client;
+        const stages = yield* stagesOf;
+        const { card, jobId } = yield* firstStage("7", stages.implement);
+        yield* finishJob(run, jobId, stages.done);
+        yield* BoardCards.closeCard(card.cardId);
+        yield* stuckRetiredCardVms(card.cardId, jobId);
+        expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(1);
+        expect(yield* admitRetiredCardDeletions(sql, "host")).toBe(0);
+        expect(yield* makeThreadDeletionStore(sql).get(cardThreadId(card.cardId))).toMatchObject({
+          workflowJobId: jobId,
+          phase: "stopping",
+        });
       }),
       run.dispatch,
     );

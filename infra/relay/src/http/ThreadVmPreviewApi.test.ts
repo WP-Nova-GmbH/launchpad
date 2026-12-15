@@ -2,7 +2,12 @@ import * as NodeCrypto from "node:crypto";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import { describe, expect, layer } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
-import { RelayClientPrincipal, RelayThreadVmPreviewPort } from "@t3tools/contracts/relay";
+import {
+  RelayApi,
+  RelayClientAuth,
+  RelayClientPrincipal,
+  RelayThreadVmPreviewPort,
+} from "@t3tools/contracts/relay";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Redacted from "effect/Redacted";
@@ -11,14 +16,18 @@ import * as DateTime from "effect/DateTime";
 import * as TestClock from "effect/testing/TestClock";
 import * as Context from "effect/Context";
 import * as Layer from "effect/Layer";
+import * as Tracer from "effect/Tracer";
 import {
   HttpClient,
   HttpClientResponse,
   HttpRouter,
+  HttpServer,
   HttpServerResponse,
 } from "effect/unstable/http";
+import { HttpApi, HttpApiBuilder } from "effect/unstable/httpapi";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import { RelayDb } from "../db.ts";
+import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
 import { RelayConfiguration } from "../Config.ts";
 import { RelaySecretBox, make as makeSecretBox } from "../auth/SecretBox.ts";
 import { sealThreadVmTrafficAccessToken } from "../threads/ThreadVmIngressToken.ts";
@@ -38,6 +47,7 @@ import {
 } from "./ThreadVmPreviewProxy.ts";
 
 import { makeRelayCors } from "./Api.ts";
+import { threadVmsApi } from "./ThreadVmsApi.ts";
 
 const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const relayKeys = NodeCrypto.generateKeyPairSync("ed25519", {
@@ -163,6 +173,54 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
             }),
           ),
       );
+      it.effect("answers a new preview link as uncacheable", () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const f = yield* fixture();
+            const handlers = threadVmsApi.pipe(
+              Layer.provideMerge(
+                Layer.succeed(RelayClientAuth, {
+                  clientBearer: (effect) =>
+                    Effect.provideService(effect, RelayClientPrincipal, {
+                      userId: f.userId,
+                      token: "test-token",
+                    }),
+                }),
+              ),
+            );
+            const { handler, dispose } = HttpRouter.toWebHandler(
+              HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.threadVms)).pipe(
+                Layer.provide(handlers),
+                HttpRouter.provideRequest(
+                  Layer.mergeAll(
+                    Layer.succeed(RelayDb, yield* f.provide(Effect.service(RelayDb))),
+                    Layer.succeed(Crypto.Crypto, yield* Crypto.Crypto),
+                    Layer.succeed(ThreadVmRuntimeConfiguration, { settings: f.settings }),
+                    Layer.mock(ThreadArtifactObjectStorage)({}),
+                  ),
+                ),
+                Layer.provide(HttpServer.layerServices),
+              ),
+              { disableLogger: true },
+            );
+            yield* Effect.addFinalizer(() => Effect.promise(dispose));
+            const response = yield* Effect.promise(() =>
+              handler(
+                new Request(`https://relay.test/v1/threads/${f.thread}/vm-previews`, {
+                  method: "POST",
+                  headers: {
+                    authorization: "Bearer test-token",
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ port: 4080 }),
+                }),
+              ),
+            );
+            expect(response.status).toBe(200);
+            expect(response.headers.get("cache-control")).toBe("no-store");
+          }),
+        ),
+      );
       it.effect(
         "denies other members and closes grants after a move, freeze, credential revocation or deletion",
         () =>
@@ -280,6 +338,14 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                   >(),
                 ),
               );
+              const spans: Array<Tracer.NativeSpan> = [];
+              const tracer = Tracer.make({
+                span(options) {
+                  const span = new Tracer.NativeSpan(options);
+                  spans.push(span);
+                  return span;
+                },
+              });
               const router = Layer.mergeAll(
                 HttpRouter.add("GET", "/v1/secret", HttpServerResponse.text("relay API")),
                 makeThreadVmPreviewRoutes(inspect).pipe(
@@ -295,7 +361,10 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 ),
               );
               const { handler, dispose } = HttpRouter.toWebHandler(
-                router.pipe(Layer.provide(makeRelayCors(f.settings.previewBaseUrl))),
+                router.pipe(
+                  Layer.provide(makeRelayCors(f.settings.previewBaseUrl)),
+                  Layer.provideMerge(Layer.succeed(Tracer.Tracer, tracer)),
+                ),
               );
               yield* Effect.addFinalizer(() => Effect.promise(dispose));
               const request = (path: string, init?: RequestInit) =>
@@ -357,6 +426,10 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
                 "e2b-traffic-access-token": "traffic-secret",
               });
               expect(encodeJson(calls[0]?.headers)).not.toMatch(/caller-clerk-secret|caller-dpop/);
+              expect(spans.length).toBeGreaterThan(0);
+              const recorded = encodeJson(spans.map((span) => [...span.attributes.values()]));
+              for (const secret of ["traffic-secret", calls[0]!.headers["x-launchpad-vm-preview"]!])
+                expect(recorded).not.toContain(secret);
               const proof = yield* verifyRelayJwt({
                 publicKey: relayKeys.publicKey,
                 token: calls[0]!.headers["x-launchpad-vm-preview"]!,

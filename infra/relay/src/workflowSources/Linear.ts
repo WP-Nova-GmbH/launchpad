@@ -191,7 +191,7 @@ export const request = Effect.fn("workflowSources.linear.request")(
   (effect) =>
     effect.pipe(
       Effect.provideService(FetchHttpClient.RequestInit, {
-        redirect: "error",
+        redirect: "manual",
         credentials: "omit",
       }),
       Effect.timeoutOrElse({

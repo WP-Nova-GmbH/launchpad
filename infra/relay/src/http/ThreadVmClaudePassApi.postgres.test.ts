@@ -5,10 +5,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { HttpRouter } from "effect/unstable/http";
 
 import * as RelayConfiguration from "../Config.ts";
 import { verifyClaudeVmPass } from "../auth/ClaudeVmPass.ts";
+import { RelaySecretBox } from "../auth/SecretBox.ts";
 import { RelayDb } from "../db.ts";
 import {
   databaseUrl,
@@ -16,7 +19,10 @@ import {
   userId,
   withDatabase,
 } from "../tenancy/CodexVmConnections.test-fixture.ts";
+import { ClaudeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
 import { makeThreadVmClaudePassBindings } from "../threads/ThreadVmClaudePassBinding.ts";
+import { CLAUDE_VM_INFERENCE_PREFIX } from "./ClaudeVmGatewayAnswers.ts";
+import { claudeVmGatewayProxyRoute } from "./ClaudeVmGatewayProxy.ts";
 import { mintThreadVmClaudePass } from "./ThreadVmClaudePassApi.ts";
 import {
   allocationId,
@@ -58,6 +64,7 @@ const guest = (db: RelayDb["Service"]) => {
       Effect.provide(configuration),
     );
   return {
+    db,
     sql: db.$client,
     mint: (input?: typeof owner) => run(input).pipe(Effect.map(({ pass }) => pass)),
     refused: (input?: typeof owner, environment?: typeof principal) =>
@@ -85,6 +92,37 @@ const isCurrent = (sql: PgClient, pass: string) =>
     const claims = yield* verifyClaudeVmPass(pass);
     return yield* makeThreadVmClaudePassBindings(sql).isCurrent(claims);
   }).pipe(Effect.provide(configuration));
+
+const gatewayAnswer = (db: RelayDb["Service"], pass: string) =>
+  Effect.gen(function* () {
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      claudeVmGatewayProxyRoute.pipe(
+        HttpRouter.provideRequest(
+          Layer.mergeAll(
+            Layer.succeed(RelayDb, db),
+            Layer.succeed(RelaySecretBox, { seal: Effect.succeed, open: Effect.succeed }),
+            Layer.mock(ClaudeGatewayHttp)({}),
+            configuration,
+          ),
+        ),
+      ),
+      { disableLogger: true },
+    );
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const response = yield* Effect.promise(() =>
+      handler(
+        new Request(`https://relay.example.test${CLAUDE_VM_INFERENCE_PREFIX}/v1/messages`, {
+          method: "POST",
+          headers: { "x-api-key": pass, "content-type": "application/json" },
+          body: "{}",
+        }),
+      ),
+    );
+    const answer = yield* Effect.promise(
+      () => response.json() as Promise<{ error: { message: string } }>,
+    );
+    return answer.error.message;
+  }).pipe(Effect.scoped);
 
 const workflowJobId = "claude-job";
 const workflowThreadId = ThreadId.make("workflow:claude-job");
@@ -214,6 +252,24 @@ describe.skipIf(!databaseUrl)("Claude VM pass (PostgreSQL)", () => {
         yield* mint();
         yield* sql`DELETE FROM relay_organization_members WHERE user_id=${userId}`;
         yield* refused();
+      }),
+    ),
+  );
+
+  it.live("stops forwarding a private thread's pass once its owner loses access", () =>
+    withReadyGuest(({ db, sql, mint }) =>
+      Effect.gen(function* () {
+        const pass = yield* mint();
+        const forwarded = "Claude for VMs is disconnected";
+        const refused = "This VM can no longer use Claude for VMs.";
+        expect(yield* gatewayAnswer(db, pass)).toContain(forwarded);
+        yield* sql`UPDATE relay_organization_members SET role='member' WHERE user_id=${userId}`;
+        expect(yield* gatewayAnswer(db, pass)).toBe(refused);
+        yield* sql`INSERT INTO relay_repository_access(repository_id,organization_id,user_id,role,created_at,updated_at)
+          VALUES(${repositoryId},${organizationId},${userId},'developer','now','now')`;
+        expect(yield* gatewayAnswer(db, pass)).toContain(forwarded);
+        yield* sql`DELETE FROM relay_organization_members WHERE user_id=${userId}`;
+        expect(yield* gatewayAnswer(db, pass)).toBe(refused);
       }),
     ),
   );

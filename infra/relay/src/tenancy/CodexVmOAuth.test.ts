@@ -234,7 +234,7 @@ describe("CodexVmOAuth", () => {
       });
       expect(f.requests.filter((r) => r.method === "POST")).toHaveLength(1);
       expect(
-        f.fetchOptions.every((init) => init.redirect === "error" && init.credentials === "omit"),
+        f.fetchOptions.every((init) => init.redirect === "manual" && init.credentials === "omit"),
       ).toBe(true);
     }),
   );
@@ -421,6 +421,26 @@ describe("CodexVmOAuth", () => {
       expect(error.reason).toBe("unavailable");
       expect(error.revocationUnconfirmed).toBeUndefined();
       expect(f.requests.some((request) => request.method === "POST")).toBe(false);
+    }),
+  );
+
+  it.effect("asks fetch not to follow redirects and fails on a redirect answer", () =>
+    Effect.gen(function* () {
+      const f = fixture({
+        discovery: () =>
+          Effect.succeed(
+            new Response(null, {
+              status: 302,
+              headers: { location: "https://untrusted.example/discovery" },
+            }),
+          ),
+      });
+      const oauth = yield* f.service;
+      expect((yield* oauth.refresh({ identity, bundle }).pipe(Effect.flip)).reason).toBe(
+        "unavailable",
+      );
+      expect(f.requests.some((request) => request.method === "POST")).toBe(false);
+      expect(f.fetchOptions).toEqual([{ redirect: "manual", credentials: "omit" }]);
     }),
   );
 

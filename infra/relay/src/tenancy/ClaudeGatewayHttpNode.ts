@@ -5,7 +5,7 @@ import { isPrivateNetworkHost } from "@t3tools/shared/hostClassification";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import { ClaudeGatewayHttp, make } from "./ClaudeGatewayHttp.ts";
+import { ClaudeGatewayHttp, makeWith } from "./ClaudeGatewayHttp.ts";
 
 type ResolveAll = (
   hostname: string,
@@ -13,7 +13,10 @@ type ResolveAll = (
   callback: (error: NodeJS.ErrnoException | null, addresses: NodeDns.LookupAddress[]) => void,
 ) => void;
 
-export type PrivateGatewayHosts = ReadonlyMap<string, string>;
+export type PrivateGatewayHosts = ReadonlyMap<
+  string,
+  { readonly address: string; readonly port: string }
+>;
 
 const PRIVATE_HOSTS_SETTING = "RELAY_CLAUDE_GATEWAY_PRIVATE_HOSTS";
 
@@ -23,19 +26,25 @@ const systemResolveAll: ResolveAll = (hostname, options, callback) =>
 const normalizeHost = (hostname: string) => hostname.trim().toLowerCase().replace(/\.$/, "");
 
 export const parsePrivateGatewayHosts = (value: string): PrivateGatewayHosts => {
-  const hosts = new Map<string, string>();
+  const hosts = new Map<string, { address: string; port: string }>();
   for (const entry of value.split(",").map((part) => part.trim())) {
     if (!entry) continue;
-    const [host = "", address = "", ...extra] = entry.split("=").map((part) => part.trim());
+    const [target = "", address = "", ...extra] = entry.split("=").map((part) => part.trim());
+    const [host = "", port = "443", ...rest] = target.split(":");
     const name = normalizeHost(host);
     if (
       extra.length > 0 ||
+      rest.length > 0 ||
       !/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(name) ||
+      !/^[1-9][0-9]{0,4}$/.test(port) ||
+      Number(port) > 65535 ||
       NodeNet.isIP(address) === 0 ||
       hosts.has(name)
     )
-      throw new Error(`${PRIVATE_HOSTS_SETTING} takes host=address pairs; "${entry}" is not one.`);
-    hosts.set(name, address);
+      throw new Error(
+        `${PRIVATE_HOSTS_SETTING} takes host[:port]=address pairs; "${entry}" is not one.`,
+      );
+    hosts.set(name, { address, port: port === "443" ? "" : port });
   }
   return hosts;
 };
@@ -46,7 +55,7 @@ export const makeGuardedLookup =
     privateHosts: PrivateGatewayHosts = new Map(),
   ): NodeNet.LookupFunction =>
   (hostname, options, callback) => {
-    const pinned = privateHosts.get(normalizeHost(hostname));
+    const pinned = privateHosts.get(normalizeHost(hostname))?.address;
     if (pinned) {
       const family = NodeNet.isIP(pinned);
       if (options.all) return callback(null, [{ address: pinned, family }]);
@@ -67,8 +76,12 @@ export const makeGuardedLookup =
     });
   };
 
+export const reachesGateway = (privateHosts: PrivateGatewayHosts) => (url: URL) =>
+  url.protocol === "https:" &&
+  (privateHosts.get(normalizeHost(url.hostname))?.port ?? url.port) === url.port;
+
 export const layerNodeWith = (privateHosts: PrivateGatewayHosts) =>
-  Layer.effect(ClaudeGatewayHttp, make).pipe(
+  Layer.effect(ClaudeGatewayHttp, makeWith(reachesGateway(privateHosts))).pipe(
     Layer.provide(
       NodeHttpClient.layerNodeHttpNoAgent.pipe(
         Layer.provide(

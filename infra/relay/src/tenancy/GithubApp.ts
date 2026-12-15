@@ -34,8 +34,24 @@ const repositoryPermissions = {
   "workflow-publish": { contents: "write", pull_requests: "write" },
   "workflow-read-pr": { contents: "read", pull_requests: "read" },
 } as const;
+const defaultRepositoryPermissions = [
+  {
+    contents: "write",
+    pull_requests: "write",
+    issues: "write",
+    checks: "read",
+    statuses: "read",
+    actions: "read",
+  },
+  { contents: "write", pull_requests: "write" },
+  { contents: "write", pull_requests: "read" },
+  { contents: "write" },
+  { contents: "read" },
+] as const;
 type RepositoryAccess = keyof typeof repositoryPermissions;
-type RepositoryPermissions = (typeof repositoryPermissions)[RepositoryAccess];
+type RepositoryPermissions =
+  | (typeof repositoryPermissions)[RepositoryAccess]
+  | (typeof defaultRepositoryPermissions)[number];
 type RepositoryScope = { readonly installationId: string; readonly canonicalKey: string };
 
 export type GithubWorkflowPublicationTarget =
@@ -684,54 +700,49 @@ export const make = () => {
             cause: "Invalid repository scope",
           });
         }
-        const permissions =
-          input.access === undefined ? undefined : repositoryPermissions[input.access];
-        const app = yield* credentials;
-        const jwt = yield* appJwt({
-          appId: app.appId,
-          privateKeyPem: Redacted.value(app.privateKey),
-        });
-        const body = yield* request({
-          path: `/app/installations/${input.installationId}/access_tokens`,
-          method: "POST",
-          token: jwt,
-          operation: "mint-token",
-          body: {
-            repositories: [repository],
-            ...(permissions === undefined ? {} : { permissions }),
-          },
-          rejectRedirects: permissions !== undefined,
-        });
-        if ((yield* credentials).appId !== app.appId) {
-          return yield* new GithubRequestFailed({
-            operation: "mint-token",
-            cause: "The configured App changed while minting repository access",
+        const mint = Effect.fnUntraced(function* (permissions: RepositoryPermissions) {
+          const app = yield* credentials;
+          const jwt = yield* appJwt({
+            appId: app.appId,
+            privateKeyPem: Redacted.value(app.privateKey),
           });
-        }
-        // A missing or unexpected scope must never become an installation-wide fallback.
-        // Discard decoder diagnostics: the upstream body contains the bearer token.
-        const parsed = yield* decodeRepositoryToken(body).pipe(
-          Effect.mapError(
-            () =>
-              new GithubRequestFailed({
-                operation: "mint-token",
-                cause: "Invalid scoped token response",
-              }),
-          ),
-        );
-        if (
-          parsed.repositories.length !== 1 ||
-          `github.com/${parsed.repositories[0]?.full_name}`.toLowerCase() !==
-            input.canonicalKey.toLowerCase() ||
-          !Number.isFinite(Date.parse(parsed.expires_at)) ||
-          Date.parse(parsed.expires_at) <= (yield* DateTime.now).epochMilliseconds
-        ) {
-          return yield* new GithubRequestFailed({
+          const body = yield* request({
+            path: `/app/installations/${input.installationId}/access_tokens`,
+            method: "POST",
+            token: jwt,
             operation: "mint-token",
-            cause: "Unexpected repository token scope or expiry",
+            body: { repositories: [repository], permissions },
+            rejectRedirects: true,
           });
-        }
-        if (permissions !== undefined) {
+          if ((yield* credentials).appId !== app.appId) {
+            return yield* new GithubRequestFailed({
+              operation: "mint-token",
+              cause: "The configured App changed while minting repository access",
+            });
+          }
+          // A missing or unexpected scope must never become an installation-wide fallback.
+          // Discard decoder diagnostics: the upstream body contains the bearer token.
+          const parsed = yield* decodeRepositoryToken(body).pipe(
+            Effect.mapError(
+              () =>
+                new GithubRequestFailed({
+                  operation: "mint-token",
+                  cause: "Invalid scoped token response",
+                }),
+            ),
+          );
+          if (
+            parsed.repositories.length !== 1 ||
+            `github.com/${parsed.repositories[0]?.full_name}`.toLowerCase() !==
+              input.canonicalKey.toLowerCase() ||
+            !Number.isFinite(Date.parse(parsed.expires_at)) ||
+            Date.parse(parsed.expires_at) <= (yield* DateTime.now).epochMilliseconds
+          ) {
+            return yield* new GithubRequestFailed({
+              operation: "mint-token",
+              cause: "Unexpected repository token scope or expiry",
+            });
+          }
           const granted = parsed.permissions;
           const requested: Readonly<Record<string, string>> = permissions;
           if (!isPermissions(granted))
@@ -754,8 +765,20 @@ export const make = () => {
               ...(missing ? { permissionDenied: true } : {}),
               cause: "Unexpected repository token permissions",
             });
-        }
-        return { token: parsed.token, expiresAt: parsed.expires_at };
+          return { token: parsed.token, expiresAt: parsed.expires_at };
+        });
+        if (input.access !== undefined) return yield* mint(repositoryPermissions[input.access]);
+        const [widest, ...narrower] = defaultRepositoryPermissions;
+        return yield* narrower.reduce(
+          (minted, permissions) =>
+            minted.pipe(
+              Effect.catchIf(
+                (error) => error._tag === "GithubRequestFailed" && error.permissionDenied === true,
+                () => mint(permissions),
+              ),
+            ),
+          mint(widest),
+        );
       }),
 
       resolveRepositoryBranch: Effect.fn("relay.github.resolve_repository_branch")(

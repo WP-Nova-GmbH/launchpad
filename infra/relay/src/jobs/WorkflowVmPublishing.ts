@@ -23,6 +23,7 @@ import {
 } from "../boards/CardVmPublishing.ts";
 import { RelayDb } from "../db.ts";
 import { relayInternalErrorResponse } from "../http/Api.ts";
+import { githubTokenFailure } from "../http/githubTokenErrors.ts";
 import { tenancyNotFound } from "../http/tenancyErrors.ts";
 import { GithubApp } from "../tenancy/GithubApp.ts";
 import { ThreadArtifactObjectStorage } from "../threads/ThreadArtifactObjects.ts";
@@ -671,8 +672,8 @@ export const handleWorkflowVmPublishing = Effect.fn("WorkflowVmPublishing.reques
   },
   Effect.catchTags({
     SqlError: () => relayInternalErrorResponse("persistence_failed"),
-    GithubAppNotConfigured: () => relayInternalErrorResponse("upstream_unavailable"),
-    GithubRequestFailed: () => relayInternalErrorResponse("upstream_unavailable"),
+    GithubAppNotConfigured: githubTokenFailure,
+    GithubRequestFailed: githubTokenFailure,
     WorkflowInvalidError: () => tenancyNotFound("thread_not_found"),
     ThreadNativeCheckpointConflict: () => tenancyNotFound("thread_not_found"),
     SchemaError: () => relayInternalErrorResponse("persistence_failed"),

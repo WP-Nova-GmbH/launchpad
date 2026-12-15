@@ -118,7 +118,7 @@ export function makeOAuthRequest(options: {
                 });
               }).pipe(
                 Effect.provideService(FetchHttpClient.RequestInit, {
-                  redirect: "error",
+                  redirect: "manual",
                   credentials: "omit",
                 }),
                 Effect.match({ onFailure: sanitizeError, onSuccess: (value) => value }),

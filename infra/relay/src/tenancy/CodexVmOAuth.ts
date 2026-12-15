@@ -264,7 +264,7 @@ export const make = Effect.gen(function* () {
       return { status: response.status, text: new TextDecoder().decode(bytes) };
     }).pipe(
       Effect.provideService(FetchHttpClient.RequestInit, {
-        redirect: "error",
+        redirect: "manual",
         credentials: "omit",
       }),
       Effect.mapError((error) =>

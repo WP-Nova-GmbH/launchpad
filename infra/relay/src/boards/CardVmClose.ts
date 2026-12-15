@@ -14,12 +14,10 @@ type RetiredCardVm = {
   readonly live: boolean;
 };
 
-export const admitRetiredCardDeletions = Effect.fnUntraced(function* (
-  sql: PgClient,
-  hostId: string,
-) {
-  yield* releaseClosedCardRebuilds(sql);
-  const candidates = yield* sql<RetiredCardVm>`SELECT t.thread_id AS "threadId",
+const ADMISSION_BATCH = 20;
+
+const retiredCardVms = (sql: PgClient, hostId: string, after: string, limit: number) =>
+  sql<RetiredCardVm>`SELECT t.thread_id AS "threadId",
     t.workflow_job_id AS "jobId",t.organization_id AS "organizationId",
     t.repository_id AS "repositoryId",t.generation,
     EXISTS(SELECT 1 FROM relay_thread_vm_allocations a
@@ -35,32 +33,47 @@ export const admitRetiredCardDeletions = Effect.fnUntraced(function* (
           WHERE a.thread_id=t.thread_id AND a.deleted_at IS NULL)
         OR EXISTS(SELECT 1 FROM relay_thread_vm_backups x JOIN relay_thread_vm_allocations a USING(allocation_id)
           WHERE a.thread_id=t.thread_id AND x.snapshot_id IS NOT NULL AND x.phase<>'retired'))
-    ORDER BY t.thread_id LIMIT 20`;
+      AND t.thread_id > ${after}
+    ORDER BY t.thread_id LIMIT ${limit}`;
+
+export const admitRetiredCardDeletions = Effect.fnUntraced(function* (
+  sql: PgClient,
+  hostId: string,
+) {
+  yield* releaseClosedCardRebuilds(sql);
   const store = makeThreadDeletionStore(sql);
   let admitted = 0;
-  for (const candidate of candidates) {
-    const operationId = yield* (yield* Crypto.Crypto).randomUUIDv4;
-    const began = yield* store
-      .begin({
-        threadId: candidate.threadId,
-        operationId,
-        ownerUserId: null,
-        requesterUserId: CARD_VM_WAKE_ACTOR,
-        generation: candidate.generation,
-        hostId,
-        workflow: {
-          jobId: candidate.jobId,
-          organizationId: candidate.organizationId,
-          repositoryId: candidate.repositoryId,
-        },
-        retiredCard: true,
-        sourceDeleted: !candidate.live,
-      })
-      .pipe(
-        Effect.as(true),
-        Effect.catchTag("ThreadDeletionConflict", () => Effect.succeed(false)),
-      );
-    if (began) admitted += 1;
+  let after = "";
+  while (admitted < ADMISSION_BATCH) {
+    const limit = ADMISSION_BATCH - admitted;
+    const candidates = yield* retiredCardVms(sql, hostId, after, limit);
+    for (const candidate of candidates) {
+      const operationId = yield* (yield* Crypto.Crypto).randomUUIDv4;
+      const began = yield* store
+        .begin({
+          threadId: candidate.threadId,
+          operationId,
+          ownerUserId: null,
+          requesterUserId: CARD_VM_WAKE_ACTOR,
+          generation: candidate.generation,
+          hostId,
+          workflow: {
+            jobId: candidate.jobId,
+            organizationId: candidate.organizationId,
+            repositoryId: candidate.repositoryId,
+          },
+          retiredCard: true,
+          sourceDeleted: !candidate.live,
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.catchTag("ThreadDeletionConflict", () => Effect.succeed(false)),
+        );
+      if (began) admitted += 1;
+    }
+    const last = candidates.at(-1);
+    if (candidates.length < limit || !last) break;
+    after = last.threadId;
   }
   return admitted;
 });

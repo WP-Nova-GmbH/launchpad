@@ -250,7 +250,7 @@ export const makeE2BThreadVmCompute = (
         const response = await transport(`${settings.apiUrl.replace(/\/$/u, "")}/v2/sandboxes`, {
           method: "POST",
           headers: { "X-API-Key": options.apiKey, "Content-Type": "application/json" },
-          redirect: "error",
+          redirect: "manual",
           // Cold boots can use the host's five-minute budget plus recovery time.
           signal: AbortSignal.any([signal, AbortSignal.timeout(420_000)]),
           body: encodeCreate({
@@ -424,7 +424,7 @@ export const makeE2BThreadVmCompute = (
           `${settings.apiUrl.replace(/\/$/u, "")}/sandboxes/${encodeURIComponent(sandboxId)}`,
           {
             headers: { "X-API-Key": options.apiKey },
-            redirect: "error",
+            redirect: "manual",
             signal: AbortSignal.any([signal, AbortSignal.timeout(options.requestTimeoutMs)]),
           },
         );

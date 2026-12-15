@@ -14,7 +14,6 @@ import { RelaySecretBox } from "../auth/SecretBox.ts";
 import { RelayDb } from "../db.ts";
 import { ClaudeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
 import { makeClaudeVmGateways, type ClaudeVmGateways } from "../tenancy/ClaudeVmGateways.ts";
-import { makeThreadVmClaudePassBindings } from "../threads/ThreadVmClaudePassBinding.ts";
 import {
   CLAUDE_VM_GATEWAY_BODY_LIMIT_BYTES,
   CLAUDE_VM_INFERENCE_PREFIX,
@@ -25,13 +24,14 @@ import {
   vmResponseHeaders,
   type GatewayObservation,
 } from "./ClaudeVmGatewayAnswers.ts";
+import { makeClaudeVmPassAccess } from "./ThreadVmClaudePassApi.ts";
 
 const forwardedPaths = new Map([
   [`${CLAUDE_VM_INFERENCE_PREFIX}/v1/messages`, "/v1/messages"],
   [`${CLAUDE_VM_INFERENCE_PREFIX}/v1/messages/count_tokens`, "/v1/messages/count_tokens"],
 ]);
 
-export type ClaudeVmGatewayForwarding = ReturnType<typeof makeThreadVmClaudePassBindings> &
+export type ClaudeVmGatewayForwarding = ReturnType<typeof makeClaudeVmPassAccess> &
   Pick<ClaudeVmGateways, "readForForwarding" | "recordHealth">;
 
 export type ForwardingGateway = NonNullable<
@@ -68,6 +68,8 @@ const forward = Effect.fnUntraced(function* (input: {
   const http = yield* ClaudeGatewayHttp;
   let size = 0;
   let tooLarge = false;
+  let bodyEnded = false;
+  let bodyFailed = false;
   const body = input.request.stream.pipe(
     Stream.mapEffect((chunk) => {
       size += chunk.length;
@@ -75,6 +77,8 @@ const forward = Effect.fnUntraced(function* (input: {
       tooLarge = true;
       return Effect.fail("too_large" as const);
     }),
+    Stream.onEnd(Effect.sync(() => (bodyEnded = true))),
+    Stream.tapError(() => Effect.sync(() => (bodyFailed = true))),
   );
   const outgoing = HttpClientRequest.post(input.url).pipe(
     HttpClientRequest.setHeaders(gatewayRequestHeaders(input.request.headers, input.gateway.token)),
@@ -84,8 +88,12 @@ const forward = Effect.fnUntraced(function* (input: {
     }),
   );
   const startedAt = yield* Clock.currentTimeMillis;
+  let timedOut = false;
   const response = yield* http.forward(outgoing).pipe(
-    Effect.timeoutOrElse({ duration: "10 minutes", orElse: () => Effect.succeed(undefined) }),
+    Effect.timeoutOrElse({
+      duration: "10 minutes",
+      orElse: () => Effect.sync(() => void (timedOut = true)),
+    }),
     Effect.orElseSucceed(() => undefined),
   );
   yield* Effect.annotateCurrentSpan({
@@ -94,7 +102,8 @@ const forward = Effect.fnUntraced(function* (input: {
   });
   if (response === undefined) {
     if (tooLarge) return relayAnswer("too_large");
-    yield* input.recordHealth(observeGatewayResponse({ kind: "network" }));
+    if (!bodyFailed && (bodyEnded || !timedOut))
+      yield* input.recordHealth(observeGatewayResponse({ kind: "network" }));
     return relayAnswer("unreachable");
   }
   yield* input.recordHealth(observeGatewayResponse({ kind: "response", status: response.status }));
@@ -160,7 +169,7 @@ export const claudeVmGatewayProxyRoute = HttpRouter.add(
     const sql = (yield* RelayDb).$client;
     const gateways = makeClaudeVmGateways(sql, yield* RelaySecretBox);
     return yield* proxyClaudeVmInference({
-      isCurrent: makeThreadVmClaudePassBindings(sql).isCurrent,
+      isCurrent: makeClaudeVmPassAccess(sql).isCurrent,
       readForForwarding: gateways.readForForwarding,
       recordHealth: gateways.recordHealth,
     });

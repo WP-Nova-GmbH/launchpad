@@ -259,7 +259,7 @@ layer(ingressTestLayer)("private VM endpoint transport", (it) => {
         expect(inspect?.[1]?.method).toBeUndefined();
         expect(String(mint?.[0])).toBe("http://127.0.0.1:3002/api/t3-connect/mint-credential");
         expect(mint?.[1]?.method).toBe("POST");
-        expect(mint?.[1]?.redirect).toBe("error");
+        expect(mint?.[1]?.redirect).toBe("manual");
         const headers = new Headers(mint?.[1]?.headers);
         expect(headers.get("E2b-Sandbox-Id")).toBe("sandbox");
         expect(headers.get("E2b-Sandbox-Port")).toBe("3773");
@@ -390,7 +390,7 @@ describe("managed private VM transport", () => {
       expect(yield* endpoint.mintCredential("sandbox", identity, "signed-proof")).toEqual(response);
       const [url, request] = transport.mock.calls[0]!;
       expect(String(url)).toBe("https://vm.relay.test/api/t3-connect/mint-credential");
-      expect(request?.redirect).toBe("error");
+      expect(request?.redirect).toBe("manual");
       expect([...new Headers(request?.headers).entries()]).toEqual([
         ["content-type", "application/json"],
       ]);

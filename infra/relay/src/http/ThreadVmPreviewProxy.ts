@@ -283,6 +283,7 @@ const handle = Effect.fn("relay.thread_vm.preview.proxy")(function* (
     )
     .pipe(
       Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+      Effect.provideService(HttpClient.TracerDisabledWhen, () => true),
       Effect.raceFirst(guard),
       Effect.timeout("30 seconds"),
     );

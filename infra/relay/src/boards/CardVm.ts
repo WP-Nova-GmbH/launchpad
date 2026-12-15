@@ -16,7 +16,7 @@ import { CARD_VM_WAKE_ACTOR } from "../threads/WorkflowVmFollowUpState.ts";
 import { attachToCardVm } from "./CardVmAttach.ts";
 import { advanceAttachedCardJob } from "./CardVmAttached.ts";
 import { reserveCardRebuild } from "./CardVmRebuild.ts";
-import { releaseCardAttach } from "./CardVmRecord.ts";
+import { cardVmEstablished, releaseCardAttach } from "./CardVmRecord.ts";
 import { cardThreadId, cardVmPredatesReset, endedCardRebuild } from "./CardVmSql.ts";
 
 class CardVmWaiting extends Schema.TaggedError<CardVmWaiting>()("CardVmWaiting", {}) {}
@@ -91,6 +91,25 @@ const attachStep = (state: AttachState, jobId: string) => {
   if (state.allocationState === "paused") return "wake" as const;
   return state.allocationId ? ("wait" as const) : ("restore" as const);
 };
+
+const cardVmWaitDetail = (state: AttachState, step: ReturnType<typeof attachStep>) => {
+  if (step === "wake" || (step === "wait" && state.wakePending))
+    return "Waking this card's paused workflow VM.";
+  if (step === "restore") return "Restoring this card's saved workflow VM.";
+  if (step === "wait") return "Waiting for this card's workflow VM to become free.";
+  if (step === "gone" && (!state.previousSettled || state.heldByOtherJob))
+    return "Waiting for this card's previous run to finish.";
+  return null;
+};
+
+export const queuedCardVmDetail = Effect.fnUntraced(function* (cardId: string, jobId: string) {
+  const db = yield* Effect.serviceOption(RelayDb);
+  if (Option.isNone(db)) return null;
+  const sql = db.value.$client;
+  if (!(yield* cardVmEstablished(sql, cardId, jobId))) return null;
+  const state = yield* readAttachState(sql, cardId, jobId);
+  return state ? cardVmWaitDetail(state, attachStep(state, jobId)) : null;
+});
 
 const claimWake = Effect.fnUntraced(function* (
   sql: PgClient,

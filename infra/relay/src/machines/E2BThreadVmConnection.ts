@@ -47,7 +47,7 @@ async function inspectThreadVm(
     `${settings.apiUrl.replace(/\/$/u, "")}/sandboxes/${encodeURIComponent(sandboxId)}`,
     {
       headers: { "X-API-Key": Redacted.value(settings.apiKey) },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
     },
   );

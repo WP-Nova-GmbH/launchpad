@@ -254,7 +254,7 @@ const withJiraClient = Effect.fnUntraced(function* <A>(
           return new Response(body, { status: response.status, headers: response.headers });
         }).pipe(
           Effect.provideService(FetchHttpClient.RequestInit, {
-            redirect: "error",
+            redirect: "manual",
             credentials: "omit",
           }),
         ),
@@ -438,7 +438,7 @@ const readIssue = Effect.fnUntraced(function* (input: {
 
 const bounded = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
-    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error", credentials: "omit" }),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual", credentials: "omit" }),
     Effect.timeoutOrElse({ duration: "20 seconds", orElse: () => Effect.fail(unavailable()) }),
   );
 

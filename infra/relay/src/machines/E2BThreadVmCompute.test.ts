@@ -119,7 +119,7 @@ describe("E2B thread VM compute", () => {
       }
       expect(transport).toHaveBeenLastCalledWith("http://127.0.0.1:3000/sandboxes/sandbox-1", {
         headers: { "X-API-Key": "management-key" },
-        redirect: "error",
+        redirect: "manual",
         signal: expect.any(AbortSignal),
       });
       expect(yield* compute.pause("sandbox-1", 0n).pipe(Effect.isFailure)).toBe(true);
@@ -327,7 +327,7 @@ describe("E2B thread VM compute", () => {
             expect.objectContaining({
               method: "POST",
               headers: { "X-API-Key": "management-key", "Content-Type": "application/json" },
-              redirect: "error",
+              redirect: "manual",
               signal: expect.any(AbortSignal),
             }),
           );

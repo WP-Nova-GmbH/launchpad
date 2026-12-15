@@ -75,13 +75,16 @@ describe("makeGuardedLookup", () => {
 });
 
 describe("parsePrivateGatewayHosts", () => {
-  it("reads host=address pairs and refuses anything else", () => {
+  it("reads host[:port]=address pairs and refuses anything else", () => {
     expect([...parsePrivateGatewayHosts("")]).toEqual([]);
     expect([
-      ...parsePrivateGatewayHosts(" Proxy.Example.com=10.0.0.5 , v6.example.com=fd00::1 ,"),
+      ...parsePrivateGatewayHosts(
+        " Proxy.Example.com=10.0.0.5 , v6.example.com:8443=fd00::1 , tls.example.com:443=10.0.0.6,",
+      ),
     ]).toEqual([
-      ["proxy.example.com", "10.0.0.5"],
-      ["v6.example.com", "fd00::1"],
+      ["proxy.example.com", { address: "10.0.0.5", port: "" }],
+      ["v6.example.com", { address: "fd00::1", port: "8443" }],
+      ["tls.example.com", { address: "10.0.0.6", port: "" }],
     ]);
     for (const invalid of [
       "proxy.example.com",
@@ -89,9 +92,12 @@ describe("parsePrivateGatewayHosts", () => {
       "proxy.example.com=10.0.0.5=10.0.0.6",
       "localhost=127.0.0.1",
       "https://proxy.example.com=10.0.0.5",
+      "proxy.example.com:0=10.0.0.5",
+      "proxy.example.com:65536=10.0.0.5",
+      "proxy.example.com:80:81=10.0.0.5",
       "proxy.example.com=10.0.0.5,proxy.example.com=10.0.0.6",
     ])
-      expect(() => parsePrivateGatewayHosts(invalid)).toThrow("host=address");
+      expect(() => parsePrivateGatewayHosts(invalid)).toThrow("host[:port]=address");
   });
 });
 
@@ -128,15 +134,34 @@ describe("ClaudeGatewayHttp on Node", () => {
     }).pipe(Effect.scoped, Effect.provide(layerNode)),
   );
 
-  it.live("connects to the fixed private address of an allowed host", () =>
+  const probePinned = (pin: string, url: string) =>
+    Effect.gen(function* () {
+      const http = yield* ClaudeGatewayHttp;
+      return yield* http.probe(url, "secret");
+    }).pipe(Effect.provide(layerNodeWith(parsePrivateGatewayHosts(pin))));
+
+  it.live("connects to the fixed private address of an allowed host and port", () =>
     Effect.gen(function* () {
       const { server, connections } = yield* countingServer;
-      const http = yield* ClaudeGatewayHttp;
-      yield* http.probe(`https://gateway.example.test:${listeningPort(server)}`, "secret");
+      const port = listeningPort(server);
+      yield* probePinned(
+        `gateway.example.test:${port}=127.0.0.1`,
+        `https://gateway.example.test:${port}`,
+      );
       expect(connections()).toBe(1);
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(layerNodeWith(parsePrivateGatewayHosts("gateway.example.test=127.0.0.1"))),
-    ),
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("refuses an allowed host on another port or without https before opening a socket", () =>
+    Effect.gen(function* () {
+      const { server, connections } = yield* countingServer;
+      const port = listeningPort(server);
+      for (const [pin, url] of [
+        ["gateway.example.test=127.0.0.1", `https://gateway.example.test:${port}`],
+        [`gateway.example.test:${port}=127.0.0.1`, `http://gateway.example.test:${port}`],
+      ] as const)
+        expect(yield* probePinned(pin, url)).toBe("unreachable");
+      expect(connections()).toBe(0);
+    }).pipe(Effect.scoped),
   );
 });

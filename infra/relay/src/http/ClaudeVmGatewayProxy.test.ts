@@ -8,11 +8,13 @@ import type { ClaudeVmGatewayErrorCode } from "@t3tools/contracts/relay";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
 import * as Schema from "effect/Schema";
 import * as HttpServer from "effect/unstable/http/HttpServer";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/unstable/http/FetchHttpClient";
 import * as HttpServerRequest from "effect/unstable/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/unstable/http/HttpServerResponse";
@@ -20,7 +22,7 @@ import { ConnectionError, SqlError } from "effect/unstable/sql/SqlError";
 
 import * as RelayConfiguration from "../Config.ts";
 import { signClaudeVmPass } from "../auth/ClaudeVmPass.ts";
-import { ClaudeGatewayHttp, make as makeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
+import { ClaudeGatewayHttp, makeWith as makeGatewayHttp } from "../tenancy/ClaudeGatewayHttp.ts";
 import { CLAUDE_VM_INFERENCE_PREFIX } from "./ClaudeVmGatewayAnswers.ts";
 import {
   proxyClaudeVmInference,
@@ -50,7 +52,10 @@ const layer = Layer.mergeAll(
     }),
   ),
   NodeCryptoLayer.layer,
-  Layer.effect(ClaudeGatewayHttp, makeGatewayHttp).pipe(Layer.provide(FetchHttpClient.layer)),
+  Layer.effect(
+    ClaudeGatewayHttp,
+    makeGatewayHttp(() => true),
+  ).pipe(Layer.provide(FetchHttpClient.layer)),
 );
 const claims = {
   organizationId: "org",
@@ -380,6 +385,41 @@ describe("Claude gateway proxy answers", () => {
         expect((yield* errorOf(response)).error.type).toBe("api_error");
       }
       expect(f.writes).toEqual([[1, "unreachable"]]);
+    }).pipe(Effect.scoped, Effect.provide(layer)),
+  );
+
+  it.effect("does not count a VM's broken or stalled request body against the gateway", () =>
+    Effect.gen(function* () {
+      const arrived = yield* Deferred.make<void>();
+      const server = Context.get(
+        yield* Layer.build(NodeHttpServer.layerTest),
+        HttpServer.HttpServer,
+      );
+      yield* server.serve(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(arrived, undefined);
+          yield* (yield* HttpServerRequest.HttpServerRequest).text;
+          return HttpServerResponse.text("{}");
+        }),
+      );
+      if (server.address._tag === "UnixPathAddress") return yield* Effect.die("Expected TCP");
+      const f = forwarding([connected(`http://127.0.0.1:${server.address.port}/gateway`)]);
+      const partial = (end: (controller: ReadableStreamDefaultController<Uint8Array>) => void) =>
+        new ReadableStream<Uint8Array>({
+          start: (controller) => {
+            controller.enqueue(new TextEncoder().encode('{"model":'));
+            end(controller);
+          },
+        });
+      const broken = partial((controller) => controller.error(new Error("VM aborted")));
+      expect((yield* send(f.store, { body: broken })).status).toBe(502);
+      const stalled = yield* send(f.store, { body: partial(() => undefined) }).pipe(
+        Effect.forkChild,
+      );
+      yield* Deferred.await(arrived);
+      yield* TestClock.adjust("10 minutes");
+      expect((yield* Fiber.join(stalled)).status).toBe(502);
+      expect(f.writes).toEqual([]);
     }).pipe(Effect.scoped, Effect.provide(layer)),
   );
 

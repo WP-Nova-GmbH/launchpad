@@ -51,7 +51,7 @@ import { makeThreadVmResetStore } from "../threads/ThreadVmResetStore.ts";
 import { makeThreadVmBackupRecoveryStore } from "../threads/ThreadVmBackupRecoveryStore.ts";
 import { makeThreadVmAllocationStore } from "../threads/ThreadVmAllocationStore.ts";
 import { ThreadVmRuntimeConfiguration } from "../threads/ThreadVmRuntime.ts";
-import { relayInternalErrorResponse } from "./Api.ts";
+import { appendRelayCredentialResponseHeaders, relayInternalErrorResponse } from "./Api.ts";
 import { withPrivateThreadAccess } from "./privateThreadAccess.ts";
 import { tenancyNotFound, tenancyConflict } from "./tenancyErrors.ts";
 
@@ -334,7 +334,9 @@ export const threadVmsApi = HttpApiBuilder.group(RelayApi, "threadVms", (handler
       ),
     )
     .handle("openPreview", ({ params, payload }) =>
-      openThreadVmPreview(params.threadId, payload.port),
+      appendRelayCredentialResponseHeaders.pipe(
+        Effect.andThen(openThreadVmPreview(params.threadId, payload.port)),
+      ),
     )
     .handle("permanentlyDelete", ({ params, payload }) =>
       permanentlyDeleteThread(params.threadId, payload),

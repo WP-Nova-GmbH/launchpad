@@ -433,6 +433,70 @@ describe.skipIf(!databaseUrl)("workflow run configuration (Postgres)", () => {
       );
     }
 
+    it.effect("names the workflow VM setup step that failed", () =>
+      Effect.gen(function* () {
+        const f = yield* fixture();
+        const run = yield* f.queue();
+        yield* run.accept;
+        const { jobId } = run.identity;
+        const threadId = `workflow:${jobId}`;
+        yield* f.sql`UPDATE relay_workflow_jobs SET record=record || ${f.sql.json({
+          runtime: { kind: "vm", threadId },
+          vmAdmission: { codexConnectionId: "codex", hasSecrets: false },
+          startAttempted: false,
+        })} WHERE job_id=${jobId}`;
+        yield* makeThreadPlacementStore(f.sql).prepareWorkflow({
+          ...f.scope,
+          threadId,
+          workflowJobId: jobId,
+          operationId: jobId,
+        });
+        yield* f.sql`INSERT INTO relay_thread_vm_allocations
+          (allocation_id,thread_id,organization_id,resource_kind,template_id,state,runtime_protocol)
+          VALUES (${jobId},${threadId},${f.scope.organizationId},'organization_workflow','template','deleting','native-v1')`;
+        yield* f.sql`INSERT INTO relay_thread_vm_provisions
+          (allocation_id,operation_id,generation,phase,workflow_snapshot)
+          VALUES (${jobId},${jobId},1,'created',${f.sql.json({ templateBuildId: "build" })})`;
+        yield* f.sql`INSERT INTO relay_thread_vm_setups(allocation_id,canonical_key,branch,revision,phase,error_code)
+          VALUES (${jobId},'github.com/test/repo','main',${"a".repeat(40)},'failed','unsupported_git_dependencies')`;
+        yield* makeThreadVmCapacityStore(f.sql).configure(jobId, 1);
+        yield* f.sql`INSERT INTO relay_thread_vm_capacity
+          (operation_id,allocation_id,host_id,kind,state)
+          VALUES (${jobId},${jobId},${jobId},'create','started')`;
+        const unsupported =
+          "The repository uses Git submodules or Git LFS, which workflow VMs cannot check out.";
+        yield* Effect.gen(function* () {
+          const store = yield* Workflows;
+          const advance = Effect.gen(function* () {
+            const row = yield* store.claim(jobId);
+            if (!row?.leaseUntil) return yield* Effect.die("Expected a workflow lease");
+            return yield* advanceWorkflowVmPreparation(row, row.leaseUntil).pipe(
+              Effect.ensuring(store.release(jobId, row.leaseUntil).pipe(Effect.orDie)),
+            );
+          });
+          expect(yield* advance).toMatchObject({
+            status: "preparing",
+            detail: `${unsupported} Cleaning up the workflow VM.`,
+          });
+          yield* f.sql`UPDATE relay_thread_vm_allocations SET state='deleted',deleted_at=clock_timestamp()
+            WHERE allocation_id=${jobId}`;
+          yield* f.sql`UPDATE relay_thread_vm_capacity SET state='released' WHERE operation_id=${jobId}`;
+          expect(yield* advance).toMatchObject({
+            status: "failed",
+            detail: `${unsupported} Start a new run to try again.`,
+          });
+        }).pipe(
+          Effect.provideService(ThreadVmRuntimeConfiguration, { settings: undefined }),
+          Effect.provide(
+            Layer.mergeAll(workflows, EffectNodeCrypto.layer).pipe(
+              Layer.provideMerge(RelayTransactions.layer),
+              Layer.provideMerge(Layer.effect(RelayDb, PgDrizzle.makeWithDefaults())),
+            ),
+          ),
+        );
+      }),
+    );
+
     it.effect("keeps the first snapshot across rotation, removal and replay", () =>
       Effect.gen(function* () {
         const f = yield* fixture();
