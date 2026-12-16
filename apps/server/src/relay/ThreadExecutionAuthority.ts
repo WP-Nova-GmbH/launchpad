@@ -216,10 +216,13 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
       },
     ),
   };
-  const inboxError = (threadId: string) =>
+  const inboxError = (threadId: string, error?: unknown) =>
     new ThreadCommandSyncError({
       threadId,
       detail: "Relay command delivery is waiting for acknowledgement.",
+      ...(isRelayTenancyNotFoundError(error) && error.reason === "thread_not_found"
+        ? { unknownToRelay: true as const }
+        : {}),
     });
   const authorizeFollowUp = Effect.fnUntraced(
     function* (owner: ThreadHistoryOwner, userId: string) {
@@ -263,7 +266,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
         });
       }).pipe(
         Effect.timeout("15 seconds"),
-        Effect.mapError(() => inboxError(owner.threadId)),
+        Effect.mapError((error) => inboxError(owner.threadId, error)),
       );
     }),
     acknowledge: Effect.fn("ThreadExecutionAuthority.acknowledgeCommand")(
@@ -284,7 +287,7 @@ export const makeThreadExecutionAuthority = Effect.gen(function* () {
           });
         }).pipe(
           Effect.timeout("15 seconds"),
-          Effect.mapError(() => inboxError(owner.threadId)),
+          Effect.mapError((error) => inboxError(owner.threadId, error)),
         );
       },
     ),

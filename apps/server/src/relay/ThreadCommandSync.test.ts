@@ -21,6 +21,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/unstable/sql/SqlClient";
+import * as TestClock from "effect/testing/TestClock";
 import { ServerConfig } from "../config.ts";
 import { normalizeDispatchCommand } from "../orchestration/Normalizer.ts";
 import { OrganizationSkillDelivery } from "./OrganizationSkillDelivery.ts";
@@ -641,6 +642,39 @@ describe("portable relay inbox delivery", () => {
         yield* f.make().synchronize(threadId);
         assert.equal(f.normalizations(), 1);
         assert.isTrue([...f.work.values()].every(Boolean));
+      }).pipe(Effect.provide(testLayer)),
+  );
+  it.effect(
+    "pauses polling a thread the relay no longer knows, but not after a transient failure",
+    () =>
+      Effect.gen(function* () {
+        const f = yield* fixture;
+        let polls = 0;
+        const failing = (unknownToRelay: boolean) =>
+          f.make({
+            next: () =>
+              Effect.suspend(() => {
+                polls++;
+                return Effect.fail(
+                  new ThreadCommandSyncError({
+                    threadId,
+                    detail: "refused",
+                    ...(unknownToRelay ? { unknownToRelay: true as const } : {}),
+                  }),
+                );
+              }),
+          });
+        const transient = failing(false);
+        yield* Effect.flip(transient.synchronize(threadId));
+        yield* Effect.flip(transient.synchronize(threadId));
+        assert.equal(polls, 2);
+        const unknown = failing(true);
+        yield* Effect.flip(unknown.synchronize(threadId));
+        yield* unknown.synchronize(threadId);
+        assert.equal(polls, 3);
+        yield* TestClock.adjust("5 minutes");
+        yield* Effect.flip(unknown.synchronize(threadId));
+        assert.equal(polls, 4);
       }).pipe(Effect.provide(testLayer)),
   );
   it.effect("rejects a saved follow-up delivery after role revocation and advances the inbox", () =>

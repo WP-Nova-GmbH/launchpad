@@ -105,6 +105,21 @@ describe("thread execution authority transport", () => {
     }),
   );
 
+  it.effect("marks a command poll for a thread the relay no longer knows", () =>
+    Effect.gen(function* () {
+      const poll = (status: number, body: unknown) =>
+        uploadAuthority(
+          HttpClient.make((request) =>
+            Effect.succeed(HttpClientResponse.fromWeb(request, Response.json(body, { status }))),
+          ),
+        ).pipe(Effect.flatMap((authority) => Effect.flip(authority.commands.next(work))));
+      const refused = { _tag: "RelayTenancyNotFoundError", code: "tenancy_not_found" };
+      const unknown = yield* poll(404, { ...refused, reason: "thread_not_found", traceId: "t" });
+      assert.isTrue(unknown.unknownToRelay);
+      assert.isUndefined((yield* poll(503, { private: "detail" })).unknownToRelay);
+    }),
+  );
+
   it.effect("retries a structured unavailable admission and a transport failure", () =>
     Effect.gen(function* () {
       const unavailable = yield* uploadAuthority(

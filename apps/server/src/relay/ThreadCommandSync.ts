@@ -9,6 +9,7 @@ import {
   type OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 import { RelayThreadInboxEntry, RelayThreadPersistedReceipt } from "@t3tools/contracts/relay";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -25,8 +26,16 @@ import { OrganizationSkillDelivery } from "./OrganizationSkillDelivery.ts";
 
 export class ThreadCommandSyncError extends Schema.TaggedError<ThreadCommandSyncError>()(
   "ThreadCommandSyncError",
-  { threadId: Schema.String, detail: Schema.String },
+  {
+    threadId: Schema.String,
+    detail: Schema.String,
+    unknownToRelay: Schema.optionalKey(Schema.Literal(true)),
+  },
 ) {}
+const isCommandSyncError = Schema.is(ThreadCommandSyncError);
+const isUnknownToRelay = (error: unknown) =>
+  isCommandSyncError(error) && error.unknownToRelay === true;
+const UNKNOWN_THREAD_PAUSE_MS = 5 * 60_000;
 export interface ThreadCommandTransport {
   readonly authorizeFollowUp?: (
     owner: ThreadHistoryOwner,
@@ -329,7 +338,21 @@ export function makeThreadCommandSync(
     yield* sql`UPDATE thread_relay_command_deliveries SET settled = 1 WHERE command_id = ${delivery.commandId}`;
     return true;
   });
+  const pausedUntil = new Map<string, number>();
   const synchronize = (threadId: string) =>
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      if ((pausedUntil.get(threadId) ?? 0) > now) return;
+      pausedUntil.delete(threadId);
+      yield* deliverAll(threadId).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (isUnknownToRelay(error)) pausedUntil.set(threadId, now + UNKNOWN_THREAD_PAUSE_MS);
+          }),
+        ),
+      );
+    });
+  const deliverAll = (threadId: string) =>
     Effect.suspend(() => {
       const lock = locks.get(threadId) ?? { semaphore: Semaphore.makeUnsafe(1), users: 0 };
       locks.set(threadId, lock);
