@@ -227,6 +227,47 @@ it.effect("explains a refused VM provider when the destination reports ready", (
   }),
 );
 
+it.effect("asks for a retry when the relay refuses the published thread copy", () =>
+  Effect.gen(function* () {
+    const transport = makeThreadMoveTransport(
+      () =>
+        makeExecutorRelayApiClient({
+          url: owner.relayUrl,
+          issuer: owner.relayUrl,
+          environmentCredential: "current-token",
+        }),
+      () => Effect.die("No artifact upload"),
+    );
+    const respond = (reason: "thread_checkpoint_conflict" | "thread_placement_changed") =>
+      transport.publish(owner, file.artifactId).pipe(
+        Effect.flip,
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  new RelayTenancyConflictError({
+                    code: "tenancy_conflict",
+                    reason,
+                    traceId: "publish-test",
+                  }),
+                  { status: 409 },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    const refused = yield* respond("thread_checkpoint_conflict");
+    expect(refused.requiresRetry).toBe(true);
+    expect(refused.detail).toContain("Trace publish-test");
+    const moved = yield* respond("thread_placement_changed");
+    expect(moved.requiresRetry).toBeUndefined();
+  }),
+);
+
 it.effect("advertises receiver formats on the existing authenticated move poll", () =>
   Effect.gen(function* () {
     const transport = makeThreadMoveTransport(

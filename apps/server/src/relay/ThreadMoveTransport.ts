@@ -34,6 +34,11 @@ const describeReadyRejection = (error: unknown) =>
     : isConflict(error) && error.reason === "thread_vm_provider_unsupported"
       ? "Private VMs run only the default Codex or Claude provider. Cancel this move to keep using this thread here."
       : undefined;
+const describePublishRejection = (error: unknown) =>
+  isConflict(error) &&
+  (error.reason === "thread_checkpoint_conflict" || error.reason === "thread_artifact_conflict")
+    ? `Launchpad refused this thread’s saved copy. Retry the move, or cancel it to keep using the thread here. Trace ${error.traceId}.`
+    : undefined;
 
 export function describeThreadMoveAdmissionRejection(error: unknown): string | undefined {
   if (isNotFound(error)) {
@@ -78,6 +83,14 @@ export function makeThreadMoveTransport<E, R>(
       threadId,
       detail: "The move is waiting for confirmation. The source is kept.",
     });
+  const reject =
+    (threadId: string, describeRejection?: (error: unknown) => string | undefined) =>
+    (error: unknown) => {
+      const detail = describeRejection?.(error);
+      return detail === undefined
+        ? fail(threadId)
+        : new ThreadMoveError({ threadId, detail, requiresRetry: true });
+    };
   const request = <A, E1>(
     owner: ThreadMoveOwner,
     action: (client: RelayClient, params: Parameters) => Effect.Effect<A, E1>,
@@ -92,12 +105,7 @@ export function makeThreadMoveTransport<E, R>(
       });
     }).pipe(
       Effect.timeout("15 seconds"),
-      Effect.mapError((error) => {
-        const detail = describeRejection?.(error);
-        return detail === undefined
-          ? fail(owner.threadId)
-          : new ThreadMoveError({ threadId: owner.threadId, detail, requiresRetry: true });
-      }),
+      Effect.mapError(reject(owner.threadId, describeRejection)),
     );
   const getMove = (owner: ThreadMoveOwner, client: RelayClient, params: Parameters) =>
     client.threadMoves.get({
@@ -266,7 +274,7 @@ export function makeThreadMoveTransport<E, R>(
         });
       }).pipe(
         Effect.timeout("55 minutes"),
-        Effect.mapError(() => fail(owner.threadId)),
+        Effect.mapError(reject(owner.threadId, describePublishRejection)),
       ),
     artifact: (owner: ThreadMoveOwner, artifactId: string) =>
       request(owner, (client, params) =>
