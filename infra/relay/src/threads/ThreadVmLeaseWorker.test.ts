@@ -168,6 +168,38 @@ describe.skipIf(!process.env.LAUNCHPAD_VM_TEST_DATABASE_URL)(
         ),
       );
 
+      for (const lookup of ["missing", "unreachable"] as const)
+        it.effect(
+          `${lookup === "missing" ? "releases" : "keeps"} a running personal VM E2B reports ${lookup}`,
+          () =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const f = yield* fixture();
+                const failure = new ThreadVmComputeError({ operation: "lease", message: "gone" });
+                const worker = makeThreadVmLeaseWorker(
+                  f.sql,
+                  () => Effect.fail(failure),
+                  f.hostId,
+                  { inspect: () => (lookup === "missing" ? Effect.succeed(null) : failure) },
+                );
+                expect(yield* worker.runOne()).toBe(true);
+                const [row] = yield* f.sql<{
+                  state: string;
+                  lost: string | null;
+                  capacity: string;
+                }>`SELECT a.state,a.deletion_stop_receipt->>'kind' AS lost,
+                    (SELECT c.state FROM relay_thread_vm_capacity c WHERE c.allocation_id=a.allocation_id
+                      ORDER BY c.position DESC LIMIT 1) AS capacity
+                  FROM relay_thread_vm_allocations a WHERE a.allocation_id=${f.input.allocationId}`;
+                expect(row).toEqual(
+                  lookup === "missing"
+                    ? { state: "paused", lost: "native-personal-source-lost", capacity: "released" }
+                    : { state: "running", lost: null, capacity: "started" },
+                );
+              }),
+            ),
+        );
+
       for (const errorCode of [null, "enrollment_unconfirmed"] as const)
         it.effect(
           `${errorCode ? "lets" : "keeps"} a personal VM ${errorCode ? "lapse when" : "alive while"} enrollment ${errorCode ? "keeps failing" : "is still pending"}`,

@@ -12,6 +12,7 @@ import {
   workflowVmNativePauseCheckpoint,
 } from "./ThreadVmResumeStore.ts";
 import { wakeQueuedThreadVm } from "./ThreadVmWakeAdmission.ts";
+import { clearThreadVmIdleDeadline } from "./ThreadVmPolicy.ts";
 import { wakeWorkflows } from "../jobs/WorkflowWake.ts";
 import type { MissingWorkflowVmSourceReconciler } from "./ThreadVmFinalSaveStore.ts";
 import type { LinearWorkflowConfiguration } from "../Config.ts";
@@ -51,6 +52,41 @@ const personalEnrollmentFailed = (sql: PgClient) => sql`COALESCE(a.resource_kind
   AND p.create_started_at <= clock_timestamp() - interval '30 minutes'
   AND NOT EXISTS (SELECT 1 FROM relay_thread_vm_enrollments e
     WHERE e.allocation_id=a.allocation_id AND e.installed_at IS NOT NULL), false)`;
+
+const releaseLostPersonalVm = (sql: PgClient, row: LeaseCandidate, hostId: string) =>
+  sql.withTransaction(
+    Effect.gen(function* () {
+      yield* sql`SELECT thread_id FROM relay_thread_placements WHERE thread_id=${row.threadId} FOR UPDATE`;
+      const [allocation] = yield* sql`SELECT a.allocation_id FROM relay_thread_vm_allocations a
+        JOIN relay_thread_placements t USING(thread_id)
+        WHERE a.allocation_id=${row.allocationId} AND a.compute_ref=${row.computeRef}
+          AND a.resource_kind='personal' AND a.state='running' AND a.deleted_at IS NULL
+          AND t.generation=${row.generation} AND t.operation_id IS NULL
+          AND NOT EXISTS(SELECT 1 FROM relay_thread_vm_pauses x
+            WHERE x.allocation_id=a.allocation_id AND x.phase IN ('pending','sealed'))
+        FOR UPDATE OF a`;
+      if (!allocation) return;
+      const [capacity] = yield* sql`UPDATE relay_thread_vm_capacity SET state='released'
+        WHERE operation_id=${row.capacityOperationId} AND allocation_id=${row.allocationId}
+          AND host_id=${hostId} AND compute_ref=${row.computeRef} AND state='started'
+        RETURNING operation_id`;
+      if (!capacity) return;
+      const receipt = {
+        kind: "native-personal-source-lost",
+        operationId: row.capacityOperationId,
+        allocationId: row.allocationId,
+        computeRef: row.computeRef,
+        sourceOperationId: row.operationId,
+        generation: row.generation,
+        confirmedAbsent: true,
+      };
+      yield* sql`UPDATE relay_thread_vm_allocations SET state='paused',native_paused_generation=NULL,
+        sealed_traffic_access_token=NULL,deletion_stop_receipt=${sql.json(receipt)}
+        WHERE allocation_id=${row.allocationId}`;
+      yield* sql`UPDATE relay_thread_vm_activity SET revision=revision+1,activity='unknown',observed_at=NULL,
+        idle_since=NULL,${clearThreadVmIdleDeadline(sql)} WHERE allocation_id=${row.allocationId}`;
+    }),
+  );
 
 /** Renew running allocations and observe native-paused workflow VMs without waking them. */
 export function makeThreadVmLeaseWorker(
@@ -241,6 +277,8 @@ export function makeThreadVmLeaseWorker(
                 yield* wakeQueuedThreadVm(sql, row.threadId);
             }),
           );
+        else if (sandbox === null && row.resourceKind === "personal")
+          yield* releaseLostPersonalVm(sql, row, hostId);
       }
     }
     if (renewed)
