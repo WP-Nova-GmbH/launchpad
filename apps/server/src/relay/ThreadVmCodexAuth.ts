@@ -1,5 +1,10 @@
-import { ProviderInstanceId, ProviderSetupError } from "@t3tools/contracts";
+import {
+  ProviderInstanceId,
+  ProviderSetupError,
+  ServerProviderAccountAuthError,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
 import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 import * as Exit from "effect/Exit";
@@ -13,6 +18,7 @@ import { ProviderAuthService } from "../provider/Services/ProviderAuthService.ts
 import { ProviderInstanceRegistry } from "../provider/Services/ProviderInstanceRegistry.ts";
 import type { ProviderInstance } from "../provider/ProviderDriver.ts";
 
+const isAccountAuthError = Schema.is(ServerProviderAccountAuthError);
 const ansi = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, "gu");
 /** The transfer version pins the CLI. Keep native terminal text out of the relay;
  * advertise only its OpenAI device page and bounded one-time code. */
@@ -69,11 +75,16 @@ export const makeThreadVmCodexAuth = Effect.fn("ThreadVmCodexAuth.make")(functio
             }),
           ),
           Effect.mapError(
-            () =>
+            (error) =>
               new ProviderSetupError({
                 instanceId,
                 operation: "start",
-                detail: "Codex sign-in failed. Start again.",
+                detail:
+                  isAccountAuthError(error) && error.reason === "command_unavailable"
+                    ? "Codex is not available in this VM. Start again."
+                    : isAccountAuthError(error) && error.exitCode !== undefined
+                      ? `Codex sign-in stopped with exit code ${error.exitCode}. Start again.`
+                      : "Codex sign-in failed. Start again.",
               }),
           ),
         );

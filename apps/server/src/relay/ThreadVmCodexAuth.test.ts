@@ -412,6 +412,7 @@ describe("VM-only structured native Codex sign-in", () => {
               instanceId,
               reason: "command_failed",
               detail: "private-token-must-not-leak",
+              exitCode: 1,
             }),
           ),
           logout: Effect.void,
@@ -425,7 +426,7 @@ describe("VM-only structured native Codex sign-in", () => {
         Effect.map(Option.getOrThrow),
       );
       expect(encode(failed)).not.toContain("private-token-must-not-leak");
-      expect(failed.message).toBe("Codex sign-in failed. Start again.");
+      expect(failed.message).toBe("Codex sign-in stopped with exit code 1. Start again.");
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
