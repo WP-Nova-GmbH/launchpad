@@ -1,5 +1,8 @@
 //! What a Launchpad server, its apps and the relay say to each other.
 //!
+//! This page is about messages between an app and a server. How the apps of one organization keep
+//! their settings in sync is in [`organization`].
+//!
 //! The relay brings an app and a server together when the server has no open ports. Both dial
 //! out to the relay and keep a WebSocket open:
 //!
@@ -27,6 +30,7 @@
 
 mod frame;
 mod identity;
+pub mod organization;
 
 use std::time::Duration;
 
@@ -117,6 +121,8 @@ pub enum CloseReason {
     Malformed = 4007,
     /// To either: the payload was larger than [`MAX_PAYLOAD`].
     TooLarge = 4008,
+    /// To an app that syncs settings: its sign-in was checked too long ago. Connect again.
+    Expired = 4009,
 }
 
 impl CloseReason {
@@ -135,6 +141,7 @@ impl CloseReason {
             Self::Silent,
             Self::Malformed,
             Self::TooLarge,
+            Self::Expired,
         ]
         .into_iter()
         .find(|reason| reason.code() == code)
@@ -174,13 +181,13 @@ mod tests {
 
     #[test]
     fn close_codes_lead_back_to_their_reason() {
-        for code in 4000..=4008 {
+        for code in 4000..=4009 {
             assert_eq!(
                 CloseReason::from_code(code).map(CloseReason::code),
                 Some(code)
             );
         }
         assert_eq!(CloseReason::from_code(1000), None);
-        assert_eq!(CloseReason::from_code(4009), None);
+        assert_eq!(CloseReason::from_code(4010), None);
     }
 }

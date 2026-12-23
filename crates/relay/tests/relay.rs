@@ -15,9 +15,14 @@ use std::time::Duration;
 use common::{App, Server, challenge, get, key, knock, launchpad, new_address, relay, sign};
 use relay_protocol::{
     CloseReason, MAX_APPS, MAX_PAYLOAD, MAX_QUEUED, MAX_WAITING, MAX_WAITING_PAYLOAD, PING, PONG,
-    Role, ToRelay, ToServer,
+    Role, ToRelay, ToServer, organization::SIGN_IN_PATH,
 };
 use tokio::time::sleep;
+
+#[tokio::test]
+async fn a_relay_without_clerk_says_so() {
+    assert_eq!(get(SIGN_IN_PATH).await, 404);
+}
 
 #[tokio::test]
 async fn an_app_and_a_server_talk_to_each_other() {

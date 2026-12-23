@@ -1,15 +1,9 @@
 use std::{
-    fs,
-    io::{Read, Write},
-    net::{TcpListener, TcpStream as StdTcpStream},
-    os::unix::process::CommandExt,
-    process::{Child, Command, Stdio},
     sync::{
         LazyLock,
         atomic::{AtomicU32, Ordering},
     },
-    thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -17,6 +11,7 @@ use relay_protocol::{
     CHALLENGE_PATH, CloseReason, ConnectionId, LaunchpadId, PING, PONG, Role, SigningKey, ToRelay,
     ToServer, authorize,
 };
+use relay_testing::Relay;
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -25,71 +20,19 @@ use tokio_tungstenite::{
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
-pub struct Relay {
-    pub host: String,
-    /// Closes when the tests end, however they end, and that stops the relay.
-    _process: Child,
-}
-
 /// The relay that all tests share.
 pub fn relay() -> &'static Relay {
-    static RELAY: LazyLock<Relay> = LazyLock::new(|| {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("there is a free port")
-            .port();
-        let host = format!("127.0.0.1:{port}");
-        // Nothing from earlier runs, which may have been of another version.
-        let state = concat!(env!("CARGO_TARGET_TMPDIR"), "/relay-state");
-        let _ = fs::remove_dir_all(state);
-        let process = Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "npx --yes wrangler@4.177.0 dev --ip 127.0.0.1 --port {port} --inspector-port 0 \
-                 --persist-to '{state}' \
-                 --show-interactive-dev-session=false & read -r _; kill 0"
-            ))
-            .env("WRANGLER_HIDE_BANNER", "true")
-            .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .process_group(0)
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("wrangler starts");
-        let relay = Relay {
-            host,
-            _process: process,
-        };
-        let started = Instant::now();
-        // The first build downloads and compiles everything.
-        while http(&relay.host, "/").is_none_or(|(status, _)| status != 200) {
-            assert!(started.elapsed() < Duration::from_secs(600), "no relay");
-            thread::sleep(Duration::from_millis(200));
-        }
-        relay
-    });
+    static RELAY: LazyLock<Relay> =
+        LazyLock::new(|| Relay::start(concat!(env!("CARGO_TARGET_TMPDIR"), "/relay"), &[]));
     &RELAY
 }
 
-fn http(host: &str, path: &str) -> Option<(u16, String)> {
-    let mut stream = StdTcpStream::connect(host).ok()?;
-    stream.set_read_timeout(Some(PATIENCE)).ok()?;
-    write!(
-        stream,
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
-    )
-    .ok()?;
-    let mut response = String::new();
-    stream.read_to_string(&mut response).ok()?;
-    let (head, body) = response.split_once("\r\n\r\n")?;
-    Some((head.split(' ').nth(1)?.parse().ok()?, body.to_owned()))
-}
-
 pub async fn get(path: &str) -> u16 {
-    http(&relay().host, path).expect("the relay answers").0
+    relay().get(path).expect("the relay answers").0
 }
 
 pub async fn challenge() -> u64 {
-    let (_, body) = http(&relay().host, CHALLENGE_PATH).expect("the relay answers");
+    let (_, body) = relay().get(CHALLENGE_PATH).expect("the relay answers");
     body.lines()
         .find_map(|line| line.parse().ok().filter(|&number| number > 1_000_000))
         .expect("the relay sends a challenge")

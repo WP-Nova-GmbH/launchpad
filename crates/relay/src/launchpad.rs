@@ -1,20 +1,18 @@
-use std::time::Duration;
-
-use js_sys::{Date, Function, Reflect};
 use relay_protocol::{
     CloseReason, ConnectionId, MAX_APPS, MAX_PAYLOAD, MAX_QUEUED, MAX_WAITING, MAX_WAITING_PAYLOAD,
-    PING, PING_INTERVAL, PONG, Role, SILENCE_LIMIT, ToRelay, ToServer, WAITING_LIMIT,
-    answered_challenge,
+    PING, PING_INTERVAL, PONG, Role, ToRelay, ToServer, WAITING_LIMIT, answered_challenge,
 };
 use serde::{Deserialize, Serialize};
-use wasm_bindgen::JsValue;
 use worker::{
     DurableObject, Env, Error, Headers, Request, Response, Result, State, WebSocket,
     WebSocketIncomingMessage, WebSocketPair, durable_object,
     worker_sys::WebSocketRequestResponsePair,
 };
 
-use crate::Caller;
+use crate::{
+    Caller,
+    socket::{self, is_over, is_silent, now, queued},
+};
 
 /// Where the apps and the server of one Launchpad meet.
 ///
@@ -296,7 +294,7 @@ impl Launchpad {
             self.end(app, CloseReason::Offline);
             return;
         };
-        if self.is_silent(&server.socket, server.heard) {
+        if is_silent(&self.state, &server.socket, server.heard) {
             // This ends the app's connection, too.
             self.end(&server.socket, CloseReason::Silent);
         } else if !self.has_room(&server.socket, payload, limit) {
@@ -309,10 +307,6 @@ impl Launchpad {
     /// Whether a payload can be sent without filling up our memory. The fuller it is, the less can
     /// wait for one receiver, so there is always something left for those that keep up.
     fn has_room(&self, receiver: &WebSocket, payload: &[u8], limit: usize) -> bool {
-        let queued = |socket: &WebSocket| {
-            let socket: &worker::web_sys::WebSocket = socket.as_ref();
-            socket.buffered_amount() as usize
-        };
         let sockets = self.state.get_websockets();
         let waiting = sockets.iter().map(queued).sum();
         let free = MAX_QUEUED_IN_ALL.saturating_sub(waiting);
@@ -362,17 +356,13 @@ impl Launchpad {
                     self.end(&socket, CloseReason::NotAccepted);
                 }
                 Link::Server { heard, .. } | Link::App { heard, .. }
-                    if self.is_silent(&socket, heard) =>
+                    if is_silent(&self.state, &socket, heard) =>
                 {
                     self.end(&socket, CloseReason::Silent);
                 }
                 _ => {}
             }
         }
-    }
-
-    fn is_silent(&self, socket: &WebSocket, heard: u64) -> bool {
-        is_over(heard, SILENCE_LIMIT) && is_over(self.last_ping(socket), SILENCE_LIMIT)
     }
 
     fn server(&self) -> Option<Server> {
@@ -402,18 +392,6 @@ impl Launchpad {
             }
         }
     }
-
-    /// When Cloudflare last answered a ping on this socket, or 0. The `worker` crate has no
-    /// function for this yet.
-    fn last_ping(&self, socket: &WebSocket) -> u64 {
-        let state: &JsValue = self.state.as_raw().as_ref();
-        Reflect::get(state, &"getWebSocketAutoResponseTimestamp".into())
-            .map(Function::from)
-            .and_then(|function| function.call1(state, socket.as_ref()))
-            .ok()
-            .filter(|time| !time.is_null())
-            .map_or(0, |time| Date::from(time).get_time() as u64)
-    }
 }
 
 fn link(socket: &WebSocket) -> Link {
@@ -433,15 +411,7 @@ fn send(server: &WebSocket, message: ToServer) -> Result<()> {
 }
 
 fn close(socket: &WebSocket, reason: CloseReason) {
-    // Both fail only if the socket is already closed.
+    // Fails only if the socket is already closed.
     let _ = attach(socket, &Link::Closed);
-    let _ = socket.close(Some(reason.code()), Some(format!("{reason:?}")));
-}
-
-fn now() -> u64 {
-    worker::Date::now().as_millis()
-}
-
-fn is_over(since: u64, limit: Duration) -> bool {
-    u128::from(now().saturating_sub(since)) > limit.as_millis()
+    socket::close(socket, reason);
 }

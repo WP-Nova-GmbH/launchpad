@@ -29,9 +29,9 @@ Launchpad is self-hosted. You install it on your own machine or server, connect 
 
 | You run | We run |
 | --- | --- |
-| Launchpad itself, the agents, the previews and the database | A relay on Cloudflare that connects the phone and desktop apps to your Launchpad |
+| Launchpad itself, the agents, the previews and the database | A relay on Cloudflare that connects the phone and desktop apps to your Launchpad and keeps their settings in sync. People sign in with Clerk |
 
-Your code, stories, keys and test data stay with you, apart from what your agents send to their model provider. The relay only makes the connection.
+Your code, stories, keys and test data stay with you, apart from what your agents send to their model provider. The relay stores only what you configure in the apps, such as the names of your projects, so that it is the same on all your devices.
 
 ## What we hold to
 

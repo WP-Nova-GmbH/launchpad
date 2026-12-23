@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/relay", "crates/relay-protocol"]
+members = ["crates/relay", "crates/relay-protocol", "crates/relay-testing"]
 
 [workspace.package]
 edition = "2024"
@@ -16,8 +16,14 @@ expect_used = "warn"
 panic = "warn"
 indexing_slicing = "warn"
 
-# The relay is the only release build so far, and Cloudflare loads it on demand.
+# Cloudflare loads the relay on demand, and people download the app, so both should be small.
 [profile.release]
 lto = true
 codegen-units = 1
 opt-level = "s"
+
+# Making the key of the stand-in for Clerk takes minutes without this.
+[profile.dev.package]
+crypto-bigint = { opt-level = 3 }
+crypto-primes = { opt-level = 3 }
+rsa = { opt-level = 3 }

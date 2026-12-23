@@ -9,16 +9,20 @@ publish.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
 relay-protocol = { path = "../relay-protocol" }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # The code that `#[durable_object]` writes needs it here by name.
 wasm-bindgen = "0.2"
 worker = "0.9"
 
 [dev-dependencies]
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+relay-testing = { path = "../relay-testing" }
 tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
 tokio-tungstenite = "0.30"
 

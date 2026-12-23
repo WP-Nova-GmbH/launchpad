@@ -9,10 +9,22 @@
     "watch_dir": ["src", "../relay-protocol/src"]
   },
   "durable_objects": {
-    "bindings": [{ "name": "LAUNCHPADS", "class_name": "Launchpad" }]
+    "bindings": [
+      { "name": "HOMES", "class_name": "Home" },
+      { "name": "LAUNCHPADS", "class_name": "Launchpad" },
+      { "name": "ORGANIZATIONS", "class_name": "Organization" }
+    ]
   },
   "exports": {
-    "Launchpad": { "type": "durable-object", "storage": "sqlite" }
+    "Home": { "type": "durable-object", "storage": "sqlite" },
+    "Launchpad": { "type": "durable-object", "storage": "sqlite" },
+    "Organization": { "type": "durable-object", "storage": "sqlite" }
+  },
+  // Where people sign in. README.md says what to put here and where the secret key goes.
+  "vars": {
+    "CLERK_ISSUER": "",
+    "CLERK_CLIENT_ID": "",
+    "CLERK_API": "https://api.clerk.com/v1"
   },
   // New connections a minute. Cloudflare counts them roughly, and for each of its locations apart.
   "ratelimits": [
