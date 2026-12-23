@@ -1,0 +1,26 @@
+{
+  "name": "launchpad-relay",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-01",
+  "send_metrics": false,
+  "build": {
+    // Installed into target/ so that the version is fixed and nothing on the machine changes.
+    "command": "cargo install --quiet --locked --root ../../target/tools worker-build@0.9.0 && ../../target/tools/bin/worker-build --release",
+    "watch_dir": ["src", "../relay-protocol/src"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "LAUNCHPADS", "class_name": "Launchpad" }]
+  },
+  "exports": {
+    "Launchpad": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "ratelimits": [
+    // New connections per caller and minute.
+    { "name": "CONNECTIONS", "namespace_id": "1", "simple": { "limit": 120, "period": 60 } }
+  ],
+  "observability": {
+    "enabled": true,
+    // They would record which address connects to which Launchpad.
+    "logs": { "invocation_logs": false }
+  }
+}

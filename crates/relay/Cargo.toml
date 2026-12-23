@@ -1,0 +1,26 @@
+[package]
+name = "relay"
+version = "0.1.0"
+description = "Brings Launchpad apps and servers together, on Cloudflare Workers"
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+js-sys = "0.3"
+relay-protocol = { path = "../relay-protocol" }
+serde = { version = "1", features = ["derive"] }
+# The code that `#[durable_object]` writes needs it here by name.
+wasm-bindgen = "0.2"
+worker = "0.9"
+
+[dev-dependencies]
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "time"] }
+tokio-tungstenite = "0.30"
+
+[lints]
+workspace = true
