@@ -253,7 +253,7 @@ Write the way you would tell a colleague.
 - **Decision row:** ring, title, one line of state. It opens in place with everything needed to decide, and has one main button. After you decide, the row stays for a moment with "Undo".
 - **Buttons:** one ink button per decision. Everything else is secondary or plain text.
 - **Ring:** 20px, one segment per criterion, coloured by who has to act. Always with the same fact in words next to it.
-- **Preview:** the real running app in a frame, never a screenshot when it can be live.
+- **Preview:** the real running app in a frame, never a screenshot when it can be live. It only appears when the change can be seen. Otherwise the row shows what was checked, and there is no "Try it" button.
 - **Workflow:** a plain column from top to bottom. The part that repeats sits in one shaded group with one return arrow. It is not a free canvas.
 - **Session:** the conversation with an agent. Tool output is folded into one line, such as "Changed 2 files and ran the sign-in tests".
 - **Segmented control:** for two to four choices that are always visible.
