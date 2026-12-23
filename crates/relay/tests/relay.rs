@@ -12,10 +12,10 @@ mod common;
 
 use std::time::Duration;
 
-use common::{App, Server, challenge, get, key, knock, launchpad, new_address, relay};
+use common::{App, Server, challenge, get, key, knock, launchpad, new_address, relay, sign};
 use relay_protocol::{
     CloseReason, MAX_APPS, MAX_PAYLOAD, MAX_QUEUED, MAX_WAITING, MAX_WAITING_PAYLOAD, PING, PONG,
-    Role, ToRelay, ToServer, authorize,
+    Role, ToRelay, ToServer,
 };
 use tokio::time::sleep;
 
@@ -108,10 +108,10 @@ async fn nobody_else_can_pose_as_the_server() {
     let (host, now) = (relay().host.as_str(), challenge().await);
     for wrong in [
         String::new(),
-        authorize(&key(9), host, now),
-        authorize(&key(8), "relay.example", now),
-        authorize(&key(8), host, now - 61_000),
-        authorize(&key(8), host, now + 120_000),
+        sign(&key(9), host, now),
+        sign(&key(8), "relay.example", now),
+        sign(&key(8), host, now - 61_000),
+        sign(&key(8), host, now + 120_000),
     ] {
         let status = knock(Role::Server, &key(8), &new_address(), &wrong).await;
         assert_eq!(status, 401, "{wrong}");
@@ -121,6 +121,60 @@ async fn nobody_else_can_pose_as_the_server() {
     let id = server.accept_app().await;
     app.send(b"still here").await;
     server.expect(ToServer::Message(id, b"still here")).await;
+}
+
+#[tokio::test]
+async fn a_late_or_copied_login_does_not_push_out_the_server() {
+    let earlier = sign(&key(27), &relay().host, challenge().await - 1000);
+    let mut server = Server::connect(&key(27)).await;
+    let status = knock(Role::Server, &key(27), &new_address(), &earlier).await;
+    assert_eq!(status, 409);
+    server.expect_alive().await;
+
+    let copied = sign(&key(27), &relay().host, challenge().await + 1000);
+    let mut newer = Server::connect_with(&key(27), &copied).await;
+    server.expect_close(CloseReason::Replaced).await;
+    let status = knock(Role::Server, &key(27), &new_address(), &copied).await;
+    assert_eq!(status, 409);
+    newer.expect_alive().await;
+}
+
+#[tokio::test]
+async fn one_network_cannot_take_all_the_room() {
+    let mut server = Server::connect(&key(28)).await;
+    let mut neighbors = Vec::new();
+    // From different parts of the network, to stay below the limit per minute.
+    for number in 0..128 {
+        let address = format!("2001:db8:3:{number:x}::1");
+        let app = App::connect_from(&key(28), &address).await;
+        neighbors.push((app, server.accept_app().await));
+    }
+    let mut one_more = App::connect_from(&key(28), "2001:db8:3:ff::1").await;
+    one_more.expect_close(CloseReason::Full).await;
+
+    let _app = App::connect(&key(28)).await;
+    server.accept_app().await;
+}
+
+#[tokio::test]
+async fn strangers_leave_room_on_the_way_to_a_slow_server() {
+    let mut server = Server::connect(&key(29)).await;
+    let mut accepted = App::connect(&key(29)).await;
+    let id = server.accept_app().await;
+    server.expect_caught_up(&mut accepted, id).await;
+
+    // The server does not read for now. All that the strangers may send is 20 MiB.
+    let mut strangers = Vec::new();
+    for _ in 0..320 {
+        let mut stranger = App::connect(&key(29)).await;
+        stranger.send(&vec![1; MAX_WAITING_PAYLOAD]).await;
+        strangers.push(stranger);
+    }
+    let payload = vec![2; MAX_PAYLOAD];
+    accepted.send(&payload).await;
+    server
+        .expect_among_others(ToServer::Message(id, &payload))
+        .await;
 }
 
 #[tokio::test]
@@ -286,6 +340,8 @@ async fn one_launchpad_takes_a_limited_number_of_apps() {
         let app = App::connect(&key(16)).await;
         apps.push((app, server.accept_app().await));
     }
+    let (app, id) = &mut apps[0];
+    server.expect_caught_up(app, *id).await;
     App::connect(&key(16))
         .await
         .expect_close(CloseReason::Full)
@@ -390,15 +446,18 @@ async fn other_requests_are_refused() {
     assert_eq!(get(&app).await, 426);
 }
 
+// Connections are counted by the minute. These tests make more than twice as many as are allowed,
+// because they may run into the next minute.
+
 #[tokio::test]
 async fn one_caller_cannot_connect_without_end() {
     // The first 64 bits are what counts for IPv6.
     let mut refused = 0;
-    for number in 0..150 {
+    for number in 0..241 {
         let address = format!("2001:db8:1:1::{number:x}");
         refused += u32::from(knock(Role::App, &key(21), &address, "").await == 429);
     }
-    assert!(refused > 0, "none of 150 connections were refused");
+    assert!(refused > 0, "none of 241 connections were refused");
     let neighbor = "2001:db8:1:2::1";
     assert_eq!(knock(Role::App, &key(21), neighbor, "").await, 101);
 }
@@ -406,9 +465,20 @@ async fn one_caller_cannot_connect_without_end() {
 #[tokio::test]
 async fn one_network_cannot_connect_without_end() {
     let mut refused = 0;
-    for number in 0..1300 {
+    for number in 0..2401 {
         let address = format!("2001:db8:2:{number:x}::1");
         refused += u32::from(knock(Role::App, &key(26), &address, "").await == 429);
     }
-    assert!(refused > 0, "none of 1300 connections were refused");
+    assert!(refused > 0, "none of 2401 connections were refused");
+}
+
+#[tokio::test]
+async fn a_refused_caller_does_not_use_up_its_networks_share() {
+    let mut refused = 0;
+    for _ in 0..2401 {
+        refused += u32::from(knock(Role::App, &key(30), "2001:db8:4:1::1", "").await == 429);
+    }
+    assert!(refused > 2000, "only {refused} were refused");
+    let neighbor = "2001:db8:4:2::1";
+    assert_eq!(knock(Role::App, &key(30), neighbor, "").await, 101);
 }

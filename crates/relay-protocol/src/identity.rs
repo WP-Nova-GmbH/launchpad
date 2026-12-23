@@ -20,16 +20,39 @@ pub struct LaunchpadId(VerifyingKey);
 #[error("this is not a Launchpad ID")]
 pub struct InvalidLaunchpadId;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the relay's clock and this machine's are more than a day apart")]
+pub struct ImplausibleChallenge;
+
 /// What a server puts in the `Authorization` header to connect.
 ///
 /// `host` is the relay's address as the server dials it, with the port if it is not the usual one.
 /// `challenge` is what the relay just answered at [`CHALLENGE_PATH`](crate::CHALLENGE_PATH): the
-/// time on its clock, in milliseconds since 1970. A server never has to know the right time
-/// itself.
-pub fn authorize(key: &SigningKey, host: &str, challenge: u64) -> String {
+/// time on its clock, in milliseconds since 1970. `now` is the same on the server's own clock,
+/// which can be hours off. It only keeps someone who poses as the relay from collecting signatures
+/// for later.
+pub fn authorize(
+    key: &SigningKey,
+    host: &str,
+    challenge: u64,
+    now: u64,
+) -> Result<String, ImplausibleChallenge> {
+    if now.abs_diff(challenge) > 24 * 60 * 60 * 1000 {
+        return Err(ImplausibleChallenge);
+    }
     let signature = key.sign(&statement(&LaunchpadId::from(key), host, challenge));
     let signature = BASE32_NOPAD_NOCASE.encode(&signature.to_bytes());
-    format!("Launchpad {challenge}.{signature}")
+    Ok(format!("Launchpad {challenge}.{signature}"))
+}
+
+/// The challenge that an `Authorization` header answers. Says nothing about whether it is genuine.
+pub fn answered_challenge(authorization: &str) -> Option<u64> {
+    Some(parts(authorization)?.0)
+}
+
+fn parts(authorization: &str) -> Option<(u64, &str)> {
+    let (challenge, signature) = authorization.strip_prefix("Launchpad ")?.split_once('.')?;
+    Some((challenge.parse().ok()?, signature))
 }
 
 /// Naming the relay keeps one relay from using a server's signature to pose as it on another.
@@ -49,8 +72,8 @@ impl LaunchpadId {
     }
 
     fn check(&self, authorization: &str, host: &str, now: u64) -> Option<()> {
-        let (challenge, signature) = authorization.strip_prefix("Launchpad ")?.split_once('.')?;
-        let challenge = challenge.parse().ok()?;
+        let (challenge, signature) = parts(authorization)?;
+
         // In both directions, because the relay's machines do not agree to the millisecond.
         if u128::from(now.abs_diff(challenge)) > CHALLENGE_LIFETIME.as_millis() {
             return None;
@@ -117,6 +140,10 @@ mod tests {
         SigningKey::from_bytes(&[seed; 32])
     }
 
+    fn sign(seed: u8, host: &str) -> String {
+        authorize(&key(seed), host, NOW, NOW).expect("the challenge is plausible")
+    }
+
     #[test]
     fn an_id_reads_back_the_same() {
         let id = LaunchpadId::from(&key(1));
@@ -148,28 +175,43 @@ mod tests {
     #[test]
     fn a_server_can_prove_itself() {
         let id = LaunchpadId::from(&key(1));
-        let authorization = authorize(&key(1), HOST, NOW);
+        let authorization = sign(1, HOST);
+        assert_eq!(answered_challenge(&authorization), Some(NOW));
         for now in [NOW - 60_000, NOW, NOW + 60_000] {
             assert!(id.authorized(&authorization, HOST, now));
         }
         // However the address was typed.
-        assert!(id.authorized(&authorize(&key(1), "Relay.Example", NOW), HOST, NOW));
+        assert!(id.authorized(&sign(1, "Relay.Example"), HOST, NOW));
     }
 
     #[test]
     fn nothing_else_proves_a_server() {
         let id = LaunchpadId::from(&key(1));
-        let authorization = authorize(&key(1), HOST, NOW);
+        let authorization = sign(1, HOST);
 
         assert!(!id.authorized(&authorization, "other.example", NOW));
         assert!(!id.authorized(&authorization, HOST, NOW + 60_001));
         assert!(!id.authorized(&authorization, HOST, NOW - 60_001));
-        assert!(!id.authorized(&authorize(&key(2), HOST, NOW), HOST, NOW));
+        assert!(!id.authorized(&sign(2, HOST), HOST, NOW));
         assert!(!LaunchpadId::from(&key(2)).authorized(&authorization, HOST, NOW));
 
         let later = authorization.replace(&NOW.to_string(), &(NOW + 1).to_string());
         for wrong in ["", "Launchpad ", "Launchpad 1.", "Bearer 1.a", &later] {
             assert!(!id.authorized(wrong, HOST, NOW), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_server_does_not_sign_for_another_day() {
+        let day = 24 * 60 * 60 * 1000;
+        for challenge in [NOW - day, NOW + day] {
+            assert!(authorize(&key(1), HOST, challenge, NOW).is_ok());
+        }
+        for challenge in [0, NOW - day - 1, NOW + day + 1, u64::MAX] {
+            assert_eq!(
+                authorize(&key(1), HOST, challenge, NOW),
+                Err(ImplausibleChallenge)
+            );
         }
     }
 }

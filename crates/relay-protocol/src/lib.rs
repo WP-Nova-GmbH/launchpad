@@ -10,8 +10,9 @@
 //! - **An app** connects to [`Role::App`]'s path. Every binary message it sends or receives is a
 //!   payload, with nothing added.
 //!
-//! Both sides send the text message [`PING`] every [`PING_INTERVAL`] and get [`PONG`] back. Text
-//! messages are used for nothing else.
+//! Both sides send the text message [`PING`] every [`PING_INTERVAL`] and get [`PONG`] back. It
+//! comes from the relay and does not mean that the other side is there. Text messages are used for
+//! nothing else.
 //!
 //! The relay leaves three things to the server and the apps:
 //!
@@ -21,8 +22,8 @@
 //! - **Secrecy.** The relay passes payloads on as they are, so app and server have to encrypt what
 //!   they send each other.
 //! - **Pace.** An app that takes in messages more slowly than the server sends them, or the other
-//!   way round, loses its connection once more than [`MAX_QUEUED`] is waiting. Wait for the other
-//!   side to confirm before sending more than a megabyte or two.
+//!   way round, loses its connection once about [`MAX_QUEUED`] is waiting, or less if much is
+//!   waiting for others. Wait for the other side to confirm before sending more than a megabyte.
 
 mod frame;
 mod identity;
@@ -30,7 +31,10 @@ mod identity;
 use std::time::Duration;
 
 pub use frame::{ConnectionId, FrameError, ToRelay, ToServer};
-pub use identity::{InvalidLaunchpadId, LaunchpadId, SigningKey, authorize};
+pub use identity::{
+    ImplausibleChallenge, InvalidLaunchpadId, LaunchpadId, SigningKey, answered_challenge,
+    authorize,
+};
 
 /// Where a server gets the challenge it has to sign.
 pub const CHALLENGE_PATH: &str = "/v1/challenge";
@@ -48,14 +52,15 @@ pub const SILENCE_LIMIT: Duration = Duration::from_secs(90);
 
 /// The largest payload in one message. Send anything larger in pieces.
 pub const MAX_PAYLOAD: usize = 1024 * 1024;
-/// How much can wait for a receiver that is slower than the sender.
+/// How much can wait for a receiver that is slower than the sender. All apps share this on the way
+/// to their server.
 pub const MAX_QUEUED: usize = 4 * 1024 * 1024;
 
 /// How many accepted apps a Launchpad can have connected.
 pub const MAX_APPS: usize = 256;
 /// How many apps can wait to be accepted. After that, each new one takes the place of the oldest.
 pub const MAX_WAITING: usize = 64;
-/// How long an app can wait to be accepted.
+/// How long an app can wait to be accepted. After that, it is gone as soon as another connects.
 pub const WAITING_LIMIT: Duration = Duration::from_secs(30);
 /// How much an app can send before it is accepted. Each message counts as 1 KiB or more.
 pub const MAX_WAITING_PAYLOAD: usize = 64 * 1024;
@@ -101,7 +106,7 @@ pub enum CloseReason {
     NotAccepted = 4002,
     /// To an app: too many apps are connected. Try again later.
     Full = 4003,
-    /// To an app: more than [`MAX_QUEUED`] was waiting, for it or from it.
+    /// To an app: too much was waiting, for it or for the server. See [`MAX_QUEUED`].
     TooFast = 4004,
     /// To a server: another server connected with the same key. Do not reconnect by yourself, or
     /// the two will keep pushing each other out.

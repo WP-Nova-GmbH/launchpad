@@ -25,7 +25,19 @@ async fn fetch(request: Request, env: Env, _context: Context) -> Result<Response
     if !header("Upgrade")?.eq_ignore_ascii_case("websocket") {
         return Response::error("Connect with a WebSocket", 426);
     }
-    if !is_within_limits(&env, header("CF-Connecting-IP")?).await? {
+    let caller = Caller::of(&request)?;
+    // In this order, so that a caller who is refused does not use up what its neighbors have left.
+    if !env
+        .rate_limiter("CALLERS")?
+        .limit(caller.address)
+        .await?
+        .success
+        || !env
+            .rate_limiter("NETWORKS")?
+            .limit(caller.network)
+            .await?
+            .success
+    {
         return Response::error("Too many connections, try again in a minute", 429);
     }
     if role == Role::Server
@@ -48,25 +60,28 @@ async fn fetch(request: Request, env: Env, _context: Context) -> Result<Response
     }
 }
 
-/// Counts a connection for its caller. One IPv6 customer has at least a /64 to connect from and
-/// often a /48, so both are counted.
-async fn is_within_limits(env: &Env, address: String) -> Result<bool> {
-    let (caller, network) = match address.parse() {
-        Ok(IpAddr::V6(address)) => {
-            let bits = address.to_bits();
-            (
-                format!("{:x}", bits >> 64),
-                Some(format!("{:x}", bits >> 80)),
-            )
-        }
-        _ => (address, None),
-    };
-    if let Some(network) = network
-        && !env.rate_limiter("NETWORKS")?.limit(network).await?.success
-    {
-        return Ok(false);
+/// Who a connection counts for. One IPv6 customer has at least a /64 to connect from and often a
+/// /48, so there are limits for both. For IPv4 they are the same.
+struct Caller {
+    address: String,
+    network: String,
+}
+
+impl Caller {
+    fn of(request: &Request) -> Result<Self> {
+        let address = request.headers().get("CF-Connecting-IP")?;
+        let address = address.unwrap_or_default();
+        Ok(match address.parse() {
+            Ok(IpAddr::V6(address)) => Self {
+                address: format!("{:x}", address.to_bits() >> 64),
+                network: format!("{:x}", address.to_bits() >> 80),
+            },
+            _ => Self {
+                network: address.clone(),
+                address,
+            },
+        })
     }
-    Ok(env.rate_limiter("CALLERS")?.limit(caller).await?.success)
 }
 
 /// Turns an app away with a reason. As an HTTP status it would not reach an app in a web view.

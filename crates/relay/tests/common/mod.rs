@@ -1,4 +1,5 @@
 use std::{
+    fs,
     io::{Read, Write},
     net::{TcpListener, TcpStream as StdTcpStream},
     os::unix::process::CommandExt,
@@ -8,7 +9,7 @@ use std::{
         atomic::{AtomicU32, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use futures_util::{SinkExt, StreamExt};
@@ -38,10 +39,14 @@ pub fn relay() -> &'static Relay {
             .expect("there is a free port")
             .port();
         let host = format!("127.0.0.1:{port}");
+        // Nothing from earlier runs, which may have been of another version.
+        let state = concat!(env!("CARGO_TARGET_TMPDIR"), "/relay-state");
+        let _ = fs::remove_dir_all(state);
         let process = Command::new("sh")
             .arg("-c")
             .arg(format!(
                 "npx --yes wrangler@4.177.0 dev --ip 127.0.0.1 --port {port} --inspector-port 0 \
+                 --persist-to '{state}' \
                  --show-interactive-dev-session=false & read -r _; kill 0"
             ))
             .env("WRANGLER_HIDE_BANNER", "true")
@@ -90,6 +95,14 @@ pub async fn challenge() -> u64 {
         .expect("the relay sends a challenge")
 }
 
+pub fn sign(key: &SigningKey, host: &str, challenge: u64) -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("it is after 1970");
+    let now = u64::try_from(now.as_millis()).expect("it fits for a long time");
+    authorize(key, host, challenge, now).expect("the challenge is plausible")
+}
+
 /// Every test has its own Launchpad.
 pub fn key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -129,8 +142,8 @@ pub fn new_address() -> String {
 struct Socket(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Socket {
-    async fn connect(role: Role, key: &SigningKey, authorization: &str) -> Self {
-        let request = request(role, key, &new_address(), authorization);
+    async fn connect(role: Role, key: &SigningKey, address: &str, authorization: &str) -> Self {
+        let request = request(role, key, address, authorization);
         let (socket, _) = connect_async(request).await.expect("the relay connects");
         Self(socket)
     }
@@ -165,8 +178,12 @@ pub struct Server(Socket);
 
 impl Server {
     pub async fn connect(key: &SigningKey) -> Self {
-        let authorization = authorize(key, &relay().host, challenge().await);
-        Self(Socket::connect(Role::Server, key, &authorization).await)
+        let authorization = sign(key, &relay().host, challenge().await);
+        Self::connect_with(key, &authorization).await
+    }
+
+    pub async fn connect_with(key: &SigningKey, authorization: &str) -> Self {
+        Self(Socket::connect(Role::Server, key, &new_address(), authorization).await)
     }
 
     async fn next(&mut self) -> Option<Vec<u8>> {
@@ -209,6 +226,21 @@ impl Server {
         id
     }
 
+    /// Waits until the relay has worked through everything sent so far.
+    pub async fn expect_caught_up(&mut self, app: &mut App, id: ConnectionId) {
+        self.send(ToRelay::Message(id, b"caught up")).await;
+        app.expect(b"caught up").await;
+    }
+
+    pub async fn expect_among_others(&mut self, message: ToServer<'_>) {
+        loop {
+            let got = self.next().await.expect("a relay message");
+            if ToServer::decode(&got) == Ok(message) {
+                return;
+            }
+        }
+    }
+
     /// Checks that the connection is open and that nothing else had arrived on it.
     pub async fn expect_alive(&mut self) {
         self.0.send(Message::text(PING)).await;
@@ -224,7 +256,11 @@ pub struct App(Socket);
 
 impl App {
     pub async fn connect(key: &SigningKey) -> Self {
-        Self(Socket::connect(Role::App, key, "").await)
+        Self::connect_from(key, &new_address()).await
+    }
+
+    pub async fn connect_from(key: &SigningKey, address: &str) -> Self {
+        Self(Socket::connect(Role::App, key, address, "").await)
     }
 
     pub async fn send(&mut self, payload: &[u8]) {

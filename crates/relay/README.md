@@ -27,6 +27,8 @@ In this folder, signed in to the Cloudflare account it should run in:
 npx wrangler@4.177.0 deploy
 ```
 
+So far the relay has run in the local runtime only. After the first deploy, check that an app that stops reading is cut off after a few megabytes: this relies on `bufferedAmount`, which works locally but is not explained in Cloudflare's documentation.
+
 A new version cuts all connections for a moment. Servers and apps have to connect again by themselves.
 
 ## Limits
@@ -35,10 +37,10 @@ Anyone who runs a Launchpad can use the relay, so it guards itself:
 
 | What | Limit |
 | --- | --- |
-| New connections | About 120 a minute for one address, 1,200 for one IPv6 network |
-| Accepted apps on one Launchpad | 256 |
+| New connections | About 120 a minute for one address and 1,200 for one IPv6 network, in each Cloudflare location |
+| Accepted apps on one Launchpad | 256, and 128 from one network |
 | One message | 1 MiB |
-| Waiting for a slow receiver | 4 MiB, then the app is cut off |
-| An app its server has not accepted | 30 seconds and 64 KiB |
+| Waiting for a slow receiver | 4 MiB, less when many are slow. Then the app is cut off |
+| An app its server has not accepted | 64 KiB. After 30 seconds, it is gone as soon as another connects |
 
 There is no limit on how many messages a connection can send, and Cloudflare charges for them. It can cap what Durable Objects may cost, but once that cap is reached the relay takes no new connections until you raise it or the next bill starts. So set an alert well below the cap.
