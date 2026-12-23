@@ -52,7 +52,7 @@ This takes an instance of your own. In the [Clerk Dashboard](https://dashboard.c
 npx wrangler@4.177.0 secret put CLERK_SECRET_KEY
 ```
 
-So far, signing in has been tested with a stand-in for Clerk only ([relay-testing](../relay-testing/src/lib.rs)).
+The tests use a stand-in for Clerk ([relay-testing](../relay-testing/src/lib.rs)), so after changes to signing in, also try it with a real instance.
 
 ## Put it on Cloudflare
 
