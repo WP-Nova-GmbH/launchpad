@@ -21,7 +21,22 @@ npx wrangler@4.177.0 dev
 
 ## Set up signing in
 
-People sign in with [Clerk](https://clerk.com). Without this, the relay still connects apps and servers, but nobody can sign in. In the [Clerk Dashboard](https://dashboard.clerk.com), start with a development instance:
+People sign in with [Clerk](https://clerk.com). Without this, the relay still connects apps and servers, but nobody can sign in.
+
+### On your computer
+
+```sh
+cargo run -p clerk-setup
+```
+
+This needs no account at Clerk. It makes a temporary instance there, switches on what the relay needs, and writes the settings into the file `.dev.vars` in this folder, which has a secret key in it. Git ignores it.
+
+- To start again with a new instance and no people in it, delete `.dev.vars`, run it again and restart the relay. Clerk allows only a few new instances in a short time.
+- To keep the instance, open the link in `.dev.vars` and sign in to Clerk.
+
+### On Cloudflare
+
+This takes an instance of your own. In the [Clerk Dashboard](https://dashboard.clerk.com):
 
 1. **Organization settings**: select **Enable Organizations**, then **Membership optional**. The relay makes the organization itself. With **Membership required**, Clerk would ask people for one before they get to the app.
 2. **OAuth applications**, **Settings** tab: under **Access token format**, select **JWT access tokens**. This counts for all OAuth applications of the instance, so check first whether another one needs the other format.
@@ -31,15 +46,7 @@ People sign in with [Clerk](https://clerk.com). Without this, the relay still co
    - Turn on **Public**, and leave the consent screen on
 4. Copy its **Client ID**. The secret key of the instance is on the **API keys** page, and the issuer is the **Frontend API URL** there.
 
-To try it on your computer, put all three into the file `.dev.vars` in this folder. Git ignores it.
-
-```sh
-CLERK_ISSUER=https://your-instance.clerk.accounts.dev
-CLERK_CLIENT_ID=your-client-id
-CLERK_SECRET_KEY=your-secret-key
-```
-
-For the relay on Cloudflare, `CLERK_ISSUER` and `CLERK_CLIENT_ID` belong in `wrangler.jsonc`. They are not secret. The key is, so it never goes into a file there. This asks for it:
+`CLERK_ISSUER` and `CLERK_CLIENT_ID` belong in `wrangler.jsonc`. They are not secret. The key is, so it never goes into a file there. This asks for it:
 
 ```sh
 npx wrangler@4.177.0 secret put CLERK_SECRET_KEY

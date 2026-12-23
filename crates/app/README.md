@@ -6,7 +6,19 @@ The screens are here. Signing in and syncing are in [client](../client/src/lib.r
 
 ## Run it
 
-You need Rust, and on Linux the [libraries for Dioxus](https://dioxuslabs.com/learn/0.7/getting_started/). Start the [relay](../relay/README.md) first, with signing in set up. Then:
+You need Rust, and on Linux the [libraries for Dioxus](https://dioxuslabs.com/learn/0.7/getting_started/). Set up signing in once, which needs no account:
+
+```sh
+cargo run -p clerk-setup
+```
+
+Start the relay in `crates/relay`, and leave it running:
+
+```sh
+npx wrangler@4.177.0 dev
+```
+
+Then start the app:
 
 ```sh
 cargo run -p app
