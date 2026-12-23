@@ -51,7 +51,7 @@ Your code, stories, keys and test data stay with you, apart from what your agent
 - **Not a coding agent.** It runs the ones we already like, such as Claude Code and Codex, side by side.
 - **Not a replacement for Linear.** Teams that plan in Linear keep doing that.
 - **Not a chat window.** Talking to an agent is there when you need it, but the story is what you follow.
-- **Not built from zero.** We reuse existing building blocks wherever they fit and build what is missing.
+- **Not a wrapper around someone else's engine.** We build our own, in Rust, from good existing libraries. How it fits together is in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## The way there
 
@@ -67,8 +67,7 @@ Your code, stories, keys and test data stay with you, apart from what your agent
 
 - Do preview links go through our relay, or does everyone bring their own address?
 - Which project gets previews first?
-- Which engine runs the agents? Its licence has to let other people run it too.
-- Under which licence do other people get Launchpad?
+- Under which licence do other people get Launchpad? Every library we use has to allow it.
 - Can shared workers use personal Claude and ChatGPT subscriptions, or do they need API keys?
 - Which choices always go to a person, whatever the agents think?
 - Which proposals from the spec do we accept? Points 5 and 9 above, and part of point 1, rest on them (P1, P3, P4 and P7).
