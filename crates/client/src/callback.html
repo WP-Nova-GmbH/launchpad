@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="color-scheme" content="light dark" />
+    <title>{title} – Launchpad</title>
+    <style>
+      body {
+        display: grid;
+        min-height: 100vh;
+        margin: 0;
+        place-items: center;
+        background: light-dark(#ffffff, #141518);
+        color: light-dark(#17181c, #eff0f2);
+        font: 16px/1.5 Inter, -apple-system, "Segoe UI", Roboto, sans-serif;
+        letter-spacing: -0.006em;
+      }
+      main {
+        padding: 24px;
+        text-align: center;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 26px;
+        font-weight: 600;
+        line-height: 1.2;
+        letter-spacing: -0.026em;
+      }
+      p {
+        margin: 0;
+        color: light-dark(#585c65, #a6aab3);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>{title}</h1>
+      <p>{text}</p>
+    </main>
+  </body>
+</html>
