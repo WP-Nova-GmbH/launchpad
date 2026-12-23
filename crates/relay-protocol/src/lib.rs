@@ -3,25 +3,26 @@
 //! The relay brings an app and a server together when the server has no open ports. Both dial
 //! out to the relay and keep a WebSocket open:
 //!
-//! - **The server** connects to [`Role::Server`]'s path. The relay sends a
-//!   [`ToServer::Challenge`], the server signs it with its key ([`answer_challenge`]), and the
-//!   relay says [`ToServer::Ready`]. From then on this one socket carries every app, each message
-//!   marked with its [`ConnectionId`].
+//! - **The server** asks for a challenge at [`CHALLENGE_PATH`], signs it ([`authorize`]) and
+//!   connects to [`Role::Server`]'s path with the result in the `Authorization` header. This one
+//!   socket then carries every app, each message marked with its [`ConnectionId`]. See
+//!   [`ToServer`] and [`ToRelay`].
 //! - **An app** connects to [`Role::App`]'s path. Every binary message it sends or receives is a
 //!   payload, with nothing added.
 //!
-//! The relay leaves three things to the server and the apps:
-//!
-//! - **Who may use a Launchpad.** Anyone who knows its ID can connect as an app. The server has to
-//!   check each one, and close those that do not prove themselves soon, because they count towards
-//!   [`MAX_APPS`].
-//! - **Secrecy.** The relay passes payloads on as they are, so app and server have to encrypt what
-//!   they send each other.
-//! - **Pace.** The relay does not slow down a fast sender. Wait for the other side to confirm
-//!   before sending more than a few megabytes.
-//!
 //! Both sides send the text message [`PING`] every [`PING_INTERVAL`] and get [`PONG`] back. Text
 //! messages are used for nothing else.
+//!
+//! The relay leaves three things to the server and the apps:
+//!
+//! - **Who may use a Launchpad.** Anyone who knows its ID can connect as an app. The server checks
+//!   each one and says [`ToRelay::Accept`] or [`ToRelay::Close`]. Until it does, the app can send
+//!   very little and has to make way for others.
+//! - **Secrecy.** The relay passes payloads on as they are, so app and server have to encrypt what
+//!   they send each other.
+//! - **Pace.** An app that takes in messages more slowly than the server sends them, or the other
+//!   way round, loses its connection once more than [`MAX_QUEUED`] is waiting. Wait for the other
+//!   side to confirm before sending more than a megabyte or two.
 
 mod frame;
 mod identity;
@@ -29,9 +30,12 @@ mod identity;
 use std::time::Duration;
 
 pub use frame::{ConnectionId, FrameError, ToRelay, ToServer};
-pub use identity::{
-    Challenge, InvalidLaunchpadId, LaunchpadId, Signature, SigningKey, answer_challenge,
-};
+pub use identity::{InvalidLaunchpadId, LaunchpadId, SigningKey, authorize};
+
+/// Where a server gets the challenge it has to sign.
+pub const CHALLENGE_PATH: &str = "/v1/challenge";
+/// How long a signed challenge is good for.
+pub const CHALLENGE_LIFETIME: Duration = Duration::from_secs(60);
 
 /// Sent as text to keep a connection alive.
 pub const PING: &str = "ping";
@@ -41,12 +45,20 @@ pub const PONG: &str = "pong";
 pub const PING_INTERVAL: Duration = Duration::from_secs(30);
 /// How long the relay believes in a connection it hears nothing from.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(90);
-/// How long a server has to answer its challenge.
-pub const ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
 /// The largest payload in one message. Send anything larger in pieces.
 pub const MAX_PAYLOAD: usize = 1024 * 1024;
-/// How many apps can be connected to one Launchpad at a time.
+/// How much can wait for a receiver that is slower than the sender.
+pub const MAX_QUEUED: usize = 4 * 1024 * 1024;
+
+/// How many accepted apps a Launchpad can have connected.
 pub const MAX_APPS: usize = 256;
+/// How many apps can wait to be accepted. After that, each new one takes the place of the oldest.
+pub const MAX_WAITING: usize = 64;
+/// How long an app can wait to be accepted.
+pub const WAITING_LIMIT: Duration = Duration::from_secs(30);
+/// How much an app can send before it is accepted. Each message counts as 1 KiB or more.
+pub const MAX_WAITING_PAYLOAD: usize = 64 * 1024;
 
 /// Who is connecting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,19 +97,21 @@ pub enum CloseReason {
     Offline = 4000,
     /// To an app: the Launchpad's server ended this connection.
     Refused = 4001,
+    /// To an app: the server did not accept it in time, or it sent too much before that.
+    NotAccepted = 4002,
     /// To an app: too many apps are connected. Try again later.
-    Full = 4002,
+    Full = 4003,
+    /// To an app: more than [`MAX_QUEUED`] was waiting, for it or from it.
+    TooFast = 4004,
     /// To a server: another server connected with the same key. Do not reconnect by yourself, or
     /// the two will keep pushing each other out.
-    Replaced = 4003,
-    /// To a server: the answer to the challenge was wrong or came too late.
-    Unproven = 4004,
+    Replaced = 4005,
     /// To either: nothing was heard for [`SILENCE_LIMIT`].
-    Silent = 4005,
+    Silent = 4006,
     /// To either: the message makes no sense in this protocol.
-    Malformed = 4006,
-    /// To either: the message was larger than [`MAX_PAYLOAD`] allows.
-    TooLarge = 4007,
+    Malformed = 4007,
+    /// To either: the payload was larger than [`MAX_PAYLOAD`].
+    TooLarge = 4008,
 }
 
 impl CloseReason {
@@ -109,9 +123,10 @@ impl CloseReason {
         [
             Self::Offline,
             Self::Refused,
+            Self::NotAccepted,
             Self::Full,
+            Self::TooFast,
             Self::Replaced,
-            Self::Unproven,
             Self::Silent,
             Self::Malformed,
             Self::TooLarge,
@@ -141,6 +156,7 @@ mod tests {
         let launchpad = LaunchpadId::from(&SigningKey::from_bytes(&[7; 32]));
         for path in [
             "/".to_owned(),
+            CHALLENGE_PATH.to_owned(),
             "/v1//app".to_owned(),
             format!("/v1/{launchpad}"),
             format!("/v1/{launchpad}/admin"),
@@ -153,13 +169,13 @@ mod tests {
 
     #[test]
     fn close_codes_lead_back_to_their_reason() {
-        for code in 4000..=4007 {
+        for code in 4000..=4008 {
             assert_eq!(
                 CloseReason::from_code(code).map(CloseReason::code),
                 Some(code)
             );
         }
         assert_eq!(CloseReason::from_code(1000), None);
-        assert_eq!(CloseReason::from_code(4008), None);
+        assert_eq!(CloseReason::from_code(4009), None);
     }
 }

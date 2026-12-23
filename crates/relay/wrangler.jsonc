@@ -14,13 +14,15 @@
   "exports": {
     "Launchpad": { "type": "durable-object", "storage": "sqlite" }
   },
+  // New connections a minute. Cloudflare counts them roughly, and for each of its locations apart.
   "ratelimits": [
-    // New connections per caller and minute.
-    { "name": "CONNECTIONS", "namespace_id": "1", "simple": { "limit": 120, "period": 60 } }
+    { "name": "CALLERS", "namespace_id": "1", "simple": { "limit": 120, "period": 60 } },
+    { "name": "NETWORKS", "namespace_id": "2", "simple": { "limit": 1200, "period": 60 } }
   ],
   "observability": {
     "enabled": true,
-    // They would record which address connects to which Launchpad.
-    "logs": { "invocation_logs": false }
+    // These would record which address connects to which Launchpad.
+    "logs": { "invocation_logs": false },
+    "traces": { "enabled": false }
   }
 }

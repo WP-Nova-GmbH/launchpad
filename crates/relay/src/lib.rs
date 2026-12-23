@@ -1,46 +1,88 @@
 //! The relay, a Cloudflare Worker.
 //!
-//! It takes in connections and hands each to the [`Launchpad`](launchpad::Launchpad) it asks for.
-//! What is said on them is described in [`relay_protocol`].
+//! It checks incoming connections and hands each to the [`Launchpad`](launchpad::Launchpad) it asks
+//! for. What is said on them is described in [`relay_protocol`].
 
 mod launchpad;
 
 use std::net::IpAddr;
 
-use relay_protocol::Role;
-use worker::{Context, Env, Request, Response, Result, event};
+use relay_protocol::{CHALLENGE_PATH, CloseReason, Role};
+use worker::{Context, Date, Env, Request, Response, Result, Url, WebSocketPair, event};
 
 #[event(fetch)]
 async fn fetch(request: Request, env: Env, _context: Context) -> Result<Response> {
     let url = request.url()?;
-    if url.path() == "/" {
-        return Response::ok("Launchpad relay\n");
+    match url.path() {
+        "/" => return Response::ok("Launchpad relay\n"),
+        CHALLENGE_PATH => return Response::ok(Date::now().as_millis().to_string()),
+        _ => {}
     }
-    let Some((launchpad, _)) = Role::from_path(url.path()) else {
+    let Some((launchpad, role)) = Role::from_path(url.path()) else {
         return Response::error("Not found", 404);
     };
-    let upgrade = request.headers().get("Upgrade")?.unwrap_or_default();
-    if !upgrade.eq_ignore_ascii_case("websocket") {
+    let header = |name| Ok::<_, worker::Error>(request.headers().get(name)?.unwrap_or_default());
+    if !header("Upgrade")?.eq_ignore_ascii_case("websocket") {
         return Response::error("Connect with a WebSocket", 426);
     }
-    let connections = env.rate_limiter("CONNECTIONS")?;
-    if !connections.limit(caller(&request)?).await?.success {
+    if !is_within_limits(&env, header("CF-Connecting-IP")?).await? {
         return Response::error("Too many connections, try again in a minute", 429);
     }
-    env.durable_object("LAUNCHPADS")?
+    if role == Role::Server
+        && !launchpad.authorized(
+            &header("Authorization")?,
+            &host(&url),
+            Date::now().as_millis(),
+        )
+    {
+        return Response::error("This is not proof of being that Launchpad", 401);
+    }
+    let response = env
+        .durable_object("LAUNCHPADS")?
         .get_by_name(&launchpad.to_string())?
         .fetch_with_request(request)
-        .await
+        .await?;
+    match launchpad::refusal(&response)? {
+        Some(reason) => close(reason),
+        None => Ok(response),
+    }
 }
 
-/// Who to count a connection for. A single IPv6 customer has a whole /64 to connect from.
-fn caller(request: &Request) -> Result<String> {
-    let address = request
-        .headers()
-        .get("CF-Connecting-IP")?
-        .unwrap_or_default();
-    Ok(match address.parse() {
-        Ok(IpAddr::V6(address)) => (address.to_bits() >> 64).to_string(),
-        _ => address,
-    })
+/// Counts a connection for its caller. One IPv6 customer has at least a /64 to connect from and
+/// often a /48, so both are counted.
+async fn is_within_limits(env: &Env, address: String) -> Result<bool> {
+    let (caller, network) = match address.parse() {
+        Ok(IpAddr::V6(address)) => {
+            let bits = address.to_bits();
+            (
+                format!("{:x}", bits >> 64),
+                Some(format!("{:x}", bits >> 80)),
+            )
+        }
+        _ => (address, None),
+    };
+    if let Some(network) = network
+        && !env.rate_limiter("NETWORKS")?.limit(network).await?.success
+    {
+        return Ok(false);
+    }
+    Ok(env.rate_limiter("CALLERS")?.limit(caller).await?.success)
+}
+
+/// Turns an app away with a reason. As an HTTP status it would not reach an app in a web view.
+fn close(reason: CloseReason) -> Result<Response> {
+    let pair = WebSocketPair::new()?;
+    pair.server.accept()?;
+    pair.server
+        .close(Some(reason.code()), Some(format!("{reason:?}")))?;
+    Response::from_websocket(pair.client)
+}
+
+/// The relay's address as the caller dialed it.
+fn host(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    }
 }

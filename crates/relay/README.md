@@ -9,7 +9,7 @@ What is said on the connections is described in [relay-protocol](../relay-protoc
 You need Rust and Node 22.19 or later. The first run downloads the other tools and takes a few minutes. These work from anywhere in the repository:
 
 ```sh
-cargo test --workspace                       # everything but one slow test, half a minute
+cargo test --workspace                       # everything but the slow tests, half a minute
 cargo test --workspace -- --include-ignored  # everything, two minutes
 ```
 
@@ -27,6 +27,18 @@ In this folder, signed in to the Cloudflare account it should run in:
 npx wrangler@4.177.0 deploy
 ```
 
-Anyone who runs a Launchpad can use the relay. To keep costs in hand, a caller can open 120 connections a minute, a Launchpad can have 256 apps connected, and a message can be 1 MiB. Cloudflare can also cap what Durable Objects may cost in total, which is worth setting.
-
 A new version cuts all connections for a moment. Servers and apps have to connect again by themselves.
+
+## Limits
+
+Anyone who runs a Launchpad can use the relay, so it guards itself:
+
+| What | Limit |
+| --- | --- |
+| New connections | About 120 a minute for one address, 1,200 for one IPv6 network |
+| Accepted apps on one Launchpad | 256 |
+| One message | 1 MiB |
+| Waiting for a slow receiver | 4 MiB, then the app is cut off |
+| An app its server has not accepted | 30 seconds and 64 KiB |
+
+There is no limit on how many messages a connection can send, and Cloudflare charges for them. It can cap what Durable Objects may cost, but once that cap is reached the relay takes no new connections until you raise it or the next bill starts. So set an alert well below the cap.

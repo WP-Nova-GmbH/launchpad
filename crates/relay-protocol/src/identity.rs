@@ -3,48 +3,63 @@
 use std::{fmt, str::FromStr};
 
 use data_encoding::BASE32_NOPAD_NOCASE;
-pub use ed25519_dalek::{Signature, SigningKey};
-use ed25519_dalek::{Signer, VerifyingKey};
-use serde::{Deserialize, Serialize};
+pub use ed25519_dalek::SigningKey;
+use ed25519_dalek::{Signature, Signer, VerifyingKey};
 
-/// The random bytes a server signs to prove who it is.
-pub type Challenge = [u8; 32];
+use crate::CHALLENGE_LIFETIME;
 
 /// The name of a Launchpad on the relay: the public half of its server's key.
 ///
 /// The server makes the key itself, so there is nothing to register and nobody can claim a
 /// Launchpad that is not theirs. Written as 52 lowercase letters and digits, which fits in a
 /// link, a QR code and a host name.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LaunchpadId(VerifyingKey);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("this is not a Launchpad ID")]
 pub struct InvalidLaunchpadId;
 
-impl LaunchpadId {
-    /// Whether `answer` was made by this Launchpad for this challenge, on the relay at `host`.
-    pub fn proves(&self, host: &str, challenge: &Challenge, answer: &Signature) -> bool {
-        self.0
-            .verify_strict(&statement(self, host, challenge), answer)
-            .is_ok()
-    }
+/// What a server puts in the `Authorization` header to connect.
+///
+/// `host` is the relay's address as the server dials it, with the port if it is not the usual one.
+/// `challenge` is what the relay just answered at [`CHALLENGE_PATH`](crate::CHALLENGE_PATH): the
+/// time on its clock, in milliseconds since 1970. A server never has to know the right time
+/// itself.
+pub fn authorize(key: &SigningKey, host: &str, challenge: u64) -> String {
+    let signature = key.sign(&statement(&LaunchpadId::from(key), host, challenge));
+    let signature = BASE32_NOPAD_NOCASE.encode(&signature.to_bytes());
+    format!("Launchpad {challenge}.{signature}")
 }
 
-/// Answers the relay's challenge. `host` is the relay's address as the server dialled it, with the
-/// port if it is not the usual one.
-pub fn answer_challenge(key: &SigningKey, host: &str, challenge: &Challenge) -> Signature {
-    key.sign(&statement(&LaunchpadId::from(key), host, challenge))
-}
-
-/// Naming the relay keeps one relay from using a server's answer to pose as it on another.
-fn statement(launchpad: &LaunchpadId, host: &str, challenge: &Challenge) -> Vec<u8> {
+/// Naming the relay keeps one relay from using a server's signature to pose as it on another.
+fn statement(launchpad: &LaunchpadId, host: &str, challenge: u64) -> Vec<u8> {
     let mut statement = b"launchpad relay v1: I am this server\0".to_vec();
     statement.extend_from_slice(launchpad.0.as_bytes());
-    statement.extend_from_slice(challenge);
-    statement.extend_from_slice(host.as_bytes());
+    statement.extend_from_slice(&challenge.to_be_bytes());
+    statement.extend_from_slice(host.to_ascii_lowercase().as_bytes());
     statement
+}
+
+impl LaunchpadId {
+    /// Whether this Launchpad's server made `authorization` for the relay at `host`, a moment
+    /// before `now`.
+    pub fn authorized(&self, authorization: &str, host: &str, now: u64) -> bool {
+        self.check(authorization, host, now).is_some()
+    }
+
+    fn check(&self, authorization: &str, host: &str, now: u64) -> Option<()> {
+        let (challenge, signature) = authorization.strip_prefix("Launchpad ")?.split_once('.')?;
+        let challenge = challenge.parse().ok()?;
+        // In both directions, because the relay's machines do not agree to the millisecond.
+        if u128::from(now.abs_diff(challenge)) > CHALLENGE_LIFETIME.as_millis() {
+            return None;
+        }
+        let signature = BASE32_NOPAD_NOCASE.decode(signature.as_bytes()).ok()?;
+        let signature = Signature::from_slice(&signature).ok()?;
+        let statement = statement(self, host, challenge);
+        self.0.verify_strict(&statement, &signature).ok()
+    }
 }
 
 impl From<&SigningKey> for LaunchpadId {
@@ -91,26 +106,12 @@ impl FromStr for LaunchpadId {
     }
 }
 
-impl TryFrom<String> for LaunchpadId {
-    type Error = InvalidLaunchpadId;
-
-    fn try_from(text: String) -> Result<Self, Self::Error> {
-        text.parse()
-    }
-}
-
-impl From<LaunchpadId> for String {
-    fn from(launchpad: LaunchpadId) -> Self {
-        launchpad.to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const HOST: &str = "relay.example";
-    const CHALLENGE: Challenge = [3; 32];
+    const NOW: u64 = 1_800_000_000_000;
 
     fn key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
@@ -145,18 +146,30 @@ mod tests {
     }
 
     #[test]
-    fn only_the_right_key_host_and_challenge_prove_a_server() {
+    fn a_server_can_prove_itself() {
         let id = LaunchpadId::from(&key(1));
-        let answer = answer_challenge(&key(1), HOST, &CHALLENGE);
-        assert!(id.proves(HOST, &CHALLENGE, &answer));
+        let authorization = authorize(&key(1), HOST, NOW);
+        for now in [NOW - 60_000, NOW, NOW + 60_000] {
+            assert!(id.authorized(&authorization, HOST, now));
+        }
+        // However the address was typed.
+        assert!(id.authorized(&authorize(&key(1), "Relay.Example", NOW), HOST, NOW));
+    }
 
-        assert!(!id.proves("other.example", &CHALLENGE, &answer));
-        assert!(!id.proves(HOST, &[4; 32], &answer));
-        assert!(!id.proves(
-            HOST,
-            &CHALLENGE,
-            &answer_challenge(&key(2), HOST, &CHALLENGE)
-        ));
-        assert!(!LaunchpadId::from(&key(2)).proves(HOST, &CHALLENGE, &answer));
+    #[test]
+    fn nothing_else_proves_a_server() {
+        let id = LaunchpadId::from(&key(1));
+        let authorization = authorize(&key(1), HOST, NOW);
+
+        assert!(!id.authorized(&authorization, "other.example", NOW));
+        assert!(!id.authorized(&authorization, HOST, NOW + 60_001));
+        assert!(!id.authorized(&authorization, HOST, NOW - 60_001));
+        assert!(!id.authorized(&authorize(&key(2), HOST, NOW), HOST, NOW));
+        assert!(!LaunchpadId::from(&key(2)).authorized(&authorization, HOST, NOW));
+
+        let later = authorization.replace(&NOW.to_string(), &(NOW + 1).to_string());
+        for wrong in ["", "Launchpad ", "Launchpad 1.", "Bearer 1.a", &later] {
+            assert!(!id.authorized(wrong, HOST, NOW), "{wrong}");
+        }
     }
 }

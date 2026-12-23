@@ -13,8 +13,8 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use relay_protocol::{
-    CloseReason, ConnectionId, LaunchpadId, PING, PONG, Role, SigningKey, ToRelay, ToServer,
-    answer_challenge,
+    CHALLENGE_PATH, CloseReason, ConnectionId, LaunchpadId, PING, PONG, Role, SigningKey, ToRelay,
+    ToServer, authorize,
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_tungstenite::{
@@ -56,7 +56,7 @@ pub fn relay() -> &'static Relay {
         };
         let started = Instant::now();
         // The first build downloads and compiles everything.
-        while status(&relay.host, "/") != Some(200) {
+        while http(&relay.host, "/").is_none_or(|(status, _)| status != 200) {
             assert!(started.elapsed() < Duration::from_secs(600), "no relay");
             thread::sleep(Duration::from_millis(200));
         }
@@ -65,7 +65,7 @@ pub fn relay() -> &'static Relay {
     &RELAY
 }
 
-fn status(host: &str, path: &str) -> Option<u16> {
+fn http(host: &str, path: &str) -> Option<(u16, String)> {
     let mut stream = StdTcpStream::connect(host).ok()?;
     stream.set_read_timeout(Some(PATIENCE)).ok()?;
     write!(
@@ -75,11 +75,19 @@ fn status(host: &str, path: &str) -> Option<u16> {
     .ok()?;
     let mut response = String::new();
     stream.read_to_string(&mut response).ok()?;
-    response.split(' ').nth(1)?.parse().ok()
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    Some((head.split(' ').nth(1)?.parse().ok()?, body.to_owned()))
 }
 
 pub async fn get(path: &str) -> u16 {
-    status(&relay().host, path).expect("the relay answers")
+    http(&relay().host, path).expect("the relay answers").0
+}
+
+pub async fn challenge() -> u64 {
+    let (_, body) = http(&relay().host, CHALLENGE_PATH).expect("the relay answers");
+    body.lines()
+        .find_map(|line| line.parse().ok().filter(|&number| number > 1_000_000))
+        .expect("the relay sends a challenge")
 }
 
 /// Every test has its own Launchpad.
@@ -91,33 +99,38 @@ pub fn launchpad(key: &SigningKey) -> LaunchpadId {
     LaunchpadId::from(key)
 }
 
-fn request(role: Role, key: &SigningKey, address: &str) -> Request<()> {
+fn request(role: Role, key: &SigningKey, address: &str, authorization: &str) -> Request<()> {
     let url = format!("ws://{}{}", relay().host, role.path(&launchpad(key)));
     let mut request = url.into_client_request().expect("the URL is right");
+    let headers = request.headers_mut();
+    let value = |text: &str| text.parse().expect("it fits in a header");
     // Cloudflare sets this itself outside of tests.
-    request.headers_mut().insert(
-        "CF-Connecting-IP",
-        address.parse().expect("the address fits in a header"),
-    );
+    headers.insert("CF-Connecting-IP", value(address));
+    headers.insert("Authorization", value(authorization));
     request
 }
 
-pub async fn upgrade_status(key: &SigningKey, address: &str) -> u16 {
-    match connect_async(request(Role::App, key, address)).await {
+/// What the relay answers to a connection: 101 if it takes it.
+pub async fn knock(role: Role, key: &SigningKey, address: &str, authorization: &str) -> u16 {
+    match connect_async(request(role, key, address, authorization)).await {
         Ok((_, response)) => response.status().as_u16(),
         Err(tungstenite::Error::Http(response)) => response.status().as_u16(),
         Err(error) => panic!("{error}"),
     }
 }
 
+/// Another address each time, to stay clear of the limits per caller.
+pub fn new_address() -> String {
+    static CALLER: AtomicU32 = AtomicU32::new(0);
+    let [_, a, b, c] = CALLER.fetch_add(1, Ordering::Relaxed).to_be_bytes();
+    format!("10.{a}.{b}.{c}")
+}
+
 struct Socket(WebSocketStream<MaybeTlsStream<TcpStream>>);
 
 impl Socket {
-    async fn connect(role: Role, key: &SigningKey) -> Self {
-        // Another address each time, to stay clear of the limit per caller.
-        static CALLER: AtomicU32 = AtomicU32::new(0);
-        let [_, a, b, c] = CALLER.fetch_add(1, Ordering::Relaxed).to_be_bytes();
-        let request = request(role, key, &format!("10.{a}.{b}.{c}"));
+    async fn connect(role: Role, key: &SigningKey, authorization: &str) -> Self {
+        let request = request(role, key, &new_address(), authorization);
         let (socket, _) = connect_async(request).await.expect("the relay connects");
         Self(socket)
     }
@@ -151,25 +164,9 @@ impl Socket {
 pub struct Server(Socket);
 
 impl Server {
-    /// Connects without answering the challenge.
-    pub async fn claim(key: &SigningKey) -> Self {
-        Self(Socket::connect(Role::Server, key).await)
-    }
-
     pub async fn connect(key: &SigningKey) -> Self {
-        let mut server = Self::claim(key).await;
-        server.answer(key, &relay().host).await;
-        server.expect(ToServer::Ready).await;
-        server
-    }
-
-    pub async fn answer(&mut self, key: &SigningKey, host: &str) {
-        let message = self.next().await.expect("the relay sends a challenge");
-        let Ok(ToServer::Challenge(challenge)) = ToServer::decode(&message) else {
-            panic!("expected a challenge, got {message:?}");
-        };
-        let answer = answer_challenge(key, host, &challenge);
-        self.send(ToRelay::Answer(answer)).await;
+        let authorization = authorize(key, &relay().host, challenge().await);
+        Self(Socket::connect(Role::Server, key, &authorization).await)
     }
 
     async fn next(&mut self) -> Option<Vec<u8>> {
@@ -205,6 +202,13 @@ impl Server {
         }
     }
 
+    /// Waits for an app and accepts it.
+    pub async fn accept_app(&mut self) -> ConnectionId {
+        let id = self.expect_app().await;
+        self.send(ToRelay::Accept(id)).await;
+        id
+    }
+
     /// Checks that the connection is open and that nothing else had arrived on it.
     pub async fn expect_alive(&mut self) {
         self.0.send(Message::text(PING)).await;
@@ -212,17 +216,7 @@ impl Server {
     }
 
     pub async fn expect_close(&mut self, reason: CloseReason) {
-        // A challenge may have arrived that nobody looked at.
-        loop {
-            match self.0.next().await {
-                Message::Binary(bytes) if bytes.first() == Some(&1) => {}
-                Message::Close(Some(frame)) => {
-                    assert_eq!(CloseReason::from_code(frame.code.into()), Some(reason));
-                    return;
-                }
-                other => panic!("expected {reason:?}, got {other:?}"),
-            }
-        }
+        self.0.expect_close(reason).await;
     }
 }
 
@@ -230,7 +224,7 @@ pub struct App(Socket);
 
 impl App {
     pub async fn connect(key: &SigningKey) -> Self {
-        Self(Socket::connect(Role::App, key).await)
+        Self(Socket::connect(Role::App, key, "").await)
     }
 
     pub async fn send(&mut self, payload: &[u8]) {
@@ -256,7 +250,24 @@ impl App {
         self.0.expect_close(reason).await;
     }
 
+    /// Reads everything up to the end of the connection. Returns how much that was.
+    pub async fn read_until_close(&mut self, reason: CloseReason) -> usize {
+        let mut size = 0;
+        loop {
+            match self.0.next().await {
+                Message::Binary(bytes) => size += bytes.len(),
+                Message::Close(Some(frame)) => {
+                    assert_eq!(CloseReason::from_code(frame.code.into()), Some(reason));
+                    return size;
+                }
+                other => panic!("expected {reason:?}, got {other:?}"),
+            }
+        }
+    }
+
+    /// Says goodbye and waits for the answer.
     pub async fn leave(mut self) {
         self.0.0.close(None).await.expect("the connection closes");
+        assert!(matches!(self.0.next().await, Message::Close(_)));
     }
 }
